@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -14,7 +15,16 @@ internal sealed class EditorProtocol(Stream input, Stream output, JsonSerializer
     internal const int ServerLimit = EditLimit + 512 * 1024;
     internal static readonly int ImportLimit = EditLimit + ImportTextBudget(ReportDocument.MaxFileSize);
 
-    internal void Json<T>(T result) => JsonSerializer.Serialize(output, result, options);
+    internal void Json<T>(T result)
+    {
+        // The desktop editors decode this pipe as UTF-8 JSON. A refreshed snapshot
+        // shares the reply with a base64 PDF. HTML escaping can expand a single
+        // plus sign in the snapshot to six bytes and exceed the 64 MiB pipe limit.
+        var response = result is PrintedReport { RefreshedData: not null }
+            ? new JsonSerializerOptions(options) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }
+            : options;
+        JsonSerializer.Serialize(output, result, response);
+    }
     internal void Report(byte[] file) => output.Write(file);
 
     internal EditorRequest Request(int limit = EditLimit) => new(ReadFrame(1, limit), options);

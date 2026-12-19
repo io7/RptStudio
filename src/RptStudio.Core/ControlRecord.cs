@@ -20,6 +20,7 @@ internal sealed class ControlRecord
     public required int Section { get; init; }
     public int BindingTailAt { get; private set; } = -1;
     public int? FormulaOrdinal { get; private set; }
+    internal int? SummarySlot { get; private set; }
     internal int? SpecialFieldSlot { get; private set; }
     internal int? RunningTotalSlot { get; private set; }
     internal (byte Pool, int Slot)? GridField { get; private set; }
@@ -193,6 +194,7 @@ internal sealed class ControlRecord
                 {
                     int ordinal = (hi << 8) | lo;
                     if (wrapper.Tag == 159 && pool == 1) record.FormulaOrdinal = ordinal;
+                    if (wrapper.Tag == 159 && pool == 2) record.SummarySlot = ordinal;
                     if (wrapper.Tag == 159 && pool == 3) record.SpecialFieldSlot = ordinal;
                     if (wrapper.Tag == 159 && pool == 9) record.RunningTotalSlot = ordinal;
                     if (wrapper.Tag == 161 && pool is 2 or 4) record.GridField = (pool, ordinal);

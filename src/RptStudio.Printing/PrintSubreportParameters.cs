@@ -15,6 +15,42 @@ namespace RptStudio.Printing;
 
 internal static class PrintSubreportParameters
 {
+    // SP40 AccSub prints the empty parent detail once. Its absent database
+    // key supplies no linked child, even when the child has a visible border.
+    // Leave the normal row and its parameter alone, including real zero keys.
+    internal static string SkipMissingParentLinks(ReportDefinition report, ReportLayout? layout, string rdl)
+    {
+        if (report.Groups.Count != 0 || report.DetailColumns != null || layout?.Inputs?.Nulls is not { ConvertDatabase: false } nulls
+            || report.Sections.Where(s => s.Type == SectionType.Details).ToArray() is not [var detail]) return rdl;
+        var children = detail.Objects.OfType<SubreportObject>()
+            .Where(s => !s.OnDemand && s.Links.Values.ToArray() is [var field]
+                && nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) == 1)
+            .Select(s => RdlConverter.SubreportRdlName("Report_", s.SubreportName)).ToHashSet(StringComparer.Ordinal);
+        if (children.Count == 0) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        bool changed = false;
+        foreach (var sub in doc.Descendants(ns + "Subreport").ToArray())
+        {
+            if ((string?)sub.Attribute("Name") is not { } name || !name.EndsWith("_NoRows", StringComparison.Ordinal)
+                || sub.Element(ns + "ReportName")?.Value is not { } child || !children.Contains(child)
+                || sub.Element(ns + "Parameters")?.Elements(ns + "Parameter").ToArray() is not [var parameter]
+                || parameter.Element(ns + "Value")?.Value != "=Nothing") continue;
+            var slot = name[..^"_NoRows".Length];
+            if (sub.Parent?.Parent is not { } frame || frame.Name != ns + "Rectangle"
+                || (string?)frame.Attribute("Name") != slot + "_Frame_NoRows" || sub.Parent.Elements().Count() != 1) continue;
+            // Drop an otherwise empty growth wrapper too. The section row
+            // retains its native height and must still have a printable item.
+            var holder = frame.Parent?.Parent is { } room && room.Name == ns + "Rectangle"
+                && (string?)room.Attribute("Name") == slot + "_Room_NoRows" && frame.Parent.Elements().Count() == 1
+                    ? room : frame;
+            if (holder.Parent?.Elements().Count() is not > 1) continue;
+            holder.Remove();
+            changed = true;
+        }
+        return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+    }
+
     // Crystal can test a child field against its bound parent parameter before evaluating
     // the rest of a record selection, on either side of a top-level conjunction.
     internal static (string Link, string Other)? SeparateLink(string selection, IEnumerable<string> parameters)
@@ -121,10 +157,9 @@ internal static class PrintSubreportParameters
         var children = PrintData.ScopedSubreports(report).ToArray();
         foreach (var entry in input.EnumerateObject())
         {
-            var matches = children.Where(child => PrintData.Matches(child.Placement, child.Scope, entry.Name)).ToArray();
-            if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{entry.Name}'.");
+            var matches = PrintData.ResolveSubreportKey(children, entry.Name);
             if (entry.Value.ValueKind != JsonValueKind.Object) throw new ArgumentException($"Supply an object of parameter values for '{entry.Name}'.");
-            foreach (var (sub, _) in matches)
+            foreach (var sub in matches)
                 SetValues(sub, entry.Value);
         }
     }

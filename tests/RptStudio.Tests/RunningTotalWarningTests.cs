@@ -183,6 +183,31 @@ public sealed partial class RunningTotalWarningTests
     [GeneratedRegex(@"RptStudioRunningTotal[0-9a-f]{32}\|")]
     private static partial Regex MarkPrefix();
 
+    [Fact]
+    public async Task PrintedSymbolTracksTheRunningValueAcrossAColumnNameCollision()
+    {
+        static async Task<string[]> PrintSymbol(string name)
+        {
+            var (model, layout) = Make([QtySum with { Name = name }]);
+            var placement = model.Sections.Single(s => s.Type == SectionType.Details).Objects
+                .OfType<FieldObject>().Single(f => f.FieldName == "#" + name);
+            var format = "\"" + ObjectFormat.CurrencySymbolStandIn + "\"0";
+            placement.Format = placement.Format with
+            {
+                CurrencySymbolType = 2, FormatsBySymbolType = ["0", format, format],
+                CurrencySymbolFormula = "If {#" + name + "} > 6 Then \"H\" Else \"L\""
+            };
+            var input = PrintData.Read(JsonSerializer.SerializeToElement(Rows()), model);
+            var printed = await ModelPrinter.RenderAsync(model, input, new HashSet<string>(), layout: layout);
+            Assert.Empty(printed.Warnings);
+            return Details(RunningTotalPrintTests.Lines(printed.Pdf)).Select(Trim).ToArray();
+        }
+        var expected = await PrintSymbol("SumOfQty");
+        Assert.Contains("1 Birch 5 H8", expected);
+        Assert.Contains("1 Alder 3 L3", expected);
+        Assert.Equal(expected, await PrintSymbol("Qty"));
+    }
+
     // A running total as the test declares it: its native definition and its model field, placed
     // in the Details beside each record unless the test says otherwise.
     private sealed record MadeTotal(string Name, int Operation, string Summarized, AggregateFunction Function, string Secondary = "",

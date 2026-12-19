@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
-const {Report} = require('../document');
+const {Report, subreportRequest} = require('../document');
 const {run} = require('../engine');
 const sample = path.resolve(__dirname, '../../../samples/ReportCustomer.rpt');
 async function assertOnlyClockChanged(file, original) {
@@ -9,6 +9,21 @@ async function assertOnlyClockChanged(file, original) {
   assert.deepEqual(written, await run('preview-clocks',original,written));
 }
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
+
+test('drill-down checks the encoded route separately and retains exact parent numbers', () => {
+  const route = value => [{section:1, placement:0, parameters:{region:value}}];
+  const room = 250 * 1024 - Buffer.byteLength(JSON.stringify(route('')));
+  const key = 'ø'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+  const data = '[{"id":9223372036854775807}]'.padEnd(8 * 1024 * 1024);
+  const bytes = subreportRequest(data, route(key), true);
+  assert.ok(bytes.length <= 8 * 1024 * 1024 + 256 * 1024);
+  assert.ok(bytes.includes('9223372036854775807'));
+  const message = JSON.parse(bytes);
+  assert.deepEqual(message.path, route(key));
+  assert.equal(message.savedSelection, true);
+  assert.throws(() => subreportRequest('[]', route(key + 'x'), false), /subreport preview data/);
+  assert.throws(() => subreportRequest(data + ' ', route('x'), false), /subreport preview data/);
+});
 
 test('Number tab recognizes the worker presets, drafts, formulas and mixed values', async () => {
   const bytes = await fs.readFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/BasicSyntax.rpt'));
@@ -185,6 +200,10 @@ test('cross-tab preview selects a summary or all summaries after pending grid ch
   await change.undo();
   assert.deepEqual((await report.preview(grid.id,data,'preview-grid',1)).rows.at(-1),['Total','1','1','2']);
   assert.deepEqual((await report.preview(grid.id,data)).rows.at(-1),['Total','-2.25','1,234.50','1,232.25']);
+  const exact = data + ' '.repeat(1024*1024 - Buffer.byteLength(data));
+  assert.deepEqual((await report.preview(grid.id,exact)).rows.at(-1),['Total','-2.25','1,234.50','1,232.25']);
+  await assert.rejects(report.preview(grid.id,exact+' '), /1 MiB/);
+  await assert.rejects(report.preview(grid.id,'["'+'ø'.repeat(512*1024)+'"]'), /1 MiB/);
   await assert.rejects(report.preview(grid.id,data,'preview-grid',5), /available cross-tab measure/);
   assert.deepEqual(report.bytes,original);
 });

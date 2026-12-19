@@ -45,7 +45,7 @@ internal sealed class ReadTimeFormulas
         this.fields = fields;
         this.early = early;
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
-        orderModel = ReadTimeOrder.From(report, layout.Selections.Record, ranges, layout.Functions);
+        orderModel = ReadTimeOrder.From(report, PrintScripts.RecordSelection(layout), ranges, layout.Functions);
         if (orderModel != null) orderRdl = RdlCulture.Convert(() => new RdlConverter { OmitConnections = true }.Convert(orderModel));
     }
 

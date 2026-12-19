@@ -224,9 +224,7 @@ async function exercise(session) {
   view = await openFile(basic);
   await require('./row-cancellation.cjs').testRowCancellation(view);
   await view.locator('#row-preview').click();
-  await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');
-  await view.getByRole('button', {name:'Calculate row'}).click();
-  await view.getByRole('dialog').waitFor({state:'detached'});
+  await require('./row-preview.cjs').testRowInput(page, view);
   assert.equal(await view.locator('#sheet .item[title^="DetBasicCreditBand ·"]').textContent(), 'Medium');
   assert.equal(await view.locator('#sheet .item[title^="DetBasicTierLabel ·"]').textContent(), 'Top tier');
   await closeFile(basic);

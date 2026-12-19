@@ -97,6 +97,33 @@ public sealed class DistinctRunningTotalPrintTests
     }
 
     [Fact]
+    public void FormatHooksUseTheNamedRunningTotalWithoutRewritingOtherReferences()
+    {
+        var shared = new ObjectFormat
+        {
+            CurrencySymbolFormula = "If {#amount} > 1000 Then \"EUR\" Else \"{#Amount}\"",
+            CurrencySymbolTypeFormula = "If {#Amount} > {Sales.Amount} Then 1 Else 2",
+            DateOrderFormula = "If {#Amount} > {@Amount} Then 0 Else 1 // {#Amount}"
+        };
+        var caption = new FormulaField { Name = "Title", FormulaText = "ToText({#Amount})" };
+        var child = new SubreportObject { OnDemand = true, OnDemandCaptionFormula = "@Title" };
+        var band = new Section { Objects = [new FieldObject { FieldName = "#Amount", Format = shared },
+            new FieldObject { FieldName = "Sales.Posted", Format = shared }, child] };
+        var model = new ReportDefinition
+        {
+            Fields = [new DatabaseField { ColumnName = "Amount" }, caption, new RunningTotalField { Name = "Amount" }],
+            Sections = [band]
+        };
+        PrintRunningTotalNames.Bind(model, PrintRunningTotalNames.Choose(model));
+        Assert.Equal("If {#RptStudioTotal1} > 1000 Then \"EUR\" Else \"{#Amount}\"", band.Objects[0].Format.CurrencySymbolFormula);
+        Assert.Equal("If {#RptStudioTotal1} > {Sales.Amount} Then 1 Else 2", band.Objects[0].Format.CurrencySymbolTypeFormula);
+        Assert.Equal("If {#RptStudioTotal1} > {@Amount} Then 0 Else 1 // {#Amount}", band.Objects[1].Format.DateOrderFormula);
+        Assert.Equal("@Title", child.OnDemandCaptionFormula);
+        Assert.Equal("ToText({#RptStudioTotal1})", caption.FormulaText);
+        Assert.Contains("{#amount}", shared.CurrencySymbolFormula);
+    }
+
+    [Fact]
     public void PrintNamesRespectExistingFieldsAndTheFormulaDialect()
     {
         const string input = "{#Amount} + {Entry.Amount} + {@Amount}";

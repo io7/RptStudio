@@ -588,7 +588,7 @@ byId("design").onclick = () => setMode(false);
 byId("preview").onclick = () => { state.rowPreview = undefined; setMode(true); notify(); };
 byId("row-preview").onclick = () => {
   const dialog = element("dialog"), heading = element("h2","Preview a row"), input = element("textarea"), label = element("label","JSON row");
-  input.rows = 7; input.cols = 50; input.maxLength = 256 * 1024; input.value = byId("row-preview").dataset.row || "{}";
+  input.rows = 7; input.cols = 50; input.value = byId("row-preview").dataset.row || "{}";
   label.append(input);
   const hint = element("p",'Use report field names, such as {"Orders.Amount": 20, "?ShowPrices": true}.');
   const apply = element("button","Calculate row"), cancel = element("button","Cancel"), error = element("p");
@@ -599,8 +599,11 @@ byId("row-preview").onclick = () => {
     error.textContent = "";
     try {
       const data = input.value;
+      // A character limit on the textarea silently drops the end of a paste.
+      if (data.length > 256 * 1024 || new Blob([data]).size > 256 * 1024)
+        throw new Error("Use a preview row of 256 KiB or less.");
       const result = editorHost ? await editorHost.row(scope,data)
-        : await (await post("/api/preview-row", state.file, design(), {id:scope,data})).json();
+        : await (await post("/api/preview-row", state.file, design(), {id:scope,data:new Blob([data])})).json();
       // Cancel and Escape dismiss this request even if the same report is still open.
       if (!dialog.open) return;
       if (state.layout === active) {

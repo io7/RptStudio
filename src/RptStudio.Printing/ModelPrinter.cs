@@ -46,15 +46,25 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var links = await pagination.RenderAsync(plan, output, originalFormats, fontSizes);
             if (childError != null) throw new ArgumentException(childError);
             matrixFormats.ThrowIfError();
-            var pdf = (MemoryStream)output.GetStream();
-            if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-            byte[] bytes = pagination.Patterns.Active ? PrintLinePatterns.Stroke(pdf.ToArray()) : pdf.ToArray();
+            byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active, PrintedReport.MaxPdfSize);
             return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.
         catch (Exception e) when (compilation.Explain(e) is { } error) { throw error; }
         finally { directory.Delete(recursive: true); }
+    }
+
+    internal static byte[] FinishPdf(MemoryStream pdf, bool restroke, int limit)
+    {
+        const string tooLarge = "The printed PDF exceeds 32 MiB. Choose fewer preview rows.";
+        if (pdf.Length > limit) throw new InvalidDataException(tooLarge);
+        byte[] bytes = pdf.ToArray();
+        if (!restroke) return bytes;
+        // Recompressing a shorter content stream can still grow the PDF.
+        bytes = PrintLinePatterns.Stroke(bytes);
+        if (bytes.Length > limit) throw new InvalidDataException(tooLarge);
+        return bytes;
     }
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
@@ -65,6 +75,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
+            updated = PrintGroupStatistics.Rewrite(updated);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
@@ -155,6 +166,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             // while the conversion markers still distinguish the two.
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
+        mainRdl = PrintSubreportParameters.SkipMissingParentLinks(printModel, layout, mainRdl);
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
             definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);

@@ -1,9 +1,11 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using RptStudio.Core;
 
 var builder = WebApplication.CreateBuilder(args);
 const int requestLimit = ReportDocument.MaxFileSize + 512 * 1024;
+const int gridDataLimit = 1024 * 1024;
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = requestLimit);
 builder.Services.Configure<FormOptions>(options =>
 {
@@ -38,7 +40,31 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
 
     try
     {
+        // Leave space for the entire grid beside a full-size template and its pending edits.
+        if (action == "preview-grid" &&
+            request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false, MaxRequestBodySize: requestLimit } size)
+            size.MaxRequestBodySize = requestLimit + gridDataLimit;
         var form = await request.ReadFormAsync(request.HttpContext.RequestAborted);
+        string data = "";
+        if (action is "preview-grid" or "preview-row")
+        {
+            bool grid = action == "preview-grid";
+            int limit = grid ? gridDataLimit : 256 * 1024;
+            string error = grid ? "Choose a JSON file of 1 MiB or less." : "Use a preview row of 256 KiB or less.";
+            // Browsers expand LF to CRLF in form text. A file part preserves the selected
+            // JSON byte for byte. Keep accepting text from older clients.
+            if (form.Files.GetFile("data") is { } upload)
+            {
+                if (upload.Length > limit) return Results.BadRequest(error);
+                using var reader = new StreamReader(upload.OpenReadStream(), new UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
+                data = await reader.ReadToEndAsync(request.HttpContext.RequestAborted);
+            }
+            else
+            {
+                data = form["data"].ToString();
+                if (Encoding.UTF8.GetByteCount(data) > limit) return Results.BadRequest(error);
+            }
+        }
         var file = form.Files.GetFile("report");
         if (file is null || file.Length == 0) return Results.BadRequest("Choose a report file.");
         if (file.Length > ReportDocument.MaxFileSize) return Results.BadRequest("Choose a report of 16 MiB or less.");
@@ -96,10 +122,10 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
             int? placement = RptStudio.GridPreviewPlacement.IndexOf(document, id);
             var effective = ReportDocument.Open(result);
             string current = RptStudio.GridPreviewPlacement.Resolve(effective, id, placement);
-            return Results.Ok(effective.PreviewCrossTab(current, form["data"].ToString(), measure));
+            return Results.Ok(effective.PreviewCrossTab(current, data, measure));
         }
         if (action == "preview-row")
-            return Results.Ok(ReportDocument.Open(result).PreviewRow(form["id"].ToString(), form["data"].ToString()));
+            return Results.Ok(ReportDocument.Open(result).PreviewRow(form["id"].ToString(), data));
         return Results.File(result, "application/octet-stream", "edited.rpt");
     }
     catch (JsonException ex)

@@ -89,7 +89,7 @@ internal static class PrintGroupSelection
             var g = report.Groups[i];
             string field = g.FieldName.TrimStart('@');
             string qualified = string.IsNullOrEmpty(g.TableName) ? field : g.TableName + "." + field;
-            groupColumns[i] = FindColumn(data, qualified) ?? FindColumn(data, field);
+            groupColumns[i] = PrintData.FindColumn(data, qualified) ?? PrintData.FindColumn(data, field);
             groupLevelByField.TryAdd(qualified, i);
             groupLevelByField.TryAdd(field, i);
             int dot = field.LastIndexOf('.');
@@ -217,7 +217,7 @@ internal static class PrintGroupSelection
             {
                 string aggKey = rowLevelKeys[firstRowIndex][agg.GroupLevel];
                 var aggRows = levelPartitions[agg.GroupLevel][aggKey];
-                values[agg.Key] = ComputeAggregate(agg.Function, data, FindColumn(data, agg.ValueField), aggRows);
+                values[agg.Key] = ComputeAggregate(agg.Function, data, PrintData.FindColumn(data, agg.ValueField), aggRows);
             }
 
             if (groupNumbers?[firstRowIndex] is { } printed)
@@ -301,27 +301,6 @@ internal static class PrintGroupSelection
             return true;
         level = 0;
         return false;
-    }
-
-    private static DataColumn? FindColumn(DataTable data, string fieldName)
-    {
-        string trimmed = fieldName.TrimStart('@');
-        foreach (DataColumn col in data.Columns)
-            if (string.Equals(col.ColumnName, trimmed, StringComparison.OrdinalIgnoreCase))
-                return col;
-        string underscored = trimmed.Replace('.', '_');
-        foreach (DataColumn col in data.Columns)
-            if (string.Equals(col.ColumnName, underscored, StringComparison.OrdinalIgnoreCase))
-                return col;
-        int dot = trimmed.LastIndexOf('.');
-        if (dot >= 0 && dot + 1 < trimmed.Length)
-        {
-            string shortName = trimmed[(dot + 1)..];
-            foreach (DataColumn col in data.Columns)
-                if (string.Equals(col.ColumnName, shortName, StringComparison.OrdinalIgnoreCase))
-                    return col;
-        }
-        return null;
     }
 
     private static string FormatKeyPart(object? value, GroupCondition condition)

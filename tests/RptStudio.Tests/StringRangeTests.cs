@@ -1,5 +1,9 @@
+using System.Data;
+using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Runtime;
 using RptStudio.Printing;
 using Xunit;
 
@@ -10,6 +14,132 @@ public sealed class StringRangeTests
     private static readonly ParameterField Field = new() { Name = "Customer interval", DataType = "String" };
 
     public static byte[] CreateSample() => ControlTests.CreateRangeSample("Alder Cycles", "Beech Sports", upperKind: "Inclusive", textRange: true);
+
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("nb-NO")]
+    [InlineData("sv-SE")]
+    [InlineData("tr-TR")]
+    public async Task BoundValidationAndDirectRecordSelectionUseTheSameComparison(string culture)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            string[] names = ["Aardvark", "Alder Cycles", "Aster & Wheel", "Beech", "Iris", "iris  ", "Ægir"];
+            var rows = JsonSerializer.SerializeToElement(names.Select((name, i) =>
+                new { CustomerID = i + 1, CustomerName = name, CustomerCity = "City" + i }));
+            var edits = JsonSerializer.Deserialize<JsonElement>("""
+                {"Customer interval":[{"lower":"Aardvark","upper":"Aster & Wheel","includeUpper":false},
+                                      {"lower":"Iris","upper":"Iris"}]}
+                """);
+            var result = await PrintedReport.RenderAsync(CreateSample(), rows, edits);
+            string page = PrintedReport.ReadPage(result.Pdf, 1).Text;
+            Assert.Equal(new[] { 0, 1, 4, 5, 6 }, Enumerable.Range(0, names.Length).Where(i => page.Contains("City" + i)));
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Fact]
+    public async Task UnboundedLowerEndIncludesNamesBeforeAlderInNorwegianPreview()
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("nb-NO");
+            var rows = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.json")));
+            var edit = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":null,"upper":"Aster & Wheel"}}""");
+            var result = await PrintedReport.RenderAsync(CreateSample(), rows, edit);
+            string page = PrintedReport.ReadPage(result.Pdf, 1).Text;
+            Assert.Contains("Aardvark", page);
+            Assert.Contains("ALDER CYCLES", page);
+            Assert.Contains("Aster & Wheel", page);
+            Assert.DoesNotContain("Beech Sports", page);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Fact]
+    public void RepeatedFieldRangesShareOneResultColumnAndUseTheQualifiedInput()
+    {
+        using var data = new DataTable { Locale = CultureInfo.InvariantCulture };
+        data.Columns.Add("Name");
+        data.Columns.Add("Owner.Name");
+        data.Columns.Add("RptStudioTextRange1");
+        data.Rows.Add("West", "East", "Existing");
+        data.Rows.Add("East", "West", "Another");
+        var report = new ReportDefinition { CaseInsensitiveStrings = false,
+            RecordSelectionFormula = "{Owner.Name} = {?Scope} Or {?Scope} = {Owner.Name}" };
+        report.Fields.Add(new ParameterField { Name = "Scope", DataType = "String" });
+        var overrides = new RuntimeOverrides { Data = data };
+        var ranges = new Dictionary<string, List<ParameterInterval>> { ["Scope"] = [new("East", "East")] };
+        long budget = PrintData.AvailableCells(overrides);
+        PrintParameters.Apply(report, overrides, ranges, default);
+        Assert.Equal(budget - data.Rows.Count, PrintData.AvailableCells(overrides));
+        var result = Assert.Single(report.Fields.OfType<DatabaseField>());
+        Assert.Equal(true, data.Rows[0][result.ColumnName]);
+        Assert.Equal(false, data.Rows[1][result.ColumnName]);
+        Assert.Equal("Existing", data.Rows[0]["RptStudioTextRange1"]);
+        Assert.DoesNotContain("{?Scope}", report.RecordSelectionFormula);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    public void TextRangeProjectionChargesChildRowsBeforeAddingAColumn(int mainRows, int remaining)
+    {
+        using var main = new DataTable { Locale = CultureInfo.InvariantCulture };
+        main.Columns.Add("Name");
+        for (int row = 0; row < mainRows; row++) main.Rows.Add("East");
+        using var child = new DataTable { Locale = CultureInfo.InvariantCulture };
+        for (int i = 0; i < 200; i++) child.Columns.Add("Key" + i, typeof(bool));
+        for (int i = 0; i < PrintData.MaxCells / 200 - 1; i++) child.Rows.Add(child.NewRow());
+        using var extra = new DataTable { Locale = CultureInfo.InvariantCulture };
+        extra.Columns.Add("Key", typeof(bool));
+        for (int i = 0; i < 200 - mainRows - remaining; i++) extra.Rows.Add(false);
+        var overrides = new RuntimeOverrides { Data = main };
+        overrides.SubreportData.Add("Lines", child);
+        overrides.SubreportData.Add("Totals", extra);
+        var report = new ReportDefinition { RecordSelectionFormula = "{Name} = {?Scope}" };
+        report.Fields.Add(new ParameterField { Name = "Scope", DataType = "String" });
+        var ranges = new Dictionary<string, List<ParameterInterval>> { ["Scope"] = [new("East", "East")] };
+        Assert.Equal(remaining, PrintData.AvailableCells(overrides));
+        var error = Assert.Throws<ArgumentException>(() => PrintParameters.Apply(report, overrides, ranges, default));
+        Assert.Contains("two million cells", error.Message);
+        Assert.Single(main.Columns.Cast<DataColumn>());
+    }
+
+    [Theory]
+    [InlineData(false, "West", false)]
+    [InlineData(true, "West", true)]
+    [InlineData(false, "west  ", true)]
+    public void TextRangeCaseAndPaddingFollowTheReport(bool ignoreCase, string value, bool expected)
+    {
+        var range = new ParameterInterval("west", "west");
+        Assert.Equal(expected, range.ContainsText(value, ignoreCase));
+    }
+
+    [Theory]
+    [InlineData("""{"lower":null,"upper":null}""", "Empty,Space,Alpha,Delta")]
+    [InlineData("""{"lower":"","upper":""}""", "Empty,Space")]
+    [InlineData("""{"lower":null,"upper":"B"}""", "Null,Missing,Empty,Space,Alpha")]
+    [InlineData("""{"lower":"a","upper":null}""", "Alpha,Delta")]
+    public async Task TextRangesKeepExistingNullAndEmptyValueBehavior(string range, string expected)
+    {
+        var rows = JsonSerializer.Deserialize<JsonElement>("""
+            [{"CustomerID":1,"CustomerName":null,"CustomerCity":"Null"},
+             {"CustomerID":2,"CustomerCity":"Missing"},
+             {"CustomerID":3,"CustomerName":"","CustomerCity":"Empty"},
+             {"CustomerID":4,"CustomerName":" ","CustomerCity":"Space"},
+             {"CustomerID":5,"CustomerName":"a","CustomerCity":"Alpha"},
+             {"CustomerID":6,"CustomerName":"D","CustomerCity":"Delta"}]
+            """);
+        var edit = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":""" + range + "}");
+        var result = await PrintedReport.RenderAsync(CreateSample(), rows, edit);
+        string page = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        string[] markers = ["Null", "Missing", "Empty", "Space", "Alpha", "Delta"];
+        Assert.Equal(expected.Split(','), markers.Where(name => page.Contains(name)));
+    }
 
     [Fact]
     public async Task NativeStringRangeSelectsItsBoundaryRowsAndPreservesTheOriginalOnReset()

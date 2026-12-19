@@ -12,6 +12,17 @@ const {
   isGestureUnchanged
 } = require('./document-edits');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const MAX_OPTION_BYTES = 250 * 1024;
+
+// Match the Visual Studio host's separate budgets for linked values and row data.
+// The data belongs to the already rendered parent. Keep its original numeric text.
+function subreportRequest(data, targets, saved) {
+  const route = JSON.stringify(targets);
+  if (Buffer.byteLength(route) > MAX_OPTION_BYTES || Buffer.byteLength(data) > 8 * 1024 * 1024)
+    throw new Error('The subreport preview data exceeds the supported size.');
+  return Buffer.from('{"data":'+data+',"path":'+route+',"savedSelection":'+saved+'}');
+}
+
 async function readReport(file) {
   const handle = await fs.open(file, 'r');
   try {
@@ -403,7 +414,7 @@ class Report {
       capture?.(bytes);
       if (!sqlServer && !sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
       const edits = JSON.stringify(ranges);
-      if (Buffer.byteLength(edits) > 250*1024) throw new Error('Choose fewer range values.');
+      if (Buffer.byteLength(edits) > MAX_OPTION_BYTES) throw new Error('Choose fewer range values.');
       if (sqlServer) {
         // Validate a single JSON value before framing it beside host-only connection data.
         // Keep the original text so signed 64-bit account numbers survive unchanged.
@@ -426,6 +437,8 @@ class Report {
     return run('check-format', this.bytes, {id, formula});
   }
   async preview(id, data, command = 'preview-grid', measure = 0) {
+    if (command === 'preview-grid' && Buffer.byteLength(data) > 1024*1024)
+      throw new Error('Choose a JSON file of 1 MiB or less.');
     return this.serial(async () => {
       let formatIndex;
       if (command === 'preview-grid') {
@@ -439,4 +452,4 @@ class Report {
   }
   dispose() { this.panel = undefined; }
 }
-module.exports = {Report, groups, writeReport};
+module.exports = {Report, groups, writeReport, subreportRequest};

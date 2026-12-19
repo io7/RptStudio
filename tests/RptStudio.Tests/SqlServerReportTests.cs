@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Odbc;
 using System.Text;
 using System.Text.Json;
+using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -16,6 +17,55 @@ public class SqlServerReportTests
     ], 1);
 
     private static SqlServerSelection Pick(SqlServerObject? source = null) => new(Source, source ?? Ledger, "Code");
+
+    [Fact]
+    public void VerifyingASourceUsesTheSameExpandedSchemaLimitAsOpeningTheReport()
+    {
+        var selection = Pick();
+        using var file = new MemoryStream();
+        file.Write(SqlServerReportSource.Create(selection, [Ledger]));
+        file.Position = 0;
+        using (var root = RootStorage.Open(file, StorageModeFlags.LeaveOpen))
+        using (var query = root.OpenStream("QESession"))
+        {
+            var header = new byte[38];
+            query.ReadExactly(header);
+            var session = new NativeTableSession("Entries",
+                [new("Code", TableColumnType.Text), new("Region", TableColumnType.Text), new("Credit", TableColumnType.Decimal)]);
+            // Padding after the schema records makes the expanded data exceed the file
+            // limit while the stored report stays small. No database connection is used.
+            byte[] payload = session.Encode();
+            Array.Resize(ref payload, ReportDocument.MaxFileSize + 1);
+            var encoded = ContentsCodec.EncodeQuerySession(payload, header);
+            query.SetLength(0);
+            query.Position = 0;
+            query.Write(encoded);
+        }
+        var template = file.ToArray();
+        Assert.True(template.Length < ReportDocument.MaxFileSize);
+        Assert.Equal(["Entries.Code", "Entries.Credit", "Entries.Region"], ReportDocument.Open(template).Layout.DatabaseFields);
+        SqlServerReportSource.VerifyReport(template, selection);
+        Assert.Throws<InvalidDataException>(() => SqlServerReportSource.VerifyReport(template, Pick(Ledger with { Name = "Other" })));
+    }
+
+    [Fact]
+    public void WideSingleTablePreviewUsesTheSameCellBudgetAsFlatRows()
+    {
+        var columns = Enumerable.Range(0, 256)
+            .Select(i => new SqlServerColumn($"{(char)('a' + i / 10)}{i % 10}", "Integer", "int")).ToArray();
+        var source = new SqlServerObject(22, "dbo", "Metrics", false, columns, 0);
+        var choice = new SqlServerSelection(Source, source, "a0");
+        var template = SqlServerReportSource.Create(choice, [source]);
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(template)).Report!;
+        var row = "{" + string.Join(',', columns.Select(c => $"\"{c.Name}\":1")) + "}";
+        const int count = 2605;
+        using var preview = SqlServerReportSource.PreviewData(
+            "[" + string.Join(',', Enumerable.Repeat(row, count)) + "]", source, default);
+        var data = PrintData.Read(preview.RootElement, report);
+        Assert.Equal(count, data.Data!.Rows.Count);
+        Assert.Equal(1m, data.Data.Rows[count - 1]["z5"]);
+        Assert.Equal(PrintData.MaxCells - (long)count * columns.Length, PrintData.AvailableCells(data));
+    }
 
     [Theory]
     [InlineData("example.invalid,1433")]

@@ -81,6 +81,16 @@ internal static class SqlitePreviewData
 
         int WriteTables(ReportDefinition definition)
         {
+            // SQLite can enforce SQLITE_LIMIT_LENGTH before the JSON writer sees the row.
+            try { return WriteRows(definition); }
+            catch (SqliteException ex) when (ex.SqliteErrorCode == SQLitePCL.raw.SQLITE_TOOBIG)
+            {
+                throw TooLarge(ex);
+            }
+        }
+
+        int WriteRows(ReportDefinition definition)
+        {
             var pictureFields = pictures?.GetValueOrDefault(definition);
             var aliases = PrintData.TableAliases(definition);
             if (aliases.Length == 0) return 0;
@@ -169,5 +179,6 @@ internal static class SqlitePreviewData
     }
 
     private static string Quote(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-    private static InvalidDataException TooLarge() => new("Choose a smaller test database. Preview data is limited to 8 MiB and two million cells.");
+    private static InvalidDataException TooLarge(SqliteException? cause = null) =>
+        new("Choose a smaller test database. Preview data is limited to 8 MiB and two million cells.", cause);
 }

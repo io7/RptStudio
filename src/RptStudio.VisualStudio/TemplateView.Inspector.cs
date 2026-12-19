@@ -18,7 +18,7 @@ internal sealed partial class TemplateView
     private readonly StackPanel previewPanel = new() { Visibility = Visibility.Collapsed };
     private readonly ComboBox previewMeasures = new() { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly StackPanel measurePanel = new();
-    private readonly TextBox previewRows = new() { AcceptsReturn = true, MaxLength = 1024 * 1024,
+    private readonly TextBox previewRows = new() { AcceptsReturn = true,
         MinLines = 2, MaxLines = 4, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly ListView previewTable = new() { MaxHeight = 150, Visibility = Visibility.Collapsed };
     private readonly TextBlock previewError = new() { TextWrapping = TextWrapping.Wrap };

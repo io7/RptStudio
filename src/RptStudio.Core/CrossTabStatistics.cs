@@ -6,8 +6,8 @@ namespace RptStudio.Core;
 // of totals. An average of averages need not be the average of the rows.
 internal sealed class CrossTabStatistics(CrossTabMeasure measure)
 {
-    private decimal sum, min, max, origin;
-    private double mean, m2;
+    private decimal sum, min, max;
+    private CenteredVariance variance;
     private int count;
     private List<decimal>? sorted;
     private HashSet<object>? distinct;
@@ -53,13 +53,7 @@ internal sealed class CrossTabStatistics(CrossTabMeasure measure)
             case "Minimum": min = count == 1 ? value : Math.Min(min, value); break;
             case "Maximum": max = count == 1 ? value : Math.Max(max, value); break;
             case "Variance" or "StandardDeviation" or "PopulationVariance" or "PopulationStandardDeviation":
-                // Center before converting to double so a large common offset cannot
-                // erase small differences between decimal amounts.
-                if (count == 1) origin = value;
-                double centered = (double)(value - origin);
-                double delta = centered - mean;
-                mean += delta / count;
-                m2 += delta * (centered - mean);
+                variance.Add(value);
                 break;
             case "Median" or "Percentile" or "NthLargest" or "NthSmallest":
                 (sorted ??= []).Add(value);
@@ -100,10 +94,10 @@ internal sealed class CrossTabStatistics(CrossTabMeasure measure)
             "Average" => sum / count,
             "Minimum" => min,
             "Maximum" => max,
-            "Variance" => count == 1 ? 0 : (decimal)(m2 / (count - 1)),
-            "StandardDeviation" => count == 1 ? 0 : (decimal)Math.Sqrt(m2 / (count - 1)),
-            "PopulationVariance" => (decimal)(m2 / count),
-            "PopulationStandardDeviation" => (decimal)Math.Sqrt(m2 / count),
+            "Variance" => (decimal)variance.Sample,
+            "StandardDeviation" => (decimal)Math.Sqrt(variance.Sample),
+            "PopulationVariance" => (decimal)variance.Population,
+            "PopulationStandardDeviation" => (decimal)Math.Sqrt(variance.Population),
             _ => throw new ArgumentException("This summary function is unsupported.")
         };
     }

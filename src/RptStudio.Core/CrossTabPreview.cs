@@ -13,7 +13,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     public static CrossTabPreview BuildAll(CrossTabDefinition grid, string json) => Build(grid, json, null, null);
 
-    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int? measureIndex, ReportLayout? layout)
+    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int? measureIndex, ReportLayout? layout,
+        IReadOnlyDictionary<string, JsonElement>? saved = null)
     {
         if (grid.SummaryError != null) throw new ArgumentException(grid.SummaryError);
         if (grid.Measures.Count == 0 || (measureIndex is int index && (uint)index >= grid.Measures.Count))
@@ -47,13 +48,28 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var data = doc.RootElement;
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
         var printClock = PrintClock.Read(data, layout?.FixedPrintClock);
-        Dictionary<string, JsonElement>? parameters = null;
-        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var suppliedParameters) &&
-            suppliedParameters.ValueKind == JsonValueKind.Object)
+        Dictionary<string, JsonElement>? explicitParameters = null;
+        if (layout != null && data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var suppliedParameters))
         {
-            parameters = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            if (suppliedParameters.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("Supply preview parameters as a JSON object.");
+            explicitParameters = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             foreach (var parameter in suppliedParameters.EnumerateObject())
-                parameters["?" + parameter.Name.TrimStart('?')] = parameter.Value.Clone();
+            {
+                string name = parameter.Name.TrimStart('?');
+                if (!layout.Parameters.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    throw new ArgumentException($"Unknown preview parameter '{name}'.");
+                layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckSingleShape(parameter.Value);
+                if (!explicitParameters.TryAdd("?" + name, parameter.Value))
+                    throw new ArgumentException($"Duplicate preview parameter '{name}'.");
+            }
+        }
+        Dictionary<string, JsonElement>? parameters = explicitParameters == null
+            ? null : new Dictionary<string, JsonElement>(explicitParameters, StringComparer.OrdinalIgnoreCase);
+        if (saved is { Count: > 0 })
+        {
+            parameters ??= new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in saved) parameters.TryAdd(pair.Key, pair.Value);
         }
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
@@ -63,9 +79,33 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var columns = new SortedDictionary<Group, int>();
         var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
             .Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (layout != null && formulaFields.Length > 0)
+        {
+            // A precomputed grouping key needs no prompt. For a calculated key,
+            // use the same missing-answer diagnostic as row preview and print,
+            // accepting prompt answers supplied either globally or on each row.
+            var globalKeys = parameters?.Keys.ToArray() ?? [];
+            var checkedSignatures = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in data.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object) continue;
+                var missing = formulaFields.Where(field => !row.TryGetProperty(field, out _)).ToArray();
+                if (missing.Length == 0) continue;
+                var rowPromptKeys = row.EnumerateObject()
+                    .Select(p => p.Name)
+                    .Where(name => name.StartsWith('?'))
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                string signature = string.Join('\0', missing) + "\n" + string.Join('\0', rowPromptKeys);
+                if (!checkedSignatures.Add(signature)) continue;
+                NativeParameterPrompt.RequireAnswers(layout,
+                    rowPromptKeys.Length == 0 ? globalKeys : globalKeys.Concat(rowPromptKeys),
+                    missing.Select(field => new ReportFormula("{" + field + "}")));
+            }
+        }
         bool lastBoundary = gridSection?.Name.EndsWith("footer", StringComparison.OrdinalIgnoreCase) == true;
         JsonElement boundaryRow = default;
-        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock))
+        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock, promptValues: parameters))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             if (lastBoundary || boundaryRow.ValueKind == JsonValueKind.Undefined) boundaryRow = row.Clone();
@@ -103,7 +143,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
         if (layout != null)
             foreach (var measure in measures)
-                measure.EvaluateDecimals(ys, xs, layout, printClock, boundaryRow, parameters);
+                measure.EvaluateDecimals(ys, xs, layout, printClock, boundaryRow, explicitParameters, saved);
 
         var result = new List<string[]>();
         foreach (var row in ys)
@@ -214,7 +254,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         }
 
         public void EvaluateDecimals(List<(int? Index, string Label)> ys, List<(int? Index, string Label)> xs,
-            ReportLayout layout, PrintClock printClock, JsonElement boundaryRow, Dictionary<string, JsonElement>? parameters)
+            ReportLayout layout, PrintClock printClock, JsonElement boundaryRow,
+            Dictionary<string, JsonElement>? explicitParameters, IReadOnlyDictionary<string, JsonElement>? savedParameters)
         {
             if (numberRules.Count == 0) return;
             var pending = new Dictionary<(int RowLevel, int ColumnLevel), List<decimal>>();
@@ -230,11 +271,14 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             if (pending.Count == 0) return;
             var declaredParameters = layout.Parameters.Select(p => p.Name).ToArray();
             var baseInput = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            if (savedParameters != null)
+                foreach (var (name, value) in savedParameters)
+                    baseInput[name] = value;
             if (boundaryRow.ValueKind == JsonValueKind.Object)
                 foreach (var property in boundaryRow.EnumerateObject())
                     baseInput[property.Name] = property.Value;
-            if (parameters != null)
-                foreach (var (name, value) in parameters)
+            if (explicitParameters != null)
+                foreach (var (name, value) in explicitParameters)
                     baseInput[name] = value;
             foreach (var (level, rawValues) in pending)
             {
@@ -242,16 +286,6 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 var activeRules = new List<FormulaEngine.Rule>(2);
                 if (rule.Decimals != null) activeRules.Add(rule.Decimals);
                 if (rule.Rounding != null) activeRules.Add(rule.Rounding);
-                var inputs = new JsonElement[rawValues.Count];
-                for (int i = 0; i < rawValues.Count; i++)
-                {
-                    var input = new Dictionary<string, JsonElement>(baseInput, StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["RptStudioMatrixValue"] = JsonSerializer.SerializeToElement(rawValues[i])
-                    };
-                    var serialized = JsonSerializer.SerializeToElement(input);
-                    inputs[i] = layout.Inputs?.Bind(serialized) ?? serialized;
-                }
                 if (rule.Currency?.SymbolFormula is { } symbolFormula)
                     activeRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
                 if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
@@ -260,13 +294,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     activeRules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
                 foreach (var ext in rule.Number.ExtendedFormulas)
                     activeRules.Add(new(ext.Property, ext.Formula, "RptStudioMatrixValue"));
-                var results = activeRules.Count == 0
-                    ? null
-                    : FormulaEngine.EvaluateRows(inputs, layout.Formulas, activeRules, printClock, false,
-                        declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
-                for (int i = 0; i < rawValues.Count; i++)
+                // Only the selected measure and intersections with values need their format prompts.
+                NativeParameterPrompt.RequireAnswers(layout, baseInput.Keys, activeRules.Select(r => r.Formula));
+                foreach (var (value, rowResult) in EvaluateCells(rawValues, activeRules))
                 {
-                    var rowResult = results != null ? results[i] : new Dictionary<string, FormulaEngine.Answer>();
                     var overrides = new NumberFormatOverrides();
                     bool invalid = false;
                     if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer))
@@ -341,9 +372,53 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                         catch (ArgumentException) { invalid = true; }
                     }
                     // Crystal leaves this intersection empty when its conditional precision, rounding, or enum is invalid.
-                    evaluatedNumbers[(level, rawValues[i])] = invalid ? "" :
+                    evaluatedNumbers[(level, value)] = invalid ? "" :
                         overrides.HasAnyValue || rule.Currency is { HasFormulas: true } || rule.Number.HasExtendedFormulas || rule.Number.NeedsStaticOverride
-                            ? rule.Number.Format(rawValues[i], overrides, rule.Pattern, rule.Language, rule.Currency) : null;
+                            ? rule.Number.Format(value, overrides, rule.Pattern, rule.Language, rule.Currency) : null;
+                }
+            }
+
+            IEnumerable<(decimal Value, Dictionary<string, FormulaEngine.Answer> Answers)> EvaluateCells(
+                List<decimal> values, List<FormulaEngine.Rule> rules)
+            {
+                if (rules.Count == 0)
+                {
+                    var empty = new Dictionary<string, FormulaEngine.Answer>();
+                    foreach (var value in values) yield return (value, empty);
+                    yield break;
+                }
+
+                JsonElement Input(decimal value)
+                {
+                    baseInput["RptStudioMatrixValue"] = JsonSerializer.SerializeToElement(value);
+                    var serialized = JsonSerializer.SerializeToElement(baseInput);
+                    return layout.Inputs?.Bind(serialized) ?? serialized;
+                }
+
+                // Each cell reads the same boundary row and its own aggregate. Size the window
+                // before copying a wide row and shrink it if formulas or results hit a limit.
+                var first = Input(values[0]);
+                int window = values.Count == 1 ? 1 :
+                    Math.Clamp(FormulaEngine.MaxRequestBytes / JsonSerializer.SerializeToUtf8Bytes(first).Length, 1, 64);
+                for (int start = 0; start < values.Count;)
+                {
+                    int count = Math.Min(window, values.Count - start);
+                    var inputs = new JsonElement[count];
+                    for (int i = 0; i < count; i++)
+                        inputs[i] = start + i == 0 ? first : Input(values[start + i]);
+                    Dictionary<string, FormulaEngine.Answer>[] results;
+                    try
+                    {
+                        results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, printClock, false,
+                            declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    }
+                    catch (Exception ex) when (count > 1 && FormulaEngine.ReachedLimit(ex))
+                    {
+                        window = count / 2;
+                        continue;
+                    }
+                    for (int i = 0; i < count; i++) yield return (values[start + i], results[i]);
+                    start += count;
                 }
             }
         }

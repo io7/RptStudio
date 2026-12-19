@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const {run} = require('./engine');
-const {writeReport} = require('./document');
+const {writeReport, subreportRequest} = require('./document');
 
 function printPreview(doc, vscode, chooseSqlServer) {
   let root, active, refreshing, pendingRefresh, revision = 0;
@@ -99,7 +99,7 @@ function printPreview(doc, vscode, chooseSqlServer) {
       const current = ++revision;
       let pdf = tab.pdf, links = tab.links, warnings = tab.warnings;
       if (!pdf) {
-        const request = Buffer.from('{"data":'+root.data+',"path":'+JSON.stringify(tab.path)+',"savedSelection":'+root.saved+'}');
+        const request = subreportRequest(root.data, tab.path, root.saved);
         const result = await run('print-subreport',root.report,request);
         pdf = Buffer.from(result.pdf,'base64'); links = result.links; warnings = result.warnings;
       }

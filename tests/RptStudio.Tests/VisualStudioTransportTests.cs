@@ -8,6 +8,20 @@ namespace RptStudio.Tests;
 
 public sealed class VisualStudioTransportTests
 {
+    [Theory]
+    [InlineData("preview-grid", 1024)]
+    [InlineData("preview-row", 256)]
+    public async Task OversizedPreviewTextIsRejectedBeforeStartingTheWorker(string command, int kib)
+    {
+        string data = "\"" + new string('Ø', kib * 512) + "\"";
+        Assert.True(data.Length < kib * 1024);
+        Assert.True(Encoding.UTF8.GetByteCount(data) > kib * 1024);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            command == "preview-grid" ? (Task)EngineClient.PreviewAsync([], new TemplateObject { Id = "grid", FormatIndex = 0 }, data, 0)
+                : EngineClient.PreviewRowAsync([], "", data));
+        Assert.Contains(command == "preview-grid" ? "1 MiB" : "256 KiB", error.Message);
+    }
+
     [Fact]
     public async Task UnframedInputKeepsEveryByteOfTheFile()
     {

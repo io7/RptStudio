@@ -174,6 +174,47 @@ public sealed class CrossTabMeasureTests
     }
 
     [Fact]
+    public void ConditionalCellFormatsKeepTheirValuesAcrossLargeBoundaryRowBatches()
+    {
+        var doc = ReportDocument.Open(Invoice);
+        var formatted = ReportDocument.Open(doc.SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: "If CurrentFieldValue < 65 Then 1 Else 3")])));
+        // The complete input fits in a cross-tab preview. Copying the boundary row for even 64
+        // different cell values in one formula request would exceed the engine's 4 MiB limit.
+        string memo = new('x', 72 * 1024);
+        var rows = JsonSerializer.Serialize(Enumerable.Range(1, 135).Select(n => new Dictionary<string, object>
+        {
+            ["@AgingBucket"] = "Bucket " + n.ToString("D3", CultureInfo.InvariantCulture),
+            ["name"] = "West", ["amount_gross"] = n + 0.25m, ["invoice_id"] = n,
+            ["memo"] = n is 1 or 135 ? memo : ""
+        }));
+        Assert.True(rows.Length < 256 * 1024);
+        var preview = formatted.PreviewCrossTab(GridId(formatted), rows, 0);
+        Assert.Equal(136, preview.Rows.Count);
+        for (int i = 0; i < 135; i++)
+        {
+            string number = (i + 1).ToString(CultureInfo.InvariantCulture);
+            Assert.Equal(number + (i < 64 ? ".3" : ".250"), preview.Rows[i][1]);
+            Assert.Equal(number + ".25", preview.Rows[i][2]);
+        }
+    }
+
+    [Fact]
+    public void ACellThatCannotFitByItselfStillReportsTheFormulaLimit()
+    {
+        var doc = ReportDocument.Open(Invoice);
+        var formatted = ReportDocument.Open(doc.SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: "If CurrentFieldValue < 65 Then 1 Else 3")])));
+        string rows = JsonSerializer.Serialize(new[] { new Dictionary<string, object>
+        {
+            ["@AgingBucket"] = "Late", ["name"] = "West", ["amount_gross"] = 3m,
+            ["invoice_id"] = 1, ["memo"] = new string('x', 4 * 1024 * 1024)
+        } });
+        var error = Assert.Throws<ArgumentException>(() => formatted.PreviewCrossTab(GridId(formatted), rows, 0));
+        Assert.Contains("4 MiB", error.Message);
+    }
+
+    [Fact]
     public async Task ConditionalDecimalPlacesOnOrdinaryCellUsesUnroundedValueRoundingAndLeavesNeighbors()
     {
         // Cell 14 is the ordinary detail intersection (1,1); cell 10 is the row total (1,0).
@@ -271,6 +312,61 @@ public sealed class CrossTabMeasureTests
         var words = pdf.GetPage(1).GetWords().ToArray();
         Assert.Single(words, w => w.Text == expected);
         Assert.Equal(3, words.Count(w => w.Text == "-1.50"));
+    }
+
+    [Fact]
+    public async Task SubtotalFormatReadsItsOwnListPromptWithoutAffectingTheOtherMeasure()
+    {
+        var definition = new ParameterDefinition { Name = "Regions", Type = "String", AllowMultipleValues = true, Optional = true };
+        var withList = ReportDocument.Open(Invoice).SetParameter(new("", "Create", Definition: definition));
+        const string rule = """If HasValue({?Regions}) Then (If {region.name} In {?Regions} Then 3 Else 1) Else 2""";
+        byte[] bytes = ReportDocument.Open(withList).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: rule)]));
+        var doc = ReportDocument.Open(bytes);
+        string grid = GridId(doc);
+        var rows = new[] { new { due_date = "2025-11-01", name = "East", amount_gross = 17.25m, invoice_id = 1 } };
+        var missing = JsonSerializer.SerializeToElement(new { reportDate = "2025-10-31", rows });
+        Assert.Equal("1", doc.PreviewCrossTab(grid, missing.GetRawText(), 1).Rows[0][^1]);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(bytes, missing));
+        Assert.Contains("Supply 'Regions'", error.Message);
+        foreach (var (answer, expected) in new (string[]?, string)[] { (["East"], "17.250"), (null, "17.25"), (["West"], "17.3") })
+        {
+            var data = JsonSerializer.SerializeToElement(new { reportDate = "2025-10-31", rows, parameters = new { Regions = answer } });
+            var result = doc.PreviewCrossTab(grid, data.GetRawText());
+            Assert.Equal(new[] { "Current", "17.25", expected }, result.Rows[0]);
+            var printed = await PrintedReport.RenderAsync(bytes, data);
+            Assert.Empty(printed.Warnings);
+            using var pdf = PdfDocument.Open(printed.Pdf);
+            var words = pdf.GetPage(1).GetWords().Select(w => w.Text).ToArray();
+            Assert.Equal(expected == "17.25" ? 4 : 1, words.Count(word => word == expected));
+        }
+        Assert.Equal(error.Message, Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(grid, missing.GetRawText())).Message);
+        Assert.Equal(error.Message, Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(grid, missing.GetRawText(), null)).Message);
+    }
+
+    [Fact]
+    public void RowSuppliedListPromptSatisfiesCalculatedGroupingKeyAndOverridesSavedDefaultInFormat()
+    {
+        var listDef = new ParameterDefinition { Name = "Areas", Type = "String", AllowMultipleValues = true, Optional = false };
+        byte[] withList = ReportDocument.Open(Invoice).SetParameter(new("", "Create", Definition: listDef));
+        var withListDoc = ReportDocument.Open(withList);
+        int bucketOrdinal = withListDoc.Layout.Scripts.Single(s => s.Name == "AgingBucket").Ordinal;
+        byte[] withGroupFormula = withListDoc.SetScript(new("", "AgingBucket", "Crystal", "String",
+            "If {region.name} In {?Areas} Then \"Local\" Else \"Other\"") { Ordinal = bucketOrdinal });
+        var docList = ReportDocument.Open(withGroupFormula);
+        var listRows = """[{"due_date":"2025-11-01","name":"East","amount_gross":17.25,"invoice_id":1,"?Areas":["East"]}]""";
+        var listPreview = docList.PreviewCrossTab(GridId(docList), listRows);
+        Assert.Equal(new[] { "Local", "17.25", "17.25" }, listPreview.Rows[0]);
+
+        var savedDef = new ParameterDefinition { Name = "Area", Type = "String", DefaultValue = "West" };
+        byte[] withSaved = ReportDocument.Open(Invoice).SetParameter(new("", "Create", Definition: savedDef));
+        const string decimalRule = """If {?Area} = "East" Then 3 Else 1""";
+        byte[] formatted = ReportDocument.Open(withSaved).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: decimalRule)]));
+        var docSaved = ReportDocument.Open(formatted);
+        var overrideRows = """[{"@AgingBucket":"Current","name":"East","amount_gross":17.25,"invoice_id":1,"?Area":"East"}]""";
+        var overridePreview = docSaved.PreviewCrossTab(GridId(docSaved), overrideRows);
+        Assert.Equal(new[] { "Current", "17.25", "17.250" }, overridePreview.Rows[0]);
     }
 
     [Fact]

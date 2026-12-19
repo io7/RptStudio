@@ -119,7 +119,7 @@ public sealed class SubreportImportTests
 
     private const string SavedParameters = "ReportParametersStream 0l";
 
-    private static byte[] WithSavedCity(byte[] source, int id)
+    internal static byte[] WithSavedCity(byte[] source, int id)
     {
         // One discrete selection, using the two string lengths in SavedStringsUseSeparateUtf16AndUtf8Lengths.
         var data = Convert.FromHexString("000000000B0000000100000005000000054C494D4100000000000001000000000000");

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -16,6 +17,14 @@ internal static class PrintData
     // checks the bounds as it reads. Joined tables also charge cells during expansion.
     internal const int MaxJsonBytes = 8 * 1024 * 1024;
     internal const int MaxCells = 2_000_000;
+
+    // Check the caller's UTF-8 slice once. Projecting a child can re-escape
+    // characters and make an otherwise valid snapshot appear larger.
+    internal static void CheckInputSize(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Undefined && JsonMarshal.GetRawUtf8Value(data).Length > MaxJsonBytes)
+            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(data));
+    }
 
     // Only user inputs cross a refresh. The source supplies every row again.
     internal static void WriteRefreshSettings(Utf8JsonWriter writer, JsonElement previous, bool includeSubreportParameters)
@@ -41,10 +50,8 @@ internal static class PrintData
         }
         if (data.ValueKind != JsonValueKind.Object)
             throw new ArgumentException("Use a JSON array of rows, or an object containing rows or tables and optional subreports.");
-        var properties = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in data.EnumerateObject())
+        foreach (var property in PreviewProperties(data))
         {
-            if (!properties.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
             switch (property.Name)
             {
                 case "reportDate":
@@ -60,22 +67,14 @@ internal static class PrintData
                     result.Data = property.Name == "rows" ? Table(property.Value, report, ref remainingCells, sourceRows: sourceRows)
                         : Joined(property.Value, report, ref remainingCells, pictureFields?.GetValueOrDefault(report));
                     break;
-                case "subreports" when property.Value.ValueKind == JsonValueKind.Object:
-                    var children = ScopedSubreports(report).ToArray();
-                    var assigned = new HashSet<SubreportObject>();
-                    foreach (var sub in property.Value.EnumerateObject())
+                case "subreports":
+                    foreach (var (sub, child) in SubreportInputs(property.Value, report))
                     {
-                        var matches = children.Where(c => Matches(c.Placement, c.Scope, sub.Name)).Select(c => c.Placement).ToArray();
-                        if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{sub.Name}'.");
-                        if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{sub.Name}'.");
-                        var child = matches[0].Report!;
                         var value = sub.Value;
                         if (value.ValueKind == JsonValueKind.Array)
                             result.SubreportData.Add(sub.Name, Table(value, child, ref remainingCells, sourceRows: sourceRows));
-                        else if (value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out var tables))
-                            result.SubreportData.Add(sub.Name, Joined(tables, child, ref remainingCells, pictureFields?.GetValueOrDefault(child)));
                         else
-                            throw new ArgumentException($"Supply a row array or a tables object for subreport '{sub.Name}'.");
+                            result.SubreportData.Add(sub.Name, Joined(value.GetProperty("tables"), child, ref remainingCells, pictureFields?.GetValueOrDefault(child)));
                     }
                     break;
                 default:
@@ -83,6 +82,36 @@ internal static class PrintData
             }
         }
         return result;
+    }
+
+    internal static IEnumerable<JsonProperty> PreviewProperties(JsonElement data)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in data.EnumerateObject())
+        {
+            if (!names.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
+            yield return property;
+        }
+    }
+
+    // A placement name, report name and numeric scope can all address the same child.
+    // Resolve aliases before projecting rows for either the full report or a preview tab.
+    internal static IEnumerable<(JsonProperty Entry, ReportDefinition Child)> SubreportInputs(JsonElement entries, ReportDefinition report)
+    {
+        if (entries.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Supply subreports as an object keyed by placement or report name.");
+        var children = ScopedSubreports(report).ToArray();
+        var assigned = new HashSet<SubreportObject>();
+        foreach (var entry in entries.EnumerateObject())
+        {
+            var matches = ResolveSubreportKey(children, entry.Name);
+            if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{entry.Name}'.");
+            var value = entry.Value;
+            if (value.ValueKind != JsonValueKind.Array && !(value.ValueKind == JsonValueKind.Object &&
+                value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out _)))
+                throw new ArgumentException($"Supply a row array or a tables object for subreport '{entry.Name}'.");
+            yield return (entry, matches[0].Report!);
+        }
     }
 
     internal static Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)> Scopes(
@@ -115,6 +144,27 @@ internal static class PrintData
         }
     }
 
+    internal static DataColumn? FindColumn(DataTable data, string fieldName)
+    {
+        string trimmed = fieldName.TrimStart('@');
+        foreach (DataColumn col in data.Columns)
+            if (string.Equals(col.ColumnName, trimmed, StringComparison.OrdinalIgnoreCase))
+                return col;
+        string underscored = trimmed.Replace('.', '_');
+        foreach (DataColumn col in data.Columns)
+            if (string.Equals(col.ColumnName, underscored, StringComparison.OrdinalIgnoreCase))
+                return col;
+        int dot = trimmed.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < trimmed.Length)
+        {
+            string shortName = trimmed[(dot + 1)..];
+            foreach (DataColumn col in data.Columns)
+                if (string.Equals(col.ColumnName, shortName, StringComparison.OrdinalIgnoreCase))
+                    return col;
+        }
+        return null;
+    }
+
     internal static long AvailableCells(RuntimeOverrides data) =>
         MaxCells - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
             .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
@@ -130,6 +180,19 @@ internal static class PrintData
 
     internal static bool Matches(SubreportObject child, string scope, string key) =>
         IsScope(key) ? scope == key : child.IsNamed(key);
+
+    internal static SubreportObject[] ResolveSubreportKey(
+        IEnumerable<(SubreportObject Placement, string Scope)> children, string key, string? paramName = null)
+    {
+        var matches = children.Where(c => Matches(c.Placement, c.Scope, key)).ToArray();
+        if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{key}'.", paramName);
+        // One design can have several placements. Distinct designs can also share a file name.
+        var scopes = matches.Select(c => c.Scope).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        if (scopes.Length > 1)
+            throw new ArgumentException($"Subreport key '{key}' matches multiple subreports. Use a structural scope such as '{scopes[0]}' or '{scopes[1]}'.", paramName);
+        // A shared parent can lead us to the same nested placement more than once.
+        return matches.Select(c => c.Placement).Distinct().ToArray();
+    }
 
     internal static IEnumerable<(SubreportObject Placement, string Scope)> ScopedSubreports(ReportDefinition report, string parent = "", bool includeUnavailable = false)
     {
@@ -220,6 +283,13 @@ internal static class PrintData
         var required = aliases.Where(alias => report.ReadsTable(alias) || SuppliesPicture(alias)).ToArray();
         foreach (var name in required)
             if (!tables.ContainsKey(name)) throw new ArgumentException($"Supply rows for table '{name}'. Use [] for an empty table.");
+        // With one source and no links, flat rows already give every field an unambiguous
+        // binding. Reuse the charged cells instead of allocating two aliases for each one.
+        // A dotted column can itself look like a qualified name, so keep its original mapping.
+        if (aliases.Length == 1 && required.Length == 1 && report.TableLinks.Count == 0 &&
+            tables[required[0]].Columns.Cast<DataColumn>().All(c => !c.ColumnName.Contains('.')))
+            return tables[required[0]];
+
         foreach (var key in report.TableLinks.SelectMany(l => new[] { (Table: l.SourceTable, Column: l.SourceColumn), (Table: l.TargetTable, Column: l.TargetColumn) }).Distinct())
             if (tables.TryGetValue(key.Table, out var table) && table.Rows.Count > 0 && !table.Columns.Contains(key.Column))
                 throw new ArgumentException($"Table '{key.Table}' needs its link column '{key.Column}'.");

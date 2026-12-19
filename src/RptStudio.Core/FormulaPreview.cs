@@ -21,6 +21,8 @@ public sealed record FormulaPreview(IReadOnlyList<PreviewSection> Sections, IRea
 
 internal static partial class FormulaEngine
 {
+    internal const int MaxRequestBytes = 4 * 1024 * 1024;
+
     // The formula engine stopped at one of its limits (fuel, memory, a request or a result over 4 MiB): the work was too
     // large, not wrong. The exception keeps the type that callers already handle and carries this mark.
     private const string LimitMark = "RptStudio.FormulaEngineLimit";
@@ -92,7 +94,7 @@ internal static partial class FormulaEngine
             nulls = null;
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
+        if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
@@ -134,7 +136,7 @@ internal static partial class FormulaEngine
         if (checks.Count == 0) return [];
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
             rules = Array.Empty<Rule>(), reportDate = "2000-01-01", preferInputs = false, checks, types, functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The formulas exceed 4 MiB.");
+        if (request.Length > MaxRequestBytes) throw new ArgumentException("The formulas exceed 4 MiB.");
         var result = Call(request, response => response.GetProperty("checks").Deserialize<Check[]>(JsonSerializerOptions.Web)!);
         if (result.Length != checks.Count) throw new InvalidDataException("The formula engine returned an incomplete check.");
         return result;

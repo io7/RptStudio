@@ -82,7 +82,7 @@ internal sealed class FormulaInputs
         }
     }
 
-    internal JsonElement Bind(JsonElement record)
+    internal JsonElement Bind(JsonElement record, JsonElement boundPrompts = default)
     {
         var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         foreach (var field in record.EnumerateObject())
@@ -112,6 +112,9 @@ internal sealed class FormulaInputs
         }
         foreach (var field in record.EnumerateObject())
             if (aliases.TryGetValue(field.Name, out var qualified)) fields.TryAdd(qualified, fields[field.Name]);
+        // Match print projection. Explicit row values take precedence.
+        if (boundPrompts.ValueKind == JsonValueKind.Object)
+            foreach (var prompt in boundPrompts.EnumerateObject()) fields.TryAdd(prompt.Name, prompt.Value);
         return JsonSerializer.SerializeToElement(fields);
     }
 }
@@ -157,7 +160,8 @@ internal static class RecordFormulas
     // Keep supplied values (including null and exact decimals). For missing
     // fields, evaluate the template's named formulas with this record's inputs.
     internal static IEnumerable<JsonElement> Project(IEnumerable<JsonElement> records, ReportLayout? layout,
-        IReadOnlyList<string> fields, PrintClock printClock, Action<int, string, FormulaEngine.Answer>? onFieldError = null)
+        IReadOnlyList<string> fields, PrintClock printClock, Action<int, string, FormulaEngine.Answer>? onFieldError = null,
+        IReadOnlyDictionary<string, JsonElement>? promptValues = null)
     {
         if (layout == null || fields.Count == 0) return records;
         return ProjectRows();
@@ -166,7 +170,15 @@ internal static class RecordFormulas
         {
             var rules = fields.Select(field => new FormulaEngine.Rule(field, new("{" + field + "}"))).ToList();
             var parameters = layout.Parameters.Select(p => p.Name).ToArray();
-            const int window = 64;
+            // Bind the same typed prompt answers once per preview. Keep them out
+            // of projected rows and skip evaluation for supplied formula results.
+            JsonElement boundPrompts = default;
+            if (promptValues is { Count: > 0 } && layout.Inputs != null)
+                boundPrompts = layout.Inputs.Bind(JsonSerializer.SerializeToElement(promptValues));
+            // Prompt answers repeat on the wire for every row. Bound their
+            // contribution before serializing a large batch for the interpreter.
+            int window = boundPrompts.ValueKind == JsonValueKind.Object
+                ? Math.Clamp((4 * 1024 * 1024) / boundPrompts.GetRawText().Length, 1, 64) : 64;
             int maxRows = window;
 
             Dictionary<string, FormulaEngine.Answer>[] Evaluate(JsonElement[] rows)
@@ -201,7 +213,7 @@ internal static class RecordFormulas
                 }
                 if (missing.Count > 0)
                 {
-                    var bound = missing.Select(i => layout.Inputs?.Bind(batch[i]) ?? batch[i]).ToArray();
+                    var bound = missing.Select(i => layout.Inputs?.Bind(batch[i], boundPrompts) ?? batch[i]).ToArray();
                     var results = Evaluate(bound);
                     // Commit field values and error callbacks once, in the original input order.
                     for (int i = 0; i < missing.Count; i++)

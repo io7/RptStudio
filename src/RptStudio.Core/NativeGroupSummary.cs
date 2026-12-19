@@ -19,7 +19,8 @@ public sealed record GroupSummaryFunction(string Name, string Label, bool Numeri
         new("Minimum", "Minimum", true) { Operation = 5, Prefix = "Min" },
         new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max" },
         new("DistinctCount", "Distinct count", false) { Operation = 9 },
-        new("StandardDeviation", "Sample standard deviation", true) { Operation = 3, Prefix = "StdDev" }
+        new("StandardDeviation", "Sample standard deviation", true) { Operation = 3, Prefix = "StdDev" },
+        new("Variance", "Sample variance", true) { Operation = 2 }
     ];
 }
 

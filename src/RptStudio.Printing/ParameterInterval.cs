@@ -82,7 +82,17 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         string kind = Kind(field);
         if (kind == "String") return text;
         if (kind == "Number" && decimal.TryParse(text, NumberStyles.Float, culture, out var number))
-            return number.ToString("G29", culture);
+        {
+            // The formula parser needs a plain decimal literal. G29 can emit an
+            // exponent. Keep integer zeroes when removing the fractional padding.
+            string literal = number.ToString(culture);
+            if (literal.Contains('.')) literal = literal.TrimEnd('0').TrimEnd('.');
+            // TryParse can round a boundary, including a nonzero value to zero.
+            // An exact conversion keeps the significant digits of the mantissa.
+            if (SignificantDigits(text) != SignificantDigits(literal))
+                throw new ArgumentException($"The bound '{text}' for '{field.Name}' needs more precision than a decimal can store.");
+            return literal;
+        }
         if (kind == "Date")
         {
             if (native && DateOnly.TryParseExact(text, "'Date('yyyy','MM','dd')'", culture, DateTimeStyles.None, out var date) ||
@@ -98,6 +108,13 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         throw new ArgumentException($"Invalid {kind} bound '{text}' for '{field.Name}'.");
     }
 
+    private static string SignificantDigits(string value)
+    {
+        int exponent = value.IndexOfAny(['e', 'E']);
+        if (exponent >= 0) value = value[..exponent];
+        return value.Trim().TrimStart('+', '-').Replace(".", "", StringComparison.Ordinal).Trim('0');
+    }
+
     private ParameterInterval Validate(ParameterField field, bool caseInsensitive)
     {
         if (Lower != null && Upper != null)
@@ -106,12 +123,27 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
             {
                 "Number" => decimal.Parse(Lower, NumberStyles.Float, CultureInfo.InvariantCulture)
                     .CompareTo(decimal.Parse(Upper, NumberStyles.Float, CultureInfo.InvariantCulture)),
-                "String" => string.Compare(Lower.TrimEnd(' '), Upper.TrimEnd(' '), caseInsensitive, CultureInfo.InvariantCulture),
+                "String" => CompareText(Lower, Upper, caseInsensitive),
                 _ => string.CompareOrdinal(Lower, Upper)
             };
             if (order > 0) throw new ArgumentException($"The lower bound of '{field.Name}' exceeds its upper bound.");
         }
         return this;
+    }
+
+    private static int CompareText(string left, string right, bool ignoreCase) =>
+        string.Compare(left.TrimEnd(' '), right.TrimEnd(' '), ignoreCase, CultureInfo.InvariantCulture);
+
+    internal bool ContainsText(string value, bool ignoreCase)
+    {
+        if (Lower != null)
+        {
+            int lower = CompareText(value, Lower, ignoreCase);
+            if (lower < 0 || lower == 0 && !IncludeLower) return false;
+        }
+        if (Upper == null) return true;
+        int upper = CompareText(value, Upper, ignoreCase);
+        return upper < 0 || upper == 0 && IncludeUpper;
     }
 
     internal object FormulaValue(ParameterField field)
@@ -139,8 +171,25 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         "String" => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"",
         "Date" => "Date(" + value.Replace('-', ',') + ")",
         "DateTime" => "DateTime(" + value.Replace('-', ',').Replace('T', ',').Replace(':', ',') + ")",
-        _ => value
+        _ => DecimalLiteral(value)
     };
+
+    // A plain formula literal can pass through Double and round a bound onto
+    // an adjacent row. The converter maps CCur to a decimal conversion. Supply
+    // integer digits only so parsing never depends on the local decimal separator.
+    private static string DecimalLiteral(string value)
+    {
+        if (value.Length <= 15) return value;
+        int point = value.IndexOf('.');
+        string digits = value.Replace(".", "", StringComparison.Ordinal).TrimStart('-');
+        string number = $"CCur(\"{digits}\")";
+        if (point >= 0)
+        {
+            string scale = "1" + new string('0', value.Length - point - 1);
+            number = $"({number} / CCur(\"{scale}\"))";
+        }
+        return value[0] == '-' ? $"(CCur(\"0\") - {number})" : number;
+    }
 }
 
 public sealed record RangePrompt(string Name, string Prompt, string Type, IReadOnlyList<ParameterInterval> Values);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using static RptStudio.VisualStudio.EngineJson;
@@ -64,11 +65,18 @@ internal static class EngineClient
         return RunAsync(report, "edit-v1", Serialize(request));
     }
 
-    public static async Task<PreviewTable> PreviewAsync(byte[] report, TemplateObject grid, string json, int? measure) =>
-        Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest
+    public static async Task<PreviewTable> PreviewAsync(byte[] report, TemplateObject grid, string json, int? measure)
+    {
+        if (Encoding.UTF8.GetByteCount(json) > 1024 * 1024) throw new ArgumentException("Use up to 1 MiB of JSON rows.");
+        return Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest
             { Id = grid.Id, FormatIndex = grid.FormatIndex, Data = json, Measure = measure })).ConfigureAwait(false));
-    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
-        Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
+    }
+
+    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json)
+    {
+        if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
+        return Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
+    }
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
     public static async Task<TemplatePropertySheet> InspectFormatAsync(byte[] report, TemplateFormatTarget target) =>

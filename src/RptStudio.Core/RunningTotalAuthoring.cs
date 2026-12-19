@@ -146,7 +146,7 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
 
     // Use the value type saved after printing. Crystal promotes database integers to
     // Number before calculating a running total. Only counts have an integer result.
-    private static StorageType ResultType(byte operation, StorageType field) => operation switch
+    internal static StorageType ResultType(int operation, StorageType field) => operation switch
     {
         6 or 9 => new(4, 4, 4),
         4 or 5 or 15 or 16 or 17 or 18 when field.Type > 5 => field,

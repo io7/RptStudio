@@ -73,6 +73,111 @@ public sealed class CrossTabFormulaTests
             Assert.Contains(row, Regex.Replace(page, @"\s+", " "));
     }
 
+    private static byte[] WithBucket(ParameterDefinition definition, string formula)
+    {
+        var report = ReportDocument.Open(Template);
+        report = ReportDocument.Open(report.SetParameter(new("", "Create", Definition: definition)));
+        var bucket = report.Layout.Scripts.Single(s => s.Name == "AgingBucket");
+        return report.SetScript(new("", bucket.Name, "Crystal", "String", formula) { Ordinal = bucket.Ordinal });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStoredGroupingFormulaReadsTheSuppliedPromptInGridAndPrint(bool list)
+    {
+        var definition = new ParameterDefinition { Name = "Area", Type = "String", AllowMultipleValues = list };
+        var changed = WithBucket(definition, list ? """If {region.name} In {?Area} Then "Local" Else "Other" """
+            : """If {region.name} = {?Area} Then "Local" Else "Other" """);
+        var saved = ReportDocument.Open(changed);
+        var grid = saved.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        using var source = JsonDocument.Parse(Invoices);
+        foreach (string area in new[] { "West", "East" })
+        {
+            object answer = list ? new[] { "North", area } : area;
+            var input = JsonSerializer.SerializeToElement(new { rows = source.RootElement.GetProperty("rows"), parameters = new { Area = answer } });
+            var pdf = await PrintedReport.RenderAsync(changed, input);
+            Assert.Empty(pdf.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+            string[] expected = area == "East" ? ["Local", "-2.25", "0.00", "-2.25"] : ["Local", "0.00", "1,234.50", "1,234.50"];
+            Assert.Contains(string.Join(" ", expected), text);
+            var preview = saved.PreviewCrossTab(grid.Id, input.GetRawText());
+            Assert.Equal(expected, preview.Rows[0]);
+            Assert.All(preview.Rows, row => Assert.Contains(string.Join(" ", row), text));
+        }
+    }
+
+    [Fact]
+    public async Task GridUsesTheSavedCityUntilOverriddenWithoutLeakingItToTheNextPreview()
+    {
+        var source = WithBucket(new() { Name = "City", Type = "String" },
+            """If {region.name} = "West" Then {?City} Else "Fixed" """);
+        var prompt = ReportDocument.Open(source).Layout.Inputs!.Prompts["City"];
+        var bytes = SubreportImportTests.WithSavedCity(source, prompt.Id);
+        var saved = ReportDocument.Open(bytes);
+        var grid = saved.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        foreach (string city in new[] { "LIMA", "PORTO", "LIMA" })
+        {
+            var json = city == "LIMA" ? Invoices : Invoices.Replace("\"rows\"", "\"parameters\":{\"City\":\"PORTO\"},\"rows\"");
+            using var rows = JsonDocument.Parse(json);
+            var pdf = await PrintedReport.RenderAsync(bytes, rows.RootElement);
+            var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+            Assert.Contains(city + " 0.00 1,234.50 1,234.50", text);
+            var preview = saved.PreviewCrossTab(grid.Id, json);
+            Assert.Equal(new[] { "Fixed", city, "Total" }, preview.Rows.Select(r => r[0]));
+        }
+        Assert.Equal(bytes, saved.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData("[]", "JSON object")]
+    [InlineData("""{"Place":"East"}""", "Unknown preview parameter")]
+    [InlineData("""{"Area":"East","?area":"West"}""", "Duplicate preview parameter")]
+    [InlineData("""{"Area":["East"]}""", "accepts one String value")]
+    public void InvalidGridAnswersAreRejectedBeforeProjectingRows(string parameters, string reason)
+    {
+        var doc = ReportDocument.Open(WithBucket(new() { Name = "Area", Type = "String" }, "{?Area}"));
+        var grid = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        var json = $$"""{"rows":[],"parameters":{{parameters}}}""";
+        Assert.Contains(reason, Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(grid.Id, json)).Message);
+    }
+
+    [Fact]
+    public async Task AnOmittedListIsNotTheSameAsAnExplicitNoValueInAGroupingFormula()
+    {
+        var bytes = WithBucket(new() { Name = "Area", Type = "String", AllowMultipleValues = true, Optional = true },
+            """If HasValue({?Area}) Then "Selected" Else "All" """);
+        var saved = ReportDocument.Open(bytes);
+        var grid = saved.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        using var source = JsonDocument.Parse(Invoices);
+        var empty = JsonSerializer.SerializeToElement(new { rows = source.RootElement.GetProperty("rows"), parameters = new { Area = (string?)null } });
+        var preview = saved.PreviewCrossTab(grid.Id, empty.GetRawText());
+        Assert.Equal("All", preview.Rows[0][0]);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(bytes, source.RootElement));
+        Assert.Contains("Supply 'Area'", error.Message);
+        Assert.Equal(error.Message, Assert.Throws<ArgumentException>(() => saved.PreviewCrossTab(grid.Id, Invoices)).Message);
+    }
+
+    [Fact]
+    public void AnExplicitBucketDoesNotNeedThePromptOrLeakIntoTheNextBatch()
+    {
+        var bytes = WithBucket(new() { Name = "Area", Type = "String" }, "{?Area}");
+        var saved = ReportDocument.Open(bytes);
+        var grid = saved.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        var rows = Enumerable.Range(0, 130).Select(i =>
+        {
+            var row = new Dictionary<string, object> { ["name"] = "West", ["amount_gross"] = 1, ["invoice_id"] = i };
+            if (i is 0 or 63 or 64 or 129) row["@AgingBucket"] = "Fixed";
+            return row;
+        }).ToArray();
+        var json = JsonSerializer.Serialize(new { rows, parameters = new { Area = "Dynamic" } });
+        var preview = saved.PreviewCrossTab(grid.Id, json);
+        Assert.Equal(new[] { "Dynamic", "Fixed", "Total" }, preview.Rows.Select(r => r[0]));
+        Assert.Equal(new[] { "126.00", "4.00", "130.00" }, preview.Rows.Select(r => r[1]));
+        var fixedRows = JsonSerializer.Serialize(rows.Where(r => r.ContainsKey("@AgingBucket")));
+        Assert.Equal("Fixed", saved.PreviewCrossTab(grid.Id, fixedRows).Rows[0][0]);
+    }
+
     [Fact]
     public async Task CrossTabOnlyReadsItsGroupingFormulaForSelectedRecords()
     {
@@ -170,6 +275,46 @@ public sealed class CrossTabFormulaTests
             report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().RowGroupFields.Single();
         Assert.Equal("31-60", data.Data!.Rows[0][Group(parent)]);
         Assert.Equal("Child East", data.SubreportData["Orders"].Rows[0][Group(child)]);
+    }
+
+    [Fact]
+    public async Task SelectedInvoicesKeepTheirPromptAndSuppliedBucketsInBothInputOrders()
+    {
+        var template = WithBucket(new() { Name = "Area", Type = "String" },
+            """If {region.name} = {?Area} Then "Local" Else "Remote" """);
+        var doc = ReportDocument.Open(template);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var filtered = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{invoice.invoice_id} <= 130")
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var reopened = ReportDocument.Open(filtered);
+        var grid = reopened.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        // Interleave discarded rows on both sides of the projection window.
+        var invoices = Enumerable.Range(1, 130).SelectMany(n => new[] { n + 130, n }).Select(n =>
+        {
+            var row = new Dictionary<string, object>
+            {
+                ["invoice_id"] = n, ["amount_gross"] = n, ["name"] = n % 2 == 1 ? "East" : "West"
+            };
+            if (n is 1 or 64 or 65 or 128 or 129 or 130) row["@AgingBucket"] = "Fixed";
+            return row;
+        }).ToArray();
+        string[][] expected = [
+            ["Fixed", "195.00", "322.00", "517.00"],
+            ["Local", "4,030.00", "0.00", "4,030.00"],
+            ["Remote", "0.00", "3,968.00", "3,968.00"],
+            ["Total", "4,225.00", "4,290.00", "8,515.00"]];
+        var parameters = new { Area = "East" };
+        foreach (var rows in new[] { invoices, invoices.Reverse().ToArray() })
+        {
+            // Grid preview takes selected rows. Printing applies the stored selection itself.
+            string supplied = JsonSerializer.Serialize(new { rows = rows.Where(r => (int)r["invoice_id"] <= 130), parameters });
+            var preview = reopened.PreviewCrossTab(grid.Id, supplied);
+            Assert.Equal(expected, preview.Rows.ToArray());
+            var printed = await PrintedReport.RenderAsync(filtered, JsonSerializer.SerializeToElement(new { rows, parameters }));
+            Assert.Empty(printed.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
+            Assert.All(expected, row => Assert.Contains(string.Join(" ", row), text));
+        }
     }
 
     [Fact]

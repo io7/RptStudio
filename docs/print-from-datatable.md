@@ -77,6 +77,8 @@ Only columns with a supported CLR `DataType` are accepted. Values are serialized
 
 ## Limits
 
+The same 8 MiB limit applies to the JSON data you pass to `PrintedReport.RenderAsync` and `SubreportPreview.RenderAsync`. Count the UTF-8 bytes of the entire JSON value, including table names, child rows, prompts, whitespace inside the value and escape sequences. Opening a child tab uses the same parent input. The size of the extracted child does not change that limit.
+
 `DataTableReport.RenderAsync` enforces the existing print preview limits plus the narrow scope below:
 
 - **Template size:** Up to 16 MiB (`ReportDocument.MaxFileSize`).

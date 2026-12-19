@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -23,6 +24,33 @@ namespace RptStudio.Tests;
 // The reports here are made in code.
 public sealed class LinePatternPrintTests
 {
+    [Fact]
+    public void RecompressingMarkedStrokesCanGrowTheFinalPdfPastItsBudget()
+    {
+        // These two similar dash settings initially compress together. Replacing the first
+        // marker with a hairline makes the compressed stream longer despite the shorter text.
+        using var packed = new MemoryStream();
+        using (var stream = new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+            stream.Write("q\n0.028 w\n[6 3] 0 d\n5 5 m 50 0 l S\n0.028 w\n[6 3] 0 d 5 5 m 50 0 l S\nQ\n"u8);
+        using var pdf = new MemoryStream();
+        pdf.Write("%PDF-1.4\n"u8);
+        long page = pdf.Position;
+        pdf.Write("1 0 obj\n<< /Type /Page /Contents 2 0 R >>\nendobj\n"u8);
+        long streamStart = pdf.Position;
+        pdf.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"2 0 obj\n<< /Filter /FlateDecode /Length {packed.Length} >>\nstream\n")));
+        pdf.Write(packed.ToArray());
+        pdf.Write("\nendstream\nendobj\n"u8);
+        pdf.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant(
+            $"xref\n0 3\n0000000000 65535 f \n{page:D10} 00000 n \n{streamStart:D10} 00000 n \ntrailer\n<< /Size 3 >>\nstartxref\n{pdf.Position}\n%%EOF")));
+        int originalSize = (int)pdf.Length;
+        var rewritten = ModelPrinter.FinishPdf(pdf, true, PrintedReport.MaxPdfSize);
+        Assert.True(rewritten.Length > originalSize);
+        Assert.Equal(pdf.ToArray(), ModelPrinter.FinishPdf(pdf, false, originalSize));
+        Assert.Throws<InvalidDataException>(() => ModelPrinter.FinishPdf(pdf, false, originalSize - 1));
+        Assert.Equal(rewritten, ModelPrinter.FinishPdf(pdf, true, rewritten.Length));
+        Assert.Throws<InvalidDataException>(() => ModelPrinter.FinishPdf(pdf, true, originalSize));
+    }
+
     private const string Red = "#FF0000";
 
     [Theory]

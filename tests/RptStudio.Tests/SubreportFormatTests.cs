@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using Majorsilence.Crystal.Parser.Chunks;
@@ -70,6 +71,105 @@ public sealed class SubreportFormatTests
         Assert.Equal(StreamBytes(file, "Subdocument 1"), StreamBytes(saved, "Subdocument 1"));
         var restored = ReportDocument.Open(saved).SetObjectFormat(new(target, [new("OnDemand", "false"), new("SuppressBlankSubreport", "false")]));
         Assert.Equal(original, Payload(restored));
+    }
+
+    [Fact]
+    public async Task MainAndOnDemandPreviewsRejectAmbiguousOrMalformedChildRowsTogether()
+    {
+        var doc = ReportDocument.Open(Imported());
+        byte[] template = doc.SetObjectFormat(new(Target(doc, "OrderView"), [new("OnDemand", "true")]));
+        string scope = Assert.Single(doc.Layout.Subreports).Id;
+        const string data = """[{"CustomerID":13,"CustomerName":"Pine Leaf"}]""";
+        static JsonElement Input(string entries) =>
+            JsonSerializer.Deserialize<JsonElement>($$"""{"rows":[{}],"subreports":{{entries}}}""");
+        var parent = await PrintedReport.RenderAsync(template, Input($$"""{"OrderView":{{data}}}"""));
+        var target = Assert.Single(parent.Links).Target;
+        foreach (string key in new[] { "orderview", "Order lines.rpt", scope })
+        {
+            var byKey = Input($$"""{"{{key}}":{{data}}}""");
+            var child = await SubreportPreview.RenderAsync(template, byKey, [target]);
+            Assert.Contains("Pine Leaf", PrintedReport.ReadPage(child.Pdf, 1).Text);
+        }
+        var tables = Input("""
+            {"OrderView":{"tables":{"CReport_Models_Customer":[{"CustomerID":13,"CustomerName":"Pine Leaf"}]}}}
+            """);
+        var fromTables = await SubreportPreview.RenderAsync(template, tables, [target]);
+        Assert.Contains("Pine Leaf", PrintedReport.ReadPage(fromTables.Pdf, 1).Text);
+        foreach (var input in new[]
+        {
+            Input($$"""{"OrderView":{{data}},"{{scope}}":[]}"""),
+            Input($$"""{"Order lines.rpt":[],"OrderView":{{data}}}"""),
+            Input($$"""{"OrderView":[],"orderview":{{data}}}"""),
+            Input("""{"OrderView":{"rows":[]}}"""),
+            Input("""{"OrderView":true}"""),
+            Input("""{"OrderView":{"tables":{},"rows":[]}}"""),
+            Input("[]"),
+            Input("""{"Gone":[]}"""),
+            JsonSerializer.Deserialize<JsonElement>("""{"subreports":{"OrderView":[]},"subreports":{"OrderView":[]}}"""),
+            JsonSerializer.Deserialize<JsonElement>("""{"subreportParameters":{"OrderView":[]}}"""),
+            JsonSerializer.Deserialize<JsonElement>("""{"subreportParameters":false}"""),
+            JsonSerializer.Deserialize<JsonElement>("""{"subreportParameters":{"Gone":{}}}""")
+        })
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(template, input));
+            var drill = await Assert.ThrowsAsync<ArgumentException>(() => SubreportPreview.RenderAsync(template, input, [target]));
+            Assert.Equal(error.Message, drill.Message);
+        }
+    }
+
+    [Fact]
+    public async Task AChildTabRequiresTheSpecificDesignWhenTwoImportsShareAFileName()
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Imported()).InsertControl(
+            new("", 0, "Subreport", "ReturnView", new(0, 950, 9000, 900))
+            { Report = Read("ReportCustomer.rpt"), ReportName = "Order lines.rpt" }));
+        var template = doc.SetObjectFormat(new(Target(doc, "OrderView"), [new("OnDemand", "true")]));
+        var byName = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[{}],"subreports":{
+              "OrderView":[{"CustomerID":1,"CustomerName":"Pine Leaf"}],
+              "ReturnView":[{"CustomerID":2,"CustomerName":"Elm Wood"}]}}
+            """);
+        var parent = await PrintedReport.RenderAsync(template, byName);
+        var target = Assert.Single(parent.Links).Target;
+        var child = await SubreportPreview.RenderAsync(template, byName, [target]);
+        string page = PrintedReport.ReadPage(child.Pdf, 1).Text;
+        Assert.Contains("Pine Leaf", page);
+        Assert.DoesNotContain("Elm Wood", page);
+
+        var shared = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[{}],"subreports":{"order lines":[{"CustomerID":1,"CustomerName":"Pine Leaf"}]}}
+            """);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(template, shared));
+        var drill = await Assert.ThrowsAsync<ArgumentException>(() => SubreportPreview.RenderAsync(template, shared, [target]));
+        Assert.Contains("multiple subreports", error.Message);
+        Assert.Equal(error.Message, drill.Message);
+    }
+
+    [Fact]
+    public async Task AChildTabUsesTheSuppliedParameterAndRowsFromTheSamePlacement()
+    {
+        var doc = ReportDocument.Open(Read("LinkedSubreport.rpt"));
+        var byName = Find(doc.Layout, "ByName");
+        string key = Assert.Single(byName.SubreportLinks!).Parameter;
+        doc = ReportDocument.Open(doc.SetSubreportLink(new(byName.Id, key, null, "Remove")));
+        var template = doc.SetObjectFormat(new(Target(doc, "ByName"), [new("OnDemand", "true")]));
+        var data = JsonNode.Parse(Read("LinkedSubreport.json"))!.AsObject();
+        data["subreportParameters"] = new JsonObject
+        {
+            ["ByName"] = new JsonObject { [key] = "ParentA" }
+        };
+        var rows = JsonSerializer.SerializeToElement(data);
+        var main = await PrintedReport.RenderAsync(template, rows);
+        Assert.Equal(2, main.Links.Count);
+        foreach (var link in main.Links)
+        {
+            var child = await SubreportPreview.RenderAsync(template, rows, [link.Target]);
+            string text = PrintedReport.ReadPage(child.Pdf, 1).Text;
+            Assert.Contains("LineOne", text);
+            Assert.Contains("LineTwo", text);
+            Assert.DoesNotContain("LineAlt", text);
+            Assert.DoesNotContain("Orphan", text);
+        }
     }
 
     [Fact]
