@@ -493,6 +493,21 @@ EndGlobal
     if ($savedChild.Text -cne 'Edited inside subreport' -or $savedChild.Font.Family -cne $childTitle.Font.Family -or $savedChild.Font.Size -ne $childTitle.Font.Size) {
         throw 'The child must keep its font and use the edited text.'
     }
+    $frame = $saved.Sections.Objects | Where-Object Name -ceq 'Frame'
+    $galleryTitle = $saved.Sections.Objects | Where-Object Name -ceq 'Text1'
+    (Editor-Control ('RptStudioObject' + $galleryTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' "Heading`r`nLine two`r`nLine three"
+    (Editor-Control ('RptStudioObject' + $frame.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioEndOffset' '200'
+    Invoke-EditorButton 'RptStudioApplyDestination'
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved -and (Is-Selected 'Frame') } 'selection after changing the drawing destination' | Out-Null
+    $newFrame = (Read-Report $gallery).Sections.Objects | Where-Object Name -ceq 'Frame'
+    if ($newFrame.Id -ceq $frame.Id -or $newFrame.Endpoint.Y -ne 200) { throw 'The saved frame did not move with the caption.' }
+    Invoke-DesignerHistory 'Edit.Undo' ('RptStudioObject' + $newFrame.Id)
+    Wait-For { (Is-Selected 'Frame') -and !$ide.ActiveDocument.Saved } 'frame selection after Undo' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $frame.Id)
+    Wait-For { (Is-Selected 'Frame') -and $ide.ActiveDocument.Saved } 'frame selection after Redo' | Out-Null
 
     Close-Report $gallery
     $catalog = Join-Path $temp 'Catalog.rpt'

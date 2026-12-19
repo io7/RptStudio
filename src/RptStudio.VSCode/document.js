@@ -252,6 +252,15 @@ class Report {
       if (operation.setRunningTotal && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
         return undefined;
       let selection, undoSelection;
+      // Applying a multiline caption can shift a later drawing or subreport's
+      // record ID. Follow the original placement on each side of the edit.
+      const control = operation.setDrawingDestination ?? operation.setSubreportLink;
+      if (control) {
+        const {id} = control;
+        const scope = id.slice(0, id.lastIndexOf(':'));
+        const item = layoutInScope(before.layout,scope).sections.flatMap(s => s.objects).find(o => o.id === id);
+        focusTarget = {scope,id,index:item?.formatIndex};
+      }
       if (operation.insertGroup) {
         const {scope} = operation.insertGroup;
         const oldIds = new Set(groupsInScope(before.layout, scope).map(group => group.id));
@@ -276,8 +285,8 @@ class Report {
       } else if (operation.setDatabasePictureField) {
         const {scope, pictureIndex} = operation.setDatabasePictureField;
         selection = {scope, pictureIndex};
-      } else if (operation.setDrawingDestination || operation.setSubreportLink || operation.insertSummary) {
-        const id = operation.setDrawingDestination?.id ?? operation.setSubreportLink?.id ?? operation.insertSummary.groupId;
+      } else if (operation.insertSummary) {
+        const id = operation.insertSummary.groupId;
         selection = {scope:id.slice(0, id.lastIndexOf(':')), id};
       } else selection = {scope:operation.insert.scope, name:operation.insert.name};
       this.reset(bytes, layout, newClocks);

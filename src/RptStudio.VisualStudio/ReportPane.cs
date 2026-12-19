@@ -284,7 +284,9 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private void SetDrawingDestination(TemplateDestination destination)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
+        int? placement = surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination),
+            destination.Id, formatIndex: placement);
     }
 
     private bool SetSubreportLinks(TemplateSubreportLinkChange[] links, int? index)

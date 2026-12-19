@@ -1223,6 +1223,41 @@ test('conditional font and section color rules validate in their stored dialect,
   assert.equal(findRule(reopened.layout, secRule.id).syntax, 'Basic');
 });
 
+test('changing a box endpoint follows the selected box across a pending multiline caption', async t => {
+  const {doc,uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt'));
+  const shape = report => report.layout.sections.flatMap(s => s.objects).find(o => o.name === 'Frame');
+  const original = shape(doc);
+  doc.change([{group:'labels',id:heading(doc.layout).id,value:'Heading\nLine two\nLine three'}],doc.epoch);
+  const change = await doc.setDrawingDestination({id:original.id,section:0,bottomTwips:200},doc.epoch);
+  const current = shape(doc);
+  assert.notEqual(current.id,original.id);
+  assert.equal(current.endpoint.y,200);
+  assert.deepEqual(change.selection,{scope:'',id:current.id});
+  await change.undo();
+  assert.deepEqual(change.undoSelection,{scope:'',id:shape(doc).id});
+  assert.equal(shape(doc).endpoint.y,original.endpoint.y);
+  await change.redo();
+  await doc.save(uri,true);
+  const reopened = await Report.open(uri);
+  assert.equal(shape(reopened).endpoint.y,200);
+  assert.equal(shape(reopened).id,change.selection.id);
+});
+
+test('editing one link follows the placement even when both use the same child and source', async t => {
+  const {doc} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/LinkedSubreport.rpt'));
+  const byName = name => doc.layout.sections.flatMap(s => s.objects).find(o => o.name === name);
+  const initial = byName('ByName');
+  const source = byName('ByCity').subreportLinks[0].source;
+  doc.change([{group:'labels',id:heading(doc.layout).id,value:'Heading\nLine two'}],doc.epoch);
+  const change = await doc.setSubreportLink({id:initial.id,parameter:initial.subreportLinks[0].parameter,source},doc.epoch);
+  assert.notEqual(byName('ByName').id,initial.id);
+  assert.deepEqual(change.selection,{scope:'',id:byName('ByName').id});
+  assert.equal(byName('ByName').subreportLinks[0].source,source);
+  await change.undo();
+  assert.deepEqual(change.undoSelection,{scope:'',id:initial.id});
+  assert.equal(byName('ByName').subreportLinks[0].source,initial.subreportLinks[0].source);
+});
+
 test('deleting a control preserves pending edits on other controls, supports undo/redo and saves cleanly', async t => {
   const {doc, uri} = await fixture(t);
   const source = path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt');
