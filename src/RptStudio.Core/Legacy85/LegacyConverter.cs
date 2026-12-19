@@ -1,0 +1,269 @@
+using System.Security.Cryptography;
+using System.Text;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser.Chunks;
+using OpenMcdf;
+using static RptStudio.Core.NativeControlWriter;
+
+namespace RptStudio.Core.Legacy85;
+
+internal enum LegacyConvertMode
+{
+    Display,
+    Upgrade
+}
+
+internal sealed record LegacyPlaceholder(
+    int SectionIndex,
+    string SectionName,
+    string Kind,
+    string? Title,
+    ObjectBounds Bounds);
+
+internal sealed record LegacyConversionNotice(string Kind, string Message);
+internal sealed record LegacyConversionLoss(string Kind, string Message);
+
+internal sealed record LegacyConversionResult(
+    byte[] Bytes,
+    IReadOnlyList<LegacyPlaceholder> Placeholders,
+    IReadOnlyList<LegacyConversionNotice> Notices,
+    IReadOnlyList<LegacyConversionLoss> Losses)
+{
+    internal bool Lossless => Losses.Count == 0;
+}
+
+// Converts a Crystal Reports 8.5 (schema 0 MFC archive) .rpt into a Schema-7
+// OLE compound .rpt that ReportDocument.Open, NativeSection, ControlRecord,
+// NativeGroupInsertion, NativeGroupSummary, and NativePromptManager accept.
+internal static class LegacyConverter
+{
+    private static readonly DateTime DefaultSavedAt = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly Lazy<BlankTemplate> Template = new(LoadBlankTemplate);
+
+    internal static LegacyConversionResult Convert(
+        ReadOnlySpan<byte> legacyRpt,
+        LegacyConvertMode mode = LegacyConvertMode.Display,
+        DateTime? savedAt = null)
+    {
+        if (legacyRpt.Length > ReportDocument.MaxFileSize)
+            throw new InvalidDataException("The Crystal 8.5 report exceeds the maximum supported size.");
+
+        byte[] sourceBytes = legacyRpt.ToArray();
+        byte[] sourceSha256 = SHA256.HashData(sourceBytes);
+
+        LegacyModel model;
+        LegacyDatabase database;
+        byte[]? summaryInfo = null;
+        using (var input = new MemoryStream(sourceBytes, writable: false))
+        using (var root = RootStorage.Open(input))
+        {
+            if (!root.TryOpenStream("Contents", out var contentsStream))
+                throw new InvalidDataException("The Crystal 8.5 report is missing its Contents stream.");
+            byte[] contents;
+            using (contentsStream)
+            {
+                if (contentsStream.Length > ReportDocument.MaxFileSize)
+                    throw new InvalidDataException("The Crystal 8.5 Contents stream is too large.");
+                contents = new byte[(int)contentsStream.Length];
+                contentsStream.ReadExactly(contents);
+            }
+
+            if (!LegacyLayoutReader.EmptySectionStreams(root))
+                throw new InvalidDataException("This Crystal 8.5 report contains non-empty auxiliary section streams that cannot be converted.");
+
+            var encoding = LegacyArchive.ArchiveEncoding(root);
+            model = LegacyGrammar.Read(contents, encoding);
+            database = LegacyLayoutReader.Database(root, encoding)
+                ?? throw new InvalidDataException("The Crystal 8.5 report has no Database (TLV) stream.");
+
+            if (root.TryOpenStream("\u0005SummaryInformation", out var summaryStream))
+            {
+                using (summaryStream)
+                {
+                    if (summaryStream.Length is > 0 and <= 1024 * 1024)
+                    {
+                        summaryInfo = new byte[(int)summaryStream.Length];
+                        summaryStream.ReadExactly(summaryInfo);
+                    }
+                }
+            }
+        }
+
+        var blank = Template.Value;
+        var placeholders = new List<LegacyPlaceholder>();
+        var notices = new List<LegacyConversionNotice>();
+        var losses = new List<LegacyConversionLoss>();
+
+        // 1. Build QESession and tag-351 connector.
+        var qe = QuerySessionWriter.Build(database);
+
+        // 2. Build field manager, selection formulas, sorts, variables, and PromptManager.
+        var fm = LegacyFieldManagerWriter.Build(model, qe, blank.ContentsPayload, blank.Records, sourceSha256);
+
+        // 3. Build areas, sections, and placed objects.
+        byte[] bands = LegacyRecords.BuildBands(model, fm, mode, placeholders, notices, losses);
+
+        if (model.Guides.Count > 0)
+            notices.Add(new("Guidelines", $"{model.Guides.Count} design guideline(s) from the Crystal 8.5 ruler were omitted."));
+
+        // 4. Assemble Contents payload in exact Schema-7 record order.
+        DateTime stamp = savedAt ?? DefaultSavedAt;
+        using var payloadStream = new MemoryStream();
+        payloadStream.Write(LegacyRecords.BuildHeader100(stamp));
+        payloadStream.Write(LegacyRecords.BuildSetup102(blank.Tag102, model.Groups.Count, fm.SortCount));
+        payloadStream.Write(qe.BuildConnector351(blank.Tag351Tail47));
+        payloadStream.Write(blank.Tag1);
+        payloadStream.Write(blank.Tag2);
+        payloadStream.Write(fm.Table365);
+        payloadStream.Write(fm.FieldManagerBlock);
+        payloadStream.Write(blank.Tag108);
+        payloadStream.Write(fm.RecordSelectionRecord);
+        payloadStream.Write(fm.GroupSelectionRecord);
+        payloadStream.Write(fm.SortRecords);
+        payloadStream.Write(bands);
+        payloadStream.Write(LegacyRecords.BuildEmptyGuidelines());
+        payloadStream.Write(LegacyRecords.BuildOptions352());
+        payloadStream.Write(fm.SavedDataSelectionRecord);
+        payloadStream.Write(LegacyRecords.BuildPageSize398(blank.Tag398, model.Printer));
+        payloadStream.Write(blank.TailBeforeVariables);
+        payloadStream.Write(fm.VariableBlock);
+        payloadStream.Write(blank.Tag277);
+        payloadStream.Write(LegacyRecords.BuildModClock322(stamp));
+        payloadStream.Write(blank.Tag362);
+        payloadStream.Write(blank.Tag363);
+        payloadStream.Write(LegacyRecords.BuildFlag379());
+        payloadStream.Write(blank.Tag380);
+        payloadStream.Write(blank.Tag101);
+
+        byte[] payload = payloadStream.ToArray();
+        TextRecord.ValidateFrames(payload);
+
+        // 5. Encrypt Contents and QESession with deterministic non-degenerate IVs.
+        byte[] contentsIv = DeriveIv("RptStudio upgrade 1", sourceSha256);
+        byte[] qeIv = DeriveIv("RptStudio qesession 1", sourceSha256);
+        byte[] encryptedContents = ContentsCodec.Mint(payload, blank.ContentsEnvelope, contentsIv);
+        byte[] encryptedQe = ContentsCodec.EncodeQuerySession(qe.Payload, blank.QueryEnvelope, qeIv);
+
+        // 6. Write OLE compound file with deterministic timestamps.
+        using var output = new MemoryStream();
+        using (var storage = RootStorage.Create(output, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
+        {
+            WriteStream(storage, "Contents", encryptedContents);
+            WriteStream(storage, "QESession", encryptedQe);
+            WriteStream(storage, "ReportInfo", blank.ReportInfo);
+            if (fm.PromptManagerStream != null)
+                WriteStream(storage, "PromptManager", fm.PromptManagerStream);
+            if (summaryInfo != null)
+                WriteStream(storage, "\u0005SummaryInformation", summaryInfo);
+            storage.ModifiedTime = stamp;
+        }
+
+        return new(output.ToArray(), placeholders, notices, losses);
+    }
+
+    private static void WriteStream(RootStorage storage, string name, byte[] data)
+    {
+        using var stream = storage.CreateStream(name);
+        stream.Write(data);
+    }
+
+    internal static byte[] DeriveIv(string domain, ReadOnlySpan<byte> sourceSha256)
+    {
+        byte[] prefix = Encoding.UTF8.GetBytes(domain);
+        byte[] input = new byte[prefix.Length + sourceSha256.Length + 1];
+        prefix.CopyTo(input, 0);
+        sourceSha256.CopyTo(input.AsSpan(prefix.Length));
+        for (byte counter = 0; ; counter++)
+        {
+            input[^1] = counter;
+            byte[] hash = SHA256.HashData(input);
+            var iv = hash[..16];
+            if (iv.AsSpan().IndexOfAnyExcept((byte)0x00) >= 0 &&
+                iv.AsSpan().IndexOfAnyExcept((byte)0xff) >= 0)
+                return iv;
+        }
+    }
+
+    private sealed class BlankTemplate
+    {
+        public required byte[] ContentsEnvelope { get; init; }
+        public required byte[] ContentsPayload { get; init; }
+        public required List<TslvRecord> Records { get; init; }
+        public required byte[] QueryEnvelope { get; init; }
+        public required byte[] ReportInfo { get; init; }
+        public required byte[] Tag351Tail47 { get; init; }
+        public required TslvRecord Tag102 { get; init; }
+        public required TslvRecord Tag398 { get; init; }
+        public required byte[] Tag1 { get; init; }
+        public required byte[] Tag2 { get; init; }
+        public required byte[] Tag108 { get; init; }
+        public required byte[] TailBeforeVariables { get; init; }
+        public required byte[] Tag277 { get; init; }
+        public required byte[] Tag362 { get; init; }
+        public required byte[] Tag363 { get; init; }
+        public required byte[] Tag380 { get; init; }
+        public required byte[] Tag101 { get; init; }
+    }
+
+    private static BlankTemplate LoadBlankTemplate()
+    {
+        byte[] blankBytes = ReportDocument.CreateBlank();
+        using var stream = new MemoryStream(blankBytes, writable: false);
+        using var root = RootStorage.Open(stream);
+
+        byte[] ReadAll(string name)
+        {
+            using var s = root.OpenStream(name);
+            var buf = new byte[(int)s.Length];
+            s.ReadExactly(buf);
+            return buf;
+        }
+
+        byte[] contentsEnvelope = ReadAll("Contents");
+        byte[] qeEnvelope = ReadAll("QESession");
+        byte[] reportInfo = ReadAll("ReportInfo");
+        byte[] payload = ContentsCodec.Decode(contentsEnvelope);
+        var records = TslvReader.ReadAll(payload);
+
+        byte[] RawRecord(int tag)
+        {
+            int idx = records.FindIndex(r => r.Tag == tag);
+            if (idx < 0) throw new InvalidDataException($"BlankReport is missing tag {tag}.");
+            int start = records[idx].StreamOffset;
+            int end = idx + 1 < records.Count ? records[idx + 1].StreamOffset : payload.Length;
+            return payload[start..end];
+        }
+
+        var r351 = records.Single(r => r.Tag == 351);
+        if (r351.Data.Length != 51)
+            throw new InvalidDataException("Unexpected BlankReport tag-351 length.");
+
+        // Slice [tag 399 .. tag 276] inclusive (399, 393, 395/396x3, 394, 103, 276).
+        int start399 = records.Single(r => r.Tag == 399).StreamOffset;
+        int idx278 = records.FindIndex(r => r.Tag == 278);
+        if (idx278 <= 0 || records[idx278 - 1].Tag != 276)
+            throw new InvalidDataException("Unexpected BlankReport tail sequence before tag 278.");
+        byte[] tailBeforeVars = payload[start399..records[idx278].StreamOffset];
+
+        return new BlankTemplate
+        {
+            ContentsEnvelope = contentsEnvelope,
+            ContentsPayload = payload,
+            Records = records,
+            QueryEnvelope = qeEnvelope,
+            ReportInfo = reportInfo,
+            Tag351Tail47 = r351.Data[4..],
+            Tag102 = records.Single(r => r.Tag == 102),
+            Tag398 = records.Single(r => r.Tag == 398),
+            Tag1 = RawRecord(1),
+            Tag2 = RawRecord(2),
+            Tag108 = RawRecord(108),
+            TailBeforeVariables = tailBeforeVars,
+            Tag277 = RawRecord(277),
+            Tag362 = RawRecord(362),
+            Tag363 = RawRecord(363),
+            Tag380 = RawRecord(380),
+            Tag101 = RawRecord(101)
+        };
+    }
+}

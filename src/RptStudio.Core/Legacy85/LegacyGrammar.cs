@@ -187,9 +187,11 @@ internal sealed partial class LegacyGrammar
         input.Version();
         input.Version();
         Back(root);
-        foreach (var kind in new[] { RDDatabaseFieldDefinition, RDFormulaFieldDefinition, RDSpecialVarFieldDefinition,
-                     RDSummaryFieldDefinition, RDGroupNameFieldDefinition, RDPromptingVarFieldDefinition })
-            ListOf(kind);
+        var kinds = new[] { RDDatabaseFieldDefinition, RDFormulaFieldDefinition, RDSpecialVarFieldDefinition,
+            RDSummaryFieldDefinition, RDGroupNameFieldDefinition, RDPromptingVarFieldDefinition };
+        var pools = new int[kinds.Length][];
+        for (int i = 0; i < kinds.Length; i++) pools[i] = ListOf(kinds[i]);
+        model.FieldPools = pools;
         model.SelectionFormulas = [Read(RDFormulaFieldDefinition), Read(RDFormulaFieldDefinition),
             Read(RDFormulaFieldDefinition), Read(RDFormulaFieldDefinition)];
     }
@@ -216,8 +218,8 @@ internal sealed partial class LegacyGrammar
             case RDFormulaFieldDefinition:
                 string expression = input.CString();
                 int usage = input.Word();
-                Unknown(12);
-                field = field with { Source = expression, References = ListOf(IsField), Operation = usage };
+                byte[] flags = input.Take(12).ToArray();
+                field = field with { Source = expression, References = ListOf(IsField), Operation = usage, FormulaFlags = flags };
                 input.Version();
                 break;
             case RDSpecialVarFieldDefinition:
@@ -234,14 +236,43 @@ internal sealed partial class LegacyGrammar
                 field = field with { Operation = input.Int(), Source = input.CString() };
                 break;
             case RDPromptingVarFieldDefinition:
-                field = field with { Operation = input.Word() };
+                int paramId = input.Word();
                 Unknown(5);
                 input.Expect(type);
-                Unknown(input.Word());
+                int valueLength = input.Word();
+                string? defaultValue = ReadPromptDefault(type, valueLength);
+                field = field with { Operation = paramId, DefaultValue = defaultValue };
                 break;
             default:
                 throw Invalid();
         }
         model.Fields.Add(owner, field);
+    }
+
+    private string? ReadPromptDefault(int type, int length)
+    {
+        if (length == 0) return null;
+        if (type is 6 or 7 && length == 8)
+        {
+            double stored = System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(input.Take(8));
+            if (!double.IsFinite(stored)) throw Invalid();
+            double value = stored / 100d;
+            for (int digits = 1; digits <= 17; digits++)
+            {
+                double shown = double.Parse(value.ToString("G" + digits.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+                if (shown * 100d == stored) return shown.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            return value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        }
+        if (type == 11)
+        {
+            int start = input.Offset;
+            string text = input.CString();
+            Check(input.Offset - start == length);
+            return text;
+        }
+        Unknown(length);
+        return null;
     }
 }

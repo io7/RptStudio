@@ -1,0 +1,239 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
+using OpenMcdf;
+using RptStudio.Core;
+using RptStudio.Core.Legacy85;
+using Xunit;
+
+namespace RptStudio.Tests.Legacy85;
+
+public sealed class ConverterTests
+{
+    private static readonly string DirectoryName = Path.Combine(AppContext.BaseDirectory, "legacy85");
+    private static readonly HashSet<string> PlaceholderReports = ["GR01", "GR02", "GR03", "NF04"];
+    private static readonly DateTime FixedStamp = new(2026, 6, 15, 12, 30, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void EveryCorpusReportConvertsAndPassesStructuralValidators()
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(DirectoryName, "manifest.json")));
+        int total = 0;
+        foreach (var entry in manifest.RootElement.GetProperty("reports").EnumerateArray())
+        {
+            string id = entry.GetProperty("id").GetString()!;
+            byte[] original = File.ReadAllBytes(Path.Combine(DirectoryName, id + ".rpt"));
+
+            var display = LegacyConverter.Convert(original, LegacyConvertMode.Display, FixedStamp);
+            var displayAgain = LegacyConverter.Convert(original, LegacyConvertMode.Display, FixedStamp);
+
+            // Determinism: identical inputs and savedAt produce byte-identical outputs.
+            Assert.Equal(display.Bytes, displayAgain.Bytes);
+
+            // Upgrade mode loss check: 19 full reports are lossless; 4 chart/cross-tab reports report losses.
+            var upgrade = LegacyConverter.Convert(original, LegacyConvertMode.Upgrade, FixedStamp);
+            if (PlaceholderReports.Contains(id))
+            {
+                Assert.Single(display.Placeholders);
+                Assert.Equal(id == "NF04" ? "Cross-tab" : "Chart", display.Placeholders[0].Kind);
+                Assert.Equal("ReportFooterSection1", display.Placeholders[0].SectionName);
+                Assert.False(upgrade.Lossless);
+                Assert.NotEmpty(upgrade.Losses);
+            }
+            else
+            {
+                Assert.Empty(display.Placeholders);
+                Assert.True(upgrade.Lossless, $"{id} reported unexpected upgrade losses: {string.Join("; ", upgrade.Losses.Select(l => l.Message))}");
+            }
+
+            // Open with ReportDocument and verify no-op SaveDesign is byte-identical.
+            var doc = ReportDocument.Open(display.Bytes);
+            Assert.Null(doc.Layout.LegacyArchive);
+            Assert.NotEmpty(doc.Layout.Sections);
+            Assert.Equal(display.Bytes, doc.SaveDesign(new()));
+
+            // Strict editing capability validators (G5): NativeGroupInsertion, NativeGroupSummary, NativeParameterRecord.
+            Assert.NotEmpty(doc.Layout.GroupFields);
+            if (doc.Layout.Groups.Count > 0)
+                Assert.NotEmpty(doc.Layout.SummarySources);
+            foreach (var p in doc.Layout.ParameterDefinitions ?? [])
+            {
+                Assert.True(p.CanEdit, $"{id}: parameter {p.Definition.Name} should be editable ({p.ReadOnlyReason})");
+                Assert.Null(p.ReadOnlyReason);
+            }
+
+            // Verify raw OLE streams, non-degenerate IVs, TSLV framing, font triples, and native pools.
+            using var ms = new MemoryStream(display.Bytes, writable: false);
+            using var root = RootStorage.Open(ms);
+            byte[] contentsEnv = ReadStream(root, "Contents");
+            byte[] qeEnv = ReadStream(root, "QESession");
+            byte[]? pmStream = root.TryOpenStream("PromptManager", out var pm) ? ReadAndDispose(pm) : null;
+
+            AssertNonDegenerateIv(contentsEnv.AsSpan(16, 16));
+            AssertNonDegenerateIv(qeEnv.AsSpan(22, 16));
+
+            byte[] payload = ContentsCodec.Decode(contentsEnv);
+            TextRecord.ValidateFrames(payload);
+            var records = TslvReader.ReadAll(payload);
+
+            // Every 257/8/258 font triple must keep 258.
+            for (int i = 0; i < records.Count; i++)
+            {
+                if (records[i].Tag != 257) continue;
+                Assert.True(i + 2 < records.Count && records[i + 1].Tag == 8 && records[i + 2].Tag == 258,
+                    $"{id}: broken font triple at record {i}");
+            }
+
+            // Zero chart (180) or cross-tab (167) records in converted bytes.
+            Assert.DoesNotContain(records, r => r.Tag is 167 or 180);
+
+            // Field pool census consistency across all pools.
+            var pool = Assert.IsType<NativeFieldPool>(NativeFieldPool.Locate(payload, records));
+            foreach (var kind in new[] { NativeFieldPool.Database, NativeFieldPool.Formula, NativeFieldPool.Special,
+                NativeFieldPool.Summary, NativeFieldPool.GroupName, NativeFieldPool.Parameter, NativeFieldPool.RunningTotal })
+            {
+                Assert.True(pool.Consistent(kind), $"{id}: inconsistent pool tag {kind.Tag}");
+            }
+
+            // NativeSection, ControlRecord, and NativePromptManager validators.
+            var sections = NativeSection.Read(payload, records);
+            Assert.Equal(doc.Layout.Sections.Count, sections.Count);
+            var controls = ControlRecord.Read(payload, records, "");
+            Assert.Equal(doc.Layout.Sections.Sum(s => s.Objects.Count), controls.Count);
+            var promptManager = NativePromptManager.Read(payload, records, pmStream, out string? pmProblem);
+            Assert.Null(pmProblem);
+            Assert.NotNull(promptManager);
+
+            // Every formula in the converted report parses cleanly (U5).
+            var nonEmptyFormulas = doc.Layout.Formulas.Values
+                .Where(f => !string.IsNullOrWhiteSpace(f.Text))
+                .ToArray();
+            if (nonEmptyFormulas.Length > 0)
+            {
+                var checks = FormulaEngine.CheckFormulas(nonEmptyFormulas);
+                foreach (var check in checks)
+                    Assert.Null(check.Error);
+            }
+
+            total++;
+        }
+        Assert.Equal(23, total);
+    }
+
+    [Fact]
+    public void ConvertedReportSupportsNativeLabelEditRoundTrip()
+    {
+        byte[] original = File.ReadAllBytes(Path.Combine(DirectoryName, "IN01.rpt"));
+        var converted = LegacyConverter.Convert(original, LegacyConvertMode.Upgrade, FixedStamp);
+        var doc = ReportDocument.Open(converted.Bytes);
+
+        var textObj = doc.Layout.Sections
+            .SelectMany(s => s.Objects)
+            .First(o => o.Kind == "Text" && o.Editable);
+
+        byte[] editedBytes = doc.SaveDesign(new() { Labels = { [textObj.Id] = "Updated heading" } });
+        var reopened = ReportDocument.Open(editedBytes);
+        var updatedObj = reopened.Layout.Sections
+            .SelectMany(s => s.Objects)
+            .Single(o => o.Id == textObj.Id);
+        Assert.Equal("Updated heading", updatedObj.Text);
+    }
+
+    [Fact]
+    public void NonDivisibleTextFontSizeReportsLossInUpgradeModeAndNoticeInDisplayMode()
+    {
+        var writer = new LegacyArchiveWriter(grouped: false, secondSource: false, wide: false);
+        byte[] contents = writer.Contents();
+        // Change the synthetic title text font twips from 200 to 185 (185 * 9 = 1665, not divisible by 10).
+        int twipsOffset = writer.Positions["title font"] + 17;
+        BinaryPrimitives.WriteInt32LittleEndian(contents.AsSpan(twipsOffset), 185);
+
+        using var file = new MemoryStream();
+        using (var storage = RootStorage.Create(file, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
+        {
+            using (var c = storage.CreateStream("Contents")) c.Write(contents);
+            using (var d = storage.CreateStream("Database (TLV)")) d.Write(writer.Database());
+            storage.ModifiedTime = DateTime.FromFileTimeUtc(0);
+        }
+        byte[] archive = file.ToArray();
+
+        var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, FixedStamp);
+        Assert.Contains(display.Notices, n => n.Kind == "FontSize");
+        Assert.Empty(display.Losses);
+
+        var doc = ReportDocument.Open(display.Bytes);
+        var titleObj = doc.Layout.Sections
+            .SelectMany(s => s.Objects)
+            .First(o => o.Kind == "Text");
+        // Rounded twips: (185 * 9 + 5) / 10 = 167 -> 8.35 pt, floor whole-point byte = 8.
+        Assert.Equal(8.35, titleObj.FontSize);
+
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        Assert.False(upgrade.Lossless);
+        Assert.Contains(upgrade.Losses, l => l.Kind == "FontSize");
+    }
+
+    [Fact]
+    public void RejectsModernReportAndNonEmptyAuxiliarySectionStreams()
+    {
+        // Modern Schema-7 report is rejected by LegacyConverter.
+        byte[] blank = ReportDocument.CreateBlank();
+        Assert.Throws<InvalidDataException>(() => LegacyConverter.Convert(blank));
+
+        // 8.5 report with non-empty auxiliary Contents SS stream is rejected.
+        var writer = new LegacyArchiveWriter(grouped: false);
+        byte[] archive = writer.Report(extraData: true);
+        Assert.Throws<InvalidDataException>(() => LegacyConverter.Convert(archive));
+    }
+
+    [Fact]
+    public void ContentsCodecMintRejectsDegenerateIvs()
+    {
+        byte[] blank = ReportDocument.CreateBlank();
+        using var ms = new MemoryStream(blank, writable: false);
+        using var root = RootStorage.Open(ms);
+        byte[] env = ReadStream(root, "Contents");
+        byte[] payload = ContentsCodec.Decode(env);
+
+        Assert.Throws<ArgumentException>(() => ContentsCodec.Mint(payload, env, new byte[16]));
+        Assert.Throws<ArgumentException>(() => ContentsCodec.Mint(payload, env, Enumerable.Repeat((byte)0xff, 16).ToArray()));
+        Assert.Throws<ArgumentException>(() => ContentsCodec.Mint(payload, env, new byte[15]));
+    }
+
+    [Fact]
+    public void DerivedIvIsNeverAllZeroOrAllFF()
+    {
+        byte[] sha = SHA256.HashData("test-seed"u8);
+        byte[] iv1 = LegacyConverter.DeriveIv("RptStudio upgrade 1", sha);
+        byte[] iv2 = LegacyConverter.DeriveIv("RptStudio qesession 1", sha);
+        AssertNonDegenerateIv(iv1);
+        AssertNonDegenerateIv(iv2);
+        Assert.NotEqual(iv1, iv2);
+    }
+
+    private static void AssertNonDegenerateIv(ReadOnlySpan<byte> iv)
+    {
+        Assert.Equal(16, iv.Length);
+        Assert.True(iv.IndexOfAnyExcept((byte)0x00) >= 0, "IV must not be all 0x00.");
+        Assert.True(iv.IndexOfAnyExcept((byte)0xff) >= 0, "IV must not be all 0xff.");
+    }
+
+    private static byte[] ReadStream(RootStorage root, string name)
+    {
+        using var s = root.OpenStream(name);
+        var buf = new byte[s.Length];
+        s.ReadExactly(buf);
+        return buf;
+    }
+
+    private static byte[] ReadAndDispose(Stream s)
+    {
+        using (s)
+        {
+            var buf = new byte[s.Length];
+            s.ReadExactly(buf);
+            return buf;
+        }
+    }
+}
