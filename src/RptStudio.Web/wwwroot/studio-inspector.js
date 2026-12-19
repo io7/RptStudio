@@ -4,7 +4,7 @@ export function createInspector({
   bindings, labels, boxes, grids, fonts, drawingStyles, groupOrders, groupIntervals, suppressFormulas, formatFormulas,
   previewSummaries, canvasItems, outlineItems, sectionsByObject, objectList,
   boundsOf, isDiagonal, currentText, formatCaption, drawingRefusal,
-  design, post, read, setDocument, operation, renderReport, updateActions, notify,
+  design, post, read, setDocument, operation, renderReport, updateActions, updateSave, notify,
   setCaption, editSubreport, openFormat, openSubreportLinks
 }) {
   function addGridInspector(obj, properties) {
@@ -55,6 +55,42 @@ export function createInspector({
     properties.append(panel, choose, button);
   }
 
+  // A check belongs to one draft in one open inspector. Reopening the same
+  // object or typing the same text again still creates a different draft.
+  function bindFormulaEditor({owner, input, apply, reset, error, check, store}) {
+    let revision = 0;
+    function checking(value) {
+      apply.disabled = value;
+      apply.setAttribute("aria-busy", String(value));
+      updateSave();
+    }
+    function invalidate() {
+      revision++;
+      checking(false);
+      error.textContent = "";
+    }
+    input.oninput = invalidate;
+    apply.onclick = async () => {
+      const request = ++revision;
+      const current = () => request === revision && input.isConnected && state.selected === owner;
+      checking(true);
+      error.textContent = "";
+      try {
+        const normalized = await check(input.value);
+        if (current()) store(normalized);
+      } catch (e) {
+        if (current()) error.textContent = e.message;
+      } finally {
+        if (current()) checking(false);
+      }
+    };
+    reset.onclick = () => {
+      invalidate();
+      store();
+      input.focus();
+    };
+  }
+
   function addSuppressInspector(obj, properties, summary) {
     const active = () => suppressFormulas.get(obj.id) ?? obj.suppressFormula ?? "";
     const panel = element("fieldset", undefined, "suppress-settings");
@@ -66,32 +102,19 @@ export function createInspector({
     const reset = element("button", "Revert formula", "revert"); reset.type = "button";
     reset.disabled = !suppressFormulas.has(obj.id);
     const error = element("p", "", "suppress-error"); error.setAttribute("role", "alert");
-    const sync = () => {
-      summary.textContent = "Suppress when (" + obj.suppressSyntax + "): " + active();
-      reset.disabled = !suppressFormulas.has(obj.id);
-    };
-    apply.onclick = async () => {
-      apply.disabled = true; error.textContent = "";
-      try {
-        const normalized = editorHost ? await editorHost.checkSuppress(obj.id, input.value)
-          : await (await post("/api/check-suppress", state.file, null, {id:obj.id, formula:input.value})).json();
-        if (state.selected !== obj) return;
-        input.value = normalized;
+    bindFormulaEditor({
+      owner: obj, input, apply, reset, error,
+      check: async formula => editorHost ? editorHost.checkSuppress(obj.id, formula)
+        : (await post("/api/check-suppress", state.file, null, {id:obj.id, formula})).json(),
+      store(normalized = obj.suppressFormula) {
         if (normalized === obj.suppressFormula) suppressFormulas.delete(obj.id);
         else suppressFormulas.set(obj.id, normalized);
-        sync(); updateActions();
-      } catch (e) {
-        if (state.selected === obj) error.textContent = e.message;
-      } finally {
-        apply.disabled = false;
+        input.value = active();
+        summary.textContent = "Suppress when (" + obj.suppressSyntax + "): " + active();
+        reset.disabled = !suppressFormulas.has(obj.id);
+        updateActions();
       }
-    };
-    reset.onclick = () => {
-      suppressFormulas.delete(obj.id);
-      input.value = obj.suppressFormula ?? "";
-      error.textContent = "";
-      sync(); updateActions(); input.focus();
-    };
+    });
     panel.append(label, input, apply, reset, error);
     properties.append(panel);
   }
@@ -109,32 +132,19 @@ export function createInspector({
     const reset = element("button", "Revert " + rule.label.toLowerCase(), "revert"); reset.type = "button";
     reset.disabled = !formatFormulas.has(rule.id);
     const error = element("p", "", "suppress-error format-error"); error.setAttribute("role", "alert");
-    const sync = () => {
-      summary.textContent = rule.label + " (" + rule.syntax + "): " + active();
-      reset.disabled = !formatFormulas.has(rule.id);
-    };
-    apply.onclick = async () => {
-      apply.disabled = true; error.textContent = "";
-      try {
-        const normalized = editorHost ? await editorHost.checkFormat(rule.id, input.value)
-          : await (await post("/api/check-format", state.file, null, {id:rule.id, formula:input.value})).json();
-        if (state.selected !== owner) return;
-        input.value = normalized;
+    bindFormulaEditor({
+      owner, input, apply, reset, error,
+      check: async formula => editorHost ? editorHost.checkFormat(rule.id, formula)
+        : (await post("/api/check-format", state.file, null, {id:rule.id, formula})).json(),
+      store(normalized = rule.formula) {
         if (normalized === rule.formula) formatFormulas.delete(rule.id);
         else formatFormulas.set(rule.id, normalized);
-        sync(); updateActions();
-      } catch (e) {
-        if (state.selected === owner) error.textContent = e.message;
-      } finally {
-        apply.disabled = false;
+        input.value = active();
+        summary.textContent = rule.label + " (" + rule.syntax + "): " + active();
+        reset.disabled = !formatFormulas.has(rule.id);
+        updateActions();
       }
-    };
-    reset.onclick = () => {
-      formatFormulas.delete(rule.id);
-      input.value = rule.formula;
-      error.textContent = "";
-      sync(); updateActions(); input.focus();
-    };
+    });
     panel.append(summary, label, input, apply, reset, error);
     properties.append(panel);
   }
@@ -364,6 +374,7 @@ export function createInspector({
     byId("object-picker").value = isGroup ? "group:" + obj.id : isSection ? "section:" + obj.id : String(objectList.indexOf(obj));
     if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
     properties.replaceChildren();
+    updateSave();
     state.captionField = undefined;
     if (isGroup) { showGroup(properties, obj); addFormatButton(properties, obj, textElement); return; }
     if (isSection) { showSection(properties, obj); addFormatButton(properties, obj, textElement); return; }

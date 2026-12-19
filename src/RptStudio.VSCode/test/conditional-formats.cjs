@@ -53,6 +53,8 @@ async function testConditionalFormats({page, openFile, saveFile, closeFile}, fil
   await selectObject('Field', 'GroupCarrierName');
   const fontPanel = view.locator('.format-rule[data-property="FontColor"]');
   assert.match(await fontPanel.locator('legend').textContent(), /Crystal/);
+  await require('./delayed-reply.cjs').testLateFormula(view, fontPanel,
+    'checkFormat', 'if {@IsUnderperformer} then crBlue else crBlack');
   await fontPanel.getByLabel('Font color formula').fill('if {@IsUnderperformer} then');
   await fontPanel.getByRole('button', {name: 'Apply font color'}).click();
   await until(async () => /Crystal formula is not valid/i.test(await fontPanel.locator('.format-error').textContent()), 'Missing Crystal font-color error');

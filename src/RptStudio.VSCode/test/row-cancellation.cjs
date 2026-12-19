@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {delayReply} = require('./delayed-reply.cjs');
 
 async function testRowCancellation(view) {
   const preview = view.locator('#row-preview');
@@ -9,23 +10,7 @@ async function testRowCancellation(view) {
   const older = '{"customer.tier":"Standard","customer.credit_limit":0}';
   await view.locator('#design').click();
   for (const repeat of [false, true]) {
-    // Hold the real worker response until after dismissal. The next request runs normally.
-    await preview.evaluate(() => {
-      const host = globalThis.rptStudioHost;
-      const row = host.row;
-      host.row = (...args) => {
-        host.row = row;
-        let release;
-        const gate = new Promise(resolve => { release = resolve; });
-        const response = Promise.all([row(...args), gate]).then(([result]) => result);
-        host.releaseRow = async () => {
-          delete host.releaseRow;
-          release();
-          await response;
-        };
-        return response;
-      };
-    });
+    const release = await delayReply(view, 'row');
     await preview.click();
     await input.fill(older);
     await calculate.click();
@@ -41,7 +26,7 @@ async function testRowCancellation(view) {
       await calculate.click();
       await dialog.waitFor({state:'detached'});
     }
-    await preview.evaluate(() => globalThis.rptStudioHost.releaseRow());
+    await release();
     assert.equal(await preview.getAttribute('data-row'), repeat ? newer : null, 'Discard the dismissed result');
     assert.equal(await view.locator('#design').getAttribute('aria-pressed'), String(!repeat));
     if (repeat)

@@ -80,12 +80,18 @@ const webHistory = createWebHistory({
   setDocument: (...args) => setDocument(...args)
 });
 
+// A copy replaces the open browser document. Don't take a snapshot while Apply
+// can still change the formulas in that document.
+function updateSave() {
+  byId("save").disabled = !state.file || state.busy || !!byId("properties").querySelector('[aria-busy="true"]');
+}
+
 // gesture names the Edit Text Object session that made the change. The host and the web
 // history put all changes of one session into one undo step.
 function updateActions(gesture) {
   byId("open").disabled = state.busy;
   byId("formula-workshop").disabled = state.busy || !(state.layout?.canCreateScript || state.layout?.scripts?.length);
-  byId("save").disabled = !state.file || state.busy;
+  updateSave();
   byId("workspace").inert = state.busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
   if (editorHost && state.layout) editorHost.changed(design(), gesture);
@@ -208,7 +214,7 @@ const inspector = createInspector({
   setDocument: (...args) => setDocument(...args),
   operation,
   renderReport: renderer.renderReport,
-  updateActions, notify,
+  updateActions, updateSave, notify,
   setCaption: textEditor.setCaption,
   editSubreport, openFormat, openSubreportLinks
 });
