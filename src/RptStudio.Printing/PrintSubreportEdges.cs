@@ -33,8 +33,11 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         // In SapGroupedSub and SapSubFooters the grouped child already retains
         // its design width. SP40 clips the header and the right-aligned amounts
         // at each linked detail frame. Do not reflow the child to make them fit.
-        var linked = PrintReportFooterBreaks.Placements(report, null)
-            .Where(p => p.Placement.Links.Count != 0)
+        // Repeated placements get separate RDL aliases, even when both refer
+        // to the same native child. There is no clipping measurement for them.
+        var childrenByIndex = PrintReportFooterBreaks.Placements(report, null)
+            .ToLookup(p => p.Placement.SubdocumentIndex);
+        var linked = childrenByIndex.SelectMany(g => g).Where(p => p.Placement.Links.Count != 0)
             .ToLookup(p => RdlConverter.SubreportRdlName("Report_", p.Placement.SubreportName), StringComparer.Ordinal);
         var parent = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = parent.Root!.Name.Namespace;
@@ -45,6 +48,9 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
             bool sidePage = sideChildren.Contains(name);
             bool linkedGroup = linked[name].ToArray() is [var link]
                 && link.Placement.Links.Count == 1 && link.Child.Groups.Count == 1
+                && childrenByIndex[link.Placement.SubdocumentIndex].Count() == 1
+                && link.Child.Sections.Any(s => s.Type == SectionType.GroupHeader && s.RepeatGroupHeader)
+                && PrintVisibleRecords.GroupedLimit(link.Child, link.Child.Sections.Where(s => s.Type == SectionType.Details).ToArray()) > 0
                 && report.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Contains(link.Placement))
                 && link.Child.Sections.SelectMany(s => s.Objects)
                     .Any(o => (long)o.Bounds.Left + o.Bounds.Width > link.Placement.Bounds.Width);

@@ -109,6 +109,23 @@ public sealed class SubreportEdgeTests
             HasInk(raster, raster.Width / page.Width, page.Height, word.BoundingBox, 530, 560)));
     }
 
+    // The unequal, side-by-side placements have no measured clipping rule.
+    // On main the wider placement's amounts end at 276 pt, beyond its frame at 266.
+    [Fact]
+    public async Task TwoPlacementsSharingOneGroupedChildKeepTheWiderAmountsVisible()
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedGroupDrawings.rpt"));
+        using var data = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedGroupDrawings.json")));
+        var print = await PrintedReport.RenderAsync(file, data.RootElement);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var amounts = page.GetWords().Where(w => w.BoundingBox.Right is > 275 and < 277
+            && w.Text.Replace(',', '.') is "50.00" or "100.00" or "-25.00").ToArray();
+        Assert.Equal(6, amounts.Length);
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(print.Pdf, 1).Image);
+        Assert.All(amounts, w => Assert.True(HasInk(raster, raster.Width / page.Width, page.Height, w.BoundingBox, 267, 276)));
+    }
+
     // This left-aligned gallery caption still has no matching reference print.
     [Fact]
     public async Task ANarrowGalleryCaptionKeepsItsExistingInk()
