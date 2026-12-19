@@ -773,7 +773,7 @@ public sealed class RunningTotalPageFooterTests
             det.Objects.Add(new FieldObject { Name = "DetAccFld", FieldName = "@DetAcc", Bounds = new ObjectBounds(4600, 0, 800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "0" } });
         }
 
-        // First probe page 1's natural last record so thresholds sit strictly between page 1 end and page 2 row 1.
+        // Compare with the exact page-end sum so either neighboring record fails the check.
         var (probeRep, probeLay) = MakeCustomPageFooterReport((r, formulas, _) =>
         {
             AddDetailAccumulator(r, formulas);
@@ -785,8 +785,8 @@ public sealed class RunningTotalPageFooterTests
         var (p1LastId, p1Sum, p1Cnt) = Page1Expectation(probeLines, rows);
         double nextRowQty = rows.Single(r => r.Id == p1LastId + 1).Qty!.Value;
         Assert.True(nextRowQty > 0);
-        double bareThreshold = p1Sum + nextRowQty / 2.0;
-        double doubleThreshold = p1Sum * 2.0 + nextRowQty;
+        string expectedSum = p1Sum.ToString(CultureInfo.InvariantCulture);
+        string expectedDouble = (p1Sum * 2).ToString(CultureInfo.InvariantCulture);
 
         // 1. Variable-driven DecimalPlaces, Rounding, and CurrentFieldValue on both bare #QtySum and formula @PfDouble.
         var (rep, lay) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
@@ -831,7 +831,7 @@ public sealed class RunningTotalPageFooterTests
                 NumberPattern = "#,##0.00",
                 StoredFormatRules =
                 [
-                    new FormatRule("", "DecimalPlaces", "Decimal places", $"If CurrentFieldValue > {bareThreshold.ToString(CultureInfo.InvariantCulture)} Then 1 Else 4", "Crystal")
+                    new FormatRule("", "DecimalPlaces", "Decimal places", $"If CurrentFieldValue = {expectedSum} Then 4 Else 1", "Crystal")
                 ]
             });
 
@@ -844,7 +844,7 @@ public sealed class RunningTotalPageFooterTests
                 NumberPattern = "#,##0.00",
                 StoredFormatRules =
                 [
-                    new FormatRule("", "DisplayString", "Display string", $"WhilePrintingRecords; Shared NumberVar acc; If CurrentFieldValue > {doubleThreshold.ToString(CultureInfo.InvariantCulture)} Then \"HI:\" & ToText(acc, 0) Else \"LO:\" & ToText(acc, 0)", "Crystal")
+                    new FormatRule("", "DisplayString", "Display string", $"WhilePrintingRecords; Shared NumberVar acc; If CurrentFieldValue = {expectedDouble} Then \"MATCH:\" & ToText(acc, 0) Else \"OTHER:\" & ToText(acc, 0)", "Crystal")
                 ]
             });
         });
@@ -855,10 +855,10 @@ public sealed class RunningTotalPageFooterTests
         Assert.Contains(p1Sum.ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
         Assert.Contains((p1Sum * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
         Assert.Contains(p1Sum.ToString("#,##0.0000", CultureInfo.InvariantCulture), p1Footer);
-        Assert.Contains($"LO:{p1Cnt}", p1Footer);
+        Assert.Contains($"MATCH:{p1Cnt}", p1Footer);
         Assert.DoesNotContain((p1Sum + nextRowQty).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
         Assert.DoesNotContain(((p1Sum + nextRowQty) * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
-        Assert.DoesNotContain($"HI:{p1Cnt}", p1Footer);
+        Assert.DoesNotContain("OTHER:", p1Footer);
 
         double totalSum = rows.Sum(r => r.Qty ?? 0);
         string lastPage = lines.Select(l => l.Split(' ')[0]).Last();
@@ -866,7 +866,7 @@ public sealed class RunningTotalPageFooterTests
         Assert.Contains(" " + totalSum.ToString("#,##0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
         Assert.Contains(" " + (totalSum * 2).ToString("#,##0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
         Assert.Contains(totalSum.ToString("#,##0.0", CultureInfo.InvariantCulture), lastFooter);
-        Assert.Contains($"HI:{rows.Length}", lastFooter);
+        Assert.Contains($"OTHER:{rows.Length}", lastFooter);
 
         // 2. Same DecimalPlaces tooltip probe under a comma-decimal culture (nb-NO).
         var (noLines, noWarnings) = await PrintPipelineAsync(rep, lay, data, "nb-NO");

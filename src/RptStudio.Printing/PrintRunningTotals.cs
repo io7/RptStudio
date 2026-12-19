@@ -901,6 +901,8 @@ internal sealed partial class PrintRunningTotals
             string cellExpr = item.Expression;
             if (item.IsVarTooltip)
             {
+                // Record identifiers start at 1, as in PrintVariables.BuildEvents. The initial
+                // probe still has no detail events and uses the totals before the first record.
                 cellExpr = cellExpr
                     .Replace("RowNumber(Nothing)", $"IIf(Fields!{rowIdField}.Value = 0, 1, Fields!{rowIdField}.Value)", StringComparison.Ordinal)
                     .Replace("CountRows(\"DataSet1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
