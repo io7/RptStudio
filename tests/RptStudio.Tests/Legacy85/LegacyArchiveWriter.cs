@@ -5,7 +5,8 @@ namespace RptStudio.Tests.Legacy85;
 
 // Fictional orders. Write individual records from scratch so malformed
 // variants are independent of the external files and the production reader.
-internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSource = false, bool wide = false)
+internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSource = false, bool wide = false,
+    bool groupOrder = false)
 {
     private readonly Dictionary<string, int> classes = [];
     private readonly Dictionary<string, int> ids = [];
@@ -85,10 +86,11 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Ref("report");
         Fields();
         Version();
+        Mark("margins");
         for (int i = 0; i < 4; i++) Int(360);
         Int(1);
         Begin("RDSortField");
-        Ref("key"); Word(0);
+        Ref("key"); Mark("sort order"); Word(0);
         Int(0);
         Int(grouped ? 4 : 3);
         Pair("Page", 1);
@@ -138,7 +140,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         }
         void Formula(string id, string name, string expression, int use, params string[] dependencies)
         {
-            Definition("Formula", id, name, use is 0 ? 6 : 8, use is 0 ? 8 : 2);
+            Definition("Formula", id, name, use is 0 or 5 ? 6 : 8, use is 0 or 5 ? 8 : 2);
             Text(expression);
             Word(use);
             Zero(12);
@@ -156,8 +158,10 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Column("otherKey", "Customers", "Customer", 4, 4);
             Column("rating", "Customers", "Rating", 4, 4);
         }
-        Int(1);
+        Int(groupOrder ? 2 : 1);
         Formula("total", "Gross", "{Orders.Amount} * 1.25", 0, "amount");
+        if (groupOrder)
+            Formula("order", "Group #1 Order", "if IsNull ({Orders.Customer}) then 2 else 2", 5, "key");
         Int(1);
         Definition("SpecialVar", "page", "", 5, 4);
         Word(8);
@@ -184,9 +188,9 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         if (kind == 4) return;
         Version();
         if (kind != 3) return;
-        Int(0); Version(); Ref("key"); Zero(6); Ref(name);
+        Int(0); Version(); Ref("key"); Mark("group condition"); Zero(6); Ref(name);
         Word(0); Text("Other"); Int(0); Text("Other");
-        Ref("groupName"); Ref("condition");
+        Ref("groupName"); Ref(groupOrder ? "order" : "condition");
     }
 
     private void BandFormat(int kind, bool header, bool section)
@@ -286,6 +290,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         for (int i = 0; i < 4; i++) Version();
         Word(0); Word(1); Zero(26);
         Text(","); Text("."); Text("$");
+        Mark(name + " numeric settings");
         Zero(52);
         Text(","); Text("."); Text("$");
         Zero(56);

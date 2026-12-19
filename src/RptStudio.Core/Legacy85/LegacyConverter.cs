@@ -100,8 +100,10 @@ internal static class LegacyConverter
         {
             foreach (var key in link.Keys)
             {
-                if (key.Inferred)
-                    notices.Add(new("InferredLink", $"Link {link.From}.{key.From} -> {link.To}.{key.To} was matched by column position because the target column name differs."));
+                if (!key.Inferred) continue;
+                string message = $"Link {link.From}.{key.From} -> {link.To}.{key.To} was matched by column position because the target column name differs.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("InferredLink", message));
+                else notices.Add(new("InferredLink", message));
             }
         }
 

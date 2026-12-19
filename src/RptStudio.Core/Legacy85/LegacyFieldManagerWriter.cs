@@ -284,13 +284,16 @@ internal sealed class LegacyFieldManagerWriter
         {
             if (!byId.TryGetValue(sort.Field, out var target))
                 throw new InvalidDataException("Sort field references an unknown field.");
-            if (sort.Order is < 0 or > 1)
+            if (sort.Order > byte.MaxValue)
+                throw new InvalidDataException("Record sort order does not fit in a native byte.");
+            byte dir = (byte)sort.Order;
+            if (dir > 1)
             {
-                string msg = $"Record sort on '{target.Name}' uses unsupported order code {sort.Order}.";
+                string msg = $"Record sort on '{target.Name}' uses unsupported order code {sort.Order}. Converted as ascending.";
                 if (mode == LegacyConvertMode.Upgrade) losses.Add(new("SortOrder", msg));
                 else notices.Add(new("SortOrder", msg));
+                dir = 0;
             }
-            byte dir = checked((byte)sort.Order);
             sorts.Write(NativeFieldPool.Frame(41, 0x0701, [.. target.Encode(), dir]));
             sortCount++;
         }

@@ -31,8 +31,11 @@ public sealed class ConverterTests
             // Determinism: identical inputs and savedAt produce byte-identical outputs.
             Assert.Equal(display.Bytes, displayAgain.Bytes);
 
-            // Upgrade mode loss check: 19 full reports are lossless; 4 chart/cross-tab reports report losses.
+            // A position-only match cannot prove which target column the report used.
             var upgrade = LegacyConverter.Convert(original, LegacyConvertMode.Upgrade, FixedStamp);
+            int inferredKeys = id == "IN01" ? 2 : 0;
+            Assert.Equal(inferredKeys, display.Notices.Count(n => n.Kind == "InferredLink"));
+            Assert.Equal(inferredKeys, upgrade.Losses.Count(l => l.Kind == "InferredLink"));
             if (PlaceholderReports.Contains(id))
             {
                 Assert.Single(display.Placeholders);
@@ -44,7 +47,8 @@ public sealed class ConverterTests
             else
             {
                 Assert.Empty(display.Placeholders);
-                Assert.True(upgrade.Lossless, $"{id} reported unexpected upgrade losses: {string.Join("; ", upgrade.Losses.Select(l => l.Message))}");
+                Assert.Equal(inferredKeys == 0, upgrade.Lossless);
+                Assert.All(upgrade.Losses, l => Assert.Equal("InferredLink", l.Kind));
             }
 
             // Open with ReportDocument and verify no-op SaveDesign is byte-identical.
@@ -214,12 +218,15 @@ public sealed class ConverterTests
             Assert.StartsWith("crobj://{", entry.GroupId, StringComparison.Ordinal);
         }
 
-        // 3. Custom margins (360 twips) and colored font (Win32 COLORREF 0x000000FF = #FF0000) survive conversion.
+        // 3. Distinct custom margins and a colored font (Win32 COLORREF 0x000000FF = #FF0000) survive conversion.
         var writer = new LegacyArchiveWriter(grouped: false);
         byte[] contents = writer.Contents();
         // Color u32 lies immediately after weight (twips at +17..21, unk +21..25, flags +25..29, weight +29..33 -> color at +33).
         int colorOffset = writer.Positions["title font"] + 33;
         BinaryPrimitives.WriteUInt32LittleEndian(contents.AsSpan(colorOffset), 0x000000ff);
+        int[] margins = [360, 720, 900, 1440];
+        for (int i = 0; i < margins.Length; i++)
+            BinaryPrimitives.WriteInt32LittleEndian(contents.AsSpan(writer.Positions["margins"] + 4 * i), margins[i]);
         using var synthStream = new MemoryStream();
         using (var storage = RootStorage.Create(synthStream, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
         {
@@ -235,7 +242,7 @@ public sealed class ConverterTests
             byte[] payload = ContentsCodec.Decode(ReadStream(root, "Contents"));
             var r102 = Assert.Single(TslvReader.ReadAll(payload), r => r.Tag == 102);
             for (int i = 0; i < 4; i++)
-                Assert.Equal(360, BinaryPrimitives.ReadInt32BigEndian(r102.Data.AsSpan(3 + i * 4, 4)));
+                Assert.Equal(margins[i], BinaryPrimitives.ReadInt32BigEndian(r102.Data.AsSpan(3 + i * 4, 4)));
         }
         var synthDoc = ReportDocument.Open(synthConv.Bytes);
         var titleObj = synthDoc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Kind == "Text");
@@ -245,6 +252,77 @@ public sealed class ConverterTests
         Assert.Equal((15840, 24480, null), LegacyRecords.ResolvePageSize([0, 0, 1, 3])); // Tabloid portrait
         var unknownPaper = LegacyRecords.ResolvePageSize([0, 0, 1, 999]);
         Assert.NotNull(unknownPaper.Problem);
+    }
+
+    [Fact]
+    public void HandlesSmallPaperSizesAndReportsBothUnknownPrinterSettings()
+    {
+        Assert.Equal((12240, 15840, null), LegacyRecords.ResolvePageSize([0, 0, 1, 2]));
+        Assert.Equal((16838, 11906, null), LegacyRecords.ResolvePageSize([0, 0, 2, 10]));
+        var unknown = LegacyRecords.ResolvePageSize([0, 0, 99, 999]);
+        Assert.Contains("paper code 999", unknown.Problem);
+        Assert.Contains("orientation code 99", unknown.Problem);
+    }
+
+    [Theory]
+    [InlineData("sort order", 0)]
+    [InlineData("group condition", 0)]
+    [InlineData("group condition", 2)]
+    [InlineData("group condition", 4)]
+    public void RejectsWordsTooWideForTheNativeSortAndGroupRecords(string position, int offset)
+    {
+        var archive = WithWord(position, offset, 256);
+        var error = Assert.Throws<InvalidDataException>(() => LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp));
+        Assert.Contains("byte", error.Message);
+    }
+
+    [Fact]
+    public void ConflictingGroupDirectionsCannotUpgradeSilently()
+    {
+        var archive = WithWord("group condition", 4, 1);
+        var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, FixedStamp);
+        Assert.Contains(display.Notices, n => n.Kind == "GroupOrder");
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        Assert.Contains(upgrade.Losses, l => l.Kind == "GroupOrder");
+        Assert.Equal("Ascending", Assert.Single(ReportDocument.Open(upgrade.Bytes).Layout.Groups).Order);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void UnsupportedRecordOrderHasAnExplicitFallback(ushort order)
+    {
+        var archive = WithWord("sort order", 0, order);
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        Assert.Contains(upgrade.Losses, l => l.Kind == "SortOrder");
+        using var file = new MemoryStream(upgrade.Bytes);
+        using var root = RootStorage.Open(file);
+        var records = TslvReader.ReadAll(ContentsCodec.Decode(ReadStream(root, "Contents")));
+        Assert.Equal(0, Assert.Single(records, r => r.Tag == 41).Data[^1]);
+    }
+
+    [Fact]
+    public void UnresolvedFormatReferenceProducesANoticeWithoutGuessingTheFormula()
+    {
+        var archive = WithWord("number numeric settings", 4, 60000);
+        var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, FixedStamp);
+        Assert.Single(display.Notices, n => n.Kind == "UnresolvedFormat");
+        Assert.NotEmpty(ReportDocument.Open(display.Bytes).Layout.Sections);
+    }
+
+    private static byte[] WithWord(string position, int offset, ushort value)
+    {
+        var writer = new LegacyArchiveWriter(grouped: true, groupOrder: true);
+        byte[] contents = writer.Contents();
+        BinaryPrimitives.WriteUInt16LittleEndian(contents.AsSpan(writer.Positions[position] + offset), value);
+        using var file = new MemoryStream();
+        using (var storage = RootStorage.Create(file, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
+        {
+            using (var c = storage.CreateStream("Contents")) c.Write(contents);
+            using (var d = storage.CreateStream("Database (TLV)")) d.Write(writer.Database());
+            storage.ModifiedTime = DateTime.FromFileTimeUtc(0);
+        }
+        return file.ToArray();
     }
 
     [Fact]

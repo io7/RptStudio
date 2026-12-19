@@ -111,14 +111,14 @@ internal static class LegacyRecords
             int paper = printer[3];       // Windows DMPAPER_* code
             (int W, int H)? size = paper switch
             {
-                0 or 1 => (12240, 15840), // Default / Letter (8.5 x 11 in)
+                0 or 1 or 2 => (12240, 15840), // Default / Letter / Letter Small (8.5 x 11 in)
                 3 => (15840, 24480),      // Tabloid (11 x 17 in)
                 4 => (24480, 15840),      // Ledger (17 x 11 in)
                 5 => (12240, 20160),      // Legal (8.5 x 14 in)
                 6 => (7920, 12240),       // Statement (5.5 x 8.5 in)
                 7 => (10440, 15120),      // Executive (7.25 x 10.5 in)
                 8 => (16838, 23811),      // A3 (297 x 420 mm)
-                9 => (11906, 16838),      // A4 (210 x 297 mm)
+                9 or 10 => (11906, 16838), // A4 / A4 Small (210 x 297 mm)
                 11 => (8391, 11906),      // A5 (148 x 210 mm)
                 12 => (14173, 20013),     // B4 (250 x 353 mm)
                 13 => (10318, 14570),     // B5 (182 x 257 mm)
@@ -136,7 +136,10 @@ internal static class LegacyRecords
             }
             if (orientation == 2) (w, h) = (h, w);
             else if (orientation is not (0 or 1))
-                problem ??= $"Printer orientation code {orientation} is not recognized; defaulted to portrait.";
+            {
+                string message = $"Printer orientation code {orientation} is not recognized. Defaulted to portrait.";
+                problem = problem == null ? message : $"{problem} {message}";
+            }
         }
         return (w, h, problem);
     }
@@ -290,19 +293,22 @@ internal static class LegacyRecords
         if (!fm.FieldsByLegacyId.TryGetValue(group.NameField, out var nameRef))
             throw new InvalidDataException("Group references an unknown group name field.");
 
-        byte interval = checked((byte)group.Order);
-        if (group.Direction is < 0 or > 1 || group.SecondaryDirection is < 0 or > 1)
+        if (group.Order > byte.MaxValue || group.Direction > byte.MaxValue || group.SecondaryDirection > byte.MaxValue)
+            throw new InvalidDataException("Group interval or sort direction does not fit in a native byte.");
+        byte interval = (byte)group.Order;
+        // An ordinary native group repeats its direction. Mismatched bytes leave the order unknown.
+        byte direction = group.Direction == 1 ? (byte)1 : (byte)0;
+        if (group.Direction > 1 || group.Direction != group.SecondaryDirection)
         {
-            string msg = $"Group #{group.Index + 1} uses sort direction ({group.Direction}, {group.SecondaryDirection}) beyond ascending/descending.";
+            string order = direction == 1 ? "descending" : "ascending";
+            string msg = $"Group #{group.Index + 1} has unsupported sort directions ({group.Direction}, {group.SecondaryDirection}). Converted as {order}.";
             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("GroupOrder", msg));
             else notices.Add(new("GroupOrder", msg));
         }
-        byte dir1 = checked((byte)group.Direction);
-        byte dir2 = checked((byte)group.SecondaryDirection);
 
         byte[] data = [
             .. fieldRef.Encode(),
-            interval, dir1, dir2,
+            interval, direction, direction,
             .. String("Others"), .. UInt16(0), .. UInt16(1), .. String("Others"),
             .. nameRef.Encode(),
             .. orderRef.Encode(),
@@ -352,7 +358,7 @@ internal static class LegacyRecords
                 output.Write(fmt253);
                 output.Write(border237);
                 WriteFontTriple(output, obj.Font!, scaleForText: false, name, mode, notices, losses);
-                WriteFieldFormatBlock(output, obj.FieldFormat, fm);
+                WriteFieldFormatBlock(output, obj.FieldFormat, fm, notices);
                 output.Write(Frame(160, []));
                 break;
             }
@@ -394,7 +400,7 @@ internal static class LegacyRecords
                                 0, 0, 0, 0, 0, 0, .. slot, fieldRef.Pool
                             ]));
                             WriteFontTriple(output, elem.Font, scaleForText: true, name, mode, notices, losses);
-                            WriteFieldFormatBlock(output, elem.Format, fm);
+                            WriteFieldFormatBlock(output, elem.Format, fm, notices);
                             output.Write(Frame(197, []));
                         }
                     }
@@ -577,8 +583,20 @@ internal static class LegacyRecords
         output.Write(Frame(258, []));
     }
 
-    private static void WriteFieldFormatBlock(Stream output, LegacyFieldFormat? format, LegacyFieldManagerWriter fm)
+    private static void WriteFieldFormatBlock(Stream output, LegacyFieldFormat? format, LegacyFieldManagerWriter fm,
+        List<LegacyConversionNotice> notices)
     {
+        byte[] EncodeHook(int id)
+        {
+            if (id == 0) return NoField;
+            if (fm.FieldsByLegacyId.TryGetValue(id, out var field) && field.Pool == 1 && field.Field.Operation == 6)
+                return field.Encode();
+            // A nonzero word alone does not prove a formatting formula was present.
+            if (!notices.Any(n => n.Kind == "UnresolvedFormat"))
+                notices.Add(new("UnresolvedFormat", "Some format settings could not be matched to a conditional formula. Check the converted formatting."));
+            return NoField;
+        }
+
         output.Write(Frame(234, []));
 
         bool systemDefaults = format?.SystemDefaults ?? true;
@@ -589,18 +607,18 @@ internal static class LegacyRecords
         output.Write(Frame(241, [.. f240, .. RepeatNoField(1)]));
 
         // 249 / 248 #1 (default number format) & #2 (custom number / currency format)
-        output.Write(BuildNumeric249(d?.Number, fm));
-        output.Write(BuildNumeric249(d?.Currency, fm));
+        output.Write(BuildNumeric249(d?.Number, EncodeHook));
+        output.Write(BuildNumeric249(d?.Currency, EncodeHook));
 
         // 239 / 238: BooleanOutput
         byte[] f238 = Frame(238, [checked((byte)(d?.BooleanOutput ?? 0))]);
         output.Write(Frame(239, [.. f238, .. RepeatNoField(1)]));
 
         // 243 / 242: Date
-        output.Write(BuildDate243(d?.Date, fm));
+        output.Write(BuildDate243(d?.Date, EncodeHook));
 
         // 247 / 246: Time
-        output.Write(BuildTime247(d?.Time, fm));
+        output.Write(BuildTime247(d?.Time, EncodeHook));
 
         // 245 / 244: DateTime
         output.Write(BuildDateTime245(d));
@@ -617,7 +635,7 @@ internal static class LegacyRecords
         output.Write(Frame(235, []));
     }
 
-    private static byte[] BuildNumeric249(LegacyNumericFormat? n, LegacyFieldManagerWriter fm)
+    private static byte[] BuildNumeric249(LegacyNumericFormat? n, Func<int, byte[]> encodeHook)
     {
         int[] w = n is { Words.Length: >= 9 } ? n.Words : [0, 1, 1, 1, 2, 9, 0, 0, 0];
         string thousands = n?.ThousandsSeparator ?? ",";
@@ -651,12 +669,12 @@ internal static class LegacyRecords
         for (int i = 0; i < 14; i++)
         {
             int hookId = n != null && i < n.FormulaHooks.Length ? n.FormulaHooks[i] : 0;
-            hooks.Write(EncodeFormatHook(hookId, fm));
+            hooks.Write(encodeHook(hookId));
         }
         return Frame(249, hooks.ToArray());
     }
 
-    private static byte[] BuildDate243(LegacyDateFormat? d, LegacyFieldManagerWriter fm)
+    private static byte[] BuildDate243(LegacyDateFormat? d, Func<int, byte[]> encodeHook)
     {
         int[] w = d is { Words.Length: >= 6 } ? d.Words : [0, 0, 1, 1, 2, 1];
         string prefix = d?.Prefix ?? "";
@@ -681,12 +699,12 @@ internal static class LegacyRecords
         for (int i = 0; i < 15; i++)
         {
             int hookId = d != null && i < d.FormulaHooks.Length ? d.FormulaHooks[i] : 0;
-            hooks.Write(EncodeFormatHook(hookId, fm));
+            hooks.Write(encodeHook(hookId));
         }
         return Frame(243, hooks.ToArray());
     }
 
-    private static byte[] BuildTime247(LegacyTimeFormat? t, LegacyFieldManagerWriter fm)
+    private static byte[] BuildTime247(LegacyTimeFormat? t, Func<int, byte[]> encodeHook)
     {
         int[] w = t is { Words.Length: >= 5 } ? t.Words : [0, 1, 0, 0, 0];
         string am = t?.AmString ?? " AM";
@@ -705,16 +723,10 @@ internal static class LegacyRecords
         for (int i = 0; i < 9; i++)
         {
             int hookId = t != null && i < t.FormulaHooks.Length ? t.FormulaHooks[i] : 0;
-            hooks.Write(EncodeFormatHook(hookId, fm));
+            hooks.Write(encodeHook(hookId));
         }
         return Frame(247, hooks.ToArray());
     }
-
-    private static byte[] EncodeFormatHook(int hookId, LegacyFieldManagerWriter fm) =>
-        hookId != 0 && fm.FieldsByLegacyId.TryGetValue(hookId, out var fref) &&
-        fref.Pool == 1 && fref.Field.Operation == 6
-            ? fref.Encode()
-            : NoField;
 
     private static byte[] BuildDateTime245(LegacyFieldFormatDetail? d)
     {
