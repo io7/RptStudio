@@ -156,6 +156,35 @@ public sealed class GroupedVisibleRecordTests
         Assert.Equal(expected, await Pages(limit, tiers, variant));
     }
 
+    // A stored New Page Before belongs to the group opening. SP40 leaves the title on
+    // page one and prints the report footer with the final group, even with a row limit.
+    [Theory]
+    [InlineData(0, "ABBBBCCCCC", "Title|Customer LineA|Customer LineB LineC LineD LineE|Customer LineF LineG LineH LineI LineJ FinalBand")]
+    [InlineData(3, "ABBBBCCCCC", "Title|Customer LineA|Customer LineB LineC LineD|Customer LineE|Customer LineF LineG LineH|Customer LineI LineJ FinalBand")]
+    [InlineData(3, "A", "Title|Customer LineA FinalBand")]
+    [InlineData(3, "", "Title Customer FinalBand")]
+    public async Task GroupBreakBeforeSeparatesTheTitleFromTheFirstRecord(short limit, string tiers, string expected)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = Label(Label(doc, "Report header", "Title"), "Report footer", "FinalBand");
+        doc = Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
+        int group = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
+        var report = doc.SetObjectFormat(new(new("", Section: group), [new("NewPageBefore", "true")]));
+        var rows = tiers.Select((t, i) => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "Tier" + t });
+        var result = await PrintedReport.RenderAsync(SetPaging(report, limit, null), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal(expected, PageWords(result.Pdf, "Title|Customer|Line[A-Z]|FinalBand"));
+    }
+
+    private static string PageWords(byte[] pdf, string pattern)
+    {
+        var first = PrintedReport.ReadPage(pdf, 1);
+        return string.Join("|", Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(pdf, i)).Text, pattern).Select(m => m.Value))));
+    }
+
     [Theory]
     [InlineData(false, null, null, null)]
     [InlineData(true, null, null, "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]

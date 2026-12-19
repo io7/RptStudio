@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
@@ -66,20 +67,23 @@ internal static class PrintSectionPageBreaks
     /// The section that starts page 2 after the main report header. SAP SP40 prints the
     /// report header alone on page 1, without the page header, when the first section after
     /// it has a stored New Page Before: the first group's header (also when it is suppressed),
-    /// or the first record's Details in a report without groups. Measured with an empty report
-    /// header that prints and keeps its height; a header with objects and a New Page Before
-    /// formula are not measured, and a header that ends its own page (a cover page) already
-    /// does this.
+    /// or the first record's Details in a report without groups. Measured for empty report
+    /// headers and for a plain title before a single group. A cover page has its own break.
     /// </summary>
     private static Section? StartsAfterReportHeader(ReportDefinition report, Section[] bands)
     {
         var headers = report.Sections.Where(s => s.Type == SectionType.ReportHeader).ToArray();
-        if (!headers.Any(PrintsBlank) || headers.Any(s => s.Objects.Count > 0 || s.NewPageAfter || s.NewPageAfterFormula != null))
-            return null;
         var first = report.Sections.Any(s => s.Type == SectionType.GroupHeader)
             ? report.Sections.FirstOrDefault(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0)
             : bands.FirstOrDefault();
-        return first is { NewPageBefore: true, NewPageBeforeFormula: null } ? first : null;
+        if (first is not { NewPageBefore: true, NewPageBeforeFormula: null } ||
+            headers.Any(s => s.NewPageAfter || s.NewPageAfterFormula != null)) return null;
+        if (headers.All(s => s.Objects.Count == 0)) return headers.Any(PrintsBlank) ? first : null;
+        if (first.Type != SectionType.GroupHeader || report.Groups.Count != 1 ||
+            headers is not [{ HeightTwips: > 0, Suppress: false, SuppressFormula: null, SuppressBlank: false,
+                Underlay: false } title]) return null;
+        return title.Objects.Any(o => o is TextObject { SuppressOverride: not true, SuppressFormula: null } text &&
+            !string.IsNullOrWhiteSpace(text.Text) && !text.Text.Contains('{')) ? first : null;
     }
 
     internal static string Rewrite(ReportDefinition report, string rdl, PrintReportFooterBreaks footers, string reportScope, ReportLayout? layout)
@@ -91,12 +95,12 @@ internal static class PrintSectionPageBreaks
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
         bool main = reportScope == "Report";
-        bool splitGroups = !main && report.Groups.Count == 1 &&
+        var startsPageTwo = main ? StartsAfterReportHeader(report, bands) : null;
+        bool splitGroups = (!main || startsPageTwo?.Type == SectionType.GroupHeader) && report.Groups.Count == 1 &&
             report.Sections.Where(s => s.Type == SectionType.GroupHeader).ToArray() is
                 [{ NewPageBefore: true, NewPageBeforeFormula: null, NewPageAfter: false, NewPageAfterFormula: null }] &&
             !report.Sections.Any(s => s.Type == SectionType.GroupFooter && (s.NewPageAfter || s.NewPageAfterFormula != null));
         string? endBreak = main ? ReportEndBreak(report, bands) : null;
-        var startsPageTwo = main ? StartsAfterReportHeader(report, bands) : null;
         if (!splitGroups && !detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && startsPageTwo == null) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -116,20 +120,20 @@ internal static class PrintSectionPageBreaks
         }
 
         bool changed = false;
-        // A child can pass an end-of-group break on to its parent, even after
-        // the last group. Apply New Page Before on the first row of each later
-        // group. A grouping condition cannot contain RowNumber directly.
+        // An end-of-group break can separate the report footer or following parent
+        // fields from the last group. Break on the first row of each later group.
+        // A grouping condition cannot contain RowNumber directly.
         if (splitGroups && table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() is [var level] &&
-            level.Element(ns + "Grouping") is { } childRule && (bool?)childRule.Element(ns + "PageBreakAtEnd") == true &&
-            childRule.Element(ns + "PageBreakAtStart") == null && childRule.Element(ns + "PageBreakCondition") == null &&
-            table.Element(ns + "DataSetName") is { } childSet &&
-            doc.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == childSet.Value)?
-                .Element(ns + "Fields") is { } childFields)
+            level.Element(ns + "Grouping") is { } groupRule && (bool?)groupRule.Element(ns + "PageBreakAtEnd") == true &&
+            groupRule.Element(ns + "PageBreakAtStart") == null && groupRule.Element(ns + "PageBreakCondition") == null &&
+            table.Element(ns + "DataSetName") is { } groupSet &&
+            doc.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == groupSet.Value)?
+                .Element(ns + "Fields") is { } groupFields)
         {
             string next = NewName();
-            childFields.Add(new XElement(ns + "Field", new XAttribute("Name", next),
+            groupFields.Add(new XElement(ns + "Field", new XAttribute("Name", next),
                 new XElement(ns + "Value", "=RowNumber(Nothing) > 1")));
-            childRule.Element(ns + "PageBreakAtEnd")!.ReplaceWith(new XElement(ns + "PageBreakAtStart", true),
+            groupRule.Element(ns + "PageBreakAtEnd")!.ReplaceWith(new XElement(ns + "PageBreakAtStart", true),
                 new XElement(ns + "PageBreakCondition", $"=Fields!{next}.Value"));
             changed = true;
         }
