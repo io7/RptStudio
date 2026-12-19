@@ -216,9 +216,19 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         return PrintPdf.WritePages(report, output, pages, ink);
     }
 
-    internal bool IsWholeBlackFrame(Page page, PageRectangle frame)
+    internal bool IsWholeBlackFrame(Page page, PageRectangle frame) =>
+        HasSingleBlackBorder(frame.SI) && HasBorderRoom(page, frame);
+
+    internal bool IsSplitPair(Page page, PageRectangle first, PageRectangle last) =>
+        items.TryGetValue(first, out var start) && start.Part == Part.Frame &&
+        items.TryGetValue(last, out var end) && start.Child == end.Child &&
+        Math.Abs(first.X - last.X) < 0.01f && Math.Abs(first.W - last.W) < 0.01f &&
+        HasSingleBlackBorder(first.SI, openBottom: true) && HasSingleBlackBorder(last.SI, openTop: true) &&
+        HasBorderRoom(page, last);
+
+    private bool HasBorderRoom(Page page, PageRectangle frame)
     {
-        if (!Active || !items.TryGetValue(frame, out var mark) || mark.Part != Part.Frame || !HasSingleBlackBorder(frame.SI))
+        if (!Active || !items.TryGetValue(frame, out var mark) || mark.Part != Part.Frame)
             return false;
         foreach (PageItem item in page)
         {
@@ -234,11 +244,11 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
     // Only single black frames have a measured reference. A frame split across
     // pages has open sides and is resolved as a chain. Leave colored borders and
     // other patterns to the writer.
-    private static bool HasSingleBlackBorder(StyleInfo style) =>
-        Single(style.BStyleTop, style.BWidthTop, style.BColorTop)
+    private static bool HasSingleBlackBorder(StyleInfo style, bool openTop = false, bool openBottom = false) =>
+        (openTop ? style.BStyleTop == BorderStyleEnum.None : Single(style.BStyleTop, style.BWidthTop, style.BColorTop))
         && Single(style.BStyleLeft, style.BWidthLeft, style.BColorLeft)
         && Single(style.BStyleRight, style.BWidthRight, style.BColorRight)
-        && Single(style.BStyleBottom, style.BWidthBottom, style.BColorBottom);
+        && (openBottom ? style.BStyleBottom == BorderStyleEnum.None : Single(style.BStyleBottom, style.BWidthBottom, style.BColorBottom));
 
     private static bool Single(BorderStyleEnum line, float width, System.Drawing.Color color) =>
         line == BorderStyleEnum.Solid && width == 1 && color.ToArgb() == System.Drawing.Color.Black.ToArgb();
