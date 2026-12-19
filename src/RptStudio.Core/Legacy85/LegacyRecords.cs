@@ -303,9 +303,9 @@ internal static class LegacyRecords
             2 when group.SecondaryDirection == 2 => 2,
             _ => 0
         };
-        if (group.Direction > 1 || group.Direction != group.SecondaryDirection)
+        if (group.Direction > 2 || group.Direction != group.SecondaryDirection)
         {
-            string order = direction switch { 1 => "descending", 2 => "original order", _ => "ascending" };
+            string order = direction == 1 ? "descending" : "ascending";
             string msg = $"Check group #{group.Index + 1} sort directions ({group.Direction}, {group.SecondaryDirection}). Converted as {order}.";
             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("GroupOrder", msg));
             else notices.Add(new("GroupOrder", msg));

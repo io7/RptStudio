@@ -284,7 +284,7 @@ public sealed class ConverterTests
     [InlineData(0, 1, "Ascending", true)]
     [InlineData(1, 0, "Descending", true)]
     [InlineData(1, 1, "Descending", false)]
-    [InlineData(2, 2, "OriginalOrder", true)]
+    [InlineData(2, 2, "OriginalOrder", false)]
     [InlineData(3, 3, "Ascending", true)]
     public void PreservesRepresentableGroupOrdersAndReportsUncertainMappings(
         ushort first, ushort second, string order, bool needsReview)
