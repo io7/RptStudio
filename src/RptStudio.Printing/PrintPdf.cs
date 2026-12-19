@@ -31,30 +31,29 @@ internal static class PrintPdf
         // Where each frame's stroke runs, from the top and from the foot of its item.
         internal Dictionary<PageItem, (float Top, float Bottom)> Borders { get; } = [];
         internal HashSet<PageItem> OnNextSheet { get; } = [];
-        internal bool Empty => Clips.Count == 0 && Borders.Count == 0 && OnNextSheet.Count == 0;
     }
 
     // Clip outside the writer's text measurement. Its own ClipSides uses the same
     // width for alignment, wrapping and clipping.
-    internal static async Task WriteSubreportEdges(Report report, MemoryStreamGen output, Pages pages, SubreportInk ink)
+    internal static async Task WritePages(Report report, MemoryStreamGen output, Pages pages, SubreportInk ink)
     {
         using var writer = Create(report, output);
         using var wrapped = new BorrowedPages(report);
         foreach (Page page in pages)
         {
             int number = ink.OnNextSheet.Count == 0 ? page.PageNumber : wrapped.Count + 1;
-            wrapped.AddPage(new SubreportPage(page, number, pages.PageHeight, writer, ink));
+            wrapped.AddPage(new PrintablePage(page, number, pages.PageHeight, writer, ink));
             if (ink.OnNextSheet.Count > 0 && page.Cast<PageItem>().Any(ink.OnNextSheet.Contains))
-                wrapped.AddPage(new SubreportPage(page, number + 1, pages.PageHeight, writer, ink, side: true));
+                wrapped.AddPage(new PrintablePage(page, number + 1, pages.PageHeight, writer, ink, side: true));
         }
         Renderer.GetMethod("Start")!.CreateDelegate<Action>(writer)();
         await Renderer.GetMethod("RunPages")!.CreateDelegate<Func<Pages, Task>>(writer)(wrapped);
         await Renderer.GetMethod("End")!.CreateDelegate<Func<Task>>(writer)();
     }
 
-    // The pinned PDF writer visits each page through IEnumerable. Keep its canvas
-    // clipped for precisely one item, including any text decoration it paints.
-    private sealed class SubreportPage(Page source, int number, float height, IDisposable writer,
+    // The pinned PDF writer visits each page through IEnumerable. The printable area
+    // clips the whole sheet, with narrower local clips for embedded report content.
+    private sealed class PrintablePage(Page source, int number, float height, IDisposable writer,
         SubreportInk ink, bool side = false)
         : Page(number), IEnumerable
     {
@@ -75,32 +74,37 @@ internal static class PrintPdf
         IEnumerator IEnumerable.GetEnumerator()
         {
             var canvas = (PdfCanvas)CurrentPage.GetValue(writer)!;
+            canvas.SaveState();
+            try
+            {
+                ClipToMargins(canvas);
+                foreach (var item in Items(canvas)) yield return item;
+            }
+            finally { canvas.RestoreState(); }
+        }
+
+        private IEnumerable<PageItem> Items(PdfCanvas canvas)
+        {
             if (side)
             {
                 // Reuse the evaluated cells. A second pass over the data would
                 // advance running variables and could select a different row.
-                canvas.SaveState();
-                try
+                foreach (PageItem item in source)
                 {
-                    ClipToMargins(canvas);
-                    foreach (PageItem item in source)
+                    if (!ink.OnNextSheet.Contains(item)) continue;
+                    var copy = (PageItem)item.Clone();
+                    copy.Page = this;
+                    // Accumulated column widths can drift by a fraction
+                    // of a twip. Keep the stored paper width fractional too.
+                    copy.X = MathF.Round(item.X * 20) / 20 - ink.SheetWidth;
+                    canvas.SaveState();
+                    try
                     {
-                        if (!ink.OnNextSheet.Contains(item)) continue;
-                        var copy = (PageItem)item.Clone();
-                        copy.Page = this;
-                        // Accumulated column widths can drift by a fraction
-                        // of a twip. Keep the stored paper width fractional too.
-                        copy.X = MathF.Round(item.X * 20) / 20 - ink.SheetWidth;
-                        canvas.SaveState();
-                        try
-                        {
-                            canvas.ClipRectangle(copy.X, 0, copy.W, height);
-                            yield return copy;
-                        }
-                        finally { canvas.RestoreState(); }
+                        canvas.ClipRectangle(copy.X, 0, copy.W, height);
+                        yield return copy;
                     }
+                    finally { canvas.RestoreState(); }
                 }
-                finally { canvas.RestoreState(); }
                 yield break;
             }
             foreach (PageItem item in source)
@@ -116,12 +120,9 @@ internal static class PrintPdf
                     item.SI = style;
                     try { yield return item; }
                     finally { item.SI = original; }
-                    // The archived paths include sides beyond the printable area.
-                    // Crystal clips them at the margins without moving the frame.
                     canvas.SaveState();
                     try
                     {
-                        ClipToMargins(canvas);
                         canvas.DrawRectangle(item.X - 1.5f, item.Y + stroke.Top, item.W + 3,
                             item.H + stroke.Bottom - stroke.Top, ShapeStyle.Stroked(PdfColor.Black, 1));
                     }

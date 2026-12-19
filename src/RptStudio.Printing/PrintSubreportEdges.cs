@@ -153,8 +153,8 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
 
     internal Task Render(Report report, MemoryStreamGen output, Pages pages)
     {
-        if (!Active) return report.RunRenderPdf(output, pages);
         var ink = new PrintPdf.SubreportInk(paper);
+        if (!Active) return PrintPdf.WritePages(report, output, pages, ink);
         var split = new SplitFrames(ink);
         int number = 0;
         foreach (Page page in pages)
@@ -213,7 +213,7 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                 }
             }
         }
-        return ink.Empty ? report.RunRenderPdf(output, pages) : PrintPdf.WriteSubreportEdges(report, output, pages, ink);
+        return PrintPdf.WritePages(report, output, pages, ink);
     }
 
     internal bool IsWholeBlackFrame(Page page, PageRectangle frame)
