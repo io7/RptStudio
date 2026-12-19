@@ -195,17 +195,15 @@ public sealed class SavedRowsTests
     }
 
     [Fact, InvariantCulture]
-    public async Task LinkedInvoiceMultiInstanceChildLossIsRefusedWhileMainCacheDecodesAndSurvivesUnrelatedEdit()
+    public async Task LinkedInvoiceSavedCacheRefusesCorruptedMainAndIncompleteChildWhilePreservingBytesAfterEdit()
     {
         var original = Report("EmbeddedPrintCounter.rpt");
         var snapshot = (byte[])original.Clone();
         ulong fuel = 500_000_000;
         int budget = PrintData.MaxJsonBytes;
-        using var mainRows = SavedPreviewData.ReadRows(original, ref fuel, ref budget);
-        var customers = mainRows.RootElement.EnumerateArray().ToArray();
-        Assert.Equal(2, customers.Length);
-        Assert.Equal([1, 2], customers.Select(r => r.GetProperty("customer.customer_id").GetInt32()));
-        Assert.Equal(["AL-1", "BI-2"], customers.Select(r => r.GetProperty("customer.account_code").GetString()));
+        var mainRefused = Assert.Throws<InvalidDataException>(() => SavedPreviewData.ReadRows(original, ref fuel, ref budget));
+        Assert.Contains("packed record layout", mainRefused.Message);
+        Assert.Equal(PrintData.MaxJsonBytes, budget);
 
         var refused = await Assert.ThrowsAsync<InvalidDataException>(() =>
             PrintedReport.RenderAsync(original, default, useSavedRows: true));
@@ -227,12 +225,78 @@ public sealed class SavedRowsTests
 
         fuel = 500_000_000;
         budget = PrintData.MaxJsonBytes;
-        using var mainAfterEdit = SavedPreviewData.ReadRows(edited, ref fuel, ref budget);
-        Assert.Equal(mainRows.RootElement.GetRawText(), mainAfterEdit.RootElement.GetRawText());
+        var mainAfterEditRefused = Assert.Throws<InvalidDataException>(() => SavedPreviewData.ReadRows(edited, ref fuel, ref budget));
+        Assert.Contains("packed record layout", mainAfterEditRefused.Message);
+        Assert.Equal(PrintData.MaxJsonBytes, budget);
         var refusedAfterEdit = await Assert.ThrowsAsync<InvalidDataException>(() =>
             PrintedReport.RenderAsync(edited, default, useSavedRows: true));
         Assert.Contains("InvoiceAccSub (/1)", refusedAfterEdit.Message);
         Assert.Contains("complete saved row set is unavailable", refusedAfterEdit.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task SingleTableOddPrefixPackedStringIsRefusedInsteadOfPrintingCorruptedName()
+    {
+        var original = Report("EmbeddedPrintCounter.rpt");
+        var doc = ReportDocument.Open(original);
+        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+        var single = doc.DeleteControl(sub.Id);
+        var singleDoc = ReportDocument.Open(single);
+        if (!singleDoc.Layout.Sections.SelectMany(s => s.Objects).Any(o => o.Binding == "customer.name"))
+        {
+            int details = singleDoc.Layout.Sections.Select((s, i) => (s, i)).First(x => x.s.Name == "Details").i;
+            single = singleDoc.InsertControl(new("", details, "Field", "CustomerNameProbe", new(2000, 0, 4000, 240))
+            {
+                Binding = "customer.name"
+            });
+        }
+
+        ulong fuel = 500_000_000;
+        int budget = PrintData.MaxJsonBytes;
+        var directRefused = Assert.Throws<InvalidDataException>(() => SavedPreviewData.ReadRows(single, ref fuel, ref budget));
+        Assert.Contains("packed record layout", directRefused.Message);
+        Assert.Equal(PrintData.MaxJsonBytes, budget);
+
+        var renderRefused = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(single, default, useSavedRows: true));
+        Assert.Contains("packed record layout", renderRefused.Message);
+
+        var singleSnapshot = (byte[])single.Clone();
+        var reopened = ReportDocument.Open(single);
+        var moved = reopened.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
+        var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
+        var editedSingle = reopened.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
+        Assert.Equal(singleSnapshot, single);
+        Assert.Equal(StreamBytes(single, "SavedRecordsStream 19l"), StreamBytes(editedSingle, "SavedRecordsStream 19l"));
+
+        var afterEditRefused = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(editedSingle, default, useSavedRows: true));
+        Assert.Contains("packed record layout", afterEditRefused.Message);
+
+        var explicitRows = JsonSerializer.SerializeToElement(new[]
+        {
+            new Dictionary<string, object>
+            {
+                ["customer.customer_id"] = 1,
+                ["customer.name"] = "One01\r\nOne02\r\nOne03\r\nOne04",
+                ["customer.account_code"] = "AL-1",
+            },
+            new Dictionary<string, object>
+            {
+                ["customer.customer_id"] = 2,
+                ["customer.name"] = "Two01\r\nTwo02\r\nTwo03\r\nTwo04",
+                ["customer.account_code"] = "BI-2",
+            },
+        });
+        var printed = await PrintedReport.RenderAsync(editedSingle, explicitRows);
+        Assert.Empty(printed.Warnings);
+        string text = AllPageText(printed.Pdf);
+        Assert.Contains("One01", text);
+        Assert.Contains("AL-1", text);
+        Assert.Contains("Two01", text);
+        Assert.Contains("BI-2", text);
+        Assert.DoesNotContain("\u4f00", text);
+        Assert.DoesNotContain("\u5000", text);
     }
 
     [Fact, InvariantCulture]
@@ -243,9 +307,21 @@ public sealed class SavedRowsTests
         var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
         var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 } } });
 
-        ulong fuel = 500_000_000;
-        int budget = PrintData.MaxJsonBytes;
-        using var mainRows = SavedPreviewData.ReadRows(edited, ref fuel, ref budget);
+        var mainRows = new[]
+        {
+            new Dictionary<string, object>
+            {
+                ["customer.customer_id"] = 1,
+                ["customer.name"] = "One01\r\nOne02\r\nOne03\r\nOne04",
+                ["customer.account_code"] = "AL-1",
+            },
+            new Dictionary<string, object>
+            {
+                ["customer.customer_id"] = 2,
+                ["customer.name"] = "Two01\r\nTwo02\r\nTwo03\r\nTwo04",
+                ["customer.account_code"] = "BI-2",
+            },
+        };
         var validChild = new[]
         {
             new Dictionary<string, object> { ["invoice.invoice_id"] = 11, ["invoice.customer_id"] = 1, ["invoice.amount_gross"] = 17m },
@@ -255,17 +331,17 @@ public sealed class SavedRowsTests
 
         var withChild = await PrintedReport.RenderAsync(edited, JsonSerializer.SerializeToElement(new
         {
-            rows = mainRows.RootElement,
+            rows = mainRows,
             subreports = new Dictionary<string, object> { ["/1"] = validChild }
         }));
         var withEmpty = await PrintedReport.RenderAsync(edited, JsonSerializer.SerializeToElement(new
         {
-            rows = mainRows.RootElement,
+            rows = mainRows,
             subreports = new Dictionary<string, object> { ["/1"] = Array.Empty<object>() }
         }));
         var withMissing = await PrintedReport.RenderAsync(edited, JsonSerializer.SerializeToElement(new
         {
-            rows = mainRows.RootElement
+            rows = mainRows
         }));
 
         Assert.Empty(withChild.Warnings);
@@ -278,9 +354,13 @@ public sealed class SavedRowsTests
         string childText = AllPageText(withChild.Pdf);
         string emptyText = AllPageText(withEmpty.Pdf);
         string missingText = AllPageText(withMissing.Pdf);
+        Assert.Contains("One01", childText);
+        Assert.Contains("Two01", childText);
         Assert.Contains("AL-1", childText);
         Assert.Contains("BI-2", childText);
         Assert.Matches(@"(?s)11\s+17\.00.*12\s+29\.00.*AL-1.*21\s+41\.00.*BI-2", childText);
+        Assert.Contains("One01", emptyText);
+        Assert.Contains("Two01", emptyText);
         Assert.Contains("AL-1", emptyText);
         Assert.Contains("BI-2", emptyText);
         Assert.DoesNotContain("17.00", emptyText);
@@ -303,6 +383,12 @@ public sealed class SavedRowsTests
         var original = ControlTests.CreateSavedSubreport(orders, Report("SavedChildLines.rpt"));
         var snapshot = (byte[])original.Clone();
         var baseline = await PrintedReport.RenderAsync(original, default, useSavedRows: true);
+        using (var baseJson = JsonDocument.Parse(baseline.RefreshedData!))
+        {
+            var baseChild = baseJson.RootElement.GetProperty("subreports").GetProperty("/7").EnumerateArray().ToArray();
+            Assert.Equal(["BATCH-A", "BATCH-A", "BATCH-A"], baseChild.Select(r => r.GetProperty("underlay_probe1.batch").GetString()));
+            Assert.Equal(["R1", "R2", "R3"], baseChild.Select(r => r.GetProperty("underlay_probe1.row_label").GetString()));
+        }
         var doc = ReportDocument.Open(original);
         var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
         var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
@@ -317,6 +403,12 @@ public sealed class SavedRowsTests
         Assert.Equal(30, afterEdit.SavedRowCount);
         Assert.Equal(new SavedSubreportCounts(1, 3), afterEdit.SavedSubreports);
         Assert.Equal(baseline.RefreshedData, afterEdit.RefreshedData);
+        using (var afterJson = JsonDocument.Parse(afterEdit.RefreshedData!))
+        {
+            var afterChild = afterJson.RootElement.GetProperty("subreports").GetProperty("/7").EnumerateArray().ToArray();
+            Assert.Equal(["BATCH-A", "BATCH-A", "BATCH-A"], afterChild.Select(r => r.GetProperty("underlay_probe1.batch").GetString()));
+            Assert.Equal(["R1", "R2", "R3"], afterChild.Select(r => r.GetProperty("underlay_probe1.row_label").GetString()));
+        }
         for (int page = 1; page <= 6; page++)
         {
             var printed = PrintedReport.ReadPage(afterEdit.Pdf, page);
@@ -338,9 +430,9 @@ public sealed class SavedRowsTests
         using var data = JsonDocument.Parse(baseline.RefreshedData!);
         var rows = data.RootElement.GetProperty("rows").EnumerateArray().ToArray();
         Assert.Equal(121, rows.Length);
-        Assert.Equal("Row001", rows[0].GetProperty("customer.name").GetString());
+        var expectedNames = Enumerable.Range(1, 121).Select(i => $"Row{i:000}").ToArray();
+        Assert.Equal(expectedNames, rows.Select(r => r.GetProperty("customer.name").GetString()));
         Assert.Equal(2m, rows[0].GetProperty("customer.credit_limit").GetDecimal());
-        Assert.Equal("Row121", rows[^1].GetProperty("customer.name").GetString());
         Assert.Equal(122m, rows[^1].GetProperty("customer.credit_limit").GetDecimal());
         var replay = await PrintedReport.RenderAsync(original, data.RootElement);
         var first = PrintedReport.ReadPage(baseline.Pdf, 1);
@@ -364,10 +456,14 @@ public sealed class SavedRowsTests
         Assert.Equal(snapshot, original);
         Assert.NotEqual(snapshot, edited);
         Assert.Equal(shifted, ReportDocument.Open(edited).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);
+        Assert.Equal(StreamBytes(original, "SavedRecordsStream 4l"), StreamBytes(edited, "SavedRecordsStream 4l"));
         var afterEdit = await PrintedReport.RenderAsync(edited, default, useSavedRows: true);
         Assert.Empty(afterEdit.Warnings);
         Assert.Equal(121, afterEdit.SavedRowCount);
         Assert.Equal(baseline.RefreshedData, afterEdit.RefreshedData);
+        using var afterData = JsonDocument.Parse(afterEdit.RefreshedData!);
+        Assert.Equal(expectedNames, afterData.RootElement.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("customer.name").GetString()));
+        Assert.Contains("Row001", PrintedReport.ReadPage(afterEdit.Pdf, 1).Text);
         Assert.Contains("Row121", PrintedReport.ReadPage(afterEdit.Pdf, 5).Text);
     }
 
