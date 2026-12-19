@@ -69,6 +69,63 @@ public sealed class MissingSubreportDataTests
     }
 
     [Fact]
+    public void ASharedAliasCanAddressTwoPlacementsOfOneDesign()
+    {
+        var parent = Rows();
+        var child = Rows();
+        child.Fields.Add(new ParameterField { Name = "Region", DataType = "String" });
+        Place(parent, child, 7, "Outbound");
+        Place(parent, child, 7, "Inbound", 900);
+        var shared = JsonSerializer.Deserialize<JsonElement>("""
+            {"subreports":{"Shipping.rpt":[{"Item":"Bag"}]},
+             "subreportParameters":{"shipping":{"Region":"West"}}}
+            """);
+        var data = PrintData.Read(shared, parent);
+        Assert.Single(data.SubreportData);
+        foreach (var placement in parent.Sections.Single().Objects.OfType<SubreportObject>())
+            Assert.Equal("West", placement.ParameterValueOverrides["Region"]);
+    }
+
+    [Fact]
+    public void ASharedAliasCannotCrossIntoANestedDesign()
+    {
+        var parent = Rows();
+        var child = Rows();
+        child.Fields.Add(new ParameterField { Name = "Region", DataType = "String" });
+        Place(parent, child, 7, "Outbound");
+        var nested = Rows();
+        nested.Fields.Add(new ParameterField { Name = "Region", DataType = "String" });
+        Place(child, nested, 8, "International");
+        var values = JsonSerializer.Deserialize<JsonElement>("""{"shipping":{"Region":"North"}}""");
+        var choices = Assert.Throws<ArgumentException>(() => PrintSubreportParameters.Read(parent, values));
+        Assert.Contains("multiple subreports", choices.Message);
+        Assert.Contains("/7/8", choices.Message);
+        var data = JsonSerializer.Deserialize<JsonElement>("""{"subreports":{"shipping":[]}}""");
+        var rows = Assert.Throws<ArgumentException>(() => PrintData.Read(data, parent));
+        Assert.Contains("multiple subreports", rows.Message);
+        Assert.Contains("/7/8", rows.Message);
+    }
+
+    [Fact]
+    public void ARepeatedParentReusesOneNestedPlacement()
+    {
+        var parent = Rows();
+        var child = Rows();
+        var nested = Rows();
+        nested.Fields.Add(new ParameterField { Name = "Region", DataType = "String" });
+        Place(parent, child, 7, "Outbound");
+        Place(parent, child, 7, "Inbound", 900);
+        Place(child, nested, 8, "International");
+        var data = PrintData.Read(JsonSerializer.Deserialize<JsonElement>("""
+            {"subreports":{"/7/8":[{"Item":"Bag"}]},
+             "subreportParameters":{"/7/8":{"Region":"North"}}}
+            """), parent);
+        Assert.Equal("Bag", data.SubreportData["/7/8"].Rows[0]["Item"]);
+        var inner = child.Sections.Single().Objects.OfType<SubreportObject>().Single();
+        Assert.Equal("North", inner.ParameterValueOverrides["Region"]);
+    }
+
+    [Fact]
     public async Task AChildInsideAChildUsesTheCompleteScope()
     {
         var parent = Rows();

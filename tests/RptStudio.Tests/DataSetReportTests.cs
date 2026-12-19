@@ -1473,6 +1473,25 @@ public sealed class DataSetReportTests
         string text = PrintedReport.ReadPage(scoped.Pdf, 1).Text;
         Assert.Contains("ChildOne", text);
         Assert.Contains("ChildTwo", text);
+
+        static object[] Rows(string name) =>
+            [new { name, account_code = "A1", tier = "T", credit_limit = 10m }];
+        static JsonElement Preview(Dictionary<string, object> subreports) =>
+            JsonSerializer.SerializeToElement(new { rows = Rows("MainCust"), subreports });
+
+        var byScope = await PrintedReport.RenderAsync(template, Preview(new()
+        {
+            ["/1"] = Rows("ChildOne"),
+            ["/2"] = Rows("ChildTwo")
+        }));
+        Assert.Empty(byScope.Warnings);
+        Assert.Equal(text, PrintedReport.ReadPage(byScope.Pdf, 1).Text);
+
+        var ambiguous = Preview(new() { ["totals.RPT"] = Rows("ChildOne") });
+        var ambiguousError = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(template, ambiguous));
+        Assert.Contains("multiple subreports", ambiguousError.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("/1", ambiguousError.Message);
+        Assert.Contains("/2", ambiguousError.Message);
     }
 
     [Fact]

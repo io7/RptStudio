@@ -118,6 +118,34 @@ public sealed class SubreportFormatTests
     }
 
     [Fact]
+    public async Task AChildTabRequiresTheSpecificDesignWhenTwoImportsShareAFileName()
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Imported()).InsertControl(
+            new("", 0, "Subreport", "ReturnView", new(0, 950, 9000, 900))
+            { Report = Read("ReportCustomer.rpt"), ReportName = "Order lines.rpt" }));
+        var template = doc.SetObjectFormat(new(Target(doc, "OrderView"), [new("OnDemand", "true")]));
+        var byName = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[{}],"subreports":{
+              "OrderView":[{"CustomerID":1,"CustomerName":"Pine Leaf"}],
+              "ReturnView":[{"CustomerID":2,"CustomerName":"Elm Wood"}]}}
+            """);
+        var parent = await PrintedReport.RenderAsync(template, byName);
+        var target = Assert.Single(parent.Links).Target;
+        var child = await SubreportPreview.RenderAsync(template, byName, [target]);
+        string page = PrintedReport.ReadPage(child.Pdf, 1).Text;
+        Assert.Contains("Pine Leaf", page);
+        Assert.DoesNotContain("Elm Wood", page);
+
+        var shared = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[{}],"subreports":{"order lines":[{"CustomerID":1,"CustomerName":"Pine Leaf"}]}}
+            """);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(template, shared));
+        var drill = await Assert.ThrowsAsync<ArgumentException>(() => SubreportPreview.RenderAsync(template, shared, [target]));
+        Assert.Contains("multiple subreports", error.Message);
+        Assert.Equal(error.Message, drill.Message);
+    }
+
+    [Fact]
     public async Task AChildTabUsesTheSuppliedParameterAndRowsFromTheSamePlacement()
     {
         var doc = ReportDocument.Open(Read("LinkedSubreport.rpt"));

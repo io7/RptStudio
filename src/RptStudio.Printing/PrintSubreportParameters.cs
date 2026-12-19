@@ -121,10 +121,9 @@ internal static class PrintSubreportParameters
         var children = PrintData.ScopedSubreports(report).ToArray();
         foreach (var entry in input.EnumerateObject())
         {
-            var matches = children.Where(child => PrintData.Matches(child.Placement, child.Scope, entry.Name)).ToArray();
-            if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{entry.Name}'.");
+            var matches = PrintData.ResolveSubreportKey(children, entry.Name);
             if (entry.Value.ValueKind != JsonValueKind.Object) throw new ArgumentException($"Supply an object of parameter values for '{entry.Name}'.");
-            foreach (var (sub, _) in matches)
+            foreach (var sub in matches)
                 SetValues(sub, entry.Value);
         }
     }

@@ -107,13 +107,8 @@ internal static class TablePrintInput
             {
                 foreach (var (key, tables) in subreportSets)
                 {
-                    var matches = children.Where(c => PrintData.Matches(c.Placement, c.Scope, key)).ToArray();
-                    if (matches.Length == 0)
-                        throw new ArgumentException($"No subreport is named '{key}'.", "subreports");
-                    var scopes = matches.Select(m => m.Scope).Distinct(StringComparer.Ordinal).ToArray();
-                    if (scopes.Length > 1)
-                        throw new ArgumentException($"Subreport key '{key}' matches multiple subreports. Use a structural scope such as '{scopes[0]}' or '{scopes[1]}'.", "subreports");
-                    if (matches.Any(c => !assigned.Add(c.Placement)))
+                    var matches = PrintData.ResolveSubreportKey(children, key, "subreports");
+                    if (matches.Any(c => !assigned.Add(c)))
                         throw new ArgumentException($"Duplicate data for subreport '{key}'.", "subreports");
                     explicitEntries.Add((key, tables));
                 }

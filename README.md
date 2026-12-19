@@ -100,7 +100,7 @@ To refresh from a local SQLite test database, open **Print preview → Preview d
 
 In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
 
-To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. The offline reader uses the native storage path, such as `/7` or `/7/8`, so equally named children can receive different rows. This example works with `tests/fixtures/ComponentGallery.rpt`.
+To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. If the name identifies more than one embedded design, use the native storage paths shown in the error, such as `/7` and `/7/8`. This applies to both `subreports` and `subreportParameters`. Several placements of the same design can still share one set of rows. This example works with `tests/fixtures/ComponentGallery.rpt`.
 
 ```json
 {

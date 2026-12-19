@@ -104,8 +104,7 @@ internal static class PrintData
         var assigned = new HashSet<SubreportObject>();
         foreach (var entry in entries.EnumerateObject())
         {
-            var matches = children.Where(c => Matches(c.Placement, c.Scope, entry.Name)).Select(c => c.Placement).ToArray();
-            if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{entry.Name}'.");
+            var matches = ResolveSubreportKey(children, entry.Name);
             if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{entry.Name}'.");
             var value = entry.Value;
             if (value.ValueKind != JsonValueKind.Array && !(value.ValueKind == JsonValueKind.Object &&
@@ -160,6 +159,19 @@ internal static class PrintData
 
     internal static bool Matches(SubreportObject child, string scope, string key) =>
         IsScope(key) ? scope == key : child.IsNamed(key);
+
+    internal static SubreportObject[] ResolveSubreportKey(
+        IEnumerable<(SubreportObject Placement, string Scope)> children, string key, string? paramName = null)
+    {
+        var matches = children.Where(c => Matches(c.Placement, c.Scope, key)).ToArray();
+        if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{key}'.", paramName);
+        // One design can have several placements. Distinct designs can also share a file name.
+        var scopes = matches.Select(c => c.Scope).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        if (scopes.Length > 1)
+            throw new ArgumentException($"Subreport key '{key}' matches multiple subreports. Use a structural scope such as '{scopes[0]}' or '{scopes[1]}'.", paramName);
+        // A shared parent can lead us to the same nested placement more than once.
+        return matches.Select(c => c.Placement).Distinct().ToArray();
+    }
 
     internal static IEnumerable<(SubreportObject Placement, string Scope)> ScopedSubreports(ReportDefinition report, string parent = "", bool includeUnavailable = false)
     {
