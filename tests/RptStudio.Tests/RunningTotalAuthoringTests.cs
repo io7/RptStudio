@@ -323,6 +323,47 @@ public sealed class RunningTotalAuthoringTests
         Assert.Null(Field(damaged).RecoveredRunningTotal);
     }
 
+    [Theory]
+    [InlineData("ledger/Ledger", "AllCnt")]
+    [InlineData("ledger/Ledger", "ItemMin")]
+    [InlineData("runningtotals/RtOpsDate-placed", "DateMax")]
+    [InlineData("runningtotals/RtReset-placed", "RsGrpCur")]
+    public void ApplyingTheDisplayedRunningTotalSettingsKeepsTheStoredDefinition(string file, string name)
+    {
+        var original = Load(file);
+        var doc = ReportDocument.Open(original);
+        var entry = Assert.Single(doc.Layout.RunningTotalEntries!, e => e.Name == name);
+        Assert.True(entry.CanEdit);
+        var same = new NewRunningTotal("", name, entry.Field, entry.Function,
+            entry.Parameter, entry.SecondaryField, entry.Evaluate, entry.Reset);
+        Assert.Equal(original, doc.SetRunningTotal(new("", "Edit", name, same)));
+    }
+
+    [Fact]
+    public void PlacedTextTotalRejectsANumericResultEvenWhenItsSavedHeaderSaysNumber()
+    {
+        var doc = Ledger();
+        var entry = Assert.Single(doc.Layout.RunningTotalEntries!, e => e.Name == "ItemMin");
+        Assert.Equal(1, entry.PlacedCount);
+        var error = Assert.Throws<ArgumentException>(() => doc.SetRunningTotal(new("", "Edit", entry.Name,
+            new("", entry.Name, "Entry.Amount", "Sum"))));
+        Assert.StartsWith("Delete the placed running total fields", error.Message);
+    }
+
+    [Fact]
+    public void PlacedTextTotalCanSwitchFromMinimumToMaximum()
+    {
+        var doc = Ledger();
+        var entry = Assert.Single(doc.Layout.RunningTotalEntries!, e => e.Name == "ItemMin");
+        var updated = doc.SetRunningTotal(new("", "Edit", entry.Name,
+            new("", entry.Name, entry.Field, "Maximum", Evaluate: entry.Evaluate, Reset: entry.Reset)));
+        var reopened = ReportDocument.Open(updated);
+        var changed = Assert.Single(reopened.Layout.RunningTotalEntries!, e => e.Name == entry.Name);
+        Assert.Equal("Maximum", changed.Function);
+        Assert.Equal(1, changed.PlacedCount);
+        Assert.Equal(entry.Field, changed.Field);
+    }
+
     [Fact]
     public void EditRunningTotalUpdatesDefinitionPreservesSlotAndNoOpIsByteIdentical()
     {

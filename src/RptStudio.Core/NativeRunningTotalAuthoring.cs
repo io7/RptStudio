@@ -240,12 +240,19 @@ internal sealed class NativeRunningTotalAuthoring
         string trimmed = request.Name?.Trim() ?? "";
         if (!string.Equals(trimmed, item.Native.Name, StringComparison.Ordinal))
             throw new ArgumentException("Use Rename to change the name of a running total.");
+        // Older definitions can carry a generic Number header even for text or date
+        // results. Applying the displayed settings must preserve the original record.
+        var current = item.Described;
+        if (request.Field == current.Field && request.Function == current.Function &&
+            request.Parameter == current.Parameter && request.SecondaryField == current.SecondaryField &&
+            request.Evaluate == item.Evaluate && request.Reset == item.Reset) return null;
+
         byte[] frame = options.Encode(part, layout, request with { Name = item.Native.Name }, skipNameCheck: true, out var newType);
-        byte[] oldFrame = part.Payload.AsSpan(item.Record.StreamOffset, NativeFieldPool.EndOf(part.Records, item.Record) - item.Record.StreamOffset).ToArray();
-        if (frame.AsSpan().SequenceEqual(oldFrame)) return null;
-        int? oldCategory = ResultCategory(ReadStoredType(item.Record));
-        int newCategory = ResultCategory(newType.Type);
-        if (oldCategory.HasValue && oldCategory.Value != newCategory)
+        // CheckEditable guarantees a declared source. Use the writer's result rule
+        // for both definitions so a stale header cannot bypass the placement check.
+        var oldField = part.DatabaseFields.Resolve(current.Field);
+        var oldType = RunningTotalOptions.ResultType(item.Native.Operation, oldField.NativeType!);
+        if (ReportScripts.ResultKind(oldType.Type) != ReportScripts.ResultKind(newType.Type))
         {
             var uses = Uses(item.Native.Name);
             if (uses.Any(u => !u.Placement))
@@ -255,18 +262,6 @@ internal sealed class NativeRunningTotalAuthoring
         }
         return NativeFieldPool.Locate(part.Payload, part.Records)!.Replace(item.Record, frame);
     }
-
-    private static byte? ReadStoredType(TslvRecord record128)
-    {
-        if (!NativeDatabaseFields.Nested(record128.Data, 126, out var total) ||
-            !NativeDatabaseFields.Nested(total, 113, out var definition) ||
-            definition.Length < 5) return null;
-        int length = BinaryPrimitives.ReadInt32BigEndian(definition.AsSpan(0));
-        if (length < 1 || 4 + length >= definition.Length) return null;
-        return definition[4 + length];
-    }
-
-    private static int ResultCategory(byte? type) => type is byte code ? ReportScripts.ResultKind(code) : 0;
 
     internal byte[]? Rename(string name, string newName)
     {
