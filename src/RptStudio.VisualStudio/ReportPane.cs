@@ -564,5 +564,5 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     public int SaveCompleted(string name) => VSConstants.S_OK;
     public int InitNew(uint format) => VSConstants.E_NOTIMPL;
     public int SetUntitledDocPath(string name) => VSConstants.E_NOTIMPL;
-    int IVsPersistDocData.Close() { cookie = 0; ClosePropertyBrowser(); return VSConstants.S_OK; }
+    int IVsPersistDocData.Close() { cookie = 0; surface.Close(); ClosePropertyBrowser(); return VSConstants.S_OK; }
 }

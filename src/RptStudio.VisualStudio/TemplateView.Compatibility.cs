@@ -21,7 +21,8 @@ internal sealed partial class TemplateView
         ToolTip = "Applies to all reports in Visual Studio. Extended mode allows diagonal lines. SAP’s designer may straighten them."
     };
     private readonly Expander features = new() { Margin = new Thickness(10, 2, 10, 6), Visibility = Visibility.Collapsed };
-    private static event Action<bool>? ModeChanged;
+    private static readonly CompatibilityModeChannel ModeChanges = new();
+    private Action? detachCompatibility;
     internal bool Extended { get; private set; }
 
     internal void BindCompatibility(IServiceProvider site)
@@ -51,9 +52,11 @@ internal sealed partial class TemplateView
             if (!extended && insertKind == "Diagonal") selectTool.IsChecked = true;
             diagonalTool.Visibility = extended ? Visibility.Visible : Visibility.Collapsed;
         }
+        detachCompatibility = () => ModeChanges.Detach(ShowMode);
         Loaded += (_, _) =>
         {
-            ModeChanged += ShowMode;
+            if (detachCompatibility == null) return;
+            ModeChanges.Attach(ShowMode);
             try
             {
                 ShowMode(store.CollectionExists(SettingsCollection) && store.GetBoolean(SettingsCollection, ModeKey, false));
@@ -64,7 +67,7 @@ internal sealed partial class TemplateView
                 ShowError("Cannot read the compatibility mode. " + e.Message);
             }
         };
-        Unloaded += (_, _) => ModeChanged -= ShowMode;
+        Unloaded += (_, _) => ModeChanges.Detach(ShowMode);
         compatibility.SelectionChanged += (_, _) =>
         {
             bool next = compatibility.SelectedIndex == 1;
@@ -80,8 +83,14 @@ internal sealed partial class TemplateView
                 ShowError("Cannot save the compatibility mode. " + e.Message);
                 return;
             }
-            ModeChanged?.Invoke(next);
+            ModeChanges.Publish(next);
         };
+    }
+
+    internal void Close()
+    {
+        detachCompatibility?.Invoke();
+        detachCompatibility = null;
     }
 
     private bool Diagonal(TemplateObject obj)
