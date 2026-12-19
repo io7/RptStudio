@@ -118,6 +118,11 @@ async function exercise(session) {
     assert.equal(await view.locator('#properties h3').textContent(), name);
   }
   const moved = new Map();
+  const original = await run('inspect', await fs.readFile(report));
+  const heading = layout => layout.sections.flatMap(s=>s.objects).find(o=>o.name==='Text1');
+  const parent = heading(original);
+  const child = heading(original.subreports[0].layout);
+  assert.notEqual(parent.id, child.id);
   await select('Text','Text1');
   await view.getByLabel('Font family').fill('Courier New');
   await view.getByLabel('Size in points').fill('12.35');
@@ -162,12 +167,13 @@ async function exercise(session) {
   await view.getByLabel('Label text').fill('Edited inside subreport');
   await view.locator('#filename').click();
   await saveFile(report);
-  const saved = await run('inspect', await fs.readFile(report));
-  assert.ok(saved.subreports[0].layout.sections.flatMap(s=>s.objects).some(o=>o.text==='Edited inside subreport'),
-    'The saved report is missing the subreport edit');
   await closeFile(report);
   view = await openFile(report);
   const model = await run('inspect', await fs.readFile(report));
+  const savedChild = heading(model.subreports[0].layout);
+  assert.equal(heading(model).text, parent.text);
+  assert.equal(savedChild.text, 'Edited inside subreport');
+  assert.deepEqual(savedChild.font, child.font);
   const objects = model.sections.flatMap(s=>s.objects);
   for (const [name, expected] of moved) {
     const object = objects.find(o=>o.name===name);
@@ -188,6 +194,12 @@ async function exercise(session) {
   assert.equal(await view.getByLabel('Label text').inputValue(), 'Revised heading');
   await select('Cross-tab','Pivot');
   assert.equal(await view.getByLabel('Row totals').isChecked(), false);
+  await select('Subreport','Subreport1');
+  await view.getByRole('button',{name:'Open subreport'}).click();
+  await select('Text','Text1');
+  assert.equal(await view.getByLabel('Label text').inputValue(), 'Edited inside subreport');
+  assert.equal(await view.getByLabel('Font family').inputValue(), child.font.family);
+  assert.equal(Number(await view.getByLabel('Size in points').inputValue()), child.font.size);
   await closeFile(report);
   const productCatalog = path.join(workspace,'ProductCatalog.rpt');
   view = await openFile(productCatalog);

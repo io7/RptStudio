@@ -466,6 +466,15 @@ EndGlobal
             Invoke-EditorButton 'RptStudioApplyFont'
         }
     }
+    $parentTitle = $initial.Sections.Objects | Where-Object Name -ceq 'Text1'
+    $childTitle = $initial.Subreports[0].Layout.Sections.Objects | Where-Object Name -ceq 'Text1'
+    $placement = $initial.Sections.Objects | Where-Object Name -ceq 'Subreport1'
+    (Editor-Control ('RptStudioObject' + $placement.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-EditorButton 'RptStudioOpenSubreport'
+    (Editor-Control ('RptStudioObject' + $childTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { Find-Label $childTitle.Text } 'original embedded title' | Out-Null
+    Set-EditorValue 'RptStudioLabelText' 'Edited inside subreport'
+    Wait-For { Find-Label 'Edited inside subreport' } 'changed embedded title' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved component gallery' | Out-Null
     Close-Report $gallery
@@ -476,8 +485,14 @@ EndGlobal
     foreach ($drawing in $drawings) {
         if ($drawing.Text -cne ('Revised ' + $drawing.Name)) { throw "Lost title for $($drawing.Name)." }
     }
-    $font = ($saved.Sections.Objects | Where-Object Name -eq 'Text1').Font
-    if ($font.Family -cne 'Courier New' -or $font.Size -ne 14) { throw 'The saved native font differs.' }
+    $savedParent = $saved.Sections.Objects | Where-Object Name -ceq 'Text1'
+    $savedChild = $saved.Subreports[0].Layout.Sections.Objects | Where-Object Name -ceq 'Text1'
+    if ($savedParent.Font.Family -cne 'Courier New' -or $savedParent.Font.Size -ne 14 -or $savedParent.Text -cne $parentTitle.Text) {
+        throw 'The parent must keep its text and use the edited font.'
+    }
+    if ($savedChild.Text -cne 'Edited inside subreport' -or $savedChild.Font.Family -cne $childTitle.Font.Family -or $savedChild.Font.Size -ne $childTitle.Font.Size) {
+        throw 'The child must keep its font and use the edited text.'
+    }
 
     Close-Report $gallery
     $catalog = Join-Path $temp 'Catalog.rpt'
