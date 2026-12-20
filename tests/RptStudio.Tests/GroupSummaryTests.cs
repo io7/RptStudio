@@ -91,6 +91,94 @@ public sealed class GroupSummaryTests
     }
 
     [Fact]
+    public async Task PopulationStatisticsUseTheNumericSourceResetBetweenGroupsAndReuseDefinitions()
+    {
+        var original = Sample("GroupDrawings.rpt");
+        var doc = ReportDocument.Open(original);
+        var group = Assert.Single(doc.Layout.Groups);
+        var expected = new[] {
+            ("PopulationStandardDeviation", "Population standard deviation", "PopStdDev", (byte)8),
+            ("PopulationVariance", "Population variance", "PopVar", (byte)7)
+        };
+        byte[] saved = original;
+        foreach (var (name, label, prefix, operation) in expected)
+        {
+            var current = ReportDocument.Open(saved);
+            var function = Assert.Single(current.Layout.SummaryFunctions, f => f.Name == name);
+            Assert.Equal(label, function.Label);
+            Assert.True(function.NumericOnly);
+            Assert.Throws<ArgumentException>(() => current.InsertGroupSummary(new(group.Id, "customer.name", name)));
+
+            var request = new NewGroupSummary(group.Id, "customer.credit_limit", name);
+            int beforeCount = Summaries(saved).Length;
+            saved = current.InsertGroupSummary(request);
+            var reopened = ReportDocument.Open(saved);
+            var summaries = Summaries(saved);
+            Assert.Equal(beforeCount + 1, summaries.Length);
+            Assert.True(NativeDatabaseFields.Nested(summaries[^1].Data, 126, out var value));
+            var definition = Assert.IsType<NativeSummaryDefinition>(NativeSummaryDefinition.Read(value));
+            Assert.Equal(operation, definition.Operation);
+            Assert.Equal(request.Field, definition.Summarized.Name);
+            Assert.Equal(new byte[] { 0, 1, 0, 1 }, summaries[^1].Data[^4..]);
+            Assert.Equal(summaries.Select(s => s.Data), Summaries(reopened.InsertGroupSummary(request)).Select(s => s.Data));
+            var placed = reopened.Layout.Sections.Single(s => s.Name == "Group footer 0").Objects
+                .Last(o => o.Name.StartsWith("GroupSummary", StringComparison.Ordinal));
+            Assert.Equal(prefix + " of customer.credit_limit", placed.Detail);
+        }
+        Assert.Equal(StreamBytes(original, name: "QESession"), StreamBytes(saved, name: "QESession"));
+
+        using var rows = JsonDocument.Parse(Sample("SummaryCustomers.json"));
+        var print = await PrintedReport.RenderAsync(saved, rows.RootElement);
+        Assert.Empty(print.Warnings);
+        var page = PrintedReport.ReadPage(print.Pdf, 1);
+        Assert.Equal(1, page.Count);
+        Assert.Matches(@"(?s)North.*?30\.00\s+16\.33\s+266\.67\s+South.*?16\.00\s+0\.00\s+0\.00\s*$", page.Text);
+    }
+
+    [Fact]
+    public async Task PopulationSummariesResolveSharedColumnsWithoutDetailPlacements()
+    {
+        byte[] saved = Sample("ProductCatalog.rpt");
+        var layout = ReportDocument.Open(saved).Layout;
+        var group = layout.Groups.Single(g => g.Field == "cat_class.name");
+        int details = layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        foreach (var table in new[] { "cat_class", "cat_group" })
+        {
+            var doc = ReportDocument.Open(saved);
+            saved = doc.InsertControl(new("", details, "Field", table + "Id", new(0, 500, 1400, 240)) { Binding = table + ".parent_id" });
+            var reopened = ReportDocument.Open(saved);
+            saved = reopened.DeleteControl(reopened.Layout.Sections[details].Objects.Single(o => o.Name == table + "Id").Id);
+        }
+        foreach (var source in new[] { "cat_class.parent_id", "cat_group.parent_id" })
+            foreach (var function in new[] { "PopulationVariance", "PopulationStandardDeviation" })
+                saved = ReportDocument.Open(saved).InsertGroupSummary(new(group.Id, source, function));
+        var data = JsonNode.Parse(Sample("LinkedProducts.json"))!;
+        data["tables"]!["product"]![1]!["category_id"] = 41;
+        data["tables"]!["cat_class"]!.AsArray().Add(new JsonObject { ["category_id"] = 41, ["parent_id"] = 50, ["name"] = "Furniture" });
+        data["tables"]!["cat_group"]!.AsArray().Add(new JsonObject { ["category_id"] = 50, ["parent_id"] = 29, ["name"] = "Interior" });
+        data["tables"]!["cat_division"]!.AsArray().Add(new JsonObject { ["category_id"] = 29, ["name"] = "Home" });
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        var page = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Matches(@"100\.00\s+10\.00\s+4\.00\s+2\.00", page.Text);
+    }
+
+    [Fact]
+    public async Task SingleObservationGroupPrintsZeroForPopulationAndBlankForSample()
+    {
+        byte[] saved = Sample("GroupDrawings.rpt");
+        string group = Assert.Single(ReportDocument.Open(saved).Layout.Groups).Id;
+        foreach (string func in new[] { "StandardDeviation", "Variance", "PopulationStandardDeviation", "PopulationVariance" })
+            saved = ReportDocument.Open(saved).InsertGroupSummary(new(group, "customer.credit_limit", func));
+        using var rows = JsonDocument.Parse(Sample("CustomerGroups.json"));
+        var result = await PrintedReport.RenderAsync(saved, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        var page = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Equal(1, page.Count);
+        Assert.Matches(@"(?s)Key\s+Birch.*?50\.00\s+0\.00\s+0\.00\s+Strategic", page.Text);
+    }
+
+    [Fact]
     public async Task ASingleObservationLeavesSampleVarianceBlank()
     {
         var doc = ReportDocument.Open(Sample("GroupDrawings.rpt"));
