@@ -240,7 +240,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
-        var reportNumbers = string.IsNullOrEmpty(report.Language) ? CultureInfo.InvariantCulture.NumberFormat :
+        var reportNumbers = string.IsNullOrEmpty(report.Language) ? CultureInfo.CurrentCulture.NumberFormat :
             CultureInfo.GetCultureInfo(report.Language).NumberFormat;
 
         LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format)
@@ -271,8 +271,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (item.RunningTotalFormats?.GetValueOrDefault(type) is { } pattern)
                 format = format with { FormatString = pattern };
             var display = NumberDisplay.Read(part.Records, control, type, part.Formulas, format, reportNumbers: reportNumbers);
+            if (!allowPageSymbol && display is { OneSymbolPerPage: true })
+                display = display with { OneSymbolPerPage = false };
             return display is { HasDynamicFormulas: false } &&
-                (display.HasCustomSeparators || allowPageSymbol && display.HasStaticOneSymbolPerPage)
+                (display.HasCustomSeparators || display.HasStaticOneSymbolPerPage)
                 ? item with { NumberDisplay = display, NumberPattern = format.FormatString, NumberLanguage = report.Language }
                 : item;
         }

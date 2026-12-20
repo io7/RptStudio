@@ -1,7 +1,9 @@
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
+using RptStudio.Core.Legacy85;
 using RptStudio.Printing;
+using RptStudio.Tests.Legacy85;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -26,6 +28,7 @@ public sealed class PrintedSeparatorTests
     [InlineData(" ", ",", true, "1 234,56", "-2 345,67")]
     [InlineData(" ", ".", true, "1 234.56", "-2 345.67")]
     [InlineData(".", ",", false, "1234,56", "-2345,67")]
+    [InlineData(" ", ".", false, "1234.56", "-2345.67")]
     public async Task PrintedAmountsUseTheSavedFieldSeparators(string thousands, string decimals,
         bool group, string positive, string negative)
     {
@@ -90,18 +93,15 @@ public sealed class PrintedSeparatorTests
         Assert.Matches(@"234[.,]56", text);
     }
 
-    [Fact]
-    public async Task TheGroupSumUsesItsOwnSeparatorSettings()
-    {
-        var grouped = ReportDocument.Open(Orders()).InsertGroup(new("", "Orders.Team", "Ascending", "Orders.Amount"));
-        // The group subtotal has no number tab in the editor. Set the stored number format directly.
-        var report = NativeReportFixture.ReplaceContents(grouped, "", envelope =>
+    // Summaries have no Number tab in the editor. Set the stored number format directly.
+    private static byte[] FormatSum(byte[] bytes, bool currency = false) =>
+        NativeReportFixture.ReplaceContents(bytes, "", envelope =>
         {
             var payload = ContentsCodec.Decode(envelope);
             void Set(int tag, int column, string value)
             {
                 var records = TslvReader.ReadAll(payload);
-                var summary = ControlRecord.Read(payload, records, "").Single(c => c.Reference == "Sum of Orders.Amount");
+                var summary = ControlRecord.Read(payload, records, "").Single(c => c.SummarySlot != null || c.RunningTotalSlot != null);
                 var formats = summary.FormatRecords(records).Where(r => r.Tag == tag);
                 var record = tag == 249 ? NumberDisplay.Select(formats, 6)! : formats.Single();
                 var block = FormatProperties.Block.Read(record, record.StreamOffset, 8 + record.Data.Length)!;
@@ -111,14 +111,52 @@ public sealed class PrintedSeparatorTests
             Set(241, 1, "0");
             Set(249, 2, "1");
             Set(249, 4, "2");
+            Set(249, 5, "9");
+            if (currency)
+            {
+                Set(249, 6, "2");
+                Set(249, 7, "1");
+                Set(249, 8, "0");
+                Set(249, 11, "$");
+            }
             Set(249, 9, ".");
             Set(249, 10, ",");
             return ContentsCodec.Encode(payload, envelope);
         });
-        var print = await PrintedReport.RenderAsync(report, Rows);
+
+    [Fact]
+    public async Task TheGroupSumUsesItsOwnSeparatorSettings()
+    {
+        var grouped = ReportDocument.Open(Orders()).InsertGroup(new("", "Orders.Team", "Ascending", "Orders.Amount"));
+        var print = await PrintedReport.RenderAsync(FormatSum(grouped), Rows);
         Assert.Empty(print.Warnings);
         var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
         Assert.Contains("1,234.56", text);
         Assert.Contains("-1.111,11", text);
+    }
+
+    [Fact]
+    public async Task ARunningSumUsesItsOwnSeparatorsOnEachRow()
+    {
+        var doc = ReportDocument.Open(Orders());
+        doc = ReportDocument.Open(doc.InsertRunningTotal(new("", "Balance", "Orders.Amount", "Sum")));
+        var report = doc.InsertControl(new("", 2, "Field", "RunningAmount", new(3600, 0, 2400, 260))
+            { Binding = "#Balance", BindingKind = "Running total" });
+        var print = await PrintedReport.RenderAsync(FormatSum(report), Rows);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text.Replace('−', '-');
+        Assert.Contains("1,234.56 1.234,56", text);
+        Assert.Contains("-2,345.67 -1.111,11", text);
+    }
+
+    [Fact]
+    public async Task AReportFooterSumOverAFormulaRetainsItsCurrencySymbol()
+    {
+        var archive = new LegacyArchiveWriter { SumGross = true }.Report();
+        var report = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade).Bytes;
+        var rows = JsonSerializer.SerializeToElement(new[] { new { Customer = 1, Amount = 1000.20m } });
+        var print = await PrintedReport.RenderAsync(FormatSum(report, currency: true), rows);
+        Assert.Empty(print.Warnings);
+        Assert.Contains("$1.250,25", PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 }

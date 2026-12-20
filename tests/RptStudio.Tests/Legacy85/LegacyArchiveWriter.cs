@@ -18,6 +18,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
     internal Dictionary<string, int> Positions { get; } = [];
     internal string? PromptDefault { get; init; }
     internal bool RecordNumber { get; init; }
+    internal bool SumGross { get; init; }
     internal (int Width, int Height)? HeaderLine { get; init; }
     internal int TitleLeft { get; init; } = 120;
     internal ushort FieldId(string name) => checked((ushort)ids[name]);
@@ -99,7 +100,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Int(0);
         Int(grouped ? 4 : 3);
         Pair("Page", 1);
-        Pair("Report", 2);
+        if (SumGross) Ref("Report"); else Pair("Report", 2);
         if (grouped) Pair("Group", 3);
         Pair("Detail", 4);
         Version(1); Word(1);
@@ -175,7 +176,13 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Definition("SpecialVar", "recordNumber", "", 5, 4);
             Word(6);
         }
-        Int(0); // Summaries
+        Int(SumGross ? 1 : 0);
+        if (SumGross)
+        {
+            Definition("Summary", "grossSum", "", 6, 8);
+            Pair("Report", 2);
+            Word(0); Ref("total"); Word(0); Zero(2);
+        }
         Int(grouped ? 1 : 0);
         if (grouped)
         {
@@ -262,7 +269,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
                 Int(1); Label(section, "end", 120, "End of customer");
                 break;
             case "ReportFooter":
-                Int(1); Field(section, "grossPrice", 2080, "total");
+                Int(1); Field(section, "grossPrice", 2080, SumGross ? "grossSum" : "total");
                 break;
             default:
                 Int(0);
