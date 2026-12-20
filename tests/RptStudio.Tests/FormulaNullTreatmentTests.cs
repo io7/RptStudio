@@ -174,6 +174,31 @@ public sealed class FormulaNullTreatmentTests
     }
 
     [Theory]
+    [InlineData("Crystal", false, false, 5)]
+    [InlineData("Basic", false, false, 5)]
+    [InlineData("Crystal", false, true, 5)]
+    [InlineData("Basic", true, false, 0)]
+    public async Task GuardedNumberHonorsTheStoredNullMode(string syntax, bool global, bool defaults, int expected)
+    {
+        var doc = ReportDocument.Open(Sample(global, "CustomerStatement.rpt"));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "PaidAmount");
+        const string guard = "iif ( IsNull({invoice_payment_totals.paid_total}), 5, {invoice_payment_totals.paid_total} )";
+        var source = syntax == "Basic" ? "Formula = " + guard : guard;
+        var bytes = doc.SetScript(new("", field.Name, syntax, "Number", source) { Ordinal = field.Ordinal, DefaultValuesForNulls = defaults });
+        doc = ReportDocument.Open(bytes);
+        var data = StatementFormulaTests.WithEmptyBreakdown();
+        var row = data["rows"]![0]!;
+        row["invoice_payment_totals.paid_total"] = null;
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var preview = doc.PreviewRow("", row.ToJsonString()).Sections[details];
+        var amount = doc.Layout.Sections[details].Objects.Zip(preview.Objects).Single(p => p.First.Binding == "@PaidAmount");
+        Assert.Equal(expected, decimal.Parse(amount.Second.Text!, System.Globalization.CultureInfo.InvariantCulture));
+        var result = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        Assert.Contains(expected == 0 ? "81.25 0.00 81.25" : "81.25 5.00 76.25", PrintedReport.ReadPage(result.Pdf, 1).Text);
+    }
+
+    [Theory]
     [InlineData(false, "Row 1 missing")]
     [InlineData(true, "Row 1 missing")]
     public async Task PrintOrderHonorsTheStoredFormulaModeForEachRecord(bool defaults, string first)
