@@ -1020,7 +1020,7 @@ public sealed class RunningTotalPageFooterTests
         page.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|2" });
         var text = new Majorsilence.Reporting.Rdl.PageText("60.00")
         {
-            Tooltip = footer.Element(ns + "ToolTip")?.Value.Trim('=', '"'),
+            Tooltip = footer.Element(ns + "ToolTip")?.Value.Trim('=', '"') ?? "",
             SI = new Majorsilence.Reporting.Rdl.StyleInfo { _Format = "0.00", Language = "en-US" }
         };
         page.AddObject(text);
