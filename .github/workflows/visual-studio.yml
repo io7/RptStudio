@@ -64,7 +64,8 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This test requires a disposable GitHub-hosted runner.' }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = (& $vswhere -latest -products Microsoft.VisualStudio.Product.Enterprise -format json | ConvertFrom-Json)[0]
+          $vs = @(& $vswhere -latest -products Microsoft.VisualStudio.Product.Enterprise -format json | Out-String | ConvertFrom-Json)[0]
+          if (!$vs.installationPath -or !$vs.instanceId) { throw 'Visual Studio Enterprise was not found.' }
           $installer = Join-Path $vs.installationPath 'Common7/IDE/VSIXInstaller.exe'
           $file = (Resolve-Path artifacts/RptStudio.vsix).Path
           $install = Start-Process $installer -ArgumentList "/quiet /instanceIds:$($vs.instanceId) `"$file`"" -Wait -PassThru
