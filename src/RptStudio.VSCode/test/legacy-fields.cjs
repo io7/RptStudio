@@ -69,4 +69,50 @@ async function testLegacyFields({page,openFile,closeFile}, workspace) {
   console.log('Installed VS Code inspected both legacy database fields and formula bodies and reopened a byte-identical Save As copy.');
 }
 
-module.exports = {testLegacyFields};
+async function testUpgradeCopy({page, palette, editor, openFile, closeFile, saveFile}, workspace) {
+  const source = path.join(workspace, 'Legacy85Upgrade.rpt');
+  const target = path.join(workspace, 'Upgraded orders.rpt');
+  const original = await fs.readFile(source);
+  const picker = page.locator('.quick-input-widget:visible');
+  const input = picker.locator('input:not([type=checkbox])').first();
+  const modal = page.locator('.monaco-dialog-box');
+  async function review() {
+    await palette('RptStudio: Create Editable Copy from Crystal Reports 8.5…');
+    await until(async () => path.isAbsolute(await input.inputValue()), 'Missing legacy report picker');
+    await input.fill(source);
+    await input.press('Enter');
+    await modal.waitFor({state:'visible'});
+    const text = await modal.innerText();
+    assert.match(text, /Schema-7/);
+    assert.match(text, /Record Search/);
+    assert.match(text, /Group Search/);
+  }
+  const before = await fs.readdir(workspace);
+  await review();
+  await modal.getByRole('button', {name:'Cancel'}).click();
+  await modal.waitFor({state:'hidden'});
+  assert.deepEqual((await fs.readdir(workspace)).sort(), before.sort());
+  await review();
+  await modal.getByRole('button', {name:/Accept Losses and Choose File/}).click();
+  await until(async () => /Legacy85Upgrade-upgraded\.rpt$/.test(await input.inputValue()), 'Missing new report name');
+  await input.fill(target);
+  await input.press('Enter');
+  await page.getByRole('tab', {name:path.basename(target), exact:true, selected:true}).waitFor();
+  async function heading(view) {
+    await view.locator('#sheet .item[title^="Text3"]').click();
+    return view.getByLabel('Label text');
+  }
+  const view = await editor(path.basename(target));
+  const label = await heading(view);
+  assert.equal(await label.inputValue(), 'Open orders');
+  await label.fill('Updated orders');
+  await view.locator('#filename').click();
+  await saveFile(target);
+  await closeFile(target);
+  assert.equal(await (await heading(await openFile(target))).inputValue(), 'Updated orders');
+  await closeFile(target);
+  assert.deepEqual(await fs.readFile(source), original);
+  console.log('Installed VS Code reviewed both omissions, cancelled, created an editable copy and reopened a saved edit.');
+}
+
+module.exports = {testLegacyFields, testUpgradeCopy};

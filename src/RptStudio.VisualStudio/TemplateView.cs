@@ -304,6 +304,9 @@ internal sealed partial class TemplateView : UserControl
             paper.Children.Add(new TextBlock { Text = "Legacy Crystal report", FontSize = 22, Margin = new Thickness(8) });
             paper.Children.Add(new TextBlock { Text = "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8) });
+            if (archive.Layout is { Problem: null })
+                paper.Children.Add(new TextBlock { Text = "To check whether you can edit a separate copy, choose File → New → RptStudio Editable Copy from Crystal Reports 8.5…",
+                    TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8) });
             foreach (string name in archive.DeclaredControls)
             {
                 var declaration = new TreeViewItem { Header = name, Tag = name, ContextMenu = objectMenu };

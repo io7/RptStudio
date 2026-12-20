@@ -28,7 +28,7 @@ internal static class FileCommands
         Create(p, request.Target, () => SqlServerReportSource.Create(request.Selection));
     }
 
-    private static void Create(EditorProtocol p, string? target, Func<byte[]> build)
+    internal static void Create(EditorProtocol p, string? target, Func<byte[]> build)
     {
         if (target == null || !Path.IsPathFullyQualified(target) || !string.Equals(Path.GetExtension(target), ".rpt", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Choose a full path ending in .rpt for the new report.");

@@ -67,3 +67,51 @@ function Test-LegacyFields([string]$fixture) {
     Close-Report $copy
     Write-Host 'Installed Visual Studio inspected the legacy database fields and formula source and reopened a byte-identical 8.5 copy.'
 }
+
+function Test-UpgradeCopy([string]$fixture) {
+    $source = Join-Path $temp 'Legacy orders.rpt'
+    $target = Join-Path $temp 'Editable orders.rpt'
+    Copy-Item -LiteralPath $fixture -Destination $source
+    $original = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+
+    function Choose-UpgradeFile([string]$title, [string]$path, [switch]$save) {
+        $dialog = Wait-For {
+            $handle = [RptStudioTestAutomation]::FindFileDialog($process, $title)
+            if ($handle -ne [IntPtr]::Zero) { $handle }
+        } $title
+        if ($save) {
+            $leaf = [IO.Path]::GetFileName($path)
+            Wait-For { [RptStudioTestAutomation]::TypeSaveName($dialog, $leaf) } "edited filename for $title" | Out-Null
+        } else {
+            Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $path) } "filename for $title" | Out-Null
+        }
+        if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw "Could not confirm $title." }
+        Wait-For { [RptStudioTestAutomation]::FindFileDialog($process, $title) -eq [IntPtr]::Zero } "$title to close" | Out-Null
+    }
+
+    $name = Wait-For {
+        $command = $ide.Commands.Item('{64C181C2-0A31-4845-9EB6-410694D9C55B}', 0x0103)
+        if ($command.IsAvailable) { $command.Name }
+    } 'editable copy command'
+    $ide.ExecuteCommand($name)
+    Choose-UpgradeFile 'Choose a Crystal Reports 8.5 report' $source
+    $detail = (FormatControl 'RptStudioUpgradeDetails').Current.Name
+    foreach ($item in @('Schema-7', 'Record Search', 'Group Search')) {
+        if (!$detail.Contains($item)) { throw "Conversion review omitted $item." }
+    }
+    if (Test-Path -LiteralPath $target) { throw 'The destination exists before confirmation.' }
+    InvokeFormat 'RptStudioUpgradeOK'
+    Choose-UpgradeFile 'Create an editable copy' $target -Save
+    $suggested = Join-Path $temp 'Legacy orders-upgraded.rpt'
+    Wait-For { (Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $suggested) } 'editable report on disk' | Out-Null
+    if (Test-Path -LiteralPath $suggested) {
+        throw 'The suggested filename was used instead of the name entered in the picker.'
+    }
+    Wait-For { $ide.ActiveDocument.FullName -eq $target } 'opened editable copy' | Out-Null
+    $model = Read-Report $target
+    if ($model.LegacyArchive -or $model.Sections.Count -ne 7) { throw 'Expected a native copy with seven sections.' }
+    Wait-For { (Editor-Control 'RptStudioPrintPreview').Current.IsEnabled } 'printable native design' | Out-Null
+    Close-Report $target
+    if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -cne $original) { throw 'Upgrade changed the original archive.' }
+    Write-Host 'Installed Visual Studio reviewed both omissions and opened a separate native report.'
+}

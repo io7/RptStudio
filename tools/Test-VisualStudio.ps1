@@ -28,7 +28,7 @@ public static class RptStudioTestAutomation {
     static extern IntPtr SendText(IntPtr window, uint message, IntPtr count, string value);
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)]
     static extern IntPtr ReadText(IntPtr window, uint message, IntPtr count, StringBuilder value);
-    public static bool SetFileName(IntPtr dialog, string path) {
+    static IntPtr FileNameField(IntPtr dialog) {
         IntPtr field = IntPtr.Zero;
         int best = 0;
         EnumChildWindows(dialog, (window, unused) => {
@@ -44,12 +44,31 @@ public static class RptStudioTestAutomation {
             if (score > best) { best=score; field=window; }
             return true;
         }, IntPtr.Zero);
+        return field;
+    }
+    public static bool SetFileName(IntPtr dialog, string path) {
+        IntPtr field = FileNameField(dialog);
         if (field == IntPtr.Zero || SendText(field, 0x000C, IntPtr.Zero, path) == IntPtr.Zero) return false;
         var actual = new StringBuilder(path.Length + 2);
         ReadText(field, 0x000D, new IntPtr(actual.Capacity), actual);
         return actual.ToString() == path;
     }
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool TypeSaveName(IntPtr dialog, string name) {
+        // WM_SETTEXT can change the edit box while Save still uses its suggested name.
+        // Type into the filename field and let the dialog process the edits before IDOK.
+        IntPtr field = FileNameField(dialog);
+        if (field == IntPtr.Zero) return false;
+        var actual = new StringBuilder(512);
+        ReadText(field, 0x000D, new IntPtr(actual.Capacity), actual);
+        if (actual.Length == 0) return false;
+        if (actual.ToString() == name) return true;
+        const uint EM_SETSEL = 0x00B1, WM_CHAR = 0x0102;
+        if (!PostMessage(field, EM_SETSEL, IntPtr.Zero, new IntPtr(-1))) return false;
+        foreach (char character in name)
+            if (!PostMessage(field, WM_CHAR, new IntPtr(character), new IntPtr(1))) return false;
+        return false; // Wait-For reads the result on the next poll.
+    }
     public static bool AcceptFileDialog(IntPtr dialog) {
         // Activate the real Windows file picker's IDOK command, including its filename validation.
         return PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1));
@@ -541,6 +560,7 @@ EndGlobal
     Close-Report $catalog
     . "$PSScriptRoot/Test-LegacyFields.ps1"
     Test-LegacyFields "$root/tests/fixtures/LegacyFields.rpt"
+    Test-UpgradeCopy "$root/tests/fixtures/Legacy85Upgrade.rpt"
     . "$PSScriptRoot/Test-OlapGrid.ps1"
     Test-OlapGrid "$root/tests/fixtures/OlapGrid.rpt"
     . "$PSScriptRoot/Test-FormulaGroup.ps1"

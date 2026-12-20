@@ -27,6 +27,14 @@
           <LocCanonicalName>.RptStudio.NewReportFromSqlServer</LocCanonicalName>
         </Strings>
       </Button>
+      <Button guid="RptStudioCommands" id="UpgradeCopy" priority="0x0840" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_FILE_NEW_CASCADE" />
+        <Strings>
+          <ButtonText>RptStudio Editable Copy from Crystal Reports 8.5…</ButtonText>
+          <CanonicalName>.RptStudio.UpgradeCopy</CanonicalName>
+          <LocCanonicalName>.RptStudio.UpgradeCopy</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
   <Symbols>
@@ -35,6 +43,7 @@
       <IDSymbol name="NewReport" value="0x0100" />
       <IDSymbol name="NewReportFromSqlite" value="0x0101" />
       <IDSymbol name="NewReportFromSqlServer" value="0x0102" />
+      <IDSymbol name="UpgradeCopy" value="0x0103" />
     </GuidSymbol>
   </Symbols>
 </CommandTable>

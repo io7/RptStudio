@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
+const {upgradeCopy} = require('./upgrade-copy');
 const {printPreview} = require('./print-preview');
 const {newReportFromSqlServer, chooseSqlServer} = require('./sql-server');
 const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
@@ -60,6 +61,10 @@ async function newReportFromSqlite() {
 
 function activate(context) {
   const events = new vscode.EventEmitter();
+  context.subscriptions.push(vscode.commands.registerCommand('rptstudio.upgradeCopy', async () => {
+    try { await upgradeCopy(vscode, run, viewType); }
+    catch (err) { void vscode.window.showErrorMessage(err.message); }
+  }));
   context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReportFromSqlite', newReportFromSqlite));
   context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReportFromSqlServer', () => newReportFromSqlServer()));
   context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReport', async () => {

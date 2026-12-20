@@ -12,6 +12,8 @@ internal static class EditorWorker
     {
         { "inspect", Sync(p => p.Json(p.OpenReport().Layout)) },
         { "new-report", Sync(FileCommands.NewReport) },
+        { "review-upgrade", Sync(LegacyUpgrade.Review) },
+        { "upgrade-copy", Sync(LegacyUpgrade.CreateCopy) },
         { "sqlite-schema", Sync(FileCommands.SqliteSchema) },
         { "new-sqlite-report", Sync(FileCommands.NewSqlite) },
         { "sqlserver-schema", Sync(FileCommands.SqlServerSchema) },

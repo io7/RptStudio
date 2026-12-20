@@ -6,6 +6,7 @@
     <ProjectReference Include="../Majorsilence.Crystal.Parser/Majorsilence.Crystal.Parser.csproj" />
     <InternalsVisibleTo Include="RptStudio.Tests" />
     <InternalsVisibleTo Include="RptStudio.Printing" />
+    <InternalsVisibleTo Include="RptStudio.EditorHost" />
     <PackageReference Include="Majorsilence.Crystal.Converter" Version="0.5.0" />
     <PackageReference Include="OpenMcdf" Version="3.1.4" />
     <PackageReference Include="SkiaSharp" Version="3.119.4" />

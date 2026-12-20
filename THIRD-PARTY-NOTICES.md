@@ -182,6 +182,8 @@ The invented report `tests/fixtures/SpanningLines.rpt` starts from `src/RptStudi
 
 The editor sample [Legacy85Layout.rpt](tests/fixtures/Legacy85Layout.rpt) is an invented order list. [LegacyArchiveWriter](tests/RptStudio.Tests/Legacy85/LegacyArchiveWriter.cs) creates it from scratch with one customer group. It contains no records from the public test collection.
 
+The same writer creates [Legacy85Upgrade.rpt](tests/fixtures/Legacy85Upgrade.rpt) with a group order formula and two search formulas. [UpgradeCopyTests](tests/RptStudio.Tests/Legacy85/UpgradeCopyTests.cs) regenerates the file and compares every byte.
+
 ## Crystal Reports 8.5 test collection
 
 The layout tests use 23 reports from [RelatoriosCrystalReports02](https://github.com/jorgerodriguesdev/RelatoriosCrystalReports02/tree/ab135038ebd68b7e98f53fbb8e934ac4212881e7) or its [mirror](https://github.com/bravesoftdz/RelatoriosCrystalReports02/tree/ab135038ebd68b7e98f53fbb8e934ac4212881e7). The [manifest](tests/fixtures/legacy85/manifest.json) lists the source paths and SHA-256 hashes. The repository includes derived test facts. The test setup downloads the reports separately.
