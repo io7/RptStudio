@@ -2,7 +2,7 @@
 
 RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
-See the [compatibility table](ROADMAP.md#compatibility-at-03248) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
+See the [compatibility table](ROADMAP.md#compatibility-at-03258) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
 
 For a source build, clone with `git clone --branch main --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
 
@@ -10,7 +10,7 @@ Install the exact .NET SDK version in [global.json](global.json) before you buil
 
 ## Edit in Visual Studio Code
 
-Install the .NET 10 runtime on the machine running VS Code's extension host. Download the **RptStudio-VSCode** artifact from the **VS Code editor** workflow, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
+Install the .NET 10 runtime on the machine running VS Code's extension host. Sign in to GitHub and open a successful **VS Code editor** run for the pull request or release branch you want to try. Download **RptStudio-VSCode** from **Artifacts**, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
 
 To start a report, choose **RptStudio: New Blank Report** in the Command Palette and enter a new `.rpt` filename. The designer opens the report header, page header, details, report footer and page footer. Choose **Text** and click a section to place your first label.
 
@@ -26,13 +26,13 @@ To build the VS Code package from source, run `npm ci` and `npm run package` in 
 
 The extension targets x64 Visual Studio 2022 version 17.14 and Visual Studio 2026. Install the x64 .NET 10 runtime if you do not already have the x64 .NET 10 SDK.
 
-1. Download the **RptStudio-VisualStudio-x64** artifact from a successful **Visual Studio editor** workflow run. Extract `RptStudio.vsix`.
+1. Sign in to GitHub and open a successful **Visual Studio editor** run for the pull request or release branch you want to try. Under **Artifacts**, download **RptStudio-VisualStudio-x64** and extract `RptStudio.vsix`.
 2. Close Visual Studio, open the VSIX, and select the Visual Studio installation you use.
 3. In Visual Studio, open `samples/ReportCustomer.rpt`. If you have another Crystal designer installed, use **Open With… → RptStudio Report Editor**.
-4. Select **Customers List** in the report outline or on the page. Change **Label text**.
+4. Select **Customers List** in the report outline or on the page. At the bottom of the outline, choose **Report tools** and change **Label text**.
 5. Press **Ctrl+S** to save, or use **File → Save As** to write a separate report.
 
-The outline, page and text field are native WPF controls in the document tab. A bundled process runs the .NET 10 report engine. If another program changes the source file while the tab is open, use **Save As** to keep your edits.
+Open **Report tools** whenever you need the drawing controls, group summaries or cross-tab previews. A bundled process runs the .NET 10 report engine. If another program changes the source file while the tab is open, use **Save As** to keep your edits.
 
 Choose **File → New → RptStudio Report…** to create the same blank design in Visual Studio. Both editors create the fixed-key Unicode format with schema-7 section records. The blank report opens directly in SAP Crystal Reports for Visual Studio. If SAP reports an unknown database connector on a blank template created with RptStudio 0.3.79 or earlier, open it in RptStudio, make a design edit and save.
 
@@ -74,11 +74,11 @@ Use SQL Server 2016 or later. Install the 64-bit Microsoft ODBC Driver 18 for SQ
 
 On Windows, enter `(localdb)\MSSQLLocalDB` or the name of your own LocalDB instance after `(localdb)\`. LocalDB uses a local pipe without TLS. Other names, including `localhost`, still require a trusted certificate.
 
-1. In either desktop editor, choose the SQL Server command under **New**. Enter a server name, `server\instance` or `server,port`, then the database name.
+1. In Visual Studio, choose **File → New → RptStudio Report from SQL Server…**. In VS Code, open the Command Palette and run **RptStudio: New Report from SQL Server…**. Enter a server name, `server\instance` or `server,port`, then the database name.
 2. Choose one table or view. Select 1 to 256 fields and save under a new `.rpt` filename.
 3. Select **Field**, choose a source and click **Details**. Save the design.
 4. Open **Print preview → Preview data → Refresh from SQL Server…**. Enter the connection again. Choose a matching table or view and a field to sort in ascending order. Use a unique key for running totals. Rows with the same key can change places.
-5. Check the row count and the order before you choose **Save PDF…**. Cancel or a failed refresh keeps the previous preview available.
+5. Check the row count and the order before you choose **Save PDF…**. If the refresh fails, [refresh the main report](#print-preview-and-pdf-export) before you export.
 
 The design stores the table or view name and field definitions. The server, database, schema name, credentials and rows stay out of the report. Opening a design makes no connection. Each refresh checks the selected source against the saved fields. You can also supply matching JSON. The preview data box and exported PDF can contain the values you read.
 
@@ -88,7 +88,7 @@ A refresh accepts up to 10,000 rows, two million cells and 8 MiB of preview data
 
 ## Print preview and PDF export
 
-To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. Missing or unreadable data leaves the previous preview available.
+To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. If saved rows are missing, incomplete or unreadable, the editor refuses the load.
 
 For a saved text interval, expand **Report parameters** and edit its lower or upper bound. Use **Unbounded** to remove a limit. An enabled empty text box represents the empty string. Choose **Apply parameters** to check the selected names, or **Reset parameters** to restore the native interval. Try the [customer name range](tests/fixtures/StringRangeCustomers.rpt) with its [five customer rows](tests/fixtures/StringRangeCustomers.json).
 
@@ -96,9 +96,18 @@ A new SQLite design stores one table name and 1 to 256 field definitions. The da
 
 The SQLite picker scans up to 512 ordinary tables and 8,192 columns. Hidden, generated and unsupported columns count toward the scan limit. The picker lists ordinary tables with declared text, integer, real or decimal columns. It skips views, hidden and generated columns, BLOBs and unsupported types. The picker also skips tables whose names or column names differ only in letter case. Table and column names can have up to 128 characters. Avoid periods, braces and surrounding spaces. A table name cannot start with `@`, `?` or `#`. RptStudio uses an offline ADO.NET schema for these designs. Opening them in Crystal still needs testing.
 
-To refresh from a local SQLite test database, open **Print preview → Preview data → Refresh from SQLite…** and choose the file. Supply a table for each alias listed under **Report tables and links**, with the report's column names. For an existing database picture, store the PNG, JPEG or BMP in its BLOB column. In JSON preview rows, supply a base64 string under the same field or use `null` for an empty picture. Keep the preview within 8 MiB of JSON and two million cells. The editor reads a snapshot from the selected database and shows its rows in the preview data box. Choose the file again to read later changes. **Cancel refresh** keeps the last complete page and PDF available for export.
+To refresh from a local SQLite test database, open **Print preview → Preview data → Refresh from SQLite…** and choose the file. Supply a table for each alias listed under **Report tables and links**, with the report's column names. For an existing database picture, store the PNG, JPEG or BMP in its BLOB column. In JSON preview rows, supply a base64 string under the same field or use `null` for an empty picture. Keep the preview within 8 MiB of JSON and two million cells. The editor reads a snapshot from the selected database and shows its rows in the preview data box. Choose the file again to read later changes.
 
 In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
+
+If you cancel a refresh, you can still export a valid preview. If the refresh fails, the editor marks the last good pages **Previous preview**. You can still read those pages. **Save PDF…** stays disabled across all tabs until you successfully refresh or render the main report.
+
+To update the preview, switch to **Main report** if a subreport tab is active. Correct the cause shown in the error message.
+
+- Choose **Apply data** or **Open JSON…** under **Preview data** to render valid JSON rows.
+- Choose **Use saved rows**, **Refresh from SQLite…** or **Refresh from SQL Server…** to load rows from a valid source.
+- Choose **Apply parameters** or **Reset parameters** under **Report parameters** to apply valid parameter bounds.
+- Choose **Return to design** to fix the layout, formula or parameter settings, then open **Print preview** again.
 
 To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. If the name identifies more than one embedded design, use the native storage paths shown in the error, such as `/7` and `/7/8`. This applies to both `subreports` and `subreportParameters`. Several placements of the same design can still share one set of rows. This example works with `tests/fixtures/ComponentGallery.rpt`.
 
@@ -115,7 +124,7 @@ The preview starts with empty data. It uses the supplied rows offline. Charts, c
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
 
-Choose **Subreport** in the main report. To start an empty design, choose **New blank subreport**, enter a name if needed and click the section where it should appear. Choose **Open subreport** on the placement to add content to its report header, details or report footer. The parent file contains the design. To style an on-demand subreport caption, right-click the placement, choose **Format Object**, and use the **Font** tab.
+Choose **Subreport** in the main report. To start an empty design, choose **New blank subreport**, enter a name if needed and click the section where it should appear. Right-click the placement and choose **Edit Subreport** to add content to its report header, details or report footer. The parent file contains the design. To style an on-demand subreport caption, right-click the placement, choose **Format Object**, and use the **Font** tab.
 
 To use an existing design, leave **Existing report…** selected, click a section and choose a local `.rpt`. You can move the source file after saving. Page headers and footers from the source become additional report headers and footers. Try it with the [customer list](samples/ReportCustomer.rpt). New and imported placements are unlinked.
 
@@ -137,7 +146,7 @@ You can also add an inner group to a report with running totals or static parame
 
 For a calendar group, choose a Date or DateTime field and then its **Interval**. The default is **Daily**. In [CarrierScorecard.rpt](tests/fixtures/meridian/CarrierScorecard.rpt), choose `carrier_scorecard.period_month`, **Monthly** and **Descending**, then sum `carrier_scorecard.claims_count`. Apply the [dated scorecard rows](tests/fixtures/meridian/DateScorecards.json). Apex Freight prints 20 claims for January 2026 and 31 for January 2025. Beacon Line prints 18 for January 2025. To split the January totals by day, select the saved date group in the outline and change **Calendar interval** to **Daily**. Apex now prints 20, 19 and 12 in descending date order. Its total stays 51. Save and reopen the report to keep the new interval.
 
-To add another value to a group footer, select the group in the outline. Choose **Count** and `customer.name`, then **Add summary**. Repeat with **Average** and `customer.credit_limit`. With the same three rows, Key prints a count of 1 and an average of 50.00. Strategic prints 2 and 37.50. You can select each new summary on the canvas to move or delete it. The same picker offers **Minimum**, **Maximum**, **Sample standard deviation** and **Sample variance** on numeric fields. A group needs at least two numeric values to show either sample statistic. Choose **Distinct count** to count each different value once within a group.
+To add another value to a group footer, select the group in the outline. Choose **Count** and `customer.name`, then **Add summary**. Repeat with **Average** and `customer.credit_limit`. With the same three rows, Key prints a count of 1 and an average of 50.00. Strategic prints 2 and 37.50. You can select each new summary on the canvas to move or delete it. The same picker offers **Minimum**, **Maximum**, **Sample standard deviation**, **Sample variance**, **Population standard deviation** and **Population variance** on numeric fields. A group needs at least two numeric values to show either sample statistic. A group needs at least one numeric value to show either population statistic, and a single numeric value prints zero. Choose **Distinct count** to count each different value once within a group.
 
 Choose **Field** to place an existing formula, scalar parameter, group name, running total or supported special field. The field picker lists the choices for the current report or subreport. In the [customer statement](tests/fixtures/meridian/CustomerStatement.rpt), place `@Balance`, `?ReportingCurrency`, `Group #1 Name`, `#RTBalance` and `Page N of M` in Details. Apply the [two invoice rows](tests/fixtures/meridian/StatementFields.json) in print preview. The balances are 81.25 and 93.50. The running total reaches 174.75 on the second invoice.
 
@@ -147,9 +156,11 @@ To add a running balance in the desktop designer, open [Ledger.rpt](tests/fixtur
 
 The picker lists compatible functions for each declared database field in the main report. You can also evaluate or reset when a field changes. In VS Code and the browser, right-click the design and choose **Report → New Running Total…** if the outline is hidden. In the browser, use **Save copy** to keep the definition. Open that copy in a desktop designer to place the field.
 
-To change a total, select it under **Running Total Fields**. Use **Edit** to change its calculation or reset rule. **Rename** updates supported formula references and placed fields. If a formatting formula still uses the total, remove that reference before you delete the total. Changing a record sort can change the balance at a page break even when the group total stays the same.
+To change a calculation or reset rule, expand **Running Total Fields**. In Visual Studio, right-click the total and choose **Edit…**. In VS Code or the browser, choose **Edit, rename or delete…**, select the total and choose **Edit…**. In VS Code, clicking the total’s name in the outline prepares it for placement. **Rename** updates supported formula references and placed fields. If a formatting formula still uses the total, remove that reference before you delete the total. Changing a record sort can change the balance at a page break even when the group total stays the same. In a page footer, a running total in a field, text object, formula or numeric display rule uses the last printed record on that page.
 
 To author a parameter, use **Parameter Fields** at the end of the outline: **New parameter…** in VS Code and the browser, or right-click it and choose **New…** in Visual Studio. Where the outline is hidden, right-click the design and choose **Report → Parameter Fields…**. The dialog has the fields of SAP's: name, type, a static list of values with descriptions, prompt text, **Prompt With Description Only**, **Optional Prompt**, default value, **Allow custom values**, **Allow multiple values**, discrete and range values, length limits and edit mask for a string, and minimum and maximum values for numbers, dates and times. VS Code and the browser take dates and times in date and time pickers and Boolean values from a True/False list. In Visual Studio, type values as `1.5`, `true`, `2024-01-15`, `08:30:00` or `2024-01-15T08:30:00`. **Edit…**, **Rename…** and **Delete** act on the selected parameter, each as one undo step. Rename updates the formula fields, record and group selection formulas and placed fields that use the parameter. Delete removes its placed fields too, and is not available while a formula or a selection formula uses the parameter. A parameter used by a subreport link or a conditional formatting formula keeps its name, and a parameter that receives a subreport link value is read-only. The engine checks each change against SAP's rules and shows SAP's message in the dialog, for example "The parameter field already exists."
+
+The default value in **Edit Parameter** sets the initial prompt value. Changing it does not replace an answer saved with the report. For print preview, supply required answers under `parameters` alongside `rows`. For example, `"parameters": {"ReportingCurrency": 0}` supplies zero. To reuse a saved answer, omit that parameter.
 
 For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
 
@@ -177,7 +188,7 @@ Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomer
 
 Double-click a field, function or operator to insert it at the cursor. You can also select it and press Enter or choose **Insert**. Formula Workshop and the Format Editor's conditional formulas use the fields and custom functions from the active report or subreport. On a narrow screen, select **Report Fields**, **Functions** or **Operators** above the list.
 
-Open **Formula Workshop** in the report outline. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Save** applies the formula and keeps the workshop open. **Save and close** returns to the designer. Save the report document to keep your changes on disk. To display a formula field, choose **Field** and place it in a section. Right-click a placed formula field and choose **Edit Formula** to open its source in the current report or subreport. Choose **Format Object** to open that field’s **Format Editor**.
+Open **Formula Workshop** from the outline in Visual Studio or the top toolbar in VS Code and the browser. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Save** applies the formula and keeps the workshop open. **Save and close** returns to the designer. Save the report document to keep your changes on disk. To display a formula field, choose **Field** and place it in a section. Right-click a placed formula field and choose **Edit Formula** to open its source in the current report or subreport. Choose **Format Object** to open that field’s **Format Editor**.
 
 To hide a repeated field value, right-click the field and choose **Format Object**. On **Common**, select **Suppress if duplicated**. Use its **x+2** button to set the condition in Crystal or Basic. For example, `{customer.tier} = "A"` hides repeated values on rows where the tier is A.
 
@@ -268,15 +279,19 @@ Select a control with a uniform font to change its family, point size, bold, ita
 
 **Preview with JSON data…** calculates a cross-tab from local rows. In Visual Studio, paste JSON rows or open a JSON file, then choose **Calculate preview**. Use the field names shown in the inspector. For a grid grouped by team and date with a sum of hours, example rows are `[{"Team":"A","Date":"2026-01-05","Hours":3},{"Team":"A","Date":"2026-01-20","Hours":5}]`. A monthly column groups both entries in January and displays 8. For a grid with several summaries, **Preview summaries** starts with its first measure. Choose an individual measure or **All summaries**. The editors accept up to 1 MiB of UTF-8 JSON, 5,000 input rows and 4,096 measure cells for a cross-tab. The designer uses the template’s stored grid geometry for its cells. Summaries appear above one another or side by side according to the stored cell dimensions. Detail cells and totals use their saved number and currency formats. Each distinct count counts unique values in its own row, column or grand total. An empty numeric intersection shows zero. When a group has fewer values than the requested rank, the cell stays blank.
 
-To group columns by date instead of region, open **Cross-Tab Expert…**. Under **Columns**, choose the date field, then choose **OK**. To check the new groups, select **Preview summaries**. The list shows date and text fields already stored in this report or subreport. It appears for supported grids with one row field, one column field and the default column settings. A custom column caption or an unfamiliar layout keeps the column read-only.
+To group columns by date instead of region, open **Cross-Tab Expert…**. Under **Columns**, choose the date field, then choose **OK**. To check the new groups, select **Preview with JSON data…**. The list shows date and text fields already stored in this report or subreport. It appears for supported grids with one row field, one column field and the default column settings. A custom column caption or an unfamiliar layout keeps the column read-only.
 
-To change a sum to an average, open **Cross-Tab Expert…** and select **Average** beside the amount field. Choose **OK** and use **Preview summaries** to check the totals before you save. You can change the calculation on supported Number fields in an existing grid with one row field and one column field. If the summary has a shared or unrecognized layout, the expert shows it as read-only. Changing the calculation alone keeps the same fields and groups.
+To change a sum to an average, open **Cross-Tab Expert…** and select **Average** beside the amount field. Choose **OK** and use **Preview with JSON data…** to check the totals before you save. You can change the calculation on supported Number fields in an existing grid with one row field and one column field. If the summary has a shared or unrecognized layout, the expert shows it as read-only. Changing the calculation alone keeps the same fields and groups.
 
 For a saved cross-tab, the preview and PDF use the stored calculation even if the caption names an earlier one. They support Sum, Average, Count, Distinct count, Minimum, Maximum, sample and population variance and standard deviation, Median, Percentile, Nth largest, Nth smallest, Mode and Nth most frequent. Each total uses the underlying records. For example, an average across two regions counts each invoice once. The grid preview uses all the rows you supply. Print preview applies the report's record selection. If a stored calculation or its database field cannot be read, RptStudio reports the error and stops the preview or export.
 
 For a formula-based cross-tab, supply the fields the saved formula reads. To reproduce an invoice aging run, use an object with `"reportDate": "2025-10-31"` and a `"rows"` array. Set `"reportTime": "14:07:09"` to fix the time as well. Formulas in the grid, row preview, linked subreports and printed pages share one print clock. Omitted date or time values use the report’s saved setting. To change it, right-click the report design and choose **Report → Set Print Date and Time…**. Select **Today's Date and Time** to use the local clock, or select **Other** and enter a date and time. Save the report to keep the setting. `PrintDate` and `CurrentDate` return the date. `PrintTime` and `CurrentTime` return the time, `CurrentDateTime` returns both, and `Now` returns the workstation time as text even when a print time is set. A row can also supply a calculated value such as `"@AgingBucket": "Current"`. The raw invoice example is in `tests/fixtures/meridian/AgingInvoices.json`. **Preview a row…** accepts these clock settings with a single `"row"` object.
 
 If a grouping or number format formula reads a prompt such as `{?Area}`, put `"parameters": {"Area": "West"}` alongside `"rows"`. For a list, supply an array. Use `null` to choose **No Value** for an optional prompt. Omit the answer to reuse a selection saved in the main report. Changing an answer in the preview leaves the saved selection intact. If a list has no saved answer, the grid asks for it only when the selected calculation needs it.
+
+In Visual Studio and VS Code, you can also supply the tables for the selected report under `tables`. Use the aliases and link columns shown in **Report tables and links**. Each input table and each join must fit within 5,000 rows. Both the input and the joined rows must fit within 1 MiB of JSON. For the browser editor, supply flat rows.
+
+The grid applies supported record selection formulas before it calculates totals. When you preview a subreport grid on its own, supply the child’s rows or tables directly. If its filter needs a link from the parent, put the value in `parameters`, for example `"parameters": {"Pm-customer.customer_id": 417}`. The grid asks for a missing key before it calculates totals. If the selection compares a field with a text range, use **Print preview** to check the result.
 
 For a cross-tab grouped by day, supply dates as `YYYY-MM-DD`. The grid and printed report sort date fields in calendar order. By default, the labels use the computer’s short date format. Text fields still sort as text.
 
@@ -290,7 +305,7 @@ Both desktop editors check that the document on disk still matches the version t
 
 In Visual Studio, each change to a font, field binding or cross-tab grid in the sidebar takes one **Undo**. Applying a suppression or color formula and reverting it are separate steps. When a text box has focus, **Undo** edits its text. Select an object in the outline to undo a report change, even after saving. **Redo** back to the saved version makes the report clean again.
 
-Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet counts areas, sections and placed objects. A cross-tab counts once, including its cells. The sheet lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Rendering legacy sections and converting them to a newer format remain open work.
+Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet counts areas, sections and placed objects. A cross-tab counts once, including its cells. The sheet lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Both desktop editors keep legacy archives read-only, with **Print preview** disabled. Rendering legacy sections and exposing conversion in the desktop editors remain open work.
 
 ## Use the .NET library
 

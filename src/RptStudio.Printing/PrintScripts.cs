@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -21,6 +22,26 @@ internal static partial class PrintScripts
     [GeneratedRegex(@"\A\s*\{([^{}]+)\}\s*(?:<=|>=|<>|=|<|>)\s*[+-]?[0-9]+(?:\.[0-9]+)?\s*\z", RegexOptions.CultureInvariant)]
     private static partial Regex NumericComparison();
 
+    [GeneratedRegex(@"\A\s*(?<basic>Formula\s*=\s*)?IIf\s*\(\s*IsNull\s*\(\s*\{(?<field>[^{}]+)\}\s*\)\s*,\s*" +
+        @"(?<fallback>-?[0-9]+(?:\.[0-9]+)?)\s*,\s*\{(?<value>[^{}]+)\}\s*\)\s*;?\s*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex GuardedNumber();
+
+    // The converter counts both IIf branches as unconditional reads. Its null check
+    // then blanks the fallback and propagates to callers. Express this single-field
+    // guard as If so the converter skips the same read as the row interpreter.
+    private static void PreserveNullGuard(FormulaField field, FormulaNulls nulls)
+    {
+        var match = GuardedNumber().Match(field.FormulaText);
+        if (!match.Success || match.Groups["basic"].Success != (field.Syntax == FormulaSyntax.Basic)) return;
+        string name = match.Groups["field"].Value;
+        if (!name.Equals(match.Groups["value"].Value, StringComparison.OrdinalIgnoreCase) ||
+            nulls.Fields.GetValueOrDefault(name.ToLowerInvariant()) is not (1 or 2)) return;
+        string reference = "{" + name + "}";
+        field.FormulaText = $"If IsNull({reference}) Then {match.Groups["fallback"].Value} Else {reference}";
+        field.Syntax = FormulaSyntax.Crystal;
+    }
+
     internal static string? RecordSelection(ReportLayout layout)
     {
         string? selection = layout.Selections.Record;
@@ -30,6 +51,22 @@ internal static partial class PrintScripts
         string field = match.Groups[1].Value;
         return nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) is 1 or 2
             ? $"Not IsNull({{{field}}}) And ({selection})" : selection;
+    }
+
+    // The converter omits a filter consisting of a calculated field alone.
+    // Check the final predicate after saved selection and optional prompt folding.
+    internal static void BindBooleanSelection(ReportDefinition report)
+    {
+        if (report.RecordSelectionFormula is not { } selection || !selection.Contains("{@", StringComparison.Ordinal)) return;
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return;
+        var node = tree.Root;
+        while (node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 1)
+            node = node.ChildNodes[0];
+        if (node.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm &&
+            report.Fields.OfType<FormulaField>().Any(f => f.ResultType == "Boolean" &&
+                node.Token.Text.Equals("{@" + f.Name + "}", StringComparison.OrdinalIgnoreCase)))
+            report.RecordSelectionFormula = node.Token.Text + " = True";
     }
 
     // The evaluator supplies both the print's clock and the owning document's saved clock.
@@ -76,7 +113,10 @@ internal static partial class PrintScripts
             var scripts = scope.Scripts.Where(s => s.Kind == "Formula field").ToLookup(s => s.Name, StringComparer.OrdinalIgnoreCase);
             foreach (var field in fields)
             {
-                field.Syntax = scope.Formulas[field.Name].Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
+                var formula = scope.Formulas[field.Name];
+                field.Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
+                if (!definition.ConvertDatabaseNulls && !formula.DefaultValuesForNulls && scope.Inputs?.Nulls is { } nulls)
+                    PreserveNullGuard(field, nulls);
                 if (scripts[field.Name].FirstOrDefault() is { } script)
                 {
                     field.ResultType = script.ResultType switch {

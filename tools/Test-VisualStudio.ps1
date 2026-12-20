@@ -1,6 +1,9 @@
 # Run on a disposable Windows runner with the built VSIX installed for this user.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$InstallationPath)
+param(
+    [Parameter(Mandatory)][string]$InstallationPath,
+    [switch]$InvoiceHandoffOnly
+)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -331,6 +334,12 @@ EndGlobal
     }
 
     . "$PSScriptRoot/Test-PrintPreview.ps1"
+    if ($InvoiceHandoffOnly) {
+        . "$PSScriptRoot/Test-Canvas.ps1"
+        . "$PSScriptRoot/Test-InvoiceHandoff.ps1"
+        Test-InvoiceHandoff "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/InvoiceHandoff.json"
+        return
+    }
     . "$PSScriptRoot/Test-InsertPicture.ps1"
     Test-InsertPicture "$root/src/RptStudio.Core/BlankReport.rpt" "$root/tests/fixtures/PictureMark.png"
     . "$PSScriptRoot/Test-ImportSubreport.ps1"

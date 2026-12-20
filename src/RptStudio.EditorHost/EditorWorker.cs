@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RptStudio.Core;
+using RptStudio.Printing;
 
 namespace RptStudio.EditorHost;
 
@@ -28,7 +29,7 @@ internal static class EditorWorker
         { "check-suppress", Query(CheckSuppress) },
         { "check-format", Query(CheckFormat) },
         { "check-script", Query((doc, r) => doc.CheckScript(r.Read<ScriptChange>())) },
-        { "preview-grid", Query(PreviewGrid) },
+        { "preview-grid", Sync(PreviewGrid) },
         { "preview-row", Query(PreviewRow) },
         { "print-report", PrintCommands.Report },
         { "print-subreport", PrintCommands.Subreport },
@@ -126,11 +127,17 @@ internal static class EditorWorker
         return doc.ValidateFormatFormula(check.Id, check.Formula);
     }
 
-    private static CrossTabPreview PreviewGrid(ReportDocument doc, EditorRequest request)
+    private static void PreviewGrid(EditorProtocol p)
     {
+        var request = p.Request();
+        byte[] template = p.Template();
+        var doc = ReportDocument.Open(template);
         var grid = request.Read<GridRequest>();
         string id = GridPreviewPlacement.Resolve(doc, grid.Id, grid.FormatIndex);
-        return doc.PreviewCrossTab(id, grid.Data, grid.Measure);
+        // Older requests carry only an ID. Validate its placement before opening linked tables.
+        if (grid.FormatIndex == null) GridPreviewPlacement.IndexOf(doc, id);
+        string data = GridPreviewTables.Normalize(template, id[..id.LastIndexOf(':')], grid.Data);
+        p.Json(doc.PreviewCrossTab(id, data, grid.Measure));
     }
 
     private static FormulaPreview PreviewRow(ReportDocument doc, EditorRequest request)

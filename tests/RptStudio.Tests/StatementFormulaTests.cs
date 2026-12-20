@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -17,6 +18,80 @@ public sealed class StatementFormulaTests
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!.AsObject();
         data["subreports"] = new JsonObject { ["/1"] = new JsonArray() };
         return data;
+    }
+
+    [Theory]
+    [InlineData(null, 0.0)]
+    [InlineData(null, null)]
+    [InlineData(0.0, 0.0)]
+    [InlineData(10.25, 1.50)]
+    [InlineData(10.25, null)]
+    public async Task GuardedPaymentsAgreeInRowPreviewDetailsAndTotals(double? first, double? second)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt")));
+        int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = doc.InsertControl(new("", detail, "Field", "Cumulative", new(0, 480, 2400, 240))
+            { BindingKind = "Running total", Binding = "#RTBalance" });
+        var input = WithEmptyBreakdown();
+        var rows = input["rows"]!.AsArray();
+        decimal[] gross = [100.50m, 200m];
+        decimal?[] payments = [(decimal?)first, (decimal?)second];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i]!;
+            row["invoice.amount_gross"] = gross[i];
+            row["invoice_payment_totals.paid_total"] = payments[i];
+            row["customer.credit_limit"] = 1000;
+            var preview = doc.PreviewRow("", row.ToJsonString()).Sections[detail];
+            var fields = doc.Layout.Sections[detail].Objects.Zip(preview.Objects).ToArray();
+            decimal Value(string binding) => decimal.Parse(fields.Single(p => p.First.Binding == binding).Second.Text!, CultureInfo.InvariantCulture);
+            Assert.Equal(payments[i] ?? 0, Value("@PaidAmount"));
+            Assert.Equal(gross[i] - (payments[i] ?? 0), Value("@Balance"));
+        }
+        // A real zero meets the threshold. A null gross, read without a guard, must still be excluded.
+        input["parameters"]!["ReportingCurrency"] = 0;
+        var excluded = rows[0]!.DeepClone();
+        excluded["invoice.invoice_id"] = 17;
+        excluded["invoice.amount_gross"] = null;
+        rows.Add(excluded);
+
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(input));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var lines = pdf.GetPages().SelectMany(p => ContentOrderTextExtractor.GetText(p)
+            .Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToArray();
+        int[] invoices = Enumerable.Range(0, lines.Length).Where(i => lines[i].StartsWith("INV-", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, invoices.Length);
+        static string Amount(decimal n) => n.ToString("N2", CultureInfo.InvariantCulture);
+        decimal total = 0;
+        for (int i = 0; i < invoices.Length; i++)
+        {
+            decimal paid = payments[i] ?? 0, balance = gross[i] - paid;
+            total += balance;
+            Assert.StartsWith(i == 0 ? "INV-000015" : "INV-000016", lines[invoices[i]]);
+            Assert.EndsWith($"{Amount(gross[i])} {Amount(paid)} {Amount(balance)}", lines[invoices[i]]);
+            Assert.Equal(Amount(total), lines[invoices[i] + 1]);
+        }
+        Assert.Contains("Available " + Amount(1000 - total), lines);
+        Assert.Contains(lines, line => line.StartsWith(Amount(total), StringComparison.Ordinal) && line.EndsWith("TOTAL DUE", StringComparison.Ordinal));
+        Assert.Contains("$" + Amount(total), lines);
+    }
+
+    [Theory]
+    [InlineData("{invoice_payment_totals.paid_total}", "INV-000016", "INV-000015")]
+    [InlineData("IIf(IsNull({invoice_payment_totals.paid_total}), 0, {invoice.amount_gross})", "INV-000015", "INV-000016")]
+    public async Task UnguardedPaymentsAndDifferentFieldBranchesKeepTheirOwnSelection(string formula, string included, string excluded)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt")));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "PaidAmount");
+        var bytes = doc.SetScript(new("", field.Name, "Crystal", "Number", formula) { Ordinal = field.Ordinal });
+        var input = WithEmptyBreakdown();
+        input["rows"]![0]!["invoice_payment_totals.paid_total"] = null;
+        var result = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(input));
+        Assert.Empty(result.Warnings);
+        string printed = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains(included, printed);
+        Assert.DoesNotContain(excluded, printed);
     }
 
     [Fact]

@@ -10,7 +10,8 @@ internal static class LinkedTables
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
-    public static DataTable Join(IReadOnlyList<TableLink> links, string[] order, Dictionary<string, DataTable> tables, long cells)
+    public static DataTable Join(IReadOnlyList<TableLink> links, string[] order, Dictionary<string, DataTable> tables,
+        long cells, int maxRows = int.MaxValue)
     {
         var result = new DataTable { Locale = CultureInfo.InvariantCulture };
         if (order.Length == 0) return result;
@@ -21,7 +22,7 @@ internal static class LinkedTables
         foreach (var alias in order)
         {
             if (!placed.Add(alias)) continue;
-            result = Merge(result, tables[alias], alias, [], false, false, cells);
+            result = Merge(result, tables[alias], alias, [], false, false, cells, maxRows);
             bool progress;
             do
             {
@@ -61,7 +62,7 @@ internal static class LinkedTables
                         pending.Remove(extra);
                         AddKey(extra, forward);
                     }
-                    result = Merge(result, right, incoming, keys, keepLeft, keepRight, cells);
+                    result = Merge(result, right, incoming, keys, keepLeft, keepRight, cells, maxRows);
                     placed.Add(incoming);
                 }
             } while (progress);
@@ -70,7 +71,7 @@ internal static class LinkedTables
         var bare = order.SelectMany(alias => tables[alias].Columns.Cast<DataColumn>().Select(c =>
                 (Bare: c.ColumnName, Qualified: alias + "." + c.ColumnName)))
             .GroupBy(c => c.Bare, Names).Where(g => g.Count() == 1 && !result.Columns.Contains(g.Key)).ToArray();
-        CheckSize(result.Rows.Count, result.Columns.Count + bare.Length, cells);
+        CheckSize(result.Rows.Count, result.Columns.Count + bare.Length, cells, maxRows);
         foreach (var group in bare)
         {
             var column = result.Columns[group.Single().Qualified]!;
@@ -102,7 +103,7 @@ internal static class LinkedTables
     }
 
     private static DataTable Merge(DataTable left, DataTable right, string alias, List<Columns> keys,
-        bool keepLeft, bool keepRight, long cells)
+        bool keepLeft, bool keepRight, long cells, int maxRows)
     {
         var result = left.Clone();
         foreach (DataColumn col in right.Columns) result.Columns.Add(alias + "." + col.ColumnName, col.DataType);
@@ -144,7 +145,7 @@ internal static class LinkedTables
 
         void Append(DataRow? a, DataRow? b)
         {
-            CheckSize(result.Rows.Count + 1, result.Columns.Count, cells);
+            CheckSize(result.Rows.Count + 1, result.Columns.Count, cells, maxRows);
             var row = result.NewRow();
             if (a != null) for (int i = 0; i < left.Columns.Count; i++) row[i] = a[i];
             if (b != null) for (int i = 0; i < right.Columns.Count; i++) row[left.Columns.Count + i] = b[i];
@@ -184,8 +185,11 @@ internal static class LinkedTables
         }
     }
 
-    private static void CheckSize(int rows, int columns, long cells)
+    private static void CheckSize(int rows, int columns, long cells, int maxRows)
     {
+        // A later link can filter a large intermediate join back below the row limit.
+        if (rows > maxRows)
+            throw new ArgumentException(FormattableString.Invariant($"Joined preview exceeds {maxRows:N0} rows. Choose fewer preview rows."));
         if ((long)rows * Math.Max(1, columns) > cells)
             throw new ArgumentException("The joined preview exceeds two million cells across all datasets. Choose fewer preview rows.");
     }

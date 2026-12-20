@@ -120,15 +120,23 @@ function Test-DatabasePictures([string]$template, [string]$fixture) {
     }
     Apply-CatalogRows
     Wait-For { (Page-Text).Contains('Fir Desk revised') } 'edited catalog data' | Out-Null
-    $changed = Check-CatalogPdf $green $white 'Changed catalog pictures.pdf'
+    Check-CatalogPdf $green $white 'Changed catalog pictures.pdf' | Out-Null
+    $previousImage = $snapshot.tables.product[0].image
     $snapshot.tables.product[0].image = 'invalid image'
     Apply-CatalogRows
     Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name.Contains('product.image') } 'invalid picture field diagnostic' | Out-Null
-    if ((Check-CatalogPdf $green $white 'Last complete catalog.pdf') -cne $changed) { throw 'Invalid picture data changed the last complete PDF.' }
+    if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -or
+        (Editor-Control 'RptStudioPrintPosition').Current.Name -notlike 'Previous preview*') {
+        throw 'Invalid picture data left the previous preview available for export.'
+    }
+    $snapshot.tables.product[0].image = $previousImage
+    Apply-CatalogRows
+    Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled } 'export after correcting the picture' | Out-Null
+    Check-CatalogPdf $green $white 'Corrected catalog pictures.pdf' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     if ((Get-FileHash $file).Hash -ne (Get-FileHash $template).Hash -or (Get-FileHash $database).Hash -ne (Get-FileHash $fixture).Hash) {
         throw 'Preview changed the catalog or the SQLite source.'
     }
-    Write-Host 'Installed Visual Studio exported both catalog pictures, moved the green picture to the first row and kept the last complete PDF after invalid data.'
+    Write-Host 'Installed Visual Studio exported both catalog pictures and blocked export until the invalid picture was corrected.'
 }

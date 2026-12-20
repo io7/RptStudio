@@ -75,6 +75,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
             throw new ArgumentException("Choose a JSON array of up to 5,000 rows.");
 
+        IEnumerable<JsonElement> inputRows = data.EnumerateArray();
+        if (layout != null && !string.IsNullOrWhiteSpace(layout.Selections.Record))
+            inputRows = RecordFormulas.Filter(inputRows, layout, printClock, promptValues: parameters).ToArray();
+
         var rows = new SortedDictionary<Group, int>();
         var columns = new SortedDictionary<Group, int>();
         var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
@@ -86,7 +90,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             // accepting prompt answers supplied either globally or on each row.
             var globalKeys = parameters?.Keys.ToArray() ?? [];
             var checkedSignatures = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var row in data.EnumerateArray())
+            foreach (var row in inputRows)
             {
                 if (row.ValueKind != JsonValueKind.Object) continue;
                 var missing = formulaFields.Where(field => !row.TryGetProperty(field, out _)).ToArray();
@@ -105,7 +109,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         }
         bool lastBoundary = gridSection?.Name.EndsWith("footer", StringComparison.OrdinalIgnoreCase) == true;
         JsonElement boundaryRow = default;
-        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock, promptValues: parameters))
+        foreach (var row in RecordFormulas.Project(inputRows, layout, formulaFields, printClock, promptValues: parameters))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             if (lastBoundary || boundaryRow.ValueKind == JsonValueKind.Undefined) boundaryRow = row.Clone();

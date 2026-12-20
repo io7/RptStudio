@@ -118,16 +118,36 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   await reopenedPreview.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{}],subreports:{Subreport1:[{CustomerID:5,CustomerName:'Beech Sports'}]}}));
   await reopenedPreview.getByRole('button',{name:'Apply data',exact:true}).click();
   const drill = reopenedPreview.getByRole('button',{name:'Open subreport Customer orders',exact:true});
+  const save = reopenedPreview.getByRole('button',{name:'Save PDF…'});
+  const message = reopenedPreview.locator('.print-message');
+  await until(() => save.isEnabled(),'Missing inline preview');
+  await reopenedPreview.getByRole('button',{name:'Use saved rows'}).click();
+  const failure = await until(async () => {
+    const text = await message.textContent();
+    return text.includes('no saved rows') && text;
+  },'Missing saved-row error');
+  async function checkPreviousPreview() {
+    assert.ok(await save.isDisabled());
+    assert.match(await reopenedPreview.locator('.print-position').textContent(),/^Previous preview/);
+    assert.ok((await message.textContent()).includes(failure));
+  }
+  await checkPreviousPreview();
   await drill.click();
   await until(async () => (await reopenedPreview.locator('.print-text pre').textContent()).includes('Beech Sports'),'The linked customer did not print in its tab');
+  await checkPreviousPreview();
   const childTab = reopenedPreview.getByRole('tab',{name:'Customer orders',exact:true});
   assert.equal(await childTab.getAttribute('aria-selected'),'true');
   assert.equal(await reopenedPreview.getByLabel('JSON preview data').isVisible(),false);
   await reopenedPreview.getByRole('tab',{name:'Main report',exact:true}).click();
   await until(async () => (await reopenedPreview.locator('.print-text pre').textContent()).includes('Dispatch 3'),'Returning to the main tab lost its caption');
+  await checkPreviousPreview();
   await childTab.click();
   await reopenedPreview.getByRole('button',{name:'Close subreport',exact:true}).click();
   await until(async () => await childTab.count() === 0 && (await reopenedPreview.locator('.print-text pre').textContent()).includes('Dispatch 3'),'Closing the subreport did not restore the main page');
+  await checkPreviousPreview();
+  await reopenedPreview.getByRole('button',{name:'Apply data',exact:true}).click();
+  await until(() => save.isEnabled(),'Successful retry did not restore export');
+  assert.doesNotMatch(await message.textContent(),/no saved rows/);
   await reopenedPreview.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   assert.deepEqual(await fs.readFile(relocated),original);

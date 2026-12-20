@@ -125,10 +125,11 @@ async function testConditionalFormats({page, openFile, saveFile, closeFile}, fil
   const p2 = await run('print-page', pdfBytes, 2);
   assert.equal(p1.count, 2);
   assert.ok(p1.text.includes('Apex Freight'));
-  assert.ok(p2.text.includes('Beacon Line'));
+  // One matching scorecard per carrier puts the Beacon header after one Apex detail row.
+  assert.match(p2.text, /Claims:\s*40\.00\s+Beacon Line.*?Claims:\s*5\.00\b/s, 'Expected separate Apex and Beacon claim totals');
   const apexCheck = await view.evaluate(checkColorRegion, {encoded: p1.image, bandY: 813, backRgb: [220, 235, 255], textRgb: [0, 0, 255]});
   assert.deepEqual(apexCheck, {bandOk: true, textInk: true}, 'Apex Freight printed colors mismatch');
-  const beaconCheck = await view.evaluate(checkColorRegion, {encoded: p2.image, bandY: 99, backRgb: [255, 250, 200], textRgb: [0, 128, 0]});
+  const beaconCheck = await view.evaluate(checkColorRegion, {encoded: p2.image, bandY: 88, backRgb: [255, 250, 200], textRgb: [0, 128, 0]});
   assert.deepEqual(beaconCheck, {bandOk: true, textInk: true}, 'Beacon Line printed colors mismatch');
 
   await dialog.getByRole('button', {name: 'Return to design'}).press('Enter');

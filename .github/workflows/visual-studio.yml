@@ -38,3 +38,36 @@ jobs:
           }
           Write-Host 'VSIX installed. Starting the Visual Studio desktop tests.'
           ./tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath
+
+  invoice-handoff:
+    if: github.event_name == 'pull_request' && github.event.repository.visibility == 'public'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: ./tools/Build-Vsix.ps1
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: src/RptStudio.VSCode
+      - run: npm run package
+        working-directory: src/RptStudio.VSCode
+      - name: Edit, reopen and print one invoice in Visual Studio and VS Code
+        shell: powershell
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This test requires a disposable GitHub-hosted runner.' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = @(& $vswhere -latest -products Microsoft.VisualStudio.Product.Enterprise -format json | Out-String | ConvertFrom-Json)[0]
+          if (!$vs.installationPath -or !$vs.instanceId) { throw 'Visual Studio Enterprise was not found.' }
+          $installer = Join-Path $vs.installationPath 'Common7/IDE/VSIXInstaller.exe'
+          $file = (Resolve-Path artifacts/RptStudio.vsix).Path
+          $install = Start-Process $installer -ArgumentList "/quiet /instanceIds:$($vs.instanceId) `"$file`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "VSIXInstaller failed with exit code $($install.ExitCode)." }
+          ./tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath -InvoiceHandoffOnly

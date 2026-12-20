@@ -264,7 +264,8 @@ internal static class PrintData
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static DataTable Joined(JsonElement input, ReportDefinition report, ref long remainingCells, HashSet<string>? pictureFields)
+    internal static DataTable Joined(JsonElement input, ReportDefinition report, ref long remainingCells,
+        HashSet<string>? pictureFields = null, int maxRows = int.MaxValue)
     {
         if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply tables as an object keyed by saved table alias.");
         var aliases = TableAliases(report);
@@ -273,6 +274,8 @@ internal static class PrintData
         {
             if (!aliases.Contains(entry.Name, StringComparer.OrdinalIgnoreCase)) throw new ArgumentException($"No saved table has the alias '{entry.Name}'.");
             if (tables.ContainsKey(entry.Name)) throw new ArgumentException($"Duplicate data for table '{entry.Name}'.");
+            if (entry.Value.ValueKind == JsonValueKind.Array && entry.Value.GetArrayLength() > maxRows)
+                throw new ArgumentException(FormattableString.Invariant($"Table '{entry.Name}' exceeds the preview limit of {maxRows:N0} rows."));
             tables.Add(entry.Name, Table(entry.Value, report, ref remainingCells, entry.Name));
         }
         // Older readers do not count a database picture as a table reference. Include an
@@ -314,7 +317,7 @@ internal static class PrintData
                     "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency" => typeof(decimal),
                     _ => typeof(string) });
         }
-        var joined = LinkedTables.Join(report.TableLinks, required, tables, remainingCells);
+        var joined = LinkedTables.Join(report.TableLinks, required, tables, remainingCells, maxRows);
         remainingCells -= (long)joined.Rows.Count * Math.Max(1, joined.Columns.Count);
         return joined;
     }

@@ -132,7 +132,13 @@ function Test-ConditionalFormats([string]$template, [string]$dataFile) {
     Assert-ExportedPages $pdfPath @{ 1 = $p1Text; 2 = $p2Text } {
         param($page)
         if ($page.Number -eq 1) { Assert-ConditionalColorPage $page 813 @(220, 235, 255) @(0, 0, 255) }
-        else { Assert-ConditionalColorPage $page 99 @(255, 250, 200) @(0, 128, 0) }
+        else {
+            # One matching scorecard per carrier puts the Beacon header after one Apex detail row.
+            if ($page.Text -cnotmatch '(?s)Claims:\s*40\.00\s+Beacon Line.*?Claims:\s*5\.00\b') {
+                throw 'Expected separate Apex and Beacon claim totals.'
+            }
+            Assert-ConditionalColorPage $page 88 @(255, 250, 200) @(0, 128, 0)
+        }
     }
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file

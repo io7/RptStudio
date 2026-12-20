@@ -38,6 +38,8 @@ internal sealed partial class PrintPreviewView : DockPanel
     private int page, pages, revision;
     private bool busy;
     private CancellationTokenSource? refresh;
+    private string? refreshError;
+    private bool CanSave => !busy && page > 0 && pdf != null && refreshError == null;
 
     public PrintPreviewView(RenderPreview render, TemplateLayout layout, string reportPath, Action close)
     {
@@ -128,14 +130,13 @@ internal sealed partial class PrintPreviewView : DockPanel
             ShowRanges(result.Ranges);
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            message.Text = string.Join("\n", result.Warnings);
-            if ((result.RefreshMessage ?? result.SavedRowsMessage) is string loaded)
-                message.Text = (loaded + "\n" + message.Text).TrimEnd();
+            refreshError = null;
+            ShowMessage(activeTab!.Message);
         }
         catch (Exception ex)
         {
             if (version != revision) return;
-            message.Text = ex.Message;
+            RefreshFailed(ex.Message);
             if (page == 0)
             {
                 position.Text = "";
@@ -167,7 +168,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         refresh?.Cancel();
         cancel.Visibility = Visibility.Collapsed;
         if (page == 0) position.Text = "";
-        message.Text = "Refresh cancelled.";
+        ShowMessage("Refresh cancelled.");
         SetBusy(false);
     }
 
@@ -182,7 +183,7 @@ internal sealed partial class PrintPreviewView : DockPanel
             if (version != revision) return;
             DisplayPage(result);
         }
-        catch (Exception ex) { if (version == revision) { position.Text = page == 0 ? "" : $"Page {page} of {pages}"; message.Text = ex.Message; } }
+        catch (Exception ex) { if (version == revision) ShowMessage(ex.Message); }
         finally { if (version == revision) SetBusy(false); }
     }
 
@@ -196,9 +197,19 @@ internal sealed partial class PrintPreviewView : DockPanel
         if (activeTab != null) activeTab.Page = result.Number;
         ShowLinks(result.Number);
         page = result.Number; pages = result.Count;
-        position.Text = $"Page {page} of {pages}";
-        AutomationProperties.SetName(image, position.Text);
         scroll.ScrollToTop();
+    }
+
+    private void ShowMessage(string note = "")
+    {
+        message.Text = refreshError == null ? note :
+            $"Refresh failed. Refresh the main report before saving a PDF.\n{refreshError}\n{note}".TrimEnd();
+    }
+
+    private void RefreshFailed(string error)
+    {
+        if (page > 0) refreshError = error;
+        ShowMessage(page > 0 ? "" : error);
     }
 
     private void SetBusy(bool value)
@@ -208,7 +219,13 @@ internal sealed partial class PrintPreviewView : DockPanel
         rangePanel.IsEnabled = !busy;
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
-        save.IsEnabled = !busy && page > 0;
+        save.IsEnabled = CanSave;
+        if (page > 0)
+        {
+            var prefix = refreshError == null ? "" : "Previous preview · ";
+            position.Text = $"{prefix}Page {page} of {pages}";
+            AutomationProperties.SetName(image, position.Text);
+        }
         apply.IsEnabled = load.IsEnabled = server.IsEnabled = sqlite.IsEnabled = saved.IsEnabled = !busy;
         input.IsReadOnly = cancel.Visibility == Visibility.Visible;
     }
@@ -226,21 +243,25 @@ internal sealed partial class PrintPreviewView : DockPanel
             changedRanges.Clear();
             _ = RenderAsync();
         }
-        catch (Exception ex) { message.Text = ex.Message; }
+        catch (Exception ex)
+        {
+            RefreshFailed(ex.Message);
+            SetBusy(false);
+        }
     }
 
     private void SavePdf()
     {
-        if (pdf == null || busy) return;
+        if (!CanSave) return;
         var picker = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", DefaultExt = ".pdf", Title = "Save printed PDF",
             InitialDirectory = Path.GetDirectoryName(reportPath), FileName = Path.GetFileNameWithoutExtension(reportPath) + (activeTab?.Parent == null ? ".pdf" : "-subreport.pdf") };
-        if (picker.ShowDialog() != true) return;
+        if (picker.ShowDialog() != true || !CanSave || pdf == null) return;
         try
         {
             if (!string.Equals(Path.GetExtension(picker.FileName), ".pdf", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Choose a file with the .pdf extension.");
             EditorFile.Write(picker.FileName, pdf, null);
         }
-        catch (Exception ex) { message.Text = ex.Message; }
+        catch (Exception ex) { ShowMessage(ex.Message); }
     }
 }

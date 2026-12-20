@@ -618,8 +618,18 @@ internal sealed class PrintVariables
                 var earlier = names.Where(n => n.StartsWith('@') && afterNames.Contains(n[1..])).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 names = names.Except(earlier, StringComparer.OrdinalIgnoreCase);
                 if (current != null && ordered[0].Condition != null && formula.Condition?.TextElement?.PrintedName == null) names = names.Append(current);
+                bool inPageBand = cell.Ancestors(ns + "PageHeader").Any() || cell.Ancestors(ns + "PageFooter").Any();
+                var summaryNames = formula.Check.References.Where(r => r.Summary != null)
+                    .Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
-                    if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
+                    if (!bindings.ContainsKey(name))
+                    {
+                        if (before && name.StartsWith('@'))
+                            throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
+                        bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name,
+                            allowCalculated: !before && !inPageBand && !summaryNames.Contains(name),
+                            callerName: formula.Condition == null ? formula.Name : null));
+                    }
                 if (pageDependent.Contains(formula) && PrintObjectFlow.Measures(cell))
                 {
                     savedLayoutDefaults.Add(scripts.Count);
@@ -925,7 +935,7 @@ internal sealed class PrintVariables
         }
     }
 
-    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false)
+    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false, string? callerName = null)
     {
         if (name.StartsWith('?'))
         {
@@ -937,26 +947,132 @@ internal sealed class PrintVariables
             if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
             return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
         }
-        string fieldName = reading?.GetValueOrDefault(scope.Layout)?.Columns.TryGetValue(name, out var column) == true ? column : name;
-        if (allowCalculated && fieldName.StartsWith('@') && scope.Layout.Formulas.TryGetValue(fieldName[1..], out var formula))
-        {
-            var check = FormulaEngine.CheckFormulas([formula], functions: scope.Layout.Functions)[0];
-            if (check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) || check.Identifiers.Contains("whileprintingrecords"))
-                throw new NotSupportedException($"The value of {name} needs a formula calculated before printing.");
-            string expression = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + name + "}" });
-            var definition = scope.Definition.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.Equals(fieldName[1..], StringComparison.OrdinalIgnoreCase));
-            if (definition == null || !fields.Any(f => f.Element(ns + "Value") != null &&
-                expression.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value", StringComparison.OrdinalIgnoreCase)))
-                throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
-            string type = definition.ResultType switch { "Float64" => "Double", "Float32" => "Single", "Currency" => "Decimal", _ => definition.ResultType ?? "String" };
-            return new(name, expression[1..], type);
-        }
+        var readColumns = reading?.GetValueOrDefault(scope.Layout)?.Columns;
+        string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
+        if (allowCalculated && fieldName.StartsWith('@'))
+            return BindCalculatedInput(scope, fields, ns, doc, name, fieldName[1..], readColumns, callerName);
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
             (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || !fieldName.Contains('.') &&
              data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (matches.Length != 1) throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
+    }
+
+    private static Input BindCalculatedInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc,
+        string name, string formulaName, IReadOnlyDictionary<string, string>? readColumns, string? callerName)
+    {
+        if (!scope.Layout.Formulas.TryGetValue(formulaName, out var rootFormula))
+            throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
+        // The converter keeps only one field per sanitized name. Check the owner of
+        // each RDL reference, including dependencies used by another calculated field.
+        static string Key(string field) => RdlConverter.SubreportRdlName("", field);
+        var formulas = scope.Definition.Fields.OfType<FormulaField>().ToLookup(f => Key(f.Name), StringComparer.OrdinalIgnoreCase);
+        var totals = scope.Definition.Fields.OfType<RunningTotalField>().Select(t => Key(t.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string rdlFieldName = Key(formulaName);
+        var definition = formulas[rdlFieldName]
+            .FirstOrDefault(f => f.Name.Equals(formulaName, StringComparison.OrdinalIgnoreCase));
+        var rdlValue = fields.FirstOrDefault(f => rdlFieldName.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))
+            ?.Element(ns + "Value")?.Value;
+        if (definition == null || rdlValue == null)
+            throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
+
+        var dataFields = fields.Select(e => e.Element(ns + "DataField")?.Value).OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        bool precomputedRecord = definition.FormulaText.StartsWith("{RptStudioRecordValue", StringComparison.Ordinal) &&
+            definition.FormulaText.EndsWith('}');
+
+        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(callerName)) visiting.Add(callerName);
+        FormulaEngine.Check? rootCheck = null;
+        bool anyReferences = false;
+        Validate(formulaName, isRoot: true);
+
+        if (rootCheck!.ResultKind >= 15)
+            throw new NotSupportedException($"The calculated field {name} must return a scalar value.");
+
+        // Guard against silent RdlConverter/FormulaTranspiler fallback to =0 or ="" on formulas with bindings.
+        if (anyReferences && !precomputedRecord && rdlValue is "=0" or "=\"\"" &&
+            definition.FormulaText.Trim() is not ("0" or "\"\""))
+            throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
+
+        int kind = rootFormula.ResultKind != 0 ? rootFormula.ResultKind : rootCheck.ResultKind;
+        string type = definition.ResultType switch
+        {
+            "Float64" or "Number" => "Double",
+            "Float32" => "Single",
+            "Currency" => "Decimal",
+            "Date" or "Time" => "DateTime",
+            "Byte" or "Int16" or "Int32" or "Int64" or "Integer" or "Single" or "Double" or "Float" or "Decimal" or "Boolean" or "DateTime" or "String" => definition.ResultType,
+            null => kind switch
+            {
+                1 => "Double",
+                2 => "Decimal",
+                3 => "Boolean",
+                4 or 5 or 6 => "DateTime",
+                7 => "String",
+                _ => throw new NotSupportedException($"Cannot resolve the type of calculated field {name} in this report.")
+            },
+            _ => throw new NotSupportedException($"Unsupported calculated field type '{definition.ResultType}' for {name}.")
+        };
+        return new(name, $"Fields!{rdlFieldName}.Value", type);
+
+        void Validate(string currentName, bool isRoot)
+        {
+            if (visited.Contains(currentName)) return;
+            if (!isRoot && readColumns?.ContainsKey("@" + currentName) == true) return;
+            if (!visiting.Add(currentName) || visiting.Count > 128)
+                throw new NotSupportedException($"Circular or excessively nested calculated field {name}.");
+            if (!scope.Layout.Formulas.TryGetValue(currentName, out var currentFormula))
+                throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
+            if (isRoot || !precomputedRecord)
+            {
+                string key = Key(currentName);
+                if (formulas[key].Skip(1).Any())
+                    throw new NotSupportedException($"The calculated field @{currentName} is ambiguous in this report.");
+                if (totals.Contains(key) || scope.Definition.ConvertDatabaseNulls && fields.Any(f =>
+                    f.Element(ns + "DataField") is { } data &&
+                    ((string?)f.Attribute("Name"))?.StartsWith(key + "_Stored", StringComparison.OrdinalIgnoreCase) == true &&
+                    Key(data.Value.Split('.')[^1]).Equals(key, StringComparison.OrdinalIgnoreCase)))
+                    throw new NotSupportedException($"Cannot resolve the calculated field @{currentName} in this report.");
+            }
+            var check = FormulaEngine.CheckFormulas([currentFormula], scope.Layout.Inputs?.Types, scope.Layout.Functions)[0];
+            if (isRoot) rootCheck = check;
+            if (check.Error != null)
+                throw new NotSupportedException($"@{currentName}: {check.Error}");
+            if (check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
+                check.Identifiers.Any(id => id is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords" or "currentfieldvalue") ||
+                check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#')))
+                throw new NotSupportedException($"The value of {name} needs a formula calculated before printing.");
+            foreach (var reference in check.References)
+            {
+                anyReferences = true;
+                if (reference.Name.StartsWith('@'))
+                {
+                    Validate(reference.Name[1..], isRoot: false);
+                    continue;
+                }
+                if (precomputedRecord) continue;
+                if (reference.Name.StartsWith('?'))
+                {
+                    var parameter = scope.Definition.Fields.OfType<ParameterField>()
+                        .FirstOrDefault(p => p.Name.TrimStart('?').Equals(reference.Name[1..], StringComparison.OrdinalIgnoreCase));
+                    var rdlParam = parameter == null ? null : RdlConverter.ParameterRdlName(parameter);
+                    var xml = doc.Descendants(ns + "ReportParameter").FirstOrDefault(e => (string?)e.Attribute("Name") == rdlParam);
+                    if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true")
+                        throw new NotSupportedException($"Cannot resolve {reference.Name} in calculated field {name} in this report.");
+                    continue;
+                }
+                int dbMatches = dataFields.Count(data =>
+                    data.Equals(reference.Name, StringComparison.OrdinalIgnoreCase) ||
+                    !reference.Name.Contains('.') && data.Split('.')[^1].Equals(reference.Name, StringComparison.OrdinalIgnoreCase));
+                if (dbMatches != 1)
+                    throw new NotSupportedException($"Cannot resolve {reference.Name} in calculated field {name} in this report.");
+            }
+            visiting.Remove(currentName);
+            visited.Add(currentName);
+        }
     }
 
     // Strip appended band marks before GroupDrawingPrint.Extend so drawing tooltip keys remain exact.

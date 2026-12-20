@@ -33,6 +33,24 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     Assert-ExportedPages $pdf @{ 1 = $pageText[0]; $count = $last }
     Invoke-EditorButton 'RptStudioPrintPrevious'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -eq "Page $($count-1) of $count" } 'previous printed page' | Out-Null
+    $invalid = Join-Path $temp 'Invalid UTF8.json'
+    [IO.File]::WriteAllBytes($invalid, [byte[]]@(255))
+    Invoke-EditorButton 'RptStudioPrintLoad'
+    $dialog = Wait-For {
+        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Open print preview data')
+        if ($handle -ne [IntPtr]::Zero) { $handle }
+    } 'JSON file picker'
+    Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $invalid) } 'invalid UTF-8 input' | Out-Null
+    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not choose the JSON file.' }
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Previous preview*' } 'previous preview after file error' | Out-Null
+    $failure = (Editor-Control 'RptStudioPrintMessage').Current.Name
+    Invoke-EditorButton 'RptStudioPrintNext'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -like "Previous preview*Page $count of $count" } 'previous preview on last page' | Out-Null
+    if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -or !$failure -or (Editor-Control 'RptStudioPrintMessage').Current.Name -cne $failure) {
+        throw 'Changing pages lost the invalid UTF-8 warning or enabled export.'
+    }
+    Invoke-EditorButton 'RptStudioPrintApply'
+    Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and (Current-PageText) -eq $pageText[0] } 'recovered preview' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     if ((Get-FileHash $printedDesign).Hash -ne $before -or $ide.ActiveDocument.Saved) { throw 'Preview changed the native file or cleared its unsaved edit.' }
     $ide.ExecuteCommand('File.SaveSelectedItems')
