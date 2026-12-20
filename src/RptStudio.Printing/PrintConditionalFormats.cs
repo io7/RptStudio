@@ -65,6 +65,7 @@ internal static class PrintConditionalFormats
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
             internal string? LiteralText { get; set; }
+            internal bool RecordNumber { get; set; }
             internal bool PopulationStatistic { get; set; }
             internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
@@ -331,6 +332,9 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    if (target.RecordNumber && style.Parent is { Name.LocalName: "Textbox" } number &&
+                        number.Element(ns + "Value") is { Value.Length: 0 } counter && number.Ancestors(ns + "Details").Any())
+                        counter.Value = "=RowNumber(Nothing)";
                     if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
                         literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
                     if ((target.Conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&

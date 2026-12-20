@@ -18,6 +18,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal PlacedParameter? PlacedParameter { get; init; }
+    internal int? RecordNumberIndex { get; init; }
     internal string? TemporalFormat { get; init; }
     internal NumberDisplay? NumberDisplay { get; init; }
     internal string? NumberPattern { get; init; }
@@ -305,6 +306,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))
                 display = display with { FormulaOrdinal = ordinal,
                     TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, formula.ResultCode) };
+            if (report.Sections[sectionIndex].Type == SectionType.Details &&
+                control is { SpecialFieldSlot: not null, Reference: "Record Number" } &&
+                obj is FieldObject { SummaryFunction: null, FieldName: "Record Number" })
+                display = display with { RecordNumberIndex = modelIndex };
             if (obj is FieldObject { SummaryFunction: null } && control?.SpecialFieldSlot is int slot &&
                 part.ReportFields.ClockField(slot, control.Reference) is { } clock)
                 display = display with { PlacedClock = (clock.Function, clock.Type, modelIndex),

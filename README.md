@@ -88,6 +88,8 @@ A refresh accepts up to 10,000 rows, two million cells and 8 MiB of preview data
 
 ## Print preview and PDF export
 
+If your design already has a **Record Number** field in Details, print preview and PDF export number the selected rows in print order. The count starts at 1 and continues across groups and pages.
+
 To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. If saved rows are missing, incomplete or unreadable, the editor refuses the load.
 
 For a saved text interval, expand **Report parameters** and edit its lower or upper bound. Use **Unbounded** to remove a limit. An enabled empty text box represents the empty string. Choose **Apply parameters** to check the selected names, or **Reset parameters** to restore the native interval. Try the [customer name range](tests/fixtures/StringRangeCustomers.rpt) with its [five customer rows](tests/fixtures/StringRangeCustomers.json).
