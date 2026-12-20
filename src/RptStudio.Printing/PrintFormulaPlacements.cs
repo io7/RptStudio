@@ -14,6 +14,15 @@ internal sealed class PrintFormulaPlacements : IDisposable
 
     internal void Mark(ReportDefinition report, ReportLayout layout, ref PrintConditionalFormats.Plan? formats)
     {
+        // A tabular detail row has no data column for the native Record Number field.
+        // Keep the placement identity so the printer can number the selected, sorted rows.
+        foreach (var band in layout.Sections)
+            foreach (var item in band.Objects)
+                if (item.RecordNumberIndex is int index &&
+                    report.Sections[band.FileIndex].Objects.ElementAtOrDefault(index) is FieldObject { FieldName: "Record Number" } field &&
+                    field.Bounds == item.Bounds)
+                    (formats ??= new()).Target(field).RecordNumber = true;
+
         bool mayBeReferenced = formats?.WaitsForNamedFormula == true || layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase));
         var positions = report.Sections.SelectMany((band, section) => band.Objects.Select((obj, index) => (obj, section, index)))
             .Where(p => p.obj is FieldObject { SummaryFunction: null } field && field.FieldName.StartsWith('@'))

@@ -17,6 +17,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
 
     internal Dictionary<string, int> Positions { get; } = [];
     internal string? PromptDefault { get; init; }
+    internal bool RecordNumber { get; init; }
     internal (int Width, int Height)? HeaderLine { get; init; }
     internal int TitleLeft { get; init; } = 120;
     internal ushort FieldId(string name) => checked((ushort)ids[name]);
@@ -166,9 +167,14 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Formula("total", "Gross", "{Orders.Amount} * 1.25", 0, "amount");
         if (groupOrder)
             Formula("order", "Group #1 Order", "if IsNull ({Orders.Customer}) then 2 else 2", 5, "key");
-        Int(1);
+        Int(RecordNumber ? 2 : 1);
         Definition("SpecialVar", "page", "", 5, 4);
         Word(8);
+        if (RecordNumber)
+        {
+            Definition("SpecialVar", "recordNumber", "", 5, 4);
+            Word(6);
+        }
         Int(0); // Summaries
         Int(grouped ? 1 : 0);
         if (grouped)
@@ -243,10 +249,11 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
                 Int(2); Label(section, "customer", 120, "Customer"); Label(section, "price", 2080, "Price");
                 break;
             case "Detail":
-                Int(secondSource ? 3 : 2);
+                Int(2 + (secondSource ? 1 : 0) + (RecordNumber ? 1 : 0));
                 Field(section, "number", 120, "key");
                 Field(section, "value", 2080, "amount");
                 if (secondSource) Field(section, "grade", 4020, "rating");
+                if (RecordNumber) Field(section, "sequence", 6000, "recordNumber");
                 break;
             case "GroupHeader":
                 Int(1); Field(section, "groupLabel", 120, "groupName");
