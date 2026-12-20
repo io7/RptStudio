@@ -5,7 +5,8 @@ namespace RptStudio.Tests.Legacy85;
 
 // Fictional orders. Write individual records from scratch so malformed
 // variants are independent of the external files and the production reader.
-internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSource = false, bool wide = false)
+internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSource = false, bool wide = false,
+    bool groupOrder = false, string recordSearch = "", string groupSearch = "")
 {
     private readonly Dictionary<string, int> classes = [];
     private readonly Dictionary<string, int> ids = [];
@@ -15,6 +16,10 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
     private int next = 1;
 
     internal Dictionary<string, int> Positions { get; } = [];
+    internal string? PromptDefault { get; init; }
+    internal (int Width, int Height)? HeaderLine { get; init; }
+    internal int TitleLeft { get; init; } = 120;
+    internal ushort FieldId(string name) => checked((ushort)ids[name]);
     private void Mark(string label) => Positions.Add(label, (int)data.Position);
     private void Word(int value) => writer.Write((ushort)value);
     private void Int(int value) => writer.Write(value);
@@ -85,10 +90,11 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Ref("report");
         Fields();
         Version();
+        Mark("margins");
         for (int i = 0; i < 4; i++) Int(360);
         Int(1);
         Begin("RDSortField");
-        Ref("key"); Word(0);
+        Ref("key"); Mark("sort order"); Word(0);
         Int(0);
         Int(grouped ? 4 : 3);
         Pair("Page", 1);
@@ -138,7 +144,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         }
         void Formula(string id, string name, string expression, int use, params string[] dependencies)
         {
-            Definition("Formula", id, name, use is 0 ? 6 : 8, use is 0 ? 8 : 2);
+            Definition("Formula", id, name, use is 0 or 5 ? 6 : 8, use is 0 or 5 ? 8 : 2);
             Text(expression);
             Word(use);
             Zero(12);
@@ -156,8 +162,10 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Column("otherKey", "Customers", "Customer", 4, 4);
             Column("rating", "Customers", "Rating", 4, 4);
         }
-        Int(1);
+        Int(groupOrder ? 2 : 1);
         Formula("total", "Gross", "{Orders.Amount} * 1.25", 0, "amount");
+        if (groupOrder)
+            Formula("order", "Group #1 Order", "if IsNull ({Orders.Customer}) then 2 else 2", 5, "key");
         Int(1);
         Definition("SpecialVar", "page", "", 5, 4);
         Word(8);
@@ -168,11 +176,17 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Definition("GroupName", "groupName", "", 11, 255);
             Int(0); Text("");
         }
-        Int(0); // Parameters
+        Int(PromptDefault == null ? 0 : 1);
+        if (PromptDefault != null)
+        {
+            Definition("PromptingVar", "region", "Region", 11, 255);
+            Word(1); Zero(5); Word(11);
+            Word(PromptDefault.Length + 1); Text(PromptDefault);
+        }
         Formula("record", "Record Selection", "{Orders.Customer} > 0", 1, "key");
         Formula("condition", "Group Selection", "", 2);
-        Formula("find", "Record Search", "", 3);
-        Formula("findGroup", "Group Search", "", 4);
+        Formula("find", "Record Search", recordSearch, 3);
+        Formula("findGroup", "Group Search", groupSearch, 4);
     }
 
     private void Pair(string name, int kind)
@@ -184,9 +198,9 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         if (kind == 4) return;
         Version();
         if (kind != 3) return;
-        Int(0); Version(); Ref("key"); Zero(6); Ref(name);
+        Int(0); Version(); Ref("key"); Mark("group condition"); Zero(6); Ref(name);
         Word(0); Text("Other"); Int(0); Text("Other");
-        Ref("groupName"); Ref("condition");
+        Ref("groupName"); Ref(groupOrder ? "order" : "condition");
     }
 
     private void BandFormat(int kind, bool header, bool section)
@@ -217,7 +231,13 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         switch (band)
         {
             case "ReportHeader":
-                Int(1); Label(section, "title", 120, "Open orders");
+                Int(HeaderLine == null ? 1 : 2);
+                Label(section, "title", TitleLeft, "Open orders");
+                if (HeaderLine is { } line)
+                {
+                    Place(section, "line", 120, false, line);
+                    Ref(section); Zero(10); Version(); Zero(2);
+                }
                 break;
             case "PageHeader":
                 Int(2); Label(section, "customer", 120, "Customer"); Label(section, "price", 2080, "Price");
@@ -245,12 +265,12 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Int(0);
     }
 
-    private void Place(string section, string name, int x, bool text)
+    private void Place(string section, string name, int x, bool text, (int Width, int Height)? line = null)
     {
-        Begin(text ? "RDTextObject" : "RDFieldObject", name);
+        Begin(line != null ? "RDLineObject" : text ? "RDTextObject" : "RDFieldObject", name);
         Begin("RDSectionContainerRef", name + " bounds");
         Ref(section); Int(x); Int(20); Int(0); Int(0);
-        Int(1800); Int(245); Zero(16);
+        Int(line?.Width ?? 1800); Int(line?.Height ?? 245); Zero(16);
         Begin("RDReportObjectFormat", name + " format");
         Version(); Word(1); Word(text ? 0 : 1); Word(6); Word(1); Word(0); Word(0);
         Version(); Zero(12);
@@ -286,6 +306,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         for (int i = 0; i < 4; i++) Version();
         Word(0); Word(1); Zero(26);
         Text(","); Text("."); Text("$");
+        Mark(name + " numeric settings");
         Zero(52);
         Text(","); Text("."); Text("$");
         Zero(56);

@@ -187,9 +187,11 @@ internal sealed partial class LegacyGrammar
         input.Version();
         input.Version();
         Back(root);
-        foreach (var kind in new[] { RDDatabaseFieldDefinition, RDFormulaFieldDefinition, RDSpecialVarFieldDefinition,
-                     RDSummaryFieldDefinition, RDGroupNameFieldDefinition, RDPromptingVarFieldDefinition })
-            ListOf(kind);
+        var kinds = new[] { RDDatabaseFieldDefinition, RDFormulaFieldDefinition, RDSpecialVarFieldDefinition,
+            RDSummaryFieldDefinition, RDGroupNameFieldDefinition, RDPromptingVarFieldDefinition };
+        var pools = new int[kinds.Length][];
+        for (int i = 0; i < kinds.Length; i++) pools[i] = ListOf(kinds[i]);
+        model.FieldPools = pools;
         model.SelectionFormulas = [Read(RDFormulaFieldDefinition), Read(RDFormulaFieldDefinition),
             Read(RDFormulaFieldDefinition), Read(RDFormulaFieldDefinition)];
     }
@@ -216,8 +218,8 @@ internal sealed partial class LegacyGrammar
             case RDFormulaFieldDefinition:
                 string expression = input.CString();
                 int usage = input.Word();
-                Unknown(12);
-                field = field with { Source = expression, References = ListOf(IsField), Operation = usage };
+                byte[] flags = input.Take(12).ToArray();
+                field = field with { Source = expression, References = ListOf(IsField), Operation = usage, FormulaFlags = flags };
                 input.Version();
                 break;
             case RDSpecialVarFieldDefinition:
@@ -234,14 +236,130 @@ internal sealed partial class LegacyGrammar
                 field = field with { Operation = input.Int(), Source = input.CString() };
                 break;
             case RDPromptingVarFieldDefinition:
-                field = field with { Operation = input.Word() };
+                int paramId = input.Word();
                 Unknown(5);
                 input.Expect(type);
-                Unknown(input.Word());
+                int valueLength = input.Word();
+                string? defaultValue = ReadPromptDefault(type, valueLength, out bool unsupportedDefault);
+                field = field with { Operation = paramId, DefaultValue = defaultValue, HasUnsupportedDefault = unsupportedDefault };
                 break;
             default:
                 throw Invalid();
         }
         model.Fields.Add(owner, field);
+    }
+
+    private const int JulianDayOffset = 1_721_425;
+
+    private string? ReadPromptDefault(int type, int length, out bool unsupported)
+    {
+        unsupported = false;
+        if (length == 0) return null;
+        int start = input.Offset;
+        byte[] raw = input.Take(length).ToArray();
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        switch (type)
+        {
+            case 6 or 7 when length == 8:
+            {
+                double stored = System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(raw);
+                if (!double.IsFinite(stored))
+                {
+                    model.Unmapped.Add(new(owner, start, length));
+                    unsupported = true;
+                    return null;
+                }
+                double value = stored / 100d;
+                for (int digits = 1; digits <= 17; digits++)
+                {
+                    double shown = double.Parse(value.ToString("G" + digits.ToString(inv), inv), inv);
+                    if (shown * 100d == stored) return shown.ToString("R", inv);
+                }
+                return value.ToString("R", inv);
+            }
+            case 8 when length == 2:
+                return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw) != 0 ? "true" : "false";
+            case 9 when length == 4:
+                if (TryDecodeCrystalDay(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw), out string? dateText))
+                    return dateText;
+                break;
+            case 10 when length == 4:
+                if (TryDecodeCrystalSeconds(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw), out string? timeText))
+                    return timeText;
+                break;
+            case 15 when length == 8:
+                if (TryDecodeCrystalDay(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(0, 4)), out string? dtDate) &&
+                    TryDecodeCrystalSeconds(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(4, 4)), out string? dtTime))
+                    return dtDate + "T" + dtTime;
+                break;
+            case 11:
+            {
+                if (TryDecodeCString(raw, out string? text))
+                    return text;
+                break;
+            }
+        }
+        model.Unmapped.Add(new(owner, start, length));
+        unsupported = true;
+        return null;
+    }
+
+    private bool TryDecodeCString(byte[] raw, out string? text)
+    {
+        text = null;
+        if (raw.Length < 1) return false;
+        int pos = 1;
+        int size = raw[0];
+        if (size == 255)
+        {
+            if (raw.Length < 3) return false;
+            size = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1, 2));
+            pos = 3;
+            if (size == 0xfffe) return false;
+            if (size == 0xffff)
+            {
+                if (raw.Length < 7) return false;
+                size = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(3, 4));
+                pos = 7;
+            }
+        }
+        // PromptManager requires a nonempty discrete value and XML-safe text.
+        if (size <= 0 || size != raw.Length - pos) return false;
+        try
+        {
+            text = System.Xml.XmlConvert.VerifyXmlChars(input.DecodeText(raw.AsSpan(pos, size)));
+            return true;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryDecodeCrystalDay(int day, out string? text)
+    {
+        int dayNumber = day - JulianDayOffset;
+        if (dayNumber < DateOnly.MinValue.DayNumber || dayNumber > DateOnly.MaxValue.DayNumber)
+        {
+            text = null;
+            return false;
+        }
+        text = DateOnly.FromDayNumber(dayNumber).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static bool TryDecodeCrystalSeconds(int seconds, out string? text)
+    {
+        if (seconds is < 0 or >= 86_400)
+        {
+            text = null;
+            return false;
+        }
+        text = TimeOnly.FromTimeSpan(TimeSpan.FromSeconds(seconds)).ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return true;
     }
 }

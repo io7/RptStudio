@@ -15,7 +15,9 @@ async function testSummaryFunctions({page,openFile,saveFile,closeFile,history}, 
   const entries = [
     ['Minimum','customer.credit_limit'], ['Maximum','customer.credit_limit'],
     ['Distinct count','customer.name'], ['Sample standard deviation','customer.credit_limit'],
-    ['Sample variance','customer.credit_limit']
+    ['Sample variance','customer.credit_limit'],
+    ['Population standard deviation','customer.credit_limit'],
+    ['Population variance','customer.credit_limit']
   ];
   for (const [i,[label,source]] of entries.entries()) {
     await panel().getByLabel('Summary function').selectOption({label});
@@ -40,8 +42,8 @@ async function testSummaryFunctions({page,openFile,saveFile,closeFile,history}, 
     const value = await preview.locator('pre').textContent();
     return value.includes('North') && value.includes('South') && value;
   },'Missing group statistics in print preview');
-  assert.match(text,/North[\s\S]*?30\.00\s+-10\.00\s+30\.00\s+2(?:\.00)?\s+20\.00\s+400\.00\s+South/);
-  assert.match(text,/South[\s\S]*?16\.00\s+8\.00\s+8\.00\s+1(?:\.00)?\s+0\.00\s+0\.00\s*$/);
+  assert.match(text,/North[\s\S]*?30\.00\s+-10\.00\s+30\.00\s+2(?:\.00)?\s+20\.00\s+400\.00\s+16\.33\s+266\.67\s+South/);
+  assert.match(text,/South[\s\S]*?16\.00\s+8\.00\s+8\.00\s+1(?:\.00)?\s+0\.00\s+0\.00\s+0\.00\s+0\.00\s*$/);
   await preview.getByRole('button',{name:'Save PDF…'}).click();
   const destination = page.locator('.quick-input-widget:visible input').first();
   await until(async () => /\.pdf$/i.test(await destination.inputValue()),'Missing PDF filename');
@@ -51,7 +53,7 @@ async function testSummaryFunctions({page,openFile,saveFile,closeFile,history}, 
   assert.equal((await run('print-page',bytes,1)).text,text);
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
-  console.log('Installed VS Code saved and reopened five group summaries, including sample variance, and exported both groups.');
+  console.log('Installed VS Code saved and reopened seven group summaries, including sample and population statistics, and exported both groups.');
 }
 
 module.exports = {testSummaryFunctions};

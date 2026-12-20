@@ -254,4 +254,30 @@ internal sealed class NativeFieldPool
         for (int i = 0; i < data.Length; i++) frame[8 + i] = (byte)(data[i] ^ mask);
         return frame;
     }
+
+    /// <summary>Build a tag-111 field manager header with a tag-110 census from explicit pool counts.</summary>
+    internal static byte[] BuildHead(int database, int formula, int special, int summary, int groupName, int parameter,
+        int runningTotal = 0, int function = 0)
+    {
+        var counts = new byte[20];
+        void Put(int offset, int count)
+        {
+            if (count is < 0 or > ushort.MaxValue)
+                throw new ArgumentException("A field pool count is out of range.");
+            BinaryPrimitives.WriteUInt16BigEndian(counts.AsSpan(offset), (ushort)count);
+        }
+        Put(Database.CensusOffset, database);
+        Put(Formula.CensusOffset, formula);
+        Put(Special.CensusOffset, special);
+        Put(Summary.CensusOffset, summary);
+        Put(GroupName.CensusOffset, groupName);
+        Put(Parameter.CensusOffset, parameter);
+        Put(RunningTotal.CensusOffset, runningTotal);
+        Put(18, function);
+        // Inner census tag 110 is XORed with 110 (0x6e); outer tag 111 XORs its body with 111 (0x6f),
+        // yielding the combined 0x0101 mask read by Count().
+        byte[] inner = Frame(CensusTag, 0x0700, counts);
+        byte[] body = [.. inner, 0, 0, 0, 0, 0, 0];
+        return Frame(ManagerTag, 0x0700, body);
+    }
 }
