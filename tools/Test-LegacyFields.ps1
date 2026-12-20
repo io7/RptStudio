@@ -74,13 +74,19 @@ function Test-UpgradeCopy([string]$fixture) {
     Copy-Item -LiteralPath $fixture -Destination $source
     $original = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 
-    function Choose-UpgradeFile([string]$title, [string]$path) {
+    function Choose-UpgradeFile([string]$title, [string]$path, [switch]$save) {
         $dialog = Wait-For {
             $handle = [RptStudioTestAutomation]::FindFileDialog($process, $title)
             if ($handle -ne [IntPtr]::Zero) { $handle }
         } $title
-        Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $path) } "filename for $title" | Out-Null
+        if ($save) {
+            $leaf = [IO.Path]::GetFileName($path)
+            Wait-For { [RptStudioTestAutomation]::TypeSaveName($dialog, $leaf) } "edited filename for $title" | Out-Null
+        } else {
+            Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $path) } "filename for $title" | Out-Null
+        }
         if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw "Could not confirm $title." }
+        Wait-For { [RptStudioTestAutomation]::FindFileDialog($process, $title) -eq [IntPtr]::Zero } "$title to close" | Out-Null
     }
 
     $name = Wait-For {
@@ -95,7 +101,12 @@ function Test-UpgradeCopy([string]$fixture) {
     }
     if (Test-Path -LiteralPath $target) { throw 'The destination exists before confirmation.' }
     InvokeFormat 'RptStudioUpgradeOK'
-    Choose-UpgradeFile 'Create an editable copy' $target
+    Choose-UpgradeFile 'Create an editable copy' $target -Save
+    $suggested = Join-Path $temp 'Legacy orders-upgraded.rpt'
+    Wait-For { (Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $suggested) } 'editable report on disk' | Out-Null
+    if (Test-Path -LiteralPath $suggested) {
+        throw 'The suggested filename was used instead of the name entered in the picker.'
+    }
     Wait-For { $ide.ActiveDocument.FullName -eq $target } 'opened editable copy' | Out-Null
     $model = Read-Report $target
     if ($model.LegacyArchive -or $model.Sections.Count -ne 7) { throw 'Expected a native copy with seven sections.' }
