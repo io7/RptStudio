@@ -162,25 +162,25 @@ internal static class RecordFormulas
     internal static IEnumerable<JsonElement> Filter(IEnumerable<JsonElement> records, ReportLayout? layout,
         PrintClock printClock, IReadOnlyDictionary<string, JsonElement>? promptValues = null)
     {
-        if (layout == null || string.IsNullOrWhiteSpace(layout.Selections.Record)) return records;
+        if (layout == null || string.IsNullOrWhiteSpace(layout.Selections.Record) ||
+            NativeFormula.IsCommentsOnly(layout.Selections.Record.ReplaceLineEndings("\n"), basic: false)) return records;
         var selection = new ReportFormula(layout.Selections.Record);
-        var ranges = ValidateSelection(layout, selection);
+        var prompts = ValidateSelection(layout, selection);
         return FilterRows();
 
         IEnumerable<JsonElement> FilterRows()
         {
             var rules = new List<FormulaEngine.Rule> { new("keep", selection) };
-            var globalKeys = promptValues?.Keys.ToArray() ?? [];
             JsonElement boundPrompts = default;
             if (promptValues is { Count: > 0 })
             {
                 var rawPrompts = JsonSerializer.SerializeToElement(promptValues);
                 boundPrompts = layout.Inputs != null ? layout.Inputs.Bind(rawPrompts) : rawPrompts;
-                ValidateRanges(boundPrompts, ranges);
+                ValidateRanges(boundPrompts, prompts);
             }
             var evaluator = new RowEvaluator(layout, rules, printClock, boundPrompts);
 
-            var checkedSignatures = new HashSet<string>(StringComparer.Ordinal);
+            bool checkedGlobal = false;
             int offset = 0;
             bool sawRow = false;
             foreach (var batch in records.Chunk(evaluator.Window))
@@ -191,18 +191,18 @@ internal static class RecordFormulas
                 {
                     if (batch[i].ValueKind != JsonValueKind.Object)
                         throw new ArgumentException("Every preview row must be a JSON object.");
-                    var rowPromptKeys = batch[i].EnumerateObject()
-                        .Select(p => p.Name)
-                        .Where(name => name.StartsWith('?'))
-                        .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-                        .ToArray();
-                    string signature = string.Join('\0', rowPromptKeys);
-                    if (checkedSignatures.Add(signature))
-                        NativeParameterPrompt.RequireAnswers(layout,
-                            rowPromptKeys.Length == 0 ? globalKeys : globalKeys.Concat(rowPromptKeys),
-                            [selection]);
                     bound[i] = BindRow(batch[i], layout.Inputs, boundPrompts);
-                    if (rowPromptKeys.Length > 0) ValidateRanges(bound[i], ranges);
+                    if (prompts.Count == 0) continue;
+                    if (batch[i].EnumerateObject().Any(field => prompts.ContainsKey(field.Name)))
+                    {
+                        RequireSelectionAnswers(bound[i], prompts);
+                        ValidateRanges(bound[i], prompts);
+                    }
+                    else if (!checkedGlobal)
+                    {
+                        RequireSelectionAnswers(boundPrompts, prompts);
+                        checkedGlobal = true;
+                    }
                 }
                 var results = evaluator.Evaluate(bound);
                 for (int i = 0; i < batch.Length; i++)
@@ -216,7 +216,7 @@ internal static class RecordFormulas
                 }
                 offset += batch.Length;
             }
-            if (!sawRow) NativeParameterPrompt.RequireAnswers(layout, globalKeys, [selection]);
+            if (!sawRow) RequireSelectionAnswers(boundPrompts, prompts);
         }
     }
 
@@ -231,14 +231,35 @@ internal static class RecordFormulas
         return JsonSerializer.SerializeToElement(fields);
     }
 
+    // A standalone child grid has no parent row to supply a link value.
+    // Check effective answers, including row overrides, before computing any totals.
+    private static void RequireSelectionAnswers(JsonElement values, Dictionary<string, NativeParameterPrompt> prompts)
+    {
+        if (prompts.Count == 0) return;
+        var supplied = new Dictionary<string, JsonValueKind>(StringComparer.OrdinalIgnoreCase);
+        if (values.ValueKind == JsonValueKind.Object)
+            foreach (var field in values.EnumerateObject())
+                if (prompts.ContainsKey(field.Name)) supplied[field.Name] = field.Value.ValueKind;
+        foreach (var (key, prompt) in prompts)
+        {
+            if (!supplied.TryGetValue(key, out var kind))
+            {
+                if (!prompt.Optional || prompt.Multiple)
+                    throw new ArgumentException($"Missing parameter values. Supply '{prompt.Name}'." + (prompt.Optional ? " Use null for No Value." : ""));
+            }
+            else if (!prompt.Optional && kind == JsonValueKind.Null)
+                throw new ArgumentException($"Supply a value for required parameter '{prompt.Name}'.");
+        }
+    }
+
     // BindRanges has already normalized numeric and temporal endpoints. Print uses
     // report-specific collation and padding for text that the interpreter cannot match.
-    private static void ValidateRanges(JsonElement values, Dictionary<string, NativeParameterPrompt> ranges)
+    private static void ValidateRanges(JsonElement values, Dictionary<string, NativeParameterPrompt> prompts)
     {
-        if (ranges.Count == 0) return;
+        if (prompts.Count == 0) return;
         foreach (var field in values.EnumerateObject())
         {
-            if (!ranges.TryGetValue(field.Name, out var prompt)) continue;
+            if (!prompts.TryGetValue(field.Name, out var prompt) || !prompt.Range) continue;
             if (field.Value.ValueKind == JsonValueKind.Null)
             {
                 if (prompt.Multiple && !prompt.Optional)
@@ -268,7 +289,7 @@ internal static class RecordFormulas
 
     private static Dictionary<string, NativeParameterPrompt> ValidateSelection(ReportLayout layout, ReportFormula selection)
     {
-        var ranges = new Dictionary<string, NativeParameterPrompt>(StringComparer.OrdinalIgnoreCase);
+        var prompts = new Dictionary<string, NativeParameterPrompt>(StringComparer.OrdinalIgnoreCase);
         var types = layout.Inputs?.Types;
         var root = FormulaEngine.CheckFormulas([selection], types, layout.Functions)[0];
         if (root.Error is { } rootError)
@@ -297,7 +318,7 @@ internal static class RecordFormulas
             }
             pending = next.ToArray();
         }
-        return ranges;
+        return prompts;
 
         static string[] ReferencedFormulas(FormulaEngine.Check check) =>
             check.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..])
@@ -306,8 +327,12 @@ internal static class RecordFormulas
         void RejectUnsupported(FormulaEngine.Check check, string label)
         {
             foreach (var reference in check.References)
-                if (reference.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(reference.Name[1..]) is { Range: true } prompt)
-                    ranges.TryAdd(reference.Name, prompt);
+                if (reference.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(reference.Name[1..]) is { } prompt)
+                {
+                    bool linked = layout.ParentParameters is { } links &&
+                        (links.Contains(prompt.Name) || prompt.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase));
+                    prompts.TryAdd(reference.Name, linked ? prompt with { Optional = false } : prompt);
+                }
             if (check.References.Any(r => r.Summary != null))
                 throw new ArgumentException($"{label} uses a summary function, which cross-tab preview does not support.");
             if (check.References.Any(r => r.Name.StartsWith('#')))

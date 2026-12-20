@@ -338,6 +338,34 @@ public sealed class CrossTabRecordSelectionTests
     }
 
     [Fact]
+    public void CommentsAloneDoNotFilterTheGrid()
+    {
+        var doc = ReportDocument.Open(InvoiceAging);
+        var grid = Grid(doc).CrossTab!;
+        var layout = doc.Layout with { Selections = new("// disabled filter\r\n // {invoice.invoice_id} > 999", "") };
+        var preview = CrossTabPreview.Build(grid, Payload(SampleInvoices()), 0, layout);
+        Assert.Equal("2,981.00", preview.Rows[^1][^1]);
+    }
+
+    [Fact]
+    public void RequiredSelectionUsesZeroAndRowAnswersButRejectsAMissingOverride()
+    {
+        var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Threshold", Type = "Number" }));
+        var doc = ReportDocument.Open(WithRecordSelection(template, "{invoice.amount_gross} >= {?Threshold}"));
+        var rows = SampleInvoices()[..2];
+        string id = Grid(doc).Id;
+        Assert.Contains("Threshold", Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(id, Payload(rows))).Message);
+        Assert.Equal("120.00", doc.PreviewCrossTab(id, Payload(rows, new { Threshold = 0 })).Rows[^1][^1]);
+        rows[0]["?threshold"] = -20;
+        rows[1]["?Threshold"] = 200;
+        Assert.Equal("-15.50", doc.PreviewCrossTab(id, Payload(rows)).Rows[^1][^1]);
+        rows[0]["?threshold"] = null;
+        Assert.Contains("Threshold", Assert.Throws<ArgumentException>(() =>
+            doc.PreviewCrossTab(id, Payload(rows, new { Threshold = 0 }))).Message);
+    }
+
+    [Fact]
     public void OptionalRowRangeOverridesAndUnrelatedTextRangesKeepTheSelectedInvoices()
     {
         var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",

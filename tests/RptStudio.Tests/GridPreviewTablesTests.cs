@@ -254,6 +254,43 @@ public sealed class GridPreviewTablesTests
         Assert.Equal(["Total", "-2.25", "1,234.50", "1,232.25"], preview.Rows[^1]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChildGridRequiresParentSelectionValueBeforeComputingTotals(bool guarded)
+    {
+        const string key = "Pm-customer.customer_id";
+        var child = ReportDocument.Open(ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = key, Type = "Number", Optional = guarded })));
+        var selection = child.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        string comparison = "{invoice.customer_id} = {?" + key + "}";
+        var filtered = child.SetScript(new("", selection.Name, "Crystal", "Boolean", guarded ? "Not HasValue({?" + key + "}) Or " + comparison : comparison)
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        if (guarded)
+        {
+            // The same optional name at the top level does not imply a parent link.
+            var (root, all, message) = await RunPreviewGrid(filtered, GridId(filtered), SparseSixTableInvoices);
+            Assert.True(root == 0, message);
+            Assert.Equal("1,232.25", all!.Rows[^1][^1]);
+        }
+        byte[] report = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Subreport", "AgingChild", new(0, 0, 9000, 1500)) { ReportName = "AgingChild", Report = filtered });
+        string id = GridId(report, Assert.Single(ReportDocument.Open(report).Layout.Subreports).Id);
+
+        string WithAnswer(string answer) => SparseSixTableInvoices.Insert(1, "\"parameters\":{\"" + key + "\":" + answer + "},");
+        foreach (string input in new[] { SparseSixTableInvoices, WithAnswer("null") })
+        {
+            var (exit, preview, error) = await RunPreviewGrid(report, id, input);
+            Assert.NotEqual(0, exit);
+            Assert.Null(preview);
+            Assert.Contains(key, error);
+        }
+
+        var (ok, grid, detail) = await RunPreviewGrid(report, id, WithAnswer("2"));
+        Assert.True(ok == 0, detail);
+        Assert.Equal(["Total", "1,234.50", "1,234.50"], grid!.Rows[^1]);
+    }
+
     [Fact]
     public async Task EmptyJoinResultProducesEmptyGridCleanly()
     {
