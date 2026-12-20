@@ -291,7 +291,7 @@ If a grouping or number format formula reads a prompt such as `{?Area}`, put `"p
 
 In Visual Studio and VS Code, you can also supply the tables for the selected report under `tables`. Use the aliases and link columns shown in **Report tables and links**. Each input table and each join must fit within 5,000 rows. Both the input and the joined rows must fit within 1 MiB of JSON. For the browser editor, supply flat rows.
 
-The grid applies supported record selection formulas before it calculates totals. If the selection compares a field with a text range, use **Print preview** to check the result.
+The grid applies supported record selection formulas before it calculates totals. When you preview a subreport grid on its own, supply the child’s rows or tables directly. If its filter needs a link from the parent, put the value in `parameters`, for example `"parameters": {"Pm-customer.customer_id": 417}`. The grid asks for a missing key before it calculates totals. If the selection compares a field with a text range, use **Print preview** to check the result.
 
 For a cross-tab grouped by day, supply dates as `YYYY-MM-DD`. The grid and printed report sort date fields in calendar order. By default, the labels use the computer’s short date format. Text fields still sort as text.
 
