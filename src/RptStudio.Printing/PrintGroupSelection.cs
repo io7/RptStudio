@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Data;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Converter;
@@ -174,8 +175,6 @@ internal static class PrintGroupSelection
         if (targetPartitions.Count == 0)
             return data.Clone();
 
-        var partitionKeys = targetPartitions.Keys.ToList();
-        var evalRows = new List<JsonElement>(partitionKeys.Count);
         var declaredParameters = report.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var tables = report.DataSources.SelectMany(s => s.Tables).ToList();
         string? primaryTable = tables.Count == 1 ? (string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias) : null;
@@ -237,6 +236,48 @@ internal static class PrintGroupSelection
             return layout?.Inputs?.Bind(raw) ?? raw;
         }
 
+        // Prompt answers repeat in every bound row. Stream both passes so a large prompt
+        // or wide dataset never requires materializing a copy for every group at once.
+        IEnumerable<(int Row, Dictionary<string, FormulaEngine.Answer> Answers)> Evaluate(
+            IEnumerable<int> indices, Func<int, JsonElement> read, List<FormulaEngine.Rule> rules, bool groups = false)
+        {
+            int limit = 64;
+            using var source = indices.GetEnumerator();
+            while (source.MoveNext())
+            {
+                var rows = new List<JsonElement>(limit);
+                var positions = new List<int>(limit);
+                int bytes = 0;
+                do
+                {
+                    var row = read(source.Current);
+                    positions.Add(source.Current);
+                    rows.Add(row);
+                    bytes += JsonMarshal.GetRawUtf8Value(row).Length;
+                } while (rows.Count < limit && bytes < FormulaEngine.MaxRequestBytes && source.MoveNext());
+
+                var answers = Submit(rows.ToArray());
+                for (int i = 0; i < rows.Count; i++) yield return (positions[i], answers[i]);
+            }
+
+            // The serialized rules and definitions also count toward the request limit.
+            // Retry only independent rows on a resource limit. A single row must fit.
+            Dictionary<string, FormulaEngine.Answer>[] Submit(JsonElement[] batch)
+            {
+                try
+                {
+                    return FormulaEngine.EvaluateRows(batch, definitions, rules, printClock, false, declaredParameters, functions,
+                        groupSelection: groups, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula), inputs: layout?.Inputs);
+                }
+                catch (Exception ex) when (batch.Length > 1 && FormulaEngine.ReachedLimit(ex))
+                {
+                    int half = batch.Length / 2;
+                    limit = Math.Min(limit, half);
+                    return [.. Submit(batch[..half]), .. Submit(batch[half..])];
+                }
+            }
+        }
+
         long remaining = availableCells ?? PrintData.MaxCells - (long)data.Rows.Count * data.Columns.Count;
         foreach (var name in aggregates.Select(a => a.ValueField).Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -259,35 +300,29 @@ internal static class PrintGroupSelection
         }
         if (inputs.Count > 0)
         {
-            foreach (var batch in targetPartitions.Values.SelectMany(rows => rows).Chunk(64))
-            {
-                var records = batch.Select(index => BindRow(ReadRow(index))).ToArray();
-                var answers = FormulaEngine.EvaluateRows(records, definitions, inputs, printClock, false, declaredParameters,
-                    functions, selections: layout?.Selections, inputs: layout?.Inputs);
-                for (int i = 0; i < batch.Length; i++)
-                    foreach (var (name, answer) in answers[i])
+            var records = targetPartitions.Values.SelectMany(rows => rows);
+            foreach (var (index, answers) in Evaluate(records, index => BindRow(ReadRow(index)), inputs))
+                foreach (var (name, answer) in answers)
+                {
+                    if (answer.Error != null)
+                        throw new ArgumentException($"Group selection: {name} on row {index + 1}: {answer.Error}");
+                    calculated[name][index] = answer.Value.ValueKind switch
                     {
-                        if (answer.Error != null)
-                            throw new ArgumentException($"Group selection: {name} on row {batch[i] + 1}: {answer.Error}");
-                        calculated[name][batch[i]] = answer.Value.ValueKind switch
-                        {
-                            JsonValueKind.Number => answer.Value.GetDouble(),
-                            JsonValueKind.True or JsonValueKind.False => answer.Value.GetBoolean(),
-                            JsonValueKind.String => answer.Value.GetString(),
-                            JsonValueKind.Null => null,
-                            _ => throw new NotSupportedException($"Group selection needs a scalar value for {name}.")
-                        };
-                    }
-            }
+                        JsonValueKind.Number => answer.Value.GetDouble(),
+                        JsonValueKind.True or JsonValueKind.False => answer.Value.GetBoolean(),
+                        JsonValueKind.String => answer.Value.GetString(),
+                        JsonValueKind.Null => null,
+                        _ => throw new NotSupportedException($"Group selection needs a scalar value for {name}.")
+                    };
+                }
         }
 
         // A predicate can read fields and named formulas independently of its summaries.
         omitted.Clear();
         if (layout?.Inputs?.Nulls != null)
             foreach (var check in Dependencies(predicate, definitions, functions)) CollectOmitted(check);
-        foreach (string key in partitionKeys)
+        JsonElement PredicateRow(int firstRowIndex)
         {
-            int firstRowIndex = targetPartitions[key][0];
             var values = ReadRow(firstRowIndex);
             foreach (var agg in aggregates)
             {
@@ -306,27 +341,23 @@ internal static class PrintGroupSelection
                 values[PrintGroupNumbers.Input] = printed.Levels[targetLevel];
                 foreach (var (name, value) in printed.Names) values[name] = value;
             }
-            evalRows.Add(BindRow(values));
+            return BindRow(values);
         }
 
         var rules = new List<FormulaEngine.Rule> { new("keep", predicate) };
-        var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
-        foreach (var batch in evalRows.Chunk(64))
-            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, printClock, preferInputs: false, parameters: declaredParameters, functions: functions,
-                groupSelection: groupNumbers != null, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula), inputs: layout?.Inputs));
-
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = 0; i < partitionKeys.Count; i++)
+        var representatives = targetPartitions.Values.Select(rows => rows[0]);
+        foreach (var (index, answers) in Evaluate(representatives, PredicateRow, rules, groupNumbers != null))
         {
-            if (!results[i].TryGetValue("keep", out var answer))
+            if (!answers.TryGetValue("keep", out var answer))
                 throw new InvalidDataException("The formula engine returned no group selection result.");
             if (answer.Error != null)
-                throw new ArgumentException($"Group selection on row {targetPartitions[partitionKeys[i]][0] + 1}: {answer.Error}");
+                throw new ArgumentException($"Group selection on row {index + 1}: {answer.Error}");
             if (IsTruthy(answer.Value))
-                keptPartitions.Add(partitionKeys[i]);
+                keptPartitions.Add(rowKeys[index]);
         }
 
-        if (keptPartitions.Count == partitionKeys.Count)
+        if (keptPartitions.Count == targetPartitions.Count)
             return data;
 
         var filtered = data.Clone();

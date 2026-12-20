@@ -210,6 +210,47 @@ public sealed class GroupSelectionAggregateTests
     }
 
     [Fact]
+    public async Task WideFormulaSummariesAndPredicateRowsKeepTheOnlyMatchingGroup()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt")));
+        var source = doc.SetScript(new("", "HalfLimit", "Crystal", "Number", "{customer.credit_limit} / 2"));
+        var report = SelectGroups(ReportDocument.Open(source), "Sum({@HalfLimit}, {customer.tier}) = 40");
+        var padding = new string('v', 8000);
+        var rows = Enumerable.Range(0, 64).Select(i =>
+        {
+            var row = new Dictionary<string, object>
+            {
+                ["customer.tier"] = "G" + i,
+                ["customer.name"] = "Row" + i,
+                ["customer.credit_limit"] = i == 63 ? 80 : 10
+            };
+            for (int j = 0; j < 10; j++) row["note" + j] = padding;
+            return row;
+        });
+        // All 64 rows reach the summary and all 64 groups reach the final predicate.
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text);
+        Assert.Equal(["Row63"], words.Where(w => w.StartsWith("Row", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AGroupSelectionRowMustStillFitOneFormulaRequest()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt")));
+        var report = SelectGroups(doc, "{customer.credit_limit} > 50");
+        string padding = new('v', 8000);
+        var row = Enumerable.Range(0, 530).ToDictionary(i => "note" + i, _ => (object)padding);
+        row["customer.name"] = "Row";
+        row["customer.tier"] = "West";
+        row["customer.credit_limit"] = 80;
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new[] { row })));
+        Assert.Contains("4 MiB", error.Message);
+    }
+
+    [Fact]
     public async Task TwoSummariesOfTheSameFormulaShareTheRemainingCellBudget()
     {
         var report = new ReportDefinition
