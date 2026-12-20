@@ -267,7 +267,8 @@ internal static class LegacyRecords
                         string kindName = obj.Kind == 7 ? "Chart" : "Cross-tab";
                         var bounds = new ObjectBounds(obj.Placement.Left, obj.Placement.Top, obj.Placement.Width, obj.Placement.Height);
                         placeholders.Add(new(secIdx, secName, kindName, obj.ChartTitle, bounds));
-                        string msg = $"The converted report omits the {kindName.ToLowerInvariant()} in {secName}. Its position is recorded in the placeholder metadata.";
+                        string msg = $"The converted report omits the {kindName.ToLowerInvariant()} in {secName}. " +
+                            $"Original position and size in twips (left {bounds.Left}, top {bounds.Top}, width {bounds.Width}, height {bounds.Height}).";
                         if (mode == LegacyConvertMode.Upgrade) losses.Add(new(kindName, msg));
                         else notices.Add(new(kindName, msg));
                         continue;

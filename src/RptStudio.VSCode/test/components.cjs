@@ -25,7 +25,7 @@ const {testSqlitePreview, testDatabasePictures} = require('./sqlite-preview.cjs'
 const {testSavedRows} = require('./saved-rows.cjs');
 const {testStringRange} = require('./string-range.cjs');
 const {testMultiValueParameters} = require('./multi-value-parameters.cjs');
-const {testLegacyFields} = require('./legacy-fields.cjs');
+const {testLegacyFields, testUpgradeCopy} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
 const {testInspectorLayout} = require('./inspector-layout.cjs');
@@ -46,7 +46,7 @@ const {testAlignObjects} = require('./align-objects.cjs');
 const {testKeyboardAndHistory} = require('./keyboard-history.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
+  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
@@ -70,6 +70,7 @@ async function exercise(session) {
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);
+    await testUpgradeCopy(session, workspace);
     await testOlapGrid(session, workspace);
     await testBlankReport(session, workspace);
     await testNewSqliteReport(session, workspace);

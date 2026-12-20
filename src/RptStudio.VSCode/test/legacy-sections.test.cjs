@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {Report} = require('../document');
 const {run} = require('../engine');
+const {upgradeCopy} = require('../upgrade-copy');
 
 const fixtures = path.resolve(__dirname, '../../../tests/fixtures');
 
@@ -45,5 +46,56 @@ test('partial and unsupported legacy archives omit sectionList and keep fallback
     const summary = doc.layout.legacyArchive.layout;
     assert.match(summary.problem, /cannot count/);
     assert.equal(summary.sectionList, undefined);
+    await assert.rejects(run('review-upgrade', Buffer.alloc(0), filePath), /8\.5/);
+  }
+});
+
+test('upgrade shows omissions, honors cancellation and opens only a newly created copy', async () => {
+  const file = fsPath => ({scheme:'file', fsPath});
+  const source = file(path.join(os.tmpdir(), 'Orders.rpt'));
+  const target = file(path.join(os.tmpdir(), 'New orders.rpt'));
+  const detail = 'The editable Schema-7 copy omits a chart.';
+  for (const stop of ['open','review','destination','failed','created']) {
+    const events = [];
+    const vscode = {
+      Uri:{file},
+      window:{
+        async showOpenDialog() { return stop === 'open' ? undefined : [source]; },
+        async showWarningMessage(message, options, action) {
+          events.push('review');
+          assert.match(message, /Orders\.rpt/);
+          assert.equal(options.modal, true);
+          assert.equal(options.detail, detail);
+          assert.match(action, /Accept Losses/);
+          if (stop !== 'review') return action;
+        },
+        async showSaveDialog(options) {
+          events.push('destination');
+          assert.equal(path.basename(options.defaultUri.fsPath), 'Orders-upgraded.rpt');
+          if (stop !== 'destination') return target;
+        }
+      },
+      commands:{async executeCommand(...args) {
+        assert.deepEqual(args, ['vscode.openWith', target, 'rptstudio.design']);
+        events.push('opened');
+      }}
+    };
+    async function worker(command, bytes, request) {
+      assert.equal(bytes.length, 0);
+      events.push(command);
+      if (command === 'review-upgrade') {
+        assert.equal(request, source.fsPath);
+        return {revision:'original', detail, hasLosses:true};
+      }
+      assert.equal(command, 'upgrade-copy');
+      assert.deepEqual(request, {source:source.fsPath, target:target.fsPath, revision:'original', acceptLosses:true});
+      if (stop === 'failed') throw new Error('Original changed');
+      return true;
+    }
+    const operation = upgradeCopy(vscode, worker, 'rptstudio.design');
+    if (stop === 'failed') await assert.rejects(operation, /Original changed/);
+    else await operation;
+    const count = {open:0, review:2, destination:3, failed:4, created:5}[stop];
+    assert.deepEqual(events, ['review-upgrade','review','destination','upgrade-copy','opened'].slice(0, count));
   }
 });

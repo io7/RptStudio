@@ -277,6 +277,32 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("review-upgrade")]
+    [InlineData("upgrade-copy")]
+    public async Task LegacyConversionUsesTheReviewedRevisionAndTheSelectedDestination(string command)
+    {
+        string original = Path.Combine(folder, "Ordre Å.rpt");
+        string target = Path.Combine(folder, "Ny ordre.rpt");
+        byte[] bytes = new Legacy85.LegacyArchiveWriter(recordSearch: "True").Report();
+        File.WriteAllBytes(original, bytes);
+        var review = Host.EngineJson.Deserialize<Host.UpgradeReview>(
+            await Worker("review-upgrade", [], Host.EngineJson.Serialize(original)));
+        Assert.True(review.HasLosses);
+        Assert.Contains("search formula", review.Detail);
+        Assert.Equal(ReportDocument.Open(bytes).Layout.Revision, review.Revision);
+        Assert.False(File.Exists(target));
+        if (command == "review-upgrade") return;
+        var request = new Host.UpgradeRequest
+        {
+            Source = original, Target = target, Revision = review.Revision, AcceptLosses = true
+        };
+        var output = await Worker(command, [], Host.EngineJson.Serialize(request));
+        Assert.True(Host.EngineJson.Deserialize<bool>(output));
+        Assert.Null(ReportDocument.Open(File.ReadAllBytes(target)).Layout.LegacyArchive);
+        Assert.Equal(bytes, File.ReadAllBytes(original));
+    }
+
+    [Theory]
     [InlineData("new-report")]
     public async Task ANewReportIsCreatedAtThePathVisualStudioSends(string command)
     {

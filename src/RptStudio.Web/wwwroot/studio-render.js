@@ -87,6 +87,8 @@ export function createReportRenderer({
     if (layout.legacyArchive) {
       sheet.append(element("h3", "Legacy Crystal report"), element("p", "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format."));
       const summary = layout.legacyArchive.layout;
+      if (authoring && summary && !summary.problem)
+        sheet.append(element("p", "To check whether you can edit a separate copy, open the Command Palette and choose RptStudio: Create Editable Copy from Crystal Reports 8.5…"));
       if (summary) {
         const count = (n, label) => n + " " + label + (n === 1 ? "" : "s");
         const text = summary.problem || [count(summary.areas, "area"), count(summary.sections, "section"),

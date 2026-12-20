@@ -2,6 +2,8 @@
 
 Open a local `.rpt` file in **RptStudio Report Designer**. The editor starts in **SAP compatible** mode.
 
+For a supported Crystal Reports 8.5 file, run **RptStudio: Create Editable Copy from Crystal Reports 8.5…** in the Command Palette. Review the proposed Schema-7 copy, check any omissions and choose an unused filename. The original stays read-only. **Save As** keeps the original format.
+
 Use **Reopen Editor With… → RptStudio Report Designer** to select it explicitly. Install the .NET 10 runtime on the machine running the extension host and make `dotnet` available on its PATH.
 
 To start from scratch, open the Command Palette and run **RptStudio: New Blank Report**. To start with a local table, run **RptStudio: New Report from SQLite…**, choose a database, table and fields, then save under a new `.rpt` filename. Choose **Field** and click in **Details** to place a column.

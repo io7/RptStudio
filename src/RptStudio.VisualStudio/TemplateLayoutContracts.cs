@@ -4,6 +4,23 @@ using System.Runtime.Serialization;
 
 namespace RptStudio.VisualStudio;
 
+[DataContract]
+internal sealed class UpgradeReview
+{
+    [DataMember(IsRequired = true)] public string Revision { get; set; } = "";
+    [DataMember(IsRequired = true)] public string Detail { get; set; } = "";
+    [DataMember(IsRequired = true)] public bool HasLosses { get; set; }
+}
+
+[DataContract]
+internal sealed class UpgradeRequest
+{
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public string Target { get; set; } = "";
+    [DataMember] public string Revision { get; set; } = "";
+    [DataMember] public bool AcceptLosses { get; set; }
+}
+
 // Projection of the core layout for the .NET Framework Visual Studio host.
 [DataContract]
 internal sealed class TemplateLayout

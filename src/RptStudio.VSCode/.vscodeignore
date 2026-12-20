@@ -9,5 +9,6 @@
 !engine.js
 !print-preview.js
 !sql-server.js
+!upgrade-copy.js
 !media/**
 !engine/**/*.{dll,so,dylib,json,txt}

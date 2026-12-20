@@ -35,9 +35,12 @@ public sealed class ReportPackage : AsyncPackage
         var sqlServer = new CommandID(command.Guid, 0x0102);
         menus?.AddCommand(new MenuCommand((_, _) => JoinableTaskFactory.RunAsync(() => NewReportAsync(ReportSource.SqlServer))
             .FileAndForget("RptStudio/NewReportFromSqlServer"), sqlServer));
+        var upgrade = new CommandID(command.Guid, 0x0103);
+        menus?.AddCommand(new MenuCommand((_, _) => JoinableTaskFactory.RunAsync(() => NewReportAsync(ReportSource.Legacy))
+            .FileAndForget("RptStudio/UpgradeCopy"), upgrade));
     }
 
-    private enum ReportSource { Blank, Sqlite, SqlServer }
+    private enum ReportSource { Blank, Sqlite, SqlServer, Legacy }
 
     private async Task NewReportAsync(ReportSource kind)
     {
@@ -50,6 +53,7 @@ public sealed class ReportPackage : AsyncPackage
         {
             ReportSource.Sqlite => "Create report from SQLite",
             ReportSource.SqlServer => "Create report from SQL Server",
+            ReportSource.Legacy => "Create an editable copy",
             _ => "Create blank report"
         };
         var picker = new SaveFileDialog { Title = title, Filter = "Crystal report (*.rpt)|*.rpt",
@@ -57,6 +61,7 @@ public sealed class ReportPackage : AsyncPackage
         if (active != null && Path.IsPathRooted(active)) picker.InitialDirectory = Path.GetDirectoryName(active);
         SqliteCreation? source = null;
         SqlServerSelection? sql = null;
+        UpgradeRequest? upgrade = null;
         try
         {
             if (kind == ReportSource.Sqlite)
@@ -78,8 +83,31 @@ public sealed class ReportPackage : AsyncPackage
                 sql = TemplateView.ChooseSqlServer(null, DisposalToken);
                 if (sql == null) return;
             }
+            else if (kind == ReportSource.Legacy)
+            {
+                var input = new OpenFileDialog
+                {
+                    Title = "Choose a Crystal Reports 8.5 report", Filter = picker.Filter,
+                    InitialDirectory = picker.InitialDirectory, CheckFileExists = true
+                };
+                if (input.ShowDialog() != true) return;
+                var review = await EngineClient.ReviewUpgradeAsync(input.FileName);
+                await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+                if (!TemplateView.ConfirmUpgrade(input.SafeFileName, review)) return;
+                upgrade = new UpgradeRequest
+                {
+                    Source = input.FileName, Revision = review.Revision, AcceptLosses = review.HasLosses
+                };
+                picker.InitialDirectory = Path.GetDirectoryName(input.FileName);
+                picker.FileName = Path.GetFileNameWithoutExtension(input.FileName) + "-upgraded.rpt";
+            }
             if (picker.ShowDialog() != true) return;
-            if (sql != null) await EngineClient.CreateSqlServerReportAsync(sql, picker.FileName);
+            if (upgrade != null)
+            {
+                upgrade.Target = picker.FileName;
+                await EngineClient.CreateUpgradedCopyAsync(upgrade);
+            }
+            else if (sql != null) await EngineClient.CreateSqlServerReportAsync(sql, picker.FileName);
             else if (source == null) await EngineClient.CreateBlankAsync(picker.FileName);
             else
             {

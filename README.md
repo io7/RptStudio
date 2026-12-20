@@ -2,7 +2,7 @@
 
 RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
-See the [compatibility table](ROADMAP.md#compatibility-at-03258) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
+See the [compatibility table](ROADMAP.md#compatibility-at-03259) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
 
 For a source build, clone with `git clone --branch main --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
 
@@ -283,7 +283,7 @@ To group columns by date instead of region, open **Cross-Tab Expert…**. Under 
 
 To change a sum to an average, open **Cross-Tab Expert…** and select **Average** beside the amount field. Choose **OK** and use **Preview with JSON data…** to check the totals before you save. You can change the calculation on supported Number fields in an existing grid with one row field and one column field. If the summary has a shared or unrecognized layout, the expert shows it as read-only. Changing the calculation alone keeps the same fields and groups.
 
-For a saved cross-tab, the preview and PDF use the stored calculation even if the caption names an earlier one. They support Sum, Average, Count, Distinct count, Minimum, Maximum, sample and population variance and standard deviation, Median, Percentile, Nth largest, Nth smallest, Mode and Nth most frequent. Each total uses the underlying records. For example, an average across two regions counts each invoice once. The grid preview uses all the rows you supply. Print preview applies the report's record selection. If a stored calculation or its database field cannot be read, RptStudio reports the error and stops the preview or export.
+For a saved cross-tab, the preview and PDF use the stored calculation even if the caption names an earlier one. They support Sum, Average, Count, Distinct count, Minimum, Maximum, sample and population variance and standard deviation, Median, Percentile, Nth largest, Nth smallest, Mode and Nth most frequent. Each total uses the underlying records. For example, an average across two regions counts each invoice once. If a stored calculation or its database field cannot be read, RptStudio reports the error and stops the preview or export.
 
 For a formula-based cross-tab, supply the fields the saved formula reads. To reproduce an invoice aging run, use an object with `"reportDate": "2025-10-31"` and a `"rows"` array. Set `"reportTime": "14:07:09"` to fix the time as well. Formulas in the grid, row preview, linked subreports and printed pages share one print clock. Omitted date or time values use the report’s saved setting. To change it, right-click the report design and choose **Report → Set Print Date and Time…**. Select **Today's Date and Time** to use the local clock, or select **Other** and enter a date and time. Save the report to keep the setting. `PrintDate` and `CurrentDate` return the date. `PrintTime` and `CurrentTime` return the time, `CurrentDateTime` returns both, and `Now` returns the workstation time as text even when a print time is set. A row can also supply a calculated value such as `"@AgingBucket": "Current"`. The raw invoice example is in `tests/fixtures/meridian/AgingInvoices.json`. **Preview a row…** accepts these clock settings with a single `"row"` object.
 
@@ -305,7 +305,15 @@ Both desktop editors check that the document on disk still matches the version t
 
 In Visual Studio, each change to a font, field binding or cross-tab grid in the sidebar takes one **Undo**. Applying a suppression or color formula and reverting it are separate steps. When a text box has focus, **Undo** edits its text. Select an object in the outline to undo a report change, even after saving. **Redo** back to the saved version makes the report clean again.
 
-Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet counts areas, sections and placed objects. A cross-tab counts once, including its cells. The sheet lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Both desktop editors keep legacy archives read-only, with **Print preview** disabled. Rendering legacy sections and exposing conversion in the desktop editors remain open work.
+Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet counts areas, sections and placed objects. A cross-tab counts once, including its cells. The sheet lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Both desktop editors keep legacy archives read-only, with **Print preview** disabled. To edit a supported Crystal Reports 8.5 design, create a separate copy.
+
+### Create an editable copy of a Crystal Reports 8.5 report
+
+1. In VS Code, run **RptStudio: Create Editable Copy from Crystal Reports 8.5…** from the Command Palette. In Visual Studio, choose **File → New → RptStudio Editable Copy from Crystal Reports 8.5…**.
+2. Choose the original `.rpt`. The review shows the section and object counts for the new Schema-7 report and lists known changes. Check for omitted charts, cross-tabs and search formulas, or table links that need review.
+3. Cancel to leave the files as they are. To continue, accept any listed losses and choose an unused `.rpt` filename. RptStudio opens the new copy. If the original changed since you reviewed it, start again.
+
+Check the copy’s layout, formulas and printed totals with your own test data. Some archives can be inspected but cannot be converted. Keep the original for comparison.
 
 ## Use the .NET library
 

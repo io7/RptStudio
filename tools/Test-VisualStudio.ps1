@@ -541,6 +541,7 @@ EndGlobal
     Close-Report $catalog
     . "$PSScriptRoot/Test-LegacyFields.ps1"
     Test-LegacyFields "$root/tests/fixtures/LegacyFields.rpt"
+    Test-UpgradeCopy "$root/tests/fixtures/Legacy85Upgrade.rpt"
     . "$PSScriptRoot/Test-OlapGrid.ps1"
     Test-OlapGrid "$root/tests/fixtures/OlapGrid.rpt"
     . "$PSScriptRoot/Test-FormulaGroup.ps1"
