@@ -20,7 +20,9 @@ public sealed record GroupSummaryFunction(string Name, string Label, bool Numeri
         new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max" },
         new("DistinctCount", "Distinct count", false) { Operation = 9 },
         new("StandardDeviation", "Sample standard deviation", true) { Operation = 3, Prefix = "StdDev" },
-        new("Variance", "Sample variance", true) { Operation = 2 }
+        new("Variance", "Sample variance", true) { Operation = 2 },
+        new("PopulationStandardDeviation", "Population standard deviation", true) { Operation = 8, Prefix = "PopStdDev" },
+        new("PopulationVariance", "Population variance", true) { Operation = 7, Prefix = "PopVar" }
     ];
 }
 

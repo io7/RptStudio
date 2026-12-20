@@ -10,6 +10,8 @@ function Test-SummaryFunctions([string]$template, [string]$dataFile) {
         'Distinct count' = 'customer.name'
         'Sample standard deviation' = 'customer.credit_limit'
         'Sample variance' = 'customer.credit_limit'
+        'Population standard deviation' = 'customer.credit_limit'
+        'Population variance' = 'customer.credit_limit'
     }
     $index = 0
     foreach ($choice in $choices.GetEnumerator()) {
@@ -20,9 +22,9 @@ function Test-SummaryFunctions([string]$template, [string]$dataFile) {
         Wait-For { !$ide.ActiveDocument.Saved } ("added " + $choice.Key) | Out-Null
         if ($index -eq $choices.Count) {
             $ide.ExecuteCommand('Edit.Undo')
-            Wait-For { $ide.ActiveDocument.Saved } 'undo sample variance' | Out-Null
+            Wait-For { $ide.ActiveDocument.Saved } 'undo population variance' | Out-Null
             $ide.ExecuteCommand('Edit.Redo')
-            Wait-For { !$ide.ActiveDocument.Saved } 'redo sample variance' | Out-Null
+            Wait-For { !$ide.ActiveDocument.Saved } 'redo population variance' | Out-Null
         }
         $ide.ExecuteCommand('File.SaveSelectedItems')
         Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections.Objects.Name -contains "GroupSummary$index" } ("saved " + $choice.Key) | Out-Null
@@ -39,12 +41,12 @@ function Test-SummaryFunctions([string]$template, [string]$dataFile) {
         $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ($text.Contains('North') -and $text.Contains('South')) { $text }
     } 'five customer rows and two sets of statistics'
-    if ($page -cnotmatch '(?s)North.*?30\.00\s+-10\.00\s+30\.00\s+2(?:\.00)?\s+20\.00\s+400\.00\s+South' -or
-        $page -cnotmatch '(?s)South.*?16\.00\s+8\.00\s+8\.00\s+1(?:\.00)?\s+0\.00\s+0\.00\s*$') {
+    if ($page -cnotmatch '(?s)North.*?30\.00\s+-10\.00\s+30\.00\s+2(?:\.00)?\s+20\.00\s+400\.00\s+16\.33\s+266\.67\s+South' -or
+        $page -cnotmatch '(?s)South.*?16\.00\s+8\.00\s+8\.00\s+1(?:\.00)?\s+0\.00\s+0\.00\s+0\.00\s+0\.00\s*$') {
         throw 'The group summaries differed from the test data.'
     }
     Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{1 = $page}
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
-    Write-Host 'Installed Visual Studio saved and reopened five group summaries and exported their results for both groups.'
+    Write-Host 'Installed Visual Studio saved and reopened seven group summaries and exported their results for both groups.'
 }
