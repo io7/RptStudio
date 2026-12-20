@@ -143,6 +143,27 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
     Invoke-EditorButton 'RptStudioPrintCloseTab'
     Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
         (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $text } 'main report restored' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintSavedRows'
+    function Assert-PreviousPreview([string]$expected, [string]$button) {
+        Wait-For {
+            (Editor-Control $button).Current.IsEnabled -and
+                (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $expected -and
+                (Editor-Control 'RptStudioPrintMessage').Current.Name.Contains('no saved rows')
+        } 'previous page and saved-row failure' | Out-Null
+        if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -or
+            (Editor-Control 'RptStudioPrintPosition').Current.Name -notlike 'Previous preview*') {
+            throw 'The previous preview must be marked and unavailable for export.'
+        }
+    }
+    Assert-PreviousPreview $text 'RptStudioPrintLink0'
+    Invoke-EditorButton 'RptStudioPrintLink0'
+    Assert-PreviousPreview $childText 'RptStudioPrintCloseTab'
+    Invoke-EditorButton 'RptStudioPrintCloseTab'
+    Assert-PreviousPreview $text 'RptStudioPrintLink0'
+    Invoke-EditorButton 'RptStudioPrintApply'
+    Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
+        (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Page 1 of *' -and
+        !(Editor-Control 'RptStudioPrintMessage').Current.Name.Contains('no saved rows') } 'successful retry' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Visual Studio reopened both subreport formulas, exported the main caption and linked child PDF, and returned to the main report.'

@@ -10,8 +10,10 @@ function printPreview(doc, vscode, chooseSqlServer) {
     root = active = tab;
     tabs.clear(); tabs.set(tab.id,tab);
   }
-  function visiblePage(tab, page, visible = tabs.values()) {
-    return {...page, activeTab:tab.id, tabs:[...visible].map(t => ({id:t.id,caption:t.caption})),
+  function visiblePage(tab, page, newMain = false) {
+    const visible = newMain ? [tab] : [...tabs.values()];
+    return {...page, activeTab:tab.id, refreshError:newMain ? undefined : root.refreshError,
+      tabs:visible.map(t => ({id:t.id,caption:t.caption})),
       links:tab.links.flatMap((link,index) => link.page === page.number ? [{...link,target:undefined,index}] : [])};
   }
   return async (action, value) => {
@@ -20,7 +22,7 @@ function printPreview(doc, vscode, chooseSqlServer) {
       pendingRefresh = undefined;
       refreshing?.cancel();
       if (action === 'close') { root = active = undefined; tabs.clear(); }
-      return;
+      return root?.refreshError;
     }
     if (action === 'accept-refresh') {
       if (!pendingRefresh || value !== revision) throw new Error('This refresh is no longer available.');
@@ -28,17 +30,24 @@ function printPreview(doc, vscode, chooseSqlServer) {
       pendingRefresh = undefined;
       return;
     }
-    if (action === 'render' || action === 'sqlite' || action === 'sqlserver' || action === 'saved') {
-      if (doc.layout.legacyArchive) throw new Error('Print preview is unavailable for this legacy archive.');
-      const data = typeof value === 'string' ? value : value?.data;
-      const ranges = typeof value === 'string' ? {} : value?.ranges;
-      if (typeof data !== 'string' || Buffer.byteLength(data) > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
+    if (['render','sqlite','sqlserver','saved','load'].includes(action)) {
       const current = ++revision;
       pendingRefresh = undefined;
       refreshing?.cancel();
       const source = new vscode.CancellationTokenSource();
       refreshing = source;
       try {
+        if (doc.layout.legacyArchive) throw new Error('Print preview is unavailable for this legacy archive.');
+        if (action === 'load') {
+          const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON data':['json']},
+            defaultUri:vscode.Uri.file(path.dirname(doc.uri.fsPath)), title:'Open print preview data'});
+          if (!chosen?.length || current !== revision) return;
+          if ((await vscode.workspace.fs.stat(chosen[0])).size > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
+          return new TextDecoder('utf-8', {fatal:true}).decode(await vscode.workspace.fs.readFile(chosen[0]));
+        }
+        const data = typeof value === 'string' ? value : value?.data;
+        const ranges = typeof value === 'string' ? {} : value?.ranges;
+        if (typeof data !== 'string' || Buffer.byteLength(data) > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
         let sqlitePath, report, sqlServer;
         if (action === 'sqlserver') {
           sqlServer = await chooseSqlServer(doc.layout,source.token);
@@ -62,19 +71,17 @@ function printPreview(doc, vscode, chooseSqlServer) {
         // Keep the displayed tabs and export until that view accepts the refreshed page.
         if (action === 'render') openMain(main);
         else pendingRefresh = main;
-        return {...visiblePage(main,first,[main]), refreshId:current, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
+        return {...visiblePage(main,first,true), refreshId:current, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
           refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.refreshMessage ?? result.savedRowsMessage};
+      } catch (error) {
+        // All tabs use the same preview data. Only a new main report replaces it.
+        if (!error?.message?.trim()) error = new Error('The preview could not refresh.');
+        if (current === revision && root) root.refreshError = error.message;
+        throw error;
       } finally {
         if (refreshing === source) refreshing = undefined;
         source.dispose();
       }
-    }
-    if (action === 'load') {
-      const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON data':['json']},
-        defaultUri:vscode.Uri.file(path.dirname(doc.uri.fsPath)), title:'Open print preview data'});
-      if (!chosen?.length) return;
-      if ((await vscode.workspace.fs.stat(chosen[0])).size > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
-      return new TextDecoder('utf-8', {fatal:true}).decode(await vscode.workspace.fs.readFile(chosen[0]));
     }
     if (!active) throw new Error('Prepare a print preview first.');
     if (action === 'page' && Number.isInteger(value)) {
@@ -115,11 +122,12 @@ function printPreview(doc, vscode, chooseSqlServer) {
       return {...visiblePage(tab,page),warnings};
     }
     if (action === 'export') {
-      const snapshot = active.pdf;
+      if (root.refreshError) throw new Error('Refresh the main report before saving a PDF.');
+      const snapshot = active.pdf, current = revision;
       const stem = path.parse(doc.uri.fsPath).name+(active === root ? '' : '-subreport');
       const target = await vscode.window.showSaveDialog({title:'Save printed PDF', filters:{PDF:['pdf']},
         defaultUri:vscode.Uri.file(path.join(path.dirname(doc.uri.fsPath), stem+'.pdf'))});
-      if (!target) return;
+      if (!target || current !== revision || root.refreshError) return;
       if (target.scheme !== 'file' || path.extname(target.fsPath).toLowerCase() !== '.pdf') throw new Error('Choose a local file with the .pdf extension.');
       await writeReport(target.fsPath, snapshot, null);
       return;

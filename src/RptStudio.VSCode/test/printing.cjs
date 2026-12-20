@@ -36,8 +36,14 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   });
   await until(async()=>/^Page 1 of \d+$/.test(await position.textContent()), 'The previous dialog discarded the new print preview');
   await preview.getByText('Preview data', {exact:true}).click();
+  const invalid = path.join(dir,'Invalid UTF8.json');
+  await fs.writeFile(invalid, Buffer.from([0xff]));
   await preview.getByRole('button',{name:'Open JSON…'}).click();
   const picker = page.locator('.quick-input-widget:visible');
+  await picker.getByText(path.basename(invalid), {exact:true}).click();
+  await until(async()=>/^Previous preview/.test(await position.textContent()), 'Invalid UTF-8 left the old preview current');
+  assert.ok(await preview.getByRole('button',{name:'Save PDF…'}).isDisabled());
+  await preview.getByRole('button',{name:'Open JSON…'}).click();
   await picker.getByText(path.basename(input), {exact:true}).click();
   await picker.waitFor({state:'hidden'});
   await until(async()=>JSON.parse(await preview.getByLabel('JSON preview data').inputValue()).subreports,

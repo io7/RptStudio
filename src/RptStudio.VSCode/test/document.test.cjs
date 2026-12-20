@@ -62,6 +62,94 @@ test('Number tab recognizes the worker presets, drafts, formulas and mixed value
   assert.equal(style(grouped, [], {ZeroValueString:{formula:'"NIL"'}}), 'minus-grouped-2');
 });
 
+test('a failed refresh blocks export across report tabs until a new preview succeeds', async t => {
+  const fixtures = path.resolve(__dirname,'../../../tests/fixtures/meridian');
+  const file = fsPath => ({scheme:'file',fsPath});
+  const doc = await Report.open(file(path.join(fixtures,'SharedInvoices.rpt')));
+  const data = await fs.readFile(path.join(fixtures,'SharedInvoices.json'),'utf8');
+  const child = doc.layout.sections.flatMap(s => s.objects).find(o => o.name === 'Subreport1');
+  await doc.setObjectFormat({target:{scope:'',index:child.formatIndex},
+    properties:[{key:'OnDemand',value:'true'}]},doc.epoch);
+
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-preview-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const {printPreview} = require('../print-preview');
+  let saves = 0;
+  const output = () => path.join(folder,saves+'.pdf');
+  const preview = printPreview(doc, {
+    CancellationTokenSource:class { cancel() {} dispose() {} },
+    Uri:{file},
+    window:{showSaveDialog:async () => { saves++; return file(output()); }}
+  });
+  t.after(() => preview('close'));
+  async function checkExport(page) {
+    await preview('export');
+    assert.equal((await run('print-page',await fs.readFile(output()),1)).text,page.text);
+  }
+
+  const main = await preview('render',data);
+  const failure = /Saved rows for data-bound subreports are incomplete/;
+  // A worker failure arriving after Cancel must not invalidate the good PDF.
+  const cancelled = preview('saved',data);
+  await preview('cancel');
+  await assert.rejects(cancelled,failure);
+  await checkExport(main);
+  await assert.rejects(preview('saved',data),failure);
+  const blocked = () => assert.rejects(preview('export'),/refresh/i);
+  await blocked();
+  const drill = await preview('drill',main.links[0].index);
+  assert.match(drill.refreshError,failure);
+  await blocked();
+  assert.match((await preview('tab','main')).refreshError,failure);
+  assert.match((await preview('tab',drill.activeTab)).refreshError,failure);
+  assert.match((await preview('close-tab')).refreshError,failure);
+  assert.match((await preview('page',1)).refreshError,failure);
+  assert.match(await preview('cancel'),failure);
+  await blocked();
+  assert.equal(saves,1);
+
+  const retry = await preview('render',data);
+  assert.equal(retry.refreshError,undefined);
+  await checkExport(retry);
+  await checkExport(await preview('drill',retry.links[0].index));
+  assert.equal(saves,3);
+});
+
+test('a failed refresh when opening JSON blocks export, but dismissing the picker keeps the current state', async t => {
+  const {printPreview} = require('../print-preview');
+  const file = fsPath => ({scheme:'file',fsPath});
+  const doc = await Report.open(file(sample));
+  let choice, saves = 0;
+  const source = {stat:async () => ({size:1}),readFile:async () => Buffer.from([0xff])};
+  const preview = printPreview(doc, {
+    CancellationTokenSource:class { cancel() {} dispose() {} },
+    Uri:{file},workspace:{fs:source},
+    window:{showOpenDialog:async () => choice,showSaveDialog:async () => { saves++; }}
+  });
+  t.after(() => preview('close'));
+  await preview('render','[]');
+  await preview('load');
+  await preview('export');
+  assert.equal(saves,1);
+
+  choice = [file('rows.json')];
+  await assert.rejects(preview('load'),/utf-8/i);
+  await assert.rejects(preview('export'),/refresh/i);
+  source.readFile = async () => { throw new Error('File unavailable'); };
+  await assert.rejects(preview('load'),/File unavailable/);
+  source.stat = async () => ({size:8*1024*1024+1});
+  await assert.rejects(preview('load'),/8 MiB/);
+  source.stat = async () => { throw new Error(''); };
+  await assert.rejects(preview('load'),/refresh/i);
+  choice = undefined;
+  await preview('load');
+  await assert.rejects(preview('export'),/refresh/i);
+  assert.equal(saves,1);
+  await preview('render','[]');
+  await preview('export');
+  assert.equal(saves,2);
+});
+
 test('a cancelled SQLite reply cannot replace the PDF before the view accepts it', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-refresh-'));
   t.after(() => fs.rm(folder,{recursive:true,force:true}));

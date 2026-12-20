@@ -38,7 +38,16 @@ function createPrintPreview(request, closeSnapshot) {
     const input = item('textarea'), message = item('.print-message'), position = item('.print-position');
     const image = item('img'), text = item('pre'), sheet = item('.print-sheet');
     const ranges = createRangeInputs(item('.print-ranges'));
-    let page = 0, count = 0, busy = false, generation = 0;
+    let page = 0, count = 0, busy = false, generation = 0, refreshError;
+    function showMessage(note = '') {
+      message.textContent = refreshError
+        ? ['Refresh failed. Refresh the main report before saving a PDF.',refreshError,note].filter(Boolean).join('\n')
+        : note;
+    }
+    function refreshFailed(error) {
+      if (page) refreshError = error.message;
+      showMessage(page ? '' : error.message);
+    }
     function navigation(result) {
       const bar = item('.print-tab-bar'), list = item('[role="tablist"]'), paper = item('.print-paper');
       const main = result.activeTab === 'main';
@@ -76,7 +85,8 @@ function createPrintPreview(request, closeSnapshot) {
       busy = value;
       previous.disabled = busy || page <= 1;
       next.disabled = busy || page >= count;
-      save.disabled = busy || !page;
+      save.disabled = busy || !page || !!refreshError;
+      if (page) position.textContent = image.alt = (refreshError ? 'Previous preview · ' : '')+'Page '+page+' of '+count;
       button('apply').disabled = button('load').disabled = button('sqlite').disabled = button('sqlserver').disabled = button('saved').disabled = busy;
       for (const control of dialog.querySelectorAll('.print-tab-bar button, .print-links button, .print-ranges fieldset, .print-ranges button')) control.disabled = busy;
     }
@@ -91,30 +101,32 @@ function createPrintPreview(request, closeSnapshot) {
       try {
         const result = await request(action, arg);
         if (!dialog.open || !result || current !== generation) return;
+        if (loadingRows) {
+          button('cancel').hidden = true;
+          await request('accept-refresh', result.refreshId);
+          if (!dialog.open || current !== generation) return;
+        }
+        refreshError = result.refreshError;
         if (typeof result.refreshedData === 'string') input.value = result.refreshedData;
         image.src = 'data:image/png;base64,'+result.image;
         page = result.number; count = result.count;
-        position.textContent = image.alt = 'Page '+page+' of '+count;
         text.textContent = result.text;
         image.hidden = false; sheet.scrollTop = 0;
         navigation(result);
         if (Array.isArray(result.ranges)) ranges.display(result.ranges);
         if (result.warnings) {
           const loaded = result.savedRowsMessage ? [result.savedRowsMessage] : [];
-          message.textContent = [...loaded,...result.warnings].join('\n');
+          showMessage([...loaded,...result.warnings].join('\n'));
         }
         if (typeof result.tableGuide === 'string') {
           item('.print-tables div').textContent = result.tableGuide;
           item('.print-tables').hidden = !result.tableGuide;
         }
-        if (loadingRows) {
-          button('cancel').hidden = true;
-          await request('accept-refresh', result.refreshId);
-        }
         return true;
       } catch (error) {
         if (dialog.open && current === generation) {
-          message.textContent = error.message;
+          if (loadingRows || action === 'render') refreshFailed(error);
+          else showMessage(error.message);
           if (!page) {
             position.textContent = '';
             const dataPanel = item('.print-data');
@@ -157,7 +169,10 @@ function createPrintPreview(request, closeSnapshot) {
       generation++;
       input.readOnly = false;
       button('cancel').hidden = true;
-      try { await request('cancel'); message.textContent = 'Refresh cancelled.'; }
+      try {
+        refreshError = await request('cancel');
+        showMessage('Refresh cancelled.');
+      }
       finally { state(false); }
     };
     button('apply').onclick = button('apply-ranges').onclick = () => render();
@@ -167,7 +182,7 @@ function createPrintPreview(request, closeSnapshot) {
       try {
         const data = await request('load');
         if (dialog.open && typeof data === 'string') { input.value = data; await render(true); }
-      } catch (error) { if (dialog.open) message.textContent = error.message; }
+      } catch (error) { if (dialog.open) refreshFailed(error); }
       finally { state(false); }
     };
     button('close-tab').onclick = () => show('close-tab');
@@ -175,7 +190,7 @@ function createPrintPreview(request, closeSnapshot) {
     next.onclick = () => show('page',page+1);
     save.onclick = async () => {
       state(true);
-      try { await request('export'); } catch (error) { message.textContent = error.message; }
+      try { await request('export'); } catch (error) { showMessage(error.message); }
       finally { state(false); }
     };
     button('close').onclick = () => dialog.close();

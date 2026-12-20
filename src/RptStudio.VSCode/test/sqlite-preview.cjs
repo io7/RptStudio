@@ -106,16 +106,23 @@ async function testDatabasePictures({page, openFile, closeFile}, workspace) {
   }
   await apply();
   await until(async () => (await text.textContent()).includes('Fir Desk revised'), 'Edited catalog data did not print');
-  const changed = await checkPage('Changed catalog pictures.pdf',[green,white]);
+  await checkPage('Changed catalog pictures.pdf',[green,white]);
+  const previousImage = first.image;
   first.image = 'invalid image';
   await apply();
   await until(async () => (await dialog.locator('.print-message').textContent()).includes('product.image'), 'Missing picture field diagnostic');
-  assert.deepEqual(await checkPage('Last complete catalog.pdf',[green,white]), changed);
+  const save = dialog.getByRole('button',{name:'Save PDF…'});
+  assert.ok(await save.isDisabled());
+  assert.match(await dialog.locator('.print-position').textContent(),/^Previous preview/);
+  first.image = previousImage;
+  await apply();
+  await until(() => save.isEnabled(),'Corrected picture data did not restore export');
+  await checkPage('Corrected catalog pictures.pdf',[green,white]);
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   assert.deepEqual(await fs.readFile(file),original);
   assert.deepEqual(await fs.readFile(database),db);
-  console.log('Installed VS Code exported both catalog pictures, moved the green picture to the first row and kept the last complete PDF after invalid data.');
+  console.log('Installed VS Code exported both catalog pictures and blocked export until the invalid picture was corrected.');
 }
 
 module.exports = {testSqlitePreview, testDatabasePictures};

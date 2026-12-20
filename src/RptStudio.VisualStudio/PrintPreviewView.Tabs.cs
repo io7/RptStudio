@@ -148,9 +148,9 @@ internal sealed partial class PrintPreviewView
             if (!openTabs.Contains(tab)) openTabs.Add(tab);
             activeTab = tab; tab.Pdf = pdf = candidate;
             UpdateTabs(); DisplayPage(result);
-            message.Text = tab.Message;
+            ShowMessage(tab.Message);
         }
-        catch (Exception ex) { if (revision == version) { UpdateTabs(); message.Text = ex.Message; } }
+        catch (Exception ex) { if (revision == version) { UpdateTabs(); ShowMessage(ex.Message); } }
         finally
         {
             if (ReferenceEquals(refresh, operation)) refresh = null;
