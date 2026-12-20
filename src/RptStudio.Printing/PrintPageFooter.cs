@@ -103,17 +103,22 @@ internal static class PrintPageFooter
             if (ReferenceEquals(section, handledFooter))
                 continue;
             var source = section.SuppressFormula;
-            if (string.IsNullOrWhiteSpace(source) || NativeFormula.IsCommentsOnly(source.ReplaceLineEndings("\n"), basic: false))
+            var layoutSection = layout?.Sections.FirstOrDefault(s => s.FileIndex == index);
+            var storedRule = layoutSection?.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
+            bool basic = storedRule?.Syntax == "Basic";
+            bool defaultNulls = storedRule?.DefaultValuesForNulls == true;
+            if (string.IsNullOrWhiteSpace(source) || NativeFormula.IsCommentsOnly(source.ReplaceLineEndings("\n"), basic: basic))
                 continue;
             // Synthetic columns created by PrintConditionalFormats are already resolved or warned there.
             if (source.StartsWith("{RptStudioFormatValue", StringComparison.Ordinal) && source.EndsWith("}", StringComparison.Ordinal))
                 continue;
 
-            var checks = Dependencies(source, layout);
+            var root = new ReportFormula(source, basic) { DefaultValuesForNulls = defaultNulls };
+            var checks = Dependencies(root, layout);
             if (!checks.Any(FormulaDependencies.UsesPage))
                 continue;
 
-            string sectionName = layout?.Sections.FirstOrDefault(s => s.FileIndex == index)?.Name
+            string sectionName = layoutSection?.Name
                 ?? (section.Type == SectionType.PageHeader ? "Page header" : "Page footer");
 
             string? warning = null;
@@ -121,7 +126,7 @@ internal static class PrintPageFooter
             {
                 warning = $"{sectionName} suppress condition was skipped. An empty page footer supports only page number conditions.";
             }
-            else if (checks.Any(c => c.Variables.Any(v => v.Scope != 2 && !v.Assigned)))
+            else if (checks.Any(c => c.Variables.Any(v => v.Scope != 2)))
             {
                 warning = $"{sectionName} suppress condition combines a shared or global variable with page numbers. Print preview cannot evaluate this combination.";
             }
@@ -139,7 +144,7 @@ internal static class PrintPageFooter
                 if (tableBound)
                     warning = $"{sectionName} suppress condition uses the total page count. Print preview lays out this section before it knows the final count.";
             }
-            else if (checks.Any(c => c.Error != null))
+            else if (basic || defaultNulls || (layout != null && PrintScripts.UsesReportClock(root, layout)) || checks.Any(c => c.Error != null))
             {
                 warning = $"{sectionName} suppress condition was skipped. Print preview could not evaluate the formula.";
             }
@@ -149,12 +154,12 @@ internal static class PrintPageFooter
         }
     }
 
-    private static List<FormulaEngine.Check> Dependencies(string source, ReportLayout? layout)
+    private static List<FormulaEngine.Check> Dependencies(ReportFormula root, ReportLayout? layout)
     {
         var results = new List<FormulaEngine.Check>();
         var pending = new Queue<ReportFormula>();
         var visited = new HashSet<ReportFormula>();
-        pending.Enqueue(new(source));
+        pending.Enqueue(root);
         while (pending.TryDequeue(out var formula))
         {
             if (!visited.Add(formula)) continue;

@@ -305,6 +305,128 @@ public sealed class PageSectionVisibilityTests
         Assert.Empty(printed.Warnings);
     }
 
+    private static JsonElement EmptyRows() =>
+        JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() });
+
+    [Theory]
+    [InlineData("Page footer", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
+    [InlineData("Page header", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
+    [InlineData("Page footer", "Basic", "If {Ledger.Status} = \"X\" Then\nFormula = PageNumber > 1\nElse\nFormula = False\nEnd If", false)]
+    [InlineData("Page footer", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false)]
+    [InlineData("Page header", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false)]
+    [InlineData("Page footer", "Basic", "Formula = PageNumber = 1", false)]
+    [InlineData("Page header", "Basic", "Formula = PageNumber = 1", false)]
+    [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
+    [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
+    [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page header", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
+    public async Task EmptyDatasetUnresolvedPageSectionSuppressionEmitsOneExplicitWarning(
+        string band, string syntax, string formula, bool defaultNulls)
+    {
+        byte[] report = band == "Page footer"
+            ? InventedReport(pageFooterSuppress: formula, syntax: syntax, defaultNulls: defaultNulls)
+            : InventedReport(pageHeaderSuppress: formula, syntax: syntax, defaultNulls: defaultNulls);
+        string marker = band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK";
+
+        var (shown, warnings) = await PrintVisibility(report, EmptyRows(), marker);
+        Assert.Single(shown);
+        Assert.True(shown[0]);
+        string warning = Assert.Single(warnings);
+        Assert.StartsWith(band, warning, StringComparison.Ordinal);
+        Assert.Contains("suppress condition", warning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task EmptyDatasetBothUnsupportedPageHeaderAndPageFooterWarnOnceEachWithNoDuplicates()
+    {
+        byte[] report = InventedReport(
+            pageHeaderSuppress: "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False",
+            pageFooterSuppress: "{Ledger.Status} = \"X\" And PageNumber > 1",
+            syntax: "Basic");
+        var doc = ReportDocument.Open(report);
+        int pf = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Page footer");
+        report = doc.SetObjectFormat(new(new("", Section: pf),
+            [new("SectionSuppress", Value: "false", Formula: "{Ledger.Status} = \"X\" And PageNumber > 1", Syntax: "Crystal") { DefaultValuesForNulls = true }]));
+
+        var printed = await PrintedReport.RenderAsync(report, EmptyRows());
+        Assert.Equal(2, printed.Warnings.Count);
+        Assert.Single(printed.Warnings, w => w.StartsWith("Page header", StringComparison.Ordinal));
+        Assert.Single(printed.Warnings, w => w.StartsWith("Page footer", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Page footer", "Crystal", "PageNumber = 1", false, false)]
+    [InlineData("Page header", "Crystal", "PageNumber = 1", false, false)]
+    [InlineData("Page footer", "Crystal", "PageNumber > 1", false, true)]
+    [InlineData("Page header", "Crystal", "PageNumber > 1", false, true)]
+    [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", false, true)]
+    [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", false, true)]
+    [InlineData("Page footer", "Basic", "Formula = {Ledger.Status} = \"X\"", false, true)]
+    [InlineData("Page header", "Basic", "Formula = {Ledger.Status} = \"X\"", false, true)]
+    [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\"", true, true)]
+    [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\"", true, true)]
+    [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1)", false, false)]
+    [InlineData("Page footer", "Crystal", "// PageNumber = 1", false, true)]
+    [InlineData("Page header", "Basic", "' PageNumber = 1", false, true)]
+    public async Task EmptyDatasetSupportedOrNonPageSuppressionDoesNotProduceFalseWarnings(
+        string band, string syntax, string formula, bool defaultNulls, bool expectedShown)
+    {
+        byte[] report = band == "Page footer"
+            ? InventedReport(pageFooterSuppress: formula, syntax: syntax, defaultNulls: defaultNulls)
+            : InventedReport(pageHeaderSuppress: formula, syntax: syntax, defaultNulls: defaultNulls);
+        string marker = band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK";
+
+        var (shown, warnings) = await PrintVisibility(report, EmptyRows(), marker);
+        Assert.Single(shown);
+        Assert.Equal(expectedShown, shown[0]);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("Page footer", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; PageNumber > 1", true)]
+    [InlineData("Page header", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; PageNumber > 1", true)]
+    [InlineData("Page footer", "WhilePrintingRecords; Global NumberVar n; n := n + 1; PageNumber > 1", true)]
+    [InlineData("Page header", "WhilePrintingRecords; Global NumberVar n; n := n + 1; PageNumber > 1", true)]
+    [InlineData("Page footer", "WhilePrintingRecords; Global NumberVar n := 1; n > 0 And PageNumber > 1", false)]
+    [InlineData("Page header", "WhilePrintingRecords; Shared BooleanVar hideIt := True; hideIt And PageNumber > 1", false)]
+    public async Task WrittenSharedOrGlobalVariableWithPageNumberWarnsExplicitly(string band, string formula, bool expectAllShown)
+    {
+        byte[] report = band == "Page footer"
+            ? InventedReport(pageFooterSuppress: formula)
+            : InventedReport(pageHeaderSuppress: formula);
+        string marker = band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK";
+
+        var (shown, warnings) = await PrintVisibility(report, Rows(_ => "X"), marker);
+        Assert.Equal(4, shown.Length);
+        if (expectAllShown)
+            Assert.All(shown, Assert.True);
+        string warning = Assert.Single(warnings);
+        Assert.StartsWith(band, warning, StringComparison.Ordinal);
+        Assert.Contains("variable", warning, StringComparison.OrdinalIgnoreCase);
+
+        // Also warn once on empty datasets without duplicates.
+        var (_, emptyWarnings) = await PrintVisibility(report, EmptyRows(), marker);
+        string emptyWarning = Assert.Single(emptyWarnings);
+        Assert.StartsWith(band, emptyWarning, StringComparison.Ordinal);
+        Assert.Contains("variable", emptyWarning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("Page footer")]
+    [InlineData("Page header")]
+    public async Task LocalVariableWithPageNumberSuppressesWithoutFalseWarning(string band)
+    {
+        const string formula = "Local BooleanVar hideIt := ({Ledger.Status} = \"X\"); hideIt And PageNumber > 1";
+        byte[] report = band == "Page footer"
+            ? InventedReport(pageFooterSuppress: formula)
+            : InventedReport(pageHeaderSuppress: formula);
+        string marker = band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK";
+
+        var (shown, warnings) = await PrintVisibility(report, Rows(_ => "X"), marker);
+        Assert.Equal([true, false, false, false], shown);
+        Assert.Empty(warnings);
+    }
+
     [Fact]
     public void DirectApplyWarnsOnEmptyFooterWithFieldAndPageConditionAndSkipsCommentOnly()
     {
@@ -332,5 +454,44 @@ public sealed class PageSectionVisibilityTests
         var noWarnings = new List<string>();
         Assert.Null(PrintPageFooter.Apply(commentOnly, ref rdl, noWarnings));
         Assert.Empty(noWarnings);
+
+        byte[] basicReport = InventedReport(
+            pageFooterSuppress: "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False",
+            syntax: "Basic");
+        var basicDoc = ReportDocument.Open(basicReport);
+        int basicPf = basicDoc.Layout.Sections.Single(s => s.Name == "Page footer").FileIndex;
+        var basicDef = new ReportDefinition
+        {
+            Sections = Enumerable.Range(0, basicDoc.Layout.Sections.Max(s => s.FileIndex) + 1).Select(i => new Section
+            {
+                Type = i == basicPf ? SectionType.PageFooter : SectionType.Details,
+                HeightTwips = 600,
+                SuppressFormula = i == basicPf ? "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False" : null,
+                Objects = { new TextObject { Name = "Mark", Text = "FOOTER_MARK" } }
+            }).ToList()
+        };
+        var basicWarnings = new List<string>();
+        Assert.Null(PrintPageFooter.Apply(basicDef, ref rdl, basicWarnings, basicDoc.Layout));
+        Assert.Single(basicWarnings);
+
+        byte[] nullModeReport = InventedReport(
+            pageHeaderSuppress: "{Ledger.Status} = \"X\" And PageNumber > 1",
+            syntax: "Crystal",
+            defaultNulls: true);
+        var nullModeDoc = ReportDocument.Open(nullModeReport);
+        int nullModePh = nullModeDoc.Layout.Sections.Single(s => s.Name == "Page header").FileIndex;
+        var nullModeDef = new ReportDefinition
+        {
+            Sections = Enumerable.Range(0, nullModeDoc.Layout.Sections.Max(s => s.FileIndex) + 1).Select(i => new Section
+            {
+                Type = i == nullModePh ? SectionType.PageHeader : SectionType.Details,
+                HeightTwips = 600,
+                SuppressFormula = i == nullModePh ? "{Ledger.Status} = \"X\" And PageNumber > 1" : null,
+                Objects = { new TextObject { Name = "Mark", Text = "HEADER_MARK" } }
+            }).ToList()
+        };
+        var nullModeWarnings = new List<string>();
+        Assert.Null(PrintPageFooter.Apply(nullModeDef, ref rdl, nullModeWarnings, nullModeDoc.Layout));
+        Assert.Single(nullModeWarnings);
     }
 }
