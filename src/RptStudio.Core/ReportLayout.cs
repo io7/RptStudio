@@ -314,7 +314,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))
                 display = display with { FormulaOrdinal = ordinal,
                     TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, formula.ResultCode) };
-            if (report.Sections[sectionIndex].Type == SectionType.Details &&
+            if ((report.Sections[sectionIndex].Type == SectionType.Details ||
+                 part.Scope.Length == 0 && report.Sections[sectionIndex].Type == SectionType.GroupHeader) &&
                 control is { SpecialFieldSlot: not null, Reference: "Record Number" } &&
                 obj is FieldObject { SummaryFunction: null, FieldName: "Record Number" })
                 display = display with { RecordNumberIndex = modelIndex };

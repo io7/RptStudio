@@ -1,5 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -14,6 +18,40 @@ public sealed class DateGroupInsertionTests
     private const string Timestamp = "tracking_event.event_time";
     private static readonly NewGroup Monthly = new("", DateField, "Descending", "carrier_scorecard.claims_count") { Interval = "Monthly" };
     private static byte[] Sample(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
+
+    [Fact, InvariantCulture]
+    public async Task DailyCaptionsUseTheSameShortDateAsTheDetailOnAnInvariantHost()
+    {
+        Assert.Equal(["1/2/2026", "1/2/2026", "1/2/2026"], await DailyPage(MachineFormats.Current.ShortDatePattern));
+    }
+
+    [Fact, Culture("nb-NO")]
+    public async Task DailyCaptionsKeepTheLocalDateAndLeaveExplicitDetailFormattingAlone()
+    {
+        string local = new DateTime(2026, 1, 2).ToString("d", CultureInfo.CurrentCulture);
+        Assert.Equal([local, "2026-01-02", "2026-01-02"], await DailyPage("yyyy-MM-dd"));
+    }
+
+    private static async Task<string[]> DailyPage(string detailPattern)
+    {
+        var report = new ReportDefinition
+        {
+            DataSources = [new() { Tables = [new() { Name = "Orders", Columns = [new() { Name = "Placed", DataType = "DateTime" }] }] }],
+            Fields = [new DatabaseField { Name = "Placed", TableName = "Orders", ColumnName = "Placed", DataType = "DateTime", DateOnly = true }],
+            Groups = [new GroupDefinition { TableName = "Orders", FieldName = "Placed", Condition = GroupCondition.Daily }],
+            Sections = [
+                new Section { Type = SectionType.GroupHeader, HeightTwips = 300, Objects = [
+                    new FieldObject { Name = "Day", FieldName = "Group #1 Name", Bounds = new(0, 0, 2400, 280) }] },
+                new Section { Type = SectionType.Details, HeightTwips = 300, Objects = [
+                    new FieldObject { Name = "Date", FieldName = "Placed", Bounds = new(0, 0, 2400, 280),
+                        Format = new() { FormatString = detailPattern } }] }
+            ]
+        };
+        var rows = JsonSerializer.SerializeToElement(new[] { new { Placed = "2026-01-02" }, new { Placed = "2026-01-02" } });
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>());
+        Assert.Empty(print.Warnings);
+        return PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    }
 
     [Theory]
     [InlineData(null, 0, "Daily")]

@@ -88,7 +88,7 @@ A refresh accepts up to 10,000 rows, two million cells and 8 MiB of preview data
 
 ## Print preview and PDF export
 
-If your design already has a **Record Number** field in Details, print preview and PDF export number the selected rows in print order. The count starts at 1 and continues across groups and pages.
+If your design already has a **Record Number** field in Details, print preview and PDF export number the selected rows in print order. The count starts at 1 and continues across groups and pages. When no records match, a visible **Record Number** in the main report’s Details or group header prints 1 in the empty section. The data fields stay blank.
 
 To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. If saved rows are missing, incomplete or unreadable, the editor refuses the load.
 
@@ -147,6 +147,8 @@ To create the first group in an ungrouped report, open [BasicSyntax.rpt](tests/f
 You can also add an inner group to a report with running totals or static parameters. For example, open [Ledger.rpt](tests/fixtures/ledger/Ledger.rpt) and group by `Entry.Item` with a sum of `Entry.Amount`. Apply the [ledger rows](tests/fixtures/ledger/LedgerRows.json). Each item has its own subtotal. The existing branch total still resets when the branch changes. The final balance is 128,262.63. **Insert group…** stays unavailable if the report uses a field list that RptStudio cannot safely update.
 
 For a calendar group, choose a Date or DateTime field and then its **Interval**. The default is **Daily**. In [CarrierScorecard.rpt](tests/fixtures/meridian/CarrierScorecard.rpt), choose `carrier_scorecard.period_month`, **Monthly** and **Descending**, then sum `carrier_scorecard.claims_count`. Apply the [dated scorecard rows](tests/fixtures/meridian/DateScorecards.json). Apex Freight prints 20 claims for January 2026 and 31 for January 2025. Beacon Line prints 18 for January 2025. To split the January totals by day, select the saved date group in the outline and change **Calendar interval** to **Daily**. Apex now prints 20, 19 and 12 in descending date order. Its total stays 51. Save and reopen the report to keep the new interval.
+
+On a machine with no regional settings, a **Daily** group caption and a date field set to **System defaults** both use `M/d/yyyy`. For example, January 2, 2026 prints as `1/2/2026`.
 
 To add another value to a group footer, select the group in the outline. Choose **Count** and `customer.name`, then **Add summary**. Repeat with **Average** and `customer.credit_limit`. With the same three rows, Key prints a count of 1 and an average of 50.00. Strategic prints 2 and 37.50. You can select each new summary on the canvas to move or delete it. The same picker offers **Minimum**, **Maximum**, **Sample standard deviation**, **Sample variance**, **Population standard deviation** and **Population variance** on numeric fields. A group needs at least two numeric values to show either sample statistic. A group needs at least one numeric value to show either population statistic, and a single numeric value prints zero. Choose **Distinct count** to count each different value once within a group.
 

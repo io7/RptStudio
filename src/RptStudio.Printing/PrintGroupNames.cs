@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -15,23 +16,34 @@ internal static class PrintGroupNames
     internal static string MonthlyPattern =>
         MachineFormats.Current.ShortDatePattern is "M/d/yyyy" or "M'/'d'/'yyyy" ? "M'/'yyyy" : "yyyy-MM";
 
-    // The printer with a short date of M/d/yyyy prints January as 1/2024.
-    // Change only the native monthly caption. The grouping and sorting keys,
-    // chart labels and GroupName formulas have independent representations.
-    internal static string MonthlyCaptions(ReportDefinition report, string rdl)
+    // Only native captions use these patterns. Keep group keys, chart labels and
+    // GroupName formulas independent of the printed caption.
+    internal static string DateCaptions(ReportDefinition report, string rdl)
     {
-        if (!report.Groups.Any(g => g.Condition == GroupCondition.Monthly)) return rdl;
-        string pattern = MonthlyPattern;
-        if (pattern == "yyyy-MM") return rdl;
-        var captions = report.Groups.Where(g => g.Condition == GroupCondition.Monthly)
-            .Select(g => "=" + Caption(null, g)).ToHashSet(StringComparer.Ordinal);
+        var captions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in report.Groups)
+        {
+            // On an invariant host the engine's "d" pads month and day. A date
+            // field uses the machine fallback (M/d/yyyy) on the same print.
+            if (group.Condition == GroupCondition.Daily && CultureInfo.CurrentCulture.Name.Length == 0)
+            {
+                var caption = "=" + Caption(null, group);
+                captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
+            }
+            else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
+            {
+                var caption = "=" + Caption(null, group);
+                captions[caption] = caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
+            }
+        }
+        if (captions.Count == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         bool changed = false;
         foreach (var value in document.Descendants(ns + "Textbox").Elements(ns + "Value"))
         {
-            if (!captions.Contains(value.Value)) continue;
-            value.Value = value.Value.Replace("\"yyyy-MM\"", $"\"{pattern}\"", StringComparison.Ordinal);
+            if (!captions.TryGetValue(value.Value, out var replacement)) continue;
+            value.Value = replacement;
             changed = true;
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;

@@ -50,6 +50,7 @@ internal static class PrintConditionalFormats
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
     {
         internal FormulaPlacement? FormulaField { get; init; }
+        internal bool RecordNumber { get; init; }
         internal bool Suppressed { get; init; }
         internal string? SuppressedExpression { get; init; }
     }
@@ -66,6 +67,7 @@ internal static class PrintConditionalFormats
             internal string? Hyperlink { get; set; }
             internal string? LiteralText { get; set; }
             internal bool RecordNumber { get; set; }
+            internal bool SuppressEmptyCounter { get; set; }
             internal bool PopulationStatistic { get; set; }
             internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
@@ -332,9 +334,21 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    bool hideEmptyCounter = false;
                     if (target.RecordNumber && style.Parent is { Name.LocalName: "Textbox" } number &&
-                        number.Element(ns + "Value") is { Value.Length: 0 } counter && number.Ancestors(ns + "Details").Any())
-                        counter.Value = "=RowNumber(Nothing)";
+                        number.Element(ns + "Value") is { Value.Length: 0 } counter)
+                    {
+                        if (number.Ancestors(ns + "Details").Any())
+                            counter.Value = "=RowNumber(Nothing)";
+                        // The converter copies these bands into the table footer for an empty result.
+                        // Crystal prints 1 in that copy even though there is no data row to count.
+                        else if (scope == "Report" && number.Ancestors(ns + "Footer").Any() &&
+                                 ((string?)number.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
+                        {
+                            hideEmptyCounter = target.SuppressEmptyCounter;
+                            if (!hideEmptyCounter) counter.Value = "=1";
+                        }
+                    }
                     if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
                         literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
                     if ((target.Conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
@@ -344,6 +358,7 @@ internal static class PrintConditionalFormats
                         sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions)
                         {
                             FormulaField = target.FormulaField,
+                            RecordNumber = scope == "Report" && target.RecordNumber,
                             Suppressed = target.Suppressed,
                             SuppressedExpression = target.SuppressedExpression
                         });
@@ -413,11 +428,13 @@ internal static class PrintConditionalFormats
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
                         limits[limitedName] = target.MaxLines;
                     }
-                    if ((target.Suppressed || target.FormulaField is { Suppressed: true }) && style.Parent is { Name.LocalName: "Textbox" } hidden)
+                    if ((hideEmptyCounter || target.Suppressed || target.FormulaField is { Suppressed: true }) &&
+                        style.Parent is { Name.LocalName: "Textbox" } hidden)
                     {
                         // Keep an evaluation position even when the report has no rows or a script fails.
                         // The placeholder must contribute no text, decoration or link to the output.
                         hidden.SetElementValue(ns + "Value", " ");
+                        if (hideEmptyCounter) SuppressTextbox(hidden, "True");
                         hidden.Element(ns + "Action")?.Remove();
                         style.Remove();
                     }
@@ -557,6 +574,7 @@ internal static class PrintConditionalFormats
         var rendererSuppression = new HashSet<string>();
         var staticDetailsShadows = new List<ReportObject>();
         var staticRules = new HashSet<string>();
+        var counterSuppressions = new HashSet<string>();
 
         // An embedded named formula is a print placement in its own right, even with no font rules.
         // Read-time formulas retain the converter's normal typed dataset column.
@@ -660,6 +678,8 @@ internal static class PrintConditionalFormats
                     if (rule.Property == "SuppressDuplicate" && !duplicateField ||
                         !PrintDisplayFormats.SupportsProperty(layoutObj, rule.Property)) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
+                    if (mainReport && layoutObj.RecordNumberIndex != null && rule.Property == "Suppress")
+                        counterSuppressions.Add(key);
                     if (staticDuplicate && rule.Property == "SuppressDuplicate") staticRules.Add(key);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
@@ -737,14 +757,18 @@ internal static class PrintConditionalFormats
         var objectTargets = placedRules.Where(t => !deferred.Contains(t.Key) && !elementRules.ContainsKey(t.Key)).ToList();
         elementTargets.RemoveAll(e => e.Keys.Keys.All(deferred.Contains));
         if (rules.Count == 0) { MarkStaticDetailsShadows(); return; }
+        Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions)
+        {
+            var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
+            var values = layout.Inputs?.Bind(raw) ?? raw;
+            return FormulaEngine.EvaluateRows([values], layout.Formulas, conditions, printClock, false,
+                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+        }
         if (!tables.Any(t => t.Rows.Count > 0))
         {
             // Report and page headers may still print on an empty dataset. Apply expressions
             // that resolve without a record, keeping native defaults for unresolved fields.
-            var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
-            var values = layout.Inputs?.Bind(raw) ?? raw;
-            var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, printClock, false,
-                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+            var answers = WithoutRecord(rules);
             foreach (var element in elementTargets) element.EmptySpan = element.OpenSpan(answers);
             foreach (var (obj, rule, key) in objectTargets)
             {
@@ -1093,6 +1117,17 @@ internal static class PrintConditionalFormats
             obj.Format = obj.Format with { ForeColor = token };
         }
         MarkStaticDetailsShadows();
+
+        // Selection can discard every input row. In the empty copy the calculated
+        // suppression column has no value, but a constant or parameter still applies.
+        counterSuppressions.ExceptWith(deferred);
+        if (counterSuppressions.Count > 0)
+        {
+            var answers = WithoutRecord(counterSuppressions.Select(key => byKey[key]).ToList());
+            foreach (var (obj, _, key) in objectTargets)
+                if (answers.GetValueOrDefault(key) is { Error: null, Default: false, Value.ValueKind: JsonValueKind.True })
+                    plan.Target(obj).SuppressEmptyCounter = true;
+        }
 
         static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
 
