@@ -304,6 +304,59 @@ public sealed class CrossTabRecordSelectionTests
     }
 
     [Fact]
+    public async Task TextRangeSelectionRequiresThePrintComparison()
+    {
+        var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Area", Type = "String", ValueKind = "Range" }));
+        var report = WithRecordSelection(template, "{region.name} In {?Area}");
+        var doc = ReportDocument.Open(report);
+        string json = Payload([Invoice(101, "2025-11-01", "West  ", 12.25m, 0m)],
+            new { Area = new { lower = "West", upper = "West" } });
+        // Print ignores trailing spaces, whereas the grid interpreter compares ordinal strings.
+        Assert.Contains("12.25", await RenderPageTextAsync(report, json));
+        var error = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, json));
+        Assert.Contains("Area", error.Message);
+        Assert.Contains("print preview", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("Number", "invoice.invoice_id", "null")]
+    [InlineData("Number", "invoice.invoice_id", """[{"lower":102},{"lower":104,"upper":102}]""")]
+    [InlineData("Currency", "invoice.amount_gross", """[{"lower":12.25,"upper":-2.75}]""")]
+    [InlineData("Date", "invoice.due_date", """[{"lower":"2025-11-01","upper":"2025-10-31"}]""")]
+    public async Task InvalidRangeSelectionsReportTheSameErrorAsPrint(string type, string field, string ranges)
+    {
+        var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Window", Type = type, ValueKind = "Range", AllowMultipleValues = true }));
+        var report = WithRecordSelection(template, $"Not HasValue({{?Window}}) Or {{{field}}} In {{?Window}}");
+        var doc = ReportDocument.Open(report);
+        string json = Payload(SampleInvoices(), new { Window = JsonSerializer.Deserialize<JsonElement>(ranges) });
+        using var data = JsonDocument.Parse(json);
+        var print = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, data.RootElement));
+        var grid = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, json));
+        Assert.Equal(print.Message, grid.Message);
+    }
+
+    [Fact]
+    public void OptionalRowRangeOverridesAndUnrelatedTextRangesKeepTheSelectedInvoices()
+    {
+        var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Area", Type = "String", ValueKind = "Range" }));
+        template = ReportDocument.Open(template).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Ids", Type = "Number", ValueKind = "Range", AllowMultipleValues = true, Optional = true }));
+        var doc = ReportDocument.Open(WithRecordSelection(template, "Not HasValue({?Ids}) Or {invoice.invoice_id} In {?Ids}"));
+        var rows = SampleInvoices();
+        var answers = new { Ids = new[] { new { lower = 103, upper = 104, includeUpper = false } }, Area = new { upper = "West" } };
+        rows[0]["?Ids"] = null;
+        rows[1]["?ids"] = new { lower = 102 };
+        var preview = doc.PreviewCrossTab(Grid(doc).Id, Payload(rows, answers), null);
+        Assert.Equal(new[] { "Total", SumLabel, "104.50", "250.25", "354.75" }, preview.Rows[^2]);
+        Assert.Equal(new[] { "Total", CountLabel, "2", "1", "3" }, preview.Rows[^1]);
+        rows[1]["?ids"] = new { lower = 105, upper = 104 };
+        Assert.Contains("lower bound", Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, Payload(rows, answers))).Message);
+    }
+
+    [Fact]
     public async Task ConditionalFormatBoundaryRowUsesSurvivingRecordsAfterSelection()
     {
         // On InvoiceAging (Report Header), the boundary row for cell format evaluation is the first surviving row.
