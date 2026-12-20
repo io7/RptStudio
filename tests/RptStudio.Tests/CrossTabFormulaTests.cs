@@ -351,4 +351,233 @@ public sealed class CrossTabFormulaTests
         }
         Assert.Equal(await Page(Invoices), await Page(joined));
     }
+
+    private static byte[] WithRecordSelection(byte[] template, string formula)
+    {
+        var doc = ReportDocument.Open(template);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        return doc.SetScript(new("", selection.Name, "Crystal", "Boolean", formula)
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+    }
+
+    [Fact]
+    public async Task MissingInputOnExcludedRowDoesNotPreventPrintingWhileIncludedRowFails()
+    {
+        var filtered = WithRecordSelection(Template, "{invoice.invoice_id} <> 1");
+        const string excludedMissing = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"region.name":"East","invoice.amount_gross":500.00},
+            {"invoice.invoice_id":2,"invoice.due_date":"2025-11-01","region.name":"East","invoice.amount_gross":10.00},
+            {"invoice.invoice_id":3,"invoice.due_date":"2025-09-16","region.name":"West","invoice.amount_gross":25.50}]}
+          """;
+        using (var json = JsonDocument.Parse(excludedMissing))
+        {
+            var pdf = await PrintedReport.RenderAsync(filtered, json.RootElement);
+            Assert.Empty(pdf.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+            Assert.Contains("East West Total", text);
+            Assert.Contains("31-60 0.00 25.50 25.50 0 1 1", text);
+            Assert.Contains("Current 10.00 0.00 10.00 1 0 1", text);
+            Assert.Contains("Total 10.00 25.50 35.50 1 1 2", text);
+            Assert.DoesNotContain("500.00", text);
+        }
+
+        const string includedMissing = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"invoice.due_date":"2025-11-01","region.name":"East","invoice.amount_gross":500.00},
+            {"invoice.invoice_id":2,"region.name":"East","invoice.amount_gross":10.00}]}
+          """;
+        using (var json = JsonDocument.Parse(includedMissing))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(filtered, json.RootElement));
+            Assert.Contains("@AgingBucket", error.Message);
+            Assert.Contains("invoice.due_date", error.Message);
+        }
+
+        const string bothMissing = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"region.name":"East","invoice.amount_gross":500.00},
+            {"invoice.invoice_id":2,"region.name":"East","invoice.amount_gross":10.00}]}
+          """;
+        using (var json = JsonDocument.Parse(bothMissing))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(filtered, json.RootElement));
+            Assert.Contains("@AgingBucket", error.Message);
+            Assert.Contains("invoice.due_date", error.Message);
+        }
+
+        // Excluding every row (even when the only row omits due_date) still renders cleanly.
+        const string onlyExcluded = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"region.name":"East","invoice.amount_gross":500.00}]}
+          """;
+        using (var json = JsonDocument.Parse(onlyExcluded))
+        {
+            var pdf = await PrintedReport.RenderAsync(filtered, json.RootElement);
+            Assert.Empty(pdf.Warnings);
+            Assert.DoesNotContain("500.00", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
+        }
+
+        // Excluding sparse missing dates with Not IsNull also renders only the surviving rows.
+        var notNullFiltered = WithRecordSelection(Template, "Not IsNull({invoice.due_date})");
+        using (var json = JsonDocument.Parse(excludedMissing))
+        {
+            var pdf = await PrintedReport.RenderAsync(notNullFiltered, json.RootElement);
+            Assert.Empty(pdf.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+            Assert.Contains("Total 10.00 25.50 35.50 1 1 2", text);
+            Assert.DoesNotContain("500.00", text);
+        }
+    }
+
+    [Fact]
+    public async Task MissingInputOnExcludedRowsAcrossBatchesPreservesSurvivingBucketsAndTotals()
+    {
+        var filtered = WithRecordSelection(Template, "{invoice.invoice_id} Mod 2 = 0");
+        var rows = Enumerable.Range(1, 70).Select(id =>
+        {
+            var row = new Dictionary<string, object>
+            {
+                ["invoice.invoice_id"] = id,
+                ["region.name"] = id % 4 == 0 ? "West" : "East",
+                ["invoice.amount_gross"] = id % 2 == 1 ? 9999.00m : id
+            };
+            if (id % 2 == 0)
+                row["invoice.due_date"] = id % 4 == 0 ? "2025-09-16" : "2025-11-01";
+            return row;
+        }).ToArray();
+        // Surviving even IDs in 1..70:
+        // - id % 4 == 2 (East, Current): 2, 6, ..., 70 -> 18 rows, sum = 18 * 36 = 648.00
+        // - id % 4 == 0 (West, 31-60):   4, 8, ..., 68 -> 17 rows, sum = 17 * 36 = 612.00
+        // - Grand total: 35 rows, sum = 1,260.00
+        var input = JsonSerializer.SerializeToElement(new { reportDate = "2025-10-31", rows });
+        var pdf = await PrintedReport.RenderAsync(filtered, input);
+        Assert.Empty(pdf.Warnings);
+        var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+        Assert.Contains("31-60 0.00 612.00 612.00 0 17 17", text);
+        Assert.Contains("Current 648.00 0.00 648.00 18 0 18", text);
+        Assert.Contains("Total 648.00 612.00 1,260.00 18 17 35", text);
+        Assert.DoesNotContain("9,999.00", text);
+    }
+
+    [Fact]
+    public async Task FormulaBasedRecordSelectionDefersMissingGridInputToSelectedRows()
+    {
+        var scriptFiltered = WithRecordSelection(Template, "{invoice.invoice_id} <> 1 And CurrentDate >= Date(2020, 1, 1)");
+        const string excludedMissing = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"region.name":"East","invoice.amount_gross":500.00},
+            {"invoice.invoice_id":2,"invoice.due_date":"2025-11-01","region.name":"East","invoice.amount_gross":10.00}]}
+          """;
+        using (var json = JsonDocument.Parse(excludedMissing))
+        {
+            var pdf = await PrintedReport.RenderAsync(scriptFiltered, json.RootElement);
+            Assert.Empty(pdf.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+            Assert.Contains("Current 10.00 10.00 1 1", text);
+            Assert.Contains("Total 10.00 10.00 1 1", text);
+            Assert.DoesNotContain("500.00", text);
+        }
+
+        const string includedMissing = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"invoice.due_date":"2025-11-01","region.name":"East","invoice.amount_gross":500.00},
+            {"invoice.invoice_id":2,"region.name":"East","invoice.amount_gross":10.00}]}
+          """;
+        using (var json = JsonDocument.Parse(includedMissing))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(scriptFiltered, json.RootElement));
+            Assert.Contains("@AgingBucket", error.Message);
+            Assert.Contains("invoice.due_date", error.Message);
+        }
+
+        // Formula-based selection referencing the grid key itself remains unaffected for valid rows
+        // and still diagnoses a row selected by an explicit null-matching predicate.
+        var bucketFiltered = WithRecordSelection(Template, """{@AgingBucket} <> "1-30" """);
+        const string validBuckets = """
+          {"reportDate":"2025-10-31","rows":[
+            {"invoice.invoice_id":1,"invoice.due_date":"2025-10-15","region.name":"East","invoice.amount_gross":500.00},
+            {"invoice.invoice_id":2,"invoice.due_date":"2025-11-01","region.name":"East","invoice.amount_gross":10.00}]}
+          """;
+        using (var json = JsonDocument.Parse(validBuckets))
+        {
+            var pdf = await PrintedReport.RenderAsync(bucketFiltered, json.RootElement);
+            Assert.Empty(pdf.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+            Assert.Contains("Current 10.00 10.00 1 1", text);
+            Assert.Contains("Total 10.00 10.00 1 1", text);
+            Assert.DoesNotContain("500.00", text);
+            Assert.DoesNotContain("1-30", text);
+        }
+
+        var nullSelecting = WithRecordSelection(Template, "IsNull({invoice.due_date}) Or {invoice.invoice_id} = 2");
+        using (var json = JsonDocument.Parse(excludedMissing))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(nullSelecting, json.RootElement));
+            Assert.Contains("@AgingBucket", error.Message);
+            Assert.Contains("invoice.due_date", error.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LinkedSubreportCrossTabOnlyRequiresInputsOnParentMatchedRows(bool withFormulaSelection)
+    {
+        var child = ReportDocument.Open(Template).SetParameter(new("", "Create", Definition: new()
+        {
+            Name = "RegionKey", Type = "String", PromptText = "Region"
+        }));
+        string childSelection = withFormulaSelection
+            ? "({region.name} = {?RegionKey}) And (CurrentDate >= Date(2020, 1, 1))"
+            : "{region.name} = {?RegionKey}";
+        child = WithRecordSelection(child, childSelection);
+
+        var parentBytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var parentDoc = ReportDocument.Open(parentBytes);
+        int details = parentDoc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var combined = parentDoc.InsertControl(new("", details, "Subreport", "AgingSub", new(0, 300, 9000, 1500))
+            { Report = child, ReportName = "AgingSub.rpt" });
+        var preLink = ReportDocument.Open(combined);
+        var subObj = preLink.Layout.Sections[details].Objects.Single(o => o.Name == "AgingSub");
+        combined = preLink.SetSubreportLink(new(subObj.Id, "RegionKey", "customer.name", "Add"));
+        string childScope = ReportDocument.Open(combined).Layout.Subreports.Single().Id;
+
+        var childRows = new object[]
+        {
+            new Dictionary<string, object>
+            {
+                ["invoice.invoice_id"] = 1, ["region.name"] = "East", ["invoice.amount_gross"] = 500.00m
+            },
+            new Dictionary<string, object>
+            {
+                ["invoice.invoice_id"] = 2, ["invoice.due_date"] = "2025-11-01", ["region.name"] = "West", ["invoice.amount_gross"] = 10.00m
+            }
+        };
+
+        // Parent selects West only: child row 0 (East, missing due_date) is excluded by the parent link.
+        var matched = JsonSerializer.SerializeToElement(new
+        {
+            reportDate = "2025-10-31",
+            rows = new[] { new Dictionary<string, object> { ["customer.name"] = "West", ["customer.tier"] = "A" } },
+            subreports = new Dictionary<string, object> { [childScope] = childRows }
+        });
+        var pdf = await PrintedReport.RenderAsync(combined, matched);
+        Assert.Empty(pdf.Warnings);
+        var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+        Assert.Contains("Current 10.00 10.00 1 1", text);
+        Assert.Contains("Total 10.00 10.00 1 1", text);
+        Assert.DoesNotContain("500.00", text);
+
+        // Parent selects East: child row 0 IS included and must report the missing input.
+        var unmatched = JsonSerializer.SerializeToElement(new
+        {
+            reportDate = "2025-10-31",
+            rows = new[] { new Dictionary<string, object> { ["customer.name"] = "East", ["customer.tier"] = "A" } },
+            subreports = new Dictionary<string, object> { [childScope] = childRows }
+        });
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(combined, unmatched));
+        Assert.Contains("@AgingBucket", error.Message);
+        Assert.Contains("invoice.due_date", error.Message);
+    }
 }

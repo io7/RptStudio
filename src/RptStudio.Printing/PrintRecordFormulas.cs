@@ -131,7 +131,15 @@ internal static class PrintRecordFormulas
                     }
                     // Let the renderer evaluate unsupported expressions after binding the parent.
                 }
-                if (gridKeys.Contains(field) && !answer.NativeError) throw new ArgumentException($"{field}: {answer.Error}");
+                if (gridKeys.Contains(field) && !answer.NativeError)
+                {
+                    // Defer non-native cross-tab input errors (such as omitted sparse fields) until
+                    // record selection and parent links identify the rows the cross-tab actually reads.
+                    string message = $"{field}: {answer.Error}";
+                    if (string.IsNullOrWhiteSpace(report.RecordSelectionFormula)) throw new ArgumentException(message);
+                    if (!table.Rows[index].HasErrors) table.Rows[index].RowError = message;
+                    return;
+                }
                 if (answer.NativeError)
                 {
                     // The same formula may appear in Details or just a header. Carry the
