@@ -180,6 +180,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
     internal HashSet<string>? ParentParameters { get; init; }
+    internal bool IsParentParameter(string name) => ParentParameters is { } links &&
+        (links.Contains(name) || name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase));
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }

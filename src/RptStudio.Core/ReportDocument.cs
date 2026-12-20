@@ -82,8 +82,15 @@ public sealed partial class ReportDocument
         return FormulaEngine.Preview(layout, data, SavedAnswers(layout));
     }
 
-    private Dictionary<string, JsonElement>? SavedAnswers(ReportLayout layout) =>
-        layout.Inputs?.Prompts is { Count: > 0 } prompts ? NativeParameterSelection.ReadForRow(original, prompts) : null;
+    private Dictionary<string, JsonElement>? SavedAnswers(ReportLayout layout)
+    {
+        if (layout.Inputs?.Prompts is not { Count: > 0 } prompts) return null;
+        // A saved prompt can predate the link. It cannot identify the current parent.
+        if (layout.ParentParameters != null)
+            prompts = prompts.Where(pair => !layout.IsParentParameter(pair.Key))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        return NativeParameterSelection.ReadForRow(original, prompts);
+    }
 
     private ReportLayout FindLayout(string scope)
     {

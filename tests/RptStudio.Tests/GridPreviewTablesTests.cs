@@ -292,6 +292,30 @@ public sealed class GridPreviewTablesTests
     }
 
     [Fact]
+    public async Task StoredAnswerCannotStandInForTheCurrentParentKey()
+    {
+        const string name = "Pm-region.name";
+        var child = ReportDocument.Open(ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = name, Type = "String" })));
+        var selection = child.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var filtered = child.SetScript(new("", selection.Name, "Crystal", "Boolean", "{region.name} = {?Pm-region.name}")
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        byte[] file = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Subreport", "Aging", new(0, 0, 9000, 1500)) { ReportName = "Aging", Report = filtered });
+        var embedded = Assert.Single(ReportDocument.Open(file).Layout.Subreports);
+        var report = SubreportImportTests.WithSavedCity(file, embedded.Layout.Inputs!.Prompts[name].Id);
+        string id = GridId(report, embedded.Id);
+        string payload = SparseSixTableInvoices.Replace("East", "LIMA");
+        var (exit, preview, error) = await RunPreviewGrid(report, id, payload);
+        Assert.True(exit != 0, JsonSerializer.Serialize(preview?.Rows));
+        Assert.Contains(name, error);
+        string supplied = payload.Insert(1, "\"parameters\":{\"Pm-region.name\":\"West\"},");
+        var (ok, grid, detail) = await RunPreviewGrid(report, id, supplied);
+        Assert.True(ok == 0, detail);
+        Assert.Equal(["Total", "1,234.50", "1,234.50"], grid!.Rows[^1]);
+    }
+
+    [Fact]
     public async Task EmptyJoinResultProducesEmptyGridCleanly()
     {
         const string noMatches = """

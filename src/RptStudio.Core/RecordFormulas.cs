@@ -329,8 +329,7 @@ internal static class RecordFormulas
             foreach (var reference in check.References)
                 if (reference.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(reference.Name[1..]) is { } prompt)
                 {
-                    bool linked = layout.ParentParameters is { } links &&
-                        (links.Contains(prompt.Name) || prompt.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase));
+                    bool linked = layout.IsParentParameter(prompt.Name);
                     prompts.TryAdd(reference.Name, linked ? prompt with { Optional = false } : prompt);
                 }
             if (check.References.Any(r => r.Summary != null))
