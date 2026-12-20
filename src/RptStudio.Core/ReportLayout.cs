@@ -1,6 +1,7 @@
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Model.Fields;
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace RptStudio.Core;
@@ -239,13 +240,17 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
+        var reportNumbers = string.IsNullOrEmpty(report.Language) ? CultureInfo.InvariantCulture.NumberFormat :
+            CultureInfo.GetCultureInfo(report.Language).NumberFormat;
+
         LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format)
         {
             byte? fieldType = part.FieldType(control);
             if (fieldType is <= 7)
             {
                 bool hasRule = item.StoredFormatRules?.Any(rule => FormatProperties.IsNumericFormatProperty(rule.Property)) == true;
-                var nd = NumberDisplay.Read(part.Records, control, fieldType, part.Formulas, format, reserveRoom: control.GridId == null);
+                var nd = NumberDisplay.Read(part.Records, control, fieldType, part.Formulas, format,
+                    reserveRoom: control.GridId == null, reportNumbers: control.GridId == null ? reportNumbers : null);
                 if (nd != null && (hasRule || nd.HasDynamicFormulas || nd.NeedsPrintOverride))
                     return item with { NumberDisplay = nd, NumberPattern = format.FormatString, NumberLanguage = report.Language };
             }
@@ -259,14 +264,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         // A sum binds to the summary or running-total pool. Select the numeric
         // format of its result without treating that placement as an editable
         // database field. Other totals keep their existing print path.
-        LayoutObject SumSymbol(LayoutObject item, ControlRecord control, ObjectFormat format, int? input)
+        LayoutObject SumFormat(LayoutObject item, ControlRecord control, ObjectFormat format, int? input, bool allowPageSymbol = true)
         {
             if (part.Scope.Length != 0 || item.NumberDisplay != null || input is not (>= 0 and <= 7)) return item;
             byte type = input == 7 ? (byte)7 : (byte)6;
             if (item.RunningTotalFormats?.GetValueOrDefault(type) is { } pattern)
                 format = format with { FormatString = pattern };
-            var display = NumberDisplay.Read(part.Records, control, type, part.Formulas, format);
-            return display is { HasStaticOneSymbolPerPage: true, HasDynamicFormulas: false }
+            var display = NumberDisplay.Read(part.Records, control, type, part.Formulas, format, reportNumbers: reportNumbers);
+            return display is { HasDynamicFormulas: false } &&
+                (display.HasCustomSeparators || allowPageSymbol && display.HasStaticOneSymbolPerPage)
                 ? item with { NumberDisplay = display, NumberPattern = format.FormatString, NumberLanguage = report.Language }
                 : item;
         }
@@ -321,9 +327,16 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     display = display with { PlacedSummary = (qualified, modelIndex) };
                 // The model drops the table name. Read the full source from the stored reference.
                 const string sumPrefix = "Sum of ";
-                if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type == SectionType.GroupFooter &&
+                if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type is SectionType.GroupFooter or SectionType.ReportFooter &&
                     summary.StartsWith(sumPrefix, StringComparison.OrdinalIgnoreCase))
-                    display = SumSymbol(display, control, obj.Format, part.DatabaseFields.FindDeclared(summary[sumPrefix.Length..])?.NativeType?.Type);
+                {
+                    // A sum over a formula has no source column. Its summary slot
+                    // still identifies the active number or currency format.
+                    var input = part.DatabaseFields.FindDeclared(summary[sumPrefix.Length..])?.NativeType?.Type;
+                    var result = control.SummarySlot is int slotIndex ? part.ReportFields.SummaryType(slotIndex) : null;
+                    display = SumFormat(display, control, obj.Format, result ?? input,
+                        allowPageSymbol: report.Sections[sectionIndex].Type == SectionType.GroupFooter && input != null);
+                }
             }
             else if (obj is FieldObject { SummaryFunction: null } &&
                 control is { SummarySlot: int populationSlot, Reference: { } populationSummary } &&
@@ -349,7 +362,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         Majorsilence.Crystal.Parser.RptParser.RunningTotalFieldFormat(part.Records, control.Start, control.End, type, MachineCurrency)) };
                 if (control != null && report.Sections[sectionIndex].Type == SectionType.Details &&
                     totalsByName.GetValueOrDefault(totalName[1..]) is { Operation: 0 } total)
-                    display = SumSymbol(display, control, obj.Format, total.SummarizedType);
+                    display = SumFormat(display, control, obj.Format, total.SummarizedType);
             }
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
