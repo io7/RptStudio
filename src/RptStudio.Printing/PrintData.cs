@@ -39,10 +39,10 @@ internal static class PrintData
     }
 
     public static RuntimeOverrides Read(JsonElement data, ReportDefinition report, Dictionary<DataRow, JsonElement>? sourceRows = null,
-        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictureFields = null)
+        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictureFields = null, long maxCells = MaxCells)
     {
         var result = new RuntimeOverrides();
-        long remainingCells = MaxCells;
+        long remainingCells = Math.Clamp(maxCells, 0, MaxCells);
         if (data.ValueKind == JsonValueKind.Array)
         {
             result.Data = Table(data, report, ref remainingCells, sourceRows: sourceRows);
