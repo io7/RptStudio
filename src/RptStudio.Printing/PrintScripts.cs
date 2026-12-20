@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -44,17 +45,28 @@ internal static partial class PrintScripts
     internal static string? RecordSelection(ReportLayout layout)
     {
         string? selection = layout.Selections.Record;
-        // The converter emits no filter for a bare calculated field. Make the
-        // comparison explicit when the named formula itself is the predicate.
-        if (selection?.Trim() is { Length: > 3 } reference && reference.StartsWith("{@", StringComparison.Ordinal) &&
-            reference.EndsWith('}') && layout.Formulas.GetValueOrDefault(reference[2..^1])?.ResultKind == 3)
-            return reference + " = True";
         if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
         var match = NumericComparison().Match(selection);
         if (!match.Success) return selection;
         string field = match.Groups[1].Value;
         return nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) is 1 or 2
             ? $"Not IsNull({{{field}}}) And ({selection})" : selection;
+    }
+
+    // The converter omits a filter consisting of a calculated field alone.
+    // Check the final predicate after saved selection and optional prompt folding.
+    internal static void BindBooleanSelection(ReportDefinition report)
+    {
+        if (report.RecordSelectionFormula is not { } selection || !selection.Contains("{@", StringComparison.Ordinal)) return;
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return;
+        var node = tree.Root;
+        while (node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 1)
+            node = node.ChildNodes[0];
+        if (node.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm &&
+            report.Fields.OfType<FormulaField>().Any(f => f.ResultType == "Boolean" &&
+                node.Token.Text.Equals("{@" + f.Name + "}", StringComparison.OrdinalIgnoreCase)))
+            report.RecordSelectionFormula = node.Token.Text + " = True";
     }
 
     // The evaluator supplies both the print's clock and the owning document's saved clock.

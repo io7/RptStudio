@@ -157,6 +157,7 @@ public sealed class LinkedRowScopeTests
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
     [InlineData(false, true, true)]
     [InlineData(true, true, true)]
     public async Task OptionalSelectionCannotWaiveANullParentKey(bool indirect, bool withMinimum, bool openOnly)
@@ -175,27 +176,56 @@ public sealed class LinkedRowScopeTests
             rule = "(" + rule + ") And (Not HasValue({?ChildMin}) Or {invoice.amount_gross} >= {?ChildMin})";
             if (openOnly) rule = "Not ({payment_status.code} in [\"PAID\",\"VOID\"]) And " + rule;
         }
-        var selection = doc.Layout.Subreports.Single(s => s.Id == "/1").Layout.Scripts.Single(s => s.Kind == "Record selection");
-        var regular = doc.SetScript(new("/1", selection.Name, "Crystal", "Boolean", rule)
+        await CheckLinkedInvoices(SetSelection(doc, "/1", rule), openOnly, saved: false);
+    }
+
+    [Theory]
+    [InlineData("// Retain matching invoices\r\n(({@Matches}))", false)]
+    [InlineData("{@Matches}", true)]
+    public async Task BooleanFormulaFiltersMainAndLinkedInvoices(string rule, bool saved)
+    {
+        var doc = ReportDocument.Open(Read("CustomerStatement.rpt"));
+        var main = ReportDocument.Open(doc.SetScript(new("", "Matches", "Crystal", "Boolean", "{invoice.invoice_id} = 15")));
+        var result = await PrintedReport.RenderAsync(SetSelection(main, "", rule, saved),
+            JsonSerializer.SerializeToElement(Statement()), applySavedSelection: saved);
+        var text = string.Join("\n", Pages(result));
+        Assert.Contains("INV-000015", text);
+        Assert.DoesNotContain("INV-000016", text);
+
+        var child = ReportDocument.Open(doc.SetScript(new("/1", "Matches", "Crystal", "Boolean",
+            "{invoice.customer_id} = {?Pm-customer.customer_id}")));
+        await CheckLinkedInvoices(SetSelection(child, "/1", rule, saved), openOnly: false, saved);
+    }
+
+    private static byte[] SetSelection(ReportDocument doc, string scope, string rule, bool saved = false)
+    {
+        if (saved) doc = ReportDocument.Open(SetSelection(doc, scope, ""));
+        var layout = scope == "" ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
+        var selection = layout.Scripts.Single(s => s.Kind == (saved ? "Saved data selection" : "Record selection"));
+        return doc.SetScript(new(scope, selection.Name, "Crystal", "Boolean", rule)
             { Kind = selection.Kind, Ordinal = selection.Ordinal });
-        doc = ReportDocument.Open(regular);
+    }
+
+    private static async Task CheckLinkedInvoices(byte[] regular, bool openOnly, bool saved)
+    {
+        var doc = ReportDocument.Open(regular);
         var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Subreport1");
         var template = doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value), [new("OnDemand", "true")]));
         var data = Statement();
         data["parameters"]!["Customer"] = null;
         data["rows"]![1]!["customer.customer_id"] = null;
         var input = JsonSerializer.SerializeToElement(data);
-        var main = await PrintedReport.RenderAsync(template, input);
+        var main = await PrintedReport.RenderAsync(template, input, applySavedSelection: saved);
         string[] expected = openOnly ? ["41.17"] : ["41.17", "99.99", "88.88"];
         foreach (string? key in new string?[] { null, "417" })
         {
             var target = Assert.Single(main.Links, link => link.Target.Parameters[CustomerKey] == key).Target;
-            var detail = await SubreportPreview.RenderAsync(template, input, [target]);
+            var detail = await SubreportPreview.RenderAsync(template, input, [target], savedSelection: saved);
             string[] amounts = BreakdownAmounts(string.Join("\n", Pages(detail)));
             if (key == null) Assert.Empty(amounts);
             else Assert.Equal(expected, amounts);
         }
-        var inline = await PrintedReport.RenderAsync(regular, input);
+        var inline = await PrintedReport.RenderAsync(regular, input, applySavedSelection: saved);
         Assert.Equal(expected, BreakdownAmounts(string.Join("\n", Pages(inline))));
     }
 
