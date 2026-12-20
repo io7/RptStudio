@@ -741,7 +741,9 @@ internal sealed class PrintVariables
             // when no parent rows survive selection (SP40 AccSub).
             bool sharedRead = mainBand == SectionType.Details && definition.Groups.Count == 0 && repeatedValue && ordered.All(Pure) &&
                 first.Check.Variables.Any(v => v.Scope == 0);
-            bool emptySection = embeddedValue != null || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || sharedRead) &&
+            // A page-only condition can also hide the native counter in the empty copy.
+            bool emptySection = embeddedValue != null || (needsRecord || cellSite?.RecordNumber == true ||
+                sectionRow >= 0 || headerReaders.Contains(cell) || sharedRead) &&
                 inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // On overflow the table may evaluate the page footer with the row

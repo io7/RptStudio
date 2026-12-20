@@ -37,6 +37,7 @@ public sealed class RecordNumberPrintTests
     }
 
     private static readonly JsonElement Excluded = JsonSerializer.SerializeToElement(new[] { new { Customer = 0, Amount = 999 } });
+    private static readonly JsonElement Empty = JsonSerializer.SerializeToElement(Array.Empty<object>());
 
     [Fact]
     public async Task EmptyDetailsWithoutACounterStayBlank()
@@ -52,15 +53,16 @@ public sealed class RecordNumberPrintTests
     [InlineData(false, SectionType.Details, true)]
     public async Task EmptySectionsPrintOnlyTheFirstRecordNumber(bool grouped, SectionType counter, bool emptySource)
     {
-        var rows = emptySource ? JsonSerializer.SerializeToElement(Array.Empty<object>()) : Excluded;
-        var print = await PrintedReport.RenderAsync(Orders(grouped, counter), rows);
+        var print = await PrintedReport.RenderAsync(Orders(grouped, counter), emptySource ? Empty : Excluded);
         var page = PrintedReport.ReadPage(print.Pdf, 1);
         Assert.Equal(1, page.Count);
         Assert.Equal("Open orders\nCustomer Price\n1" + (grouped ? "\nEnd of customer" : ""), page.Text.Trim().ReplaceLineEndings("\n"));
     }
 
-    [Fact]
-    public async Task AGroupHeaderCounterRespectsThePromptEvenWhenEveryRowIsFilteredOut()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptyGroupHeaderCounterRespectsThePrompt(bool emptySource)
     {
         var archive = new LegacyArchiveWriter(grouped: true, groupOrder: true)
             { RecordNumberSection = SectionType.GroupHeader, PromptDefault = "West" }.Report();
@@ -71,7 +73,7 @@ public sealed class RecordNumberPrintTests
         ]));
         foreach (var region in new[] { "West", "East" })
         {
-            var rows = JsonSerializer.SerializeToElement(new { rows = Excluded, parameters = new { Region = region } });
+            var rows = JsonSerializer.SerializeToElement(new { rows = emptySource ? Empty : Excluded, parameters = new { Region = region } });
             var print = await PrintedReport.RenderAsync(saved, rows);
             Assert.Empty(print.Warnings);
             var lines = PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries);
@@ -107,6 +109,7 @@ public sealed class RecordNumberPrintTests
     [InlineData(null)]
     [InlineData("True")]
     [InlineData("RecordNumber = 1")]
+    [InlineData("PageNumber = 1")]
     public async Task SuppressedCounterStaysHiddenAfterSavingAndReopening(string? formula)
     {
         var doc = ReportDocument.Open(Orders());

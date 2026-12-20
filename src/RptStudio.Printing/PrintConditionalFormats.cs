@@ -50,6 +50,7 @@ internal static class PrintConditionalFormats
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
     {
         internal FormulaPlacement? FormulaField { get; init; }
+        internal bool RecordNumber { get; init; }
         internal bool Suppressed { get; init; }
         internal string? SuppressedExpression { get; init; }
     }
@@ -353,6 +354,7 @@ internal static class PrintConditionalFormats
                         sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions)
                         {
                             FormulaField = target.FormulaField,
+                            RecordNumber = scope == "Report" && target.RecordNumber,
                             Suppressed = target.Suppressed,
                             SuppressedExpression = target.SuppressedExpression
                         });
