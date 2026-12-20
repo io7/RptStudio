@@ -76,7 +76,7 @@ internal static class ReportScripts
         _ => throw new ArgumentException("Choose the result type for this formula.")
     };
 
-    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null)
+    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null)
     {
         var original = change.Ordinal is int id ? (id < 0 ? part.CustomFunctions.ElementAtOrDefault(~id) : part.Formulas.ElementAtOrDefault(id)) ??
             throw new ArgumentException("Select an existing script in this report.") : null;
@@ -125,6 +125,9 @@ internal static class ReportScripts
         if (!function && check.ResultKind != 0 && result != check.ResultKind)
             throw new ArgumentException($"The formula returns {(check.ResultKind < Types.Length ? Types[check.ResultKind] : "a collection")}. The selected result type is {change.ResultType}.");
         var type = function ? default : Storage(result);
+        if (!function && original is { Purpose: 0 } && ResultKind(original.ResultCode) != result &&
+            UsedBySubreportLink(part, original, root))
+            throw new ArgumentException("This formula is used by a subreport link and cannot change its result type.");
         var deps = new List<FormulaDependency>();
         var declarations = new List<byte[]>();
         int lastDb = -1;
@@ -187,9 +190,36 @@ internal static class ReportScripts
         return false;
     }
 
-    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null)
+    private static bool UsedBySubreportLink(ReportDefinitionPart part, NativeFormula formula, ReportDefinitionPart? root)
     {
-        var plan = Prepare(part, change, formatProperty, sourceTemplate);
+        string reference = "@" + formula.Name;
+        if (part.Records.Any(r => r.Tag == 262 && r.Data.Length > 6 &&
+            reference.Equals(r.ReadMutf8String(2, out _), StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (part.Scope.Length == 0 || root == null) return false;
+        foreach (var owner in root.Parts())
+        {
+            foreach (var placement in owner.Controls)
+            {
+                if (placement.Subdocument is not int sub || owner.Scope + "/" + sub != part.Scope) continue;
+                for (int i = placement.Start + 1; i < placement.End; i++)
+                {
+                    var r = owner.Records[i];
+                    if (r.Tag != 262 || r.Data.Length < 11 || r.ReadMutf8String(2, out int used) == null ||
+                        used < 1 || r.Data.Length != 2 + used + 8) continue;
+                    var tail = r.Data.AsSpan(2 + used);
+                    if (tail[3] == 0 && tail[4] == 0 && tail[5] == 1 &&
+                        BinaryPrimitives.ReadUInt16BigEndian(tail[6..]) == formula.Ordinal)
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null)
+    {
+        var plan = Prepare(part, change, formatProperty, sourceTemplate, root);
         using var output = new MemoryStream();
         int at;
         if (plan.Original is { } original)

@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
+using static RptStudio.Tests.NativeReportFixture;
 
 namespace RptStudio.Tests;
 
@@ -15,12 +17,6 @@ public sealed class SaveClockTests
         var layout = scope == "" ? doc.Layout : doc.Layout.Subreports.Single(r => r.Id == scope).Layout;
         var field = layout.Scripts.Single(s => s.Name == (scope == "" ? "LblTitle" : "SharedAccumulate"));
         return doc.SetScript(new(scope, field.Name, "Crystal", "String", "\"" + literal + "\"") { Ordinal = field.Ordinal });
-    }
-
-    private static SavedReportClock Clock(byte[] file, string storage)
-    {
-        var payload = ContentsCodec.Decode(NativeReportFixture.StreamBytes(file, storage));
-        return NativeSubreportDirectory.Read(TslvReader.ReadAll(payload)[0])!.Modification;
     }
 
     [Theory]
@@ -72,7 +68,36 @@ public sealed class SaveClockTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void FirstChildSaveKeepsItsOriginUntilItsOwnDesignIsEdited(bool create)
+    public void RestoredChildFromEarlierEditorKeepsItsCreationClock(bool addPrompt)
+    {
+        var main = ReportDocument.CreateBlank();
+        var file = ReportDocument.Open(main).InsertControl(new("", 0, "Subreport", "Child", new(0, 0, 3600, 600))
+        {
+            CreateSubreport = true, ReportName = "Recovered child"
+        });
+        if (addPrompt)
+            file = ReportDocument.Open(file).SetParameter(new("/1", "Create", Definition: new() { Name = "Code", Type = "String" }));
+        // Older editor backups omit the eight clock bytes and do not include a prompt stream.
+        var payload = ContentsCodec.Decode(NativeReportFixture.StreamBytes(file, "Subdocument 1"));
+        var header = NativeSubreportDirectory.Read(TslvReader.ReadAll(payload)[0])!;
+        var zero = header.SetModification(payload, new(0, 0));
+        var ones = header.SetModification(payload, new(-1, -1));
+        var design = Convert.ToHexString(SHA256.HashData(payload.Where((_, i) => zero[i] == ones[i]).ToArray()));
+        var origin = new NewSubreportClock("/1", design, 2_461_380, 11_918);
+        var doc = ReportDocument.Open(file);
+        var restored = doc.WithModificationClocks(main, FirstSave.AddSeconds(3), [origin]);
+        Assert.Equal(new SavedReportClock(origin.Day, origin.Seconds), Clock(restored, "Subdocument 1"));
+        var edited = doc.InsertControl(new("/1", 0, "Text", "Caption", new(0, 0, 3600, 240), "New"));
+        var saved = ReportDocument.Open(edited).WithModificationClocks(main, FirstSave.AddSeconds(3), [origin]);
+        Assert.Equal(new SavedReportClock(2_461_380, 11_921), Clock(saved, "Subdocument 1"));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void FirstChildSaveKeepsItsOriginUntilItsOwnDesignIsEdited(bool create, bool addPrompt)
     {
         var main = ReportDocument.CreateBlank();
         var baseDoc = ReportDocument.Open(main);
@@ -83,6 +108,8 @@ public sealed class SaveClockTests
         };
         var inserted = baseDoc.InsertControl(request);
         Assert.Equal(inserted, baseDoc.InsertControl(request));
+        if (addPrompt)
+            inserted = ReportDocument.Open(inserted).SetParameter(new("/1", "Create", Definition: new() { Name = "Code", Type = "String" }));
         var doc = ReportDocument.Open(inserted);
         var origin = doc.CaptureNewSubreportClock("/1", create ? FirstSave : null)!;
         var initial = create ? new SavedReportClock(2_461_380, 11_918) : Clock(inserted, "Subdocument 1");

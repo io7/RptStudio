@@ -286,14 +286,14 @@ public sealed partial class ReportDocument
             (change.DefaultValuesForNulls == null || change.DefaultValuesForNulls == stored.DefaultValuesForNulls) &&
             (change.Text == stored.Text || NativeFormula.NormalizeLineBreaks(change.Text) == NativeFormula.NormalizeLineBreaks(stored.Text)))
             return (byte[])original.Clone();
-        return WriteContents(part, ReportScripts.Write(part, change));
+        return WriteContents(part, ReportScripts.Write(part, change, root: rootPart));
     }
 
     public string CheckScript(ScriptChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
         var (part, _) = WritableScope(change.Scope);
-        return ReportScripts.Prepare(part, change).ChangesOnlyNullTreatment ? "Null treatment checked." : "Formula checked.";
+        return ReportScripts.Prepare(part, change, root: rootPart).ChangesOnlyNullTreatment ? "Null treatment checked." : "Formula checked.";
     }
 
     public byte[] SetDatabasePictureField(DatabasePictureBinding change)

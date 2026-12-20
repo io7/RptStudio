@@ -384,7 +384,8 @@ class Report {
       if (replacesSource) {
         this.expected = hash(file); this.savedDesign = bytes; this.committed = file; this.savedNewClocks = this.newClocks;
       }
-      return {changed:edits !== this.edits || version !== this.editVersion, replacesSource};
+      // A structural undo or redo waits behind this write. Retry after the queued restore.
+      return {changed:edits !== this.edits || version !== this.editVersion || this.pendingHistory > 0, replacesSource};
     });
   }
   revert(token) {

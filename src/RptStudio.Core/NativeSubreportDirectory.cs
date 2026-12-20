@@ -32,12 +32,24 @@ internal sealed class NativeSubreportDirectory(TslvRecord root, int bodyAt, int 
         current.AsSpan(ClockOffset + 8).SequenceEqual(saved.AsSpan(previous.ClockOffset + 8));
 
     // An unsaved new child has no corresponding stream in the previous file.
-    internal string NewChildDesign(byte[] payload)
+    internal string NewChildDesign(byte[] payload, byte[]? promptManager = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(payload.AsSpan(0, ClockOffset));
         hash.AppendData(payload.AsSpan(ClockOffset + 8));
+        if (promptManager != null)
+        {
+            hash.AppendData([(byte)1]);
+            hash.AppendData(promptManager);
+        }
         return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    internal bool MatchesNewChildDesign(string design, byte[] payload, byte[]? promptManager)
+    {
+        if (design == NewChildDesign(payload, promptManager)) return true;
+        // Backups from earlier editors tracked only the Contents stream.
+        return promptManager != null && design == NewChildDesign(payload);
     }
 
     internal byte[] SetModification(byte[] payload, SavedReportClock value) => SetClock(payload, ClockOffset, value);
