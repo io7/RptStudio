@@ -997,7 +997,8 @@ internal sealed class PrintVariables
     }
 
     internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics,
-        bool measuring = false, PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null)
+        bool measuring = false, PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null,
+        IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null)
     {
         var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
         if (pageLabel != null)
@@ -1086,6 +1087,9 @@ internal sealed class PrintVariables
                         if (length >= 0) tag = tag[length..];
                     }
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
+                    if (pageEndAmounts != null && values.ContainsKey(PrintDisplayFormats.PlacedNumber) &&
+                        pageEndAmounts.TryGetValue(cell, out var amount))
+                        values[PrintDisplayFormats.PlacedNumber] = amount;
                     // A null input leaves the formatter with no replacement text.
                     // Clear any amount the renderer took from the next page.
                     if (detail != null && values[PrintDisplayFormats.PlacedNumber] == null && cell is PageText footer)

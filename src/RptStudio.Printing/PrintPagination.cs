@@ -71,7 +71,8 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
-            plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true);
+            var pageEndAmounts = plan.RunningTotals?.ApplyPages(pages);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true, pageEndAmounts: pageEndAmounts);
             Flow.Measure(pages, metrics);
         }
     }
@@ -122,8 +123,11 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
             PageBreaks.Apply(pages, Edges);
             plan.Drawings?.Extend(pages, PaintOrder);
-            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges, paintOrder: PaintOrder);
-            plan.RunningTotals?.ApplyPages(pages);
+            // Set page-footer running totals before print-time variables so variable-driven
+            // display strings, formats, suppression and embedded runs are not overwritten.
+            var pageEndAmounts = plan.RunningTotals?.ApplyPages(pages);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges, paintOrder: PaintOrder,
+                pageEndAmounts: pageEndAmounts);
             // Suppress If Duplicated starts over on a new page. A newly visible field can
             // move the next page break, so use the final page assignments to settle the layout.
             if (measured && Flow.Replan())
