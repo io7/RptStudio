@@ -295,7 +295,10 @@ internal static class PrintGroupSelection
                 var aggRows = levelPartitions[agg.GroupLevel][aggKey];
                 var computed = calculated.GetValueOrDefault(agg.ValueField);
                 var column = computed == null ? PrintData.FindColumn(data, agg.ValueField) : null;
-                values[agg.Key] = ComputeAggregate(agg.Function, data, column, aggRows, computed);
+                if (computed == null && column == null && agg.ValueField.Length != 0 &&
+                    layout?.Inputs?.Nulls?.Fields.ContainsKey(agg.ValueField.ToLowerInvariant()) != true)
+                    throw new NotSupportedException($"Group selection cannot resolve the database field {agg.ValueField}.");
+                values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed);
             }
 
             if (groupNumbers?[firstRowIndex] is { } printed)
@@ -432,11 +435,12 @@ internal static class PrintGroupSelection
         _ => value
     };
 
-    private static object? ComputeAggregate(string function, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated)
+    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated)
     {
-        string fn = function.ToLowerInvariant();
-        if (column == null && calculated == null) return fn == "count" ? rows.Count : null;
-        object? Value(int index) => calculated != null ? calculated[index] : data.Rows[index][column!];
+        string fn = aggregate.Function.ToLowerInvariant();
+        if (aggregate.ValueField.Length == 0) return fn == "count" ? rows.Count : null;
+        // An omitted declared column contributes the same values as a column of database nulls.
+        object? Value(int index) => calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column];
         if (fn == "count")
         {
             int count = 0;

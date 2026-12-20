@@ -142,6 +142,51 @@ public sealed class GroupSelectionAggregateTests
     }
 
     [Theory]
+    [InlineData("Count")]
+    [InlineData("DistinctCount")]
+    [InlineData("Sum")]
+    public async Task DirectPaymentSummariesTreatAnOmittedColumnLikeExplicitNulls(string operation)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt")));
+        var report = SelectGroups(doc, operation + "({invoice_payment_totals.paid_total}, {customer.customer_id}) = 0");
+        var data = StatementFormulaTests.WithEmptyBreakdown();
+        var rows = data["rows"]!.AsArray();
+        const string paid = "invoice_payment_totals.paid_total";
+        foreach (var row in rows) row![paid] = null;
+        Assert.Equal(["INV-000015", "INV-000016"], await Invoices());
+        rows[0]![paid] = 1;
+        Assert.Empty(await Invoices());
+        foreach (var row in rows) row!.AsObject().Remove(paid);
+        Assert.Equal(["INV-000015", "INV-000016"], await Invoices());
+
+        async Task<string[]> Invoices()
+        {
+            var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)
+                .Where(w => w.StartsWith("INV-", StringComparison.Ordinal)).Order().ToArray();
+        }
+    }
+
+    [Fact]
+    public async Task DirectPaymentSummariesRejectAnUnknownField()
+    {
+        var layout = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt"))).Layout;
+        var report = new ReportDefinition
+        {
+            Groups = [new GroupDefinition { TableName = "customer", FieldName = "tier" }],
+            GroupSelectionFormula = "Count({customer.unknown}, {customer.tier}) > 0"
+        };
+        var rows = new DataTable();
+        rows.Columns.Add("customer.tier");
+        rows.Rows.Add("West");
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() =>
+            PrintGroupSelection.FilterAsync(report, "<Report/>", rows, null, null, DateOnly.MinValue, layout));
+        Assert.Contains("customer.unknown", error.Message);
+    }
+
+    [Theory]
     [InlineData("Count", null)]
     [InlineData("Sum", "PageNumber")]
     [InlineData("Count", "WhilePrintingRecords; NumberVar amount; amount")]
