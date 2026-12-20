@@ -157,6 +157,155 @@ internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateT
 
 internal static class RecordFormulas
 {
+    // Evaluate a report's record selection formula per input row using the same
+    // typed field/prompt bindings and batching limits as formula projection.
+    internal static IEnumerable<JsonElement> Filter(IEnumerable<JsonElement> records, ReportLayout? layout,
+        PrintClock printClock, IReadOnlyDictionary<string, JsonElement>? promptValues = null)
+    {
+        if (layout == null || string.IsNullOrWhiteSpace(layout.Selections.Record)) return records;
+        var selection = new ReportFormula(layout.Selections.Record);
+        ValidateSelection(layout, selection);
+        return FilterRows();
+
+        IEnumerable<JsonElement> FilterRows()
+        {
+            var rules = new List<FormulaEngine.Rule> { new("keep", selection) };
+            var parameters = layout.Parameters.Select(p => p.Name).ToArray();
+            var globalKeys = promptValues?.Keys.ToArray() ?? [];
+            JsonElement boundPrompts = default;
+            if (promptValues is { Count: > 0 })
+            {
+                var rawPrompts = JsonSerializer.SerializeToElement(promptValues);
+                boundPrompts = layout.Inputs != null ? layout.Inputs.Bind(rawPrompts) : rawPrompts;
+            }
+            int window = boundPrompts.ValueKind == JsonValueKind.Object
+                ? Math.Clamp(FormulaEngine.MaxRequestBytes / Math.Max(1, boundPrompts.GetRawText().Length), 1, 64) : 64;
+            int maxRows = window;
+
+            Dictionary<string, FormulaEngine.Answer>[] Evaluate(JsonElement[] rows)
+            {
+                if (rows.Length <= maxRows)
+                {
+                    try
+                    {
+                        return FormulaEngine.EvaluateRows(rows, layout.Formulas, rules, printClock, true, parameters,
+                            layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    }
+                    catch (Exception ex) when (rows.Length > 1 && FormulaEngine.ReachedLimit(ex))
+                    {
+                        maxRows = rows.Length / 2;
+                    }
+                }
+                int half = rows.Length / 2;
+                return [.. Evaluate(rows[..half]), .. Evaluate(rows[half..])];
+            }
+
+            var checkedSignatures = new HashSet<string>(StringComparer.Ordinal);
+            int offset = 0;
+            bool sawRow = false;
+            foreach (var batch in records.Chunk(window))
+            {
+                sawRow = true;
+                var bound = new JsonElement[batch.Length];
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    if (batch[i].ValueKind != JsonValueKind.Object)
+                        throw new ArgumentException("Every preview row must be a JSON object.");
+                    var rowPromptKeys = batch[i].EnumerateObject()
+                        .Select(p => p.Name)
+                        .Where(name => name.StartsWith('?'))
+                        .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    string signature = string.Join('\0', rowPromptKeys);
+                    if (checkedSignatures.Add(signature))
+                        NativeParameterPrompt.RequireAnswers(layout,
+                            rowPromptKeys.Length == 0 ? globalKeys : globalKeys.Concat(rowPromptKeys),
+                            [selection]);
+                    bound[i] = BindRow(batch[i], layout.Inputs, boundPrompts);
+                }
+                var results = Evaluate(bound);
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    var answer = results[i]["keep"];
+                    if (answer.Error is { } error)
+                        throw new ArgumentException($"Record selection on row {offset + i + 1}: {error}");
+                    if (answer.Value.ValueKind == JsonValueKind.True) yield return batch[i];
+                    else if (answer.Value.ValueKind is not (JsonValueKind.False or JsonValueKind.Null))
+                        throw new ArgumentException($"Record selection on row {offset + i + 1} must return a Boolean value.");
+                }
+                offset += batch.Length;
+            }
+            if (!sawRow) NativeParameterPrompt.RequireAnswers(layout, globalKeys, [selection]);
+        }
+    }
+
+    private static JsonElement BindRow(JsonElement row, FormulaInputs? inputs, JsonElement boundPrompts)
+    {
+        if (inputs != null) return inputs.Bind(row, boundPrompts);
+        if (boundPrompts.ValueKind != JsonValueKind.Object) return row;
+        var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in row.EnumerateObject())
+            if (!fields.TryAdd(field.Name, field.Value)) throw new ArgumentException($"Duplicate input field '{field.Name}'.");
+        foreach (var prompt in boundPrompts.EnumerateObject()) fields.TryAdd(prompt.Name, prompt.Value);
+        return JsonSerializer.SerializeToElement(fields);
+    }
+
+    private static void ValidateSelection(ReportLayout layout, ReportFormula selection)
+    {
+        var types = layout.Inputs?.Types;
+        var root = FormulaEngine.CheckFormulas([selection], types, layout.Functions)[0];
+        if (root.Error is { } rootError)
+            throw new ArgumentException($"Record selection: {rootError}");
+        if (root.ResultKind is not (0 or 3))
+            throw new ArgumentException("Record selection must return a Boolean value.");
+        RejectUnsupported(root, "Record selection");
+
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = ReferencedFormulas(root);
+        while (pending.Length > 0)
+        {
+            var batch = new List<(string Name, ReportFormula Formula)>();
+            foreach (string name in pending)
+                if (visited.Add(name) && layout.Formulas.TryGetValue(name, out var formula))
+                    batch.Add((name, formula));
+            if (batch.Count == 0) break;
+            var checks = FormulaEngine.CheckFormulas(batch.Select(item => item.Formula).ToArray(), types, layout.Functions);
+            var next = new List<string>();
+            for (int i = 0; i < batch.Count; i++)
+            {
+                if (checks[i].Error is { } error)
+                    throw new ArgumentException($"Record selection (@{batch[i].Name}): {error}");
+                RejectUnsupported(checks[i], $"Record selection (@{batch[i].Name})");
+                next.AddRange(ReferencedFormulas(checks[i]));
+            }
+            pending = next.ToArray();
+        }
+
+        static string[] ReferencedFormulas(FormulaEngine.Check check) =>
+            check.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..])
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        static void RejectUnsupported(FormulaEngine.Check check, string label)
+        {
+            if (check.References.Any(r => r.Summary != null))
+                throw new ArgumentException($"{label} uses a summary function, which cross-tab preview does not support.");
+            if (check.References.Any(r => r.Name.StartsWith('#')))
+                throw new ArgumentException($"{label} uses a running total, which cross-tab preview does not support.");
+            if (check.References.Any(r => r.After))
+                throw new ArgumentException($"{label} uses EvaluateAfter, which cross-tab preview does not support.");
+            if (check.Variables.Count != 0)
+                throw new ArgumentException($"{label} uses a report variable, which cross-tab preview does not support.");
+            if (check.Adjacent.Count != 0)
+                throw new ArgumentException($"{label} uses Previous or Next, which cross-tab preview does not support.");
+            if (check.Groups.Count != 0 || check.Identifiers.Contains("groupnumber"))
+                throw new ArgumentException($"{label} depends on report groups, which cross-tab preview does not support.");
+            if (check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm"
+                or "recordnumber" or "onfirstrecord" or "onlastrecord"
+                or "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords"))
+                throw new ArgumentException($"{label} depends on print or record order, which cross-tab preview does not support.");
+        }
+    }
+
     // Keep supplied values (including null and exact decimals). For missing
     // fields, evaluate the template's named formulas with this record's inputs.
     internal static IEnumerable<JsonElement> Project(IEnumerable<JsonElement> records, ReportLayout? layout,
