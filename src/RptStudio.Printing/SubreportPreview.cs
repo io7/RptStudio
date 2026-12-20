@@ -66,6 +66,13 @@ public static class SubreportPreview
                 }
             }
         }
+        // A drill-down opens the child as a root report. Its selection must
+        // still be scoped to the parent row that produced the link.
+        if (PrintSubreportParameters.SelectionLinks(sub).Any(p => parameters.GetValueOrDefault(p.Name) == null))
+        {
+            result.Remove("tables");
+            result["rows"] = Array.Empty<object>();
+        }
         if (!result.ContainsKey("tables") && !result.ContainsKey("rows")) result["rows"] = Array.Empty<object>();
         if (parameters.Count > 0) result["parameters"] = parameters;
         return JsonSerializer.SerializeToElement(result);

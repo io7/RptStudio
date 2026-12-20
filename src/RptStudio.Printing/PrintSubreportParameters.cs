@@ -97,8 +97,6 @@ internal static class PrintSubreportParameters
         }
     }
 
-    // The converter splits a dotted source as Table.Column and trims field
-    // markers. Keep those characters literal when the source is a named formula.
     // A parameter such as {?Pm-customer.customer_id} names the parent. The parser's
     // bare-column inference can assign that table to the child's customer_id. Recover
     // its saved child table only when the child's own schema identifies a unique owner.
@@ -131,24 +129,41 @@ internal static class PrintSubreportParameters
         {
             foreach (var (parameter, source) in sub.Links.ToArray())
             {
-                if (!source.StartsWith('@')) continue;
-                string name = source[1..];
-                if (!name.Contains('.') && name.Trim('@', '?', '$', '[', ']') == name) continue;
-                if (!aliases.TryGetValue(name, out var alias))
+                if (!aliases.TryGetValue(source, out var alias))
                 {
-                    var formulas = report.Fields.OfType<FormulaField>().Where(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-                    if (formulas.Length != 1) continue;
-                    var formula = formulas[0];
+                    var formula = LinkFormula(report, source);
+                    if (formula == null) continue;
                     taken ??= report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     do { alias = "RptStudioLinkFormula" + ++next; } while (!taken.Add(alias));
                     report.Fields.Add(new FormulaField { Name = alias, FormulaText = formula.FormulaText, Syntax = formula.Syntax,
                         ResultType = formula.ResultType, DateOnly = formula.DateOnly, DefaultValuesForNulls = formula.DefaultValuesForNulls });
-                    aliases.Add(name, alias);
+                    aliases.Add(source, alias);
                 }
                 sub.Links[parameter] = "@" + alias;
             }
             if (sub.Report is { } child) BindFormulaSources(child);
         }
+    }
+
+    private static FormulaField? LinkFormula(ReportDefinition report, string source)
+    {
+        // The converter splits a dotted source as Table.Column and trims field
+        // markers. Keep those characters literal when the source is a named formula.
+        if (source.StartsWith('@'))
+        {
+            string name = source[1..];
+            if (!name.Contains('.') && name.Trim('@', '?', '$', '[', ']') == name) return null;
+            var formulas = report.Fields.OfType<FormulaField>().Where(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            return formulas.Length == 1 ? formulas[0] : null;
+        }
+        // A direct link reads the bare column, which can belong to another
+        // table. A qualified formula keeps the table specified by the link.
+        if (source.StartsWith('?') || !source.Contains('.') || source.IndexOfAny(['{', '}', '\r', '\n']) >= 0) return null;
+        var fields = report.Fields.OfType<DatabaseField>();
+        var field = fields.FirstOrDefault(f => source.Equals(f.TableName + "." + f.ColumnName, StringComparison.OrdinalIgnoreCase));
+        if (field == null || fields.First(f => f.ColumnName.Equals(field.ColumnName, StringComparison.OrdinalIgnoreCase)) == field)
+            return null;
+        return new FormulaField { Name = source, FormulaText = "{" + source + "}", ResultType = field.DataType, DateOnly = field.DateOnly };
     }
 
     internal static void Read(ReportDefinition report, JsonElement input)
@@ -185,6 +200,43 @@ internal static class PrintSubreportParameters
             if (!sub.ParameterValueOverrides.TryAdd(field.Name, typed![RdlConverter.ParameterRdlName(field)]))
                 throw new ArgumentException($"Duplicate preview value for '{field.Name}' in '{sub.SubreportName}'.");
         }
+    }
+
+    internal static IEnumerable<ParameterField> SelectionLinks(SubreportObject placement)
+    {
+        if (placement.Report is not { RecordSelectionFormula: { Length: > 0 } selection } child ||
+            !selection.Contains("{?", StringComparison.Ordinal)) yield break;
+        var references = CrystalExpressions.Parse(selection).Tokens
+            .Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && t.Text.StartsWith("{?", StringComparison.Ordinal))
+            .Select(t => t.Text[2..^1]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in child.Fields.OfType<ParameterField>())
+            if (references.Contains(field.Name) && (placement.Links.ContainsKey(field.Name) ||
+                field.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase)))
+                yield return field;
+    }
+
+    // The converter normally treats an unanswered prompt as permission to skip
+    // the whole record filter. A linked selection needs its parent key even on
+    // the empty-record pass, and another prompt cannot waive that comparison.
+    internal static string RequireParentKeys(SubreportObject placement, string rdl)
+    {
+        var keys = SelectionLinks(placement).Select(p => $"IsNothing(Parameters!{RdlConverter.ParameterRdlName(p)}.Value)").ToArray();
+        if (keys.Length == 0) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var data = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+            .FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1");
+        var filter = data?.Element(ns + "Filters")?.Element(ns + "Filter")?.Element(ns + "FilterExpression");
+        if (filter?.Value is not { } expression || !expression.StartsWith("=(IsNothing(Parameters!", StringComparison.Ordinal)) return rdl;
+        // Replace only the leading IsNothing(...) OrElse ... wrapper. The
+        // parenthesized predicate contains both the link and the child's rules.
+        const string separator = " OrElse ";
+        int body = expression.IndexOf(separator + "(", StringComparison.Ordinal);
+        if (body < 0) return rdl;
+        var wrapper = expression[..body];
+        if (!keys.Any(key => wrapper.Contains(key, StringComparison.Ordinal))) return rdl;
+        filter.Value = "=(Not (" + string.Join(separator, keys) + ") AndAlso " + expression[(body + separator.Length)..];
+        return doc.ToString(SaveOptions.DisableFormatting);
     }
 
     // The converter lets every row through when a selection parameter is unanswered.
