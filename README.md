@@ -289,6 +289,10 @@ For a formula-based cross-tab, supply the fields the saved formula reads. To rep
 
 If a grouping or number format formula reads a prompt such as `{?Area}`, put `"parameters": {"Area": "West"}` alongside `"rows"`. For a list, supply an array. Use `null` to choose **No Value** for an optional prompt. Omit the answer to reuse a selection saved in the main report. Changing an answer in the preview leaves the saved selection intact. If a list has no saved answer, the grid asks for it only when the selected calculation needs it.
 
+In Visual Studio and VS Code, you can also supply the tables for the selected report under `tables`. Use the aliases and link columns shown in **Report tables and links**. Each input table and each join must fit within 5,000 rows. Both the input and the joined rows must fit within 1 MiB of JSON. For the browser editor, supply flat rows.
+
+The grid applies supported record selection formulas before it calculates totals. If the selection compares a field with a text range, use **Print preview** to check the result.
+
 For a cross-tab grouped by day, supply dates as `YYYY-MM-DD`. The grid and printed report sort date fields in calendar order. By default, the labels use the computer’s short date format. Text fields still sort as text.
 
 In **Print preview**, a wide cross-tab in the main report or a growing subreport continues on the next PDF page. Use **Next page** to see the remaining columns and the row totals. Each continuation keeps the headings and values together. Read the row names on the first sheet. When the grid also continues down the page, each set of rows starts on a new sheet.
