@@ -85,6 +85,8 @@ internal sealed class MfcArchive
         return n;
     }
 
+    internal string DecodeText(ReadOnlySpan<byte> bytes) => encoding.GetString(bytes);
+
     internal string Text(int size)
     {
         Check(size <= 65536);

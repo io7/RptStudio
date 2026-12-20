@@ -47,11 +47,20 @@ internal static class ContentsCodec
 
     internal static byte[] EncodeQuerySession(byte[] payload, byte[] original)
     {
+        Span<byte> iv = stackalloc byte[16];
+        RandomNumberGenerator.Fill(iv);
+        return EncodeQuerySession(payload, original, iv);
+    }
+
+    internal static byte[] EncodeQuerySession(byte[] payload, byte[] original, ReadOnlySpan<byte> iv)
+    {
         if (original.Length < 38 || !original.AsSpan().StartsWith("QENG"u8))
             throw new InvalidDataException("The blank report has no saved database schema.");
+        if (iv.Length != 16)
+            throw new ArgumentException("A query session IV must be 16 bytes.");
         var header = original.AsSpan(0, 38).ToArray();
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(14), payload.Length);
-        RandomNumberGenerator.Fill(header.AsSpan(22));
+        iv.CopyTo(header.AsSpan(22));
         using var compressed = new MemoryStream();
         using (var deflater = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
             deflater.Write(payload);
@@ -107,6 +116,18 @@ internal static class ContentsCodec
         original.AsSpan(0, HeaderSize).CopyTo(result);
         encrypted.CopyTo(result, HeaderSize);
         return result;
+    }
+
+    internal static byte[] Mint(byte[] payload, byte[] headerTemplate, ReadOnlySpan<byte> iv)
+    {
+        if (!SupportsHeader(headerTemplate))
+            throw new InvalidDataException("The template uses an unsupported Crystal Contents header.");
+        if (iv.Length != 16 || iv.IndexOfAnyExcept((byte)0xff) < 0 || iv.IndexOfAnyExcept((byte)0x00) < 0)
+            throw new ArgumentException("A minted Contents IV must be 16 bytes and cannot be all 0x00 or all 0xff.");
+        var header = headerTemplate.AsSpan(0, HeaderSize).ToArray();
+        // Stored header bytes 16..32 are XORed with 0xff to produce the cipher feedback IV.
+        for (int i = 0; i < 16; i++) header[16 + i] = (byte)(iv[i] ^ 0xff);
+        return Encode(payload, header);
     }
 
     // A PromptManager slot is compressed and encrypted on its own like Contents, with a zero IV and no header.
