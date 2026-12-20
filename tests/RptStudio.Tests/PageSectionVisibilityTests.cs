@@ -400,6 +400,8 @@ public sealed class PageSectionVisibilityTests
         Assert.Equal(4, shown.Length);
         if (expectAllShown)
             Assert.All(shown, Assert.True);
+        else
+            Assert.Equal([true, false, false, false], shown);
         string warning = Assert.Single(warnings);
         Assert.StartsWith(band, warning, StringComparison.Ordinal);
         Assert.Contains("variable", warning, StringComparison.OrdinalIgnoreCase);
@@ -454,10 +456,16 @@ public sealed class PageSectionVisibilityTests
         var noWarnings = new List<string>();
         Assert.Null(PrintPageFooter.Apply(commentOnly, ref rdl, noWarnings));
         Assert.Empty(noWarnings);
+    }
 
-        byte[] basicReport = InventedReport(
-            pageFooterSuppress: "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False",
-            syntax: "Basic");
+    [Theory]
+    [InlineData("PageNumber")]
+    [InlineData("TotalPageCount")]
+    public void NonTablePageRulesKeepTheirDialectAndNullModeWarnings(string pageField)
+    {
+        string rdl = "<Report><Body /></Report>";
+        string basic = $"Formula = If {{Ledger.Status}} = \"X\" Then {pageField} > 1 Else False";
+        byte[] basicReport = InventedReport(pageFooterSuppress: basic, syntax: "Basic");
         var basicDoc = ReportDocument.Open(basicReport);
         int basicPf = basicDoc.Layout.Sections.Single(s => s.Name == "Page footer").FileIndex;
         var basicDef = new ReportDefinition
@@ -466,7 +474,7 @@ public sealed class PageSectionVisibilityTests
             {
                 Type = i == basicPf ? SectionType.PageFooter : SectionType.Details,
                 HeightTwips = 600,
-                SuppressFormula = i == basicPf ? "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False" : null,
+                SuppressFormula = i == basicPf ? basic : null,
                 Objects = { new TextObject { Name = "Mark", Text = "FOOTER_MARK" } }
             }).ToList()
         };
@@ -474,8 +482,9 @@ public sealed class PageSectionVisibilityTests
         Assert.Null(PrintPageFooter.Apply(basicDef, ref rdl, basicWarnings, basicDoc.Layout));
         Assert.Single(basicWarnings);
 
+        string crystal = $"{{Ledger.Status}} = \"X\" And {pageField} > 1";
         byte[] nullModeReport = InventedReport(
-            pageHeaderSuppress: "{Ledger.Status} = \"X\" And PageNumber > 1",
+            pageHeaderSuppress: crystal,
             syntax: "Crystal",
             defaultNulls: true);
         var nullModeDoc = ReportDocument.Open(nullModeReport);
@@ -486,7 +495,7 @@ public sealed class PageSectionVisibilityTests
             {
                 Type = i == nullModePh ? SectionType.PageHeader : SectionType.Details,
                 HeightTwips = 600,
-                SuppressFormula = i == nullModePh ? "{Ledger.Status} = \"X\" And PageNumber > 1" : null,
+                SuppressFormula = i == nullModePh ? crystal : null,
                 Objects = { new TextObject { Name = "Mark", Text = "HEADER_MARK" } }
             }).ToList()
         };

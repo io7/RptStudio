@@ -128,7 +128,7 @@ internal static class PrintPageFooter
             }
             else if (checks.Any(c => c.Variables.Any(v => v.Scope != 2)))
             {
-                warning = $"{sectionName} suppress condition combines a shared or global variable with page numbers. Print preview cannot evaluate this combination.";
+                warning = $"{sectionName} suppress condition combines a shared or global variable with page numbers. Print preview may not preserve the variable's value across sections.";
             }
             else if (checks.Any(c => c.Identifiers.Any(id => id is "onfirstrecord" or "onlastrecord" or "recordnumber")))
             {
@@ -144,7 +144,8 @@ internal static class PrintPageFooter
                 if (tableBound)
                     warning = $"{sectionName} suppress condition uses the total page count. Print preview lays out this section before it knows the final count.";
             }
-            else if (basic || defaultNulls || (layout != null && PrintScripts.UsesReportClock(root, layout)) || checks.Any(c => c.Error != null))
+            if (warning == null && (basic || defaultNulls || (layout != null && PrintScripts.UsesReportClock(root, layout)) ||
+                checks.Any(c => c.Error != null)))
             {
                 warning = $"{sectionName} suppress condition was skipped. Print preview could not evaluate the formula.";
             }
