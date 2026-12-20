@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -12,8 +13,17 @@ internal static class PrintPageFooter
     // its room on every page, even if there are no objects to put in the RDL band.
     // Return its Hidden expression so group drawings can stop at the last printed row
     // on the pages where the footer does not print.
-    internal static string? Apply(ReportDefinition report, ref string rdl)
+    internal static string? Apply(ReportDefinition report, ref string rdl, List<string>? warnings = null, ReportLayout? layout = null)
     {
+        string? hidden = ApplySingleFooter(report, ref rdl, out var handledFooter);
+        if (warnings != null)
+            WarnUnsupportedPageSections(report, rdl, layout, handledFooter, warnings);
+        return hidden;
+    }
+
+    private static string? ApplySingleFooter(ReportDefinition report, ref string rdl, out Section? handledFooter)
+    {
+        handledFooter = null;
         if (report.Sections.Where(s => s.Type == SectionType.PageFooter).ToArray() is not [var footer] ||
             footer.HeightTwips <= 0) return null;
         var source = footer.SuppressFormula;
@@ -58,6 +68,105 @@ internal static class PrintPageFooter
                 rdl = doc.ToString(SaveOptions.DisableFormatting);
             }
         }
+        handledFooter = footer;
         return hidden;
+    }
+
+    private static void WarnUnsupportedPageSections(ReportDefinition report, string rdl, ReportLayout? layout,
+        Section? handledFooter, List<string> warnings)
+    {
+        XElement? doc = null;
+        XNamespace ns = XNamespace.None;
+        bool hasRdlPageFooter = false, hasTableFooterRows = false, hasRdlPageHeader = false, hasTableHeader = false;
+
+        void EnsureRdl()
+        {
+            if (doc != null) return;
+            doc = XElement.Parse(rdl, LoadOptions.PreserveWhitespace);
+            ns = doc.Name.Namespace;
+            hasRdlPageFooter = doc.Element(ns + "PageFooter") != null;
+            hasRdlPageHeader = doc.Element(ns + "PageHeader") != null;
+            foreach (var table in doc.Descendants(ns + "Table"))
+            {
+                if (table.Element(ns + "Header") != null) hasTableHeader = true;
+                if (int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
+                        NumberStyles.None, CultureInfo.InvariantCulture, out int count) && count > 0)
+                    hasTableFooterRows = true;
+            }
+        }
+
+        for (int index = 0; index < report.Sections.Count; index++)
+        {
+            var section = report.Sections[index];
+            if (section.Type is not (SectionType.PageHeader or SectionType.PageFooter) || section.HeightTwips <= 0)
+                continue;
+            if (ReferenceEquals(section, handledFooter))
+                continue;
+            var source = section.SuppressFormula;
+            if (string.IsNullOrWhiteSpace(source) || NativeFormula.IsCommentsOnly(source.ReplaceLineEndings("\n"), basic: false))
+                continue;
+            // Synthetic columns created by PrintConditionalFormats are already resolved or warned there.
+            if (source.StartsWith("{RptStudioFormatValue", StringComparison.Ordinal) && source.EndsWith("}", StringComparison.Ordinal))
+                continue;
+
+            var checks = Dependencies(source, layout);
+            if (!checks.Any(FormulaDependencies.UsesPage))
+                continue;
+
+            string sectionName = layout?.Sections.FirstOrDefault(s => s.FileIndex == index)?.Name
+                ?? (section.Type == SectionType.PageHeader ? "Page header" : "Page footer");
+
+            string? warning = null;
+            if (section.Type == SectionType.PageFooter && section.Objects.Count == 0 && !section.SuppressBlank)
+            {
+                warning = $"{sectionName} suppress condition was skipped. An empty page footer supports only page number conditions.";
+            }
+            else if (checks.Any(c => c.Variables.Any(v => v.Scope != 2 && !v.Assigned)))
+            {
+                warning = $"{sectionName} suppress condition combines a shared or global variable with page numbers. Print preview cannot evaluate this combination.";
+            }
+            else if (checks.Any(c => c.Identifiers.Any(id => id is "onfirstrecord" or "onlastrecord" or "recordnumber")))
+            {
+                warning = $"{sectionName} suppress condition combines record position with page numbers. Print preview cannot evaluate this combination.";
+            }
+            else if (checks.Any(c => c.Identifiers.Any(id => id is "totalpagecount" or "pagenofm")))
+            {
+                EnsureRdl();
+                bool hasFieldReference = checks.Any(c => c.References.Any(r => !r.Name.StartsWith('?')));
+                bool tableBound = section.Type == SectionType.PageFooter
+                    ? hasTableFooterRows && (!hasRdlPageFooter || hasFieldReference)
+                    : hasTableHeader && (!hasRdlPageHeader || hasFieldReference);
+                if (tableBound)
+                    warning = $"{sectionName} suppress condition uses the total page count. Print preview lays out this section before it knows the final count.";
+            }
+            else if (checks.Any(c => c.Error != null))
+            {
+                warning = $"{sectionName} suppress condition was skipped. Print preview could not evaluate the formula.";
+            }
+
+            if (warning != null && !warnings.Contains(warning))
+                warnings.Add(warning);
+        }
+    }
+
+    private static List<FormulaEngine.Check> Dependencies(string source, ReportLayout? layout)
+    {
+        var results = new List<FormulaEngine.Check>();
+        var pending = new Queue<ReportFormula>();
+        var visited = new HashSet<ReportFormula>();
+        pending.Enqueue(new(source));
+        while (pending.TryDequeue(out var formula))
+        {
+            if (!visited.Add(formula)) continue;
+            var check = FormulaEngine.CheckFormulas([formula], functions: layout?.Functions)[0];
+            results.Add(check);
+            if (layout == null) continue;
+            foreach (var name in check.Calls)
+                if (layout.Functions.TryGetValue(name, out var callee)) pending.Enqueue(callee);
+            foreach (var reference in check.References)
+                if (reference.Name.StartsWith('@') && layout.Formulas.TryGetValue(reference.Name[1..], out var field))
+                    pending.Enqueue(field);
+        }
+        return results;
     }
 }

@@ -970,13 +970,17 @@ internal static class PrintConditionalFormats
                             };
                         }
                     }
-                    foreach (var (_, _, rule, key, col) in sectionColumns)
+                    foreach (var (_, section, rule, key, col) in sectionColumns)
                     {
                         if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
                         {
                             if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
                             else if (rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay" &&
                                 answer?.NativeError != true)
+                                unresolvedSectionHooks.Add(key);
+                            else if (rule.Property == "SectionSuppress" &&
+                                section.Type is SectionType.PageHeader or SectionType.PageFooter &&
+                                !rendererSuppression.Contains(key) && answer?.NativeError != true)
                                 unresolvedSectionHooks.Add(key);
                             continue;
                         }
@@ -1100,7 +1104,15 @@ internal static class PrintConditionalFormats
             {
                 string field = "{" + item.Column + "}";
                 if (item.Rule.Property == "SectionBackColor") backFormula = field;
-                else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
+                else if (item.Rule.Property == "SectionSuppress")
+                {
+                    if (unresolvedSectionHooks.Contains(item.Key))
+                    {
+                        string warning = $"{ruleSites[item.Key].Name} suppress condition was skipped. Print preview could not evaluate the formula.";
+                        if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
+                    }
+                    suppressFormula = field;
+                }
                 else if (item.Rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay")
                 {
                     if (!resolved.Contains(item.Key))
