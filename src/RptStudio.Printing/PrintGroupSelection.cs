@@ -27,7 +27,8 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null)
+        IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
+        long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -42,12 +43,13 @@ internal static class PrintGroupSelection
                 native[field.Name] = value;
             }
             var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
-            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
         }
     }
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections, Action<string>? recordError = null)
+        IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
+        Action<string>? recordError = null, long? availableCells = null)
     {
         if (data.HasErrors)
         {
@@ -60,14 +62,14 @@ internal static class PrintGroupSelection
                 break;
             }
         }
-        var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout);
+        var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
-        IReadOnlyDictionary<string, object?>? rawParameters, PrintClock printClock, ReportLayout? layout = null)
+        IReadOnlyDictionary<string, object?>? rawParameters, PrintClock printClock, ReportLayout? layout = null, long? availableCells = null)
     {
         if (string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Count == 0 || data.Rows.Count == 0)
             return data;
@@ -178,17 +180,15 @@ internal static class PrintGroupSelection
         var tables = report.DataSources.SelectMany(s => s.Tables).ToList();
         string? primaryTable = tables.Count == 1 ? (string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias) : null;
 
-        foreach (string key in partitionKeys)
+        Dictionary<string, object?> ReadRow(int index)
         {
-            var memberRows = targetPartitions[key];
-            int firstRowIndex = memberRows[0];
-            var repRow = data.Rows[firstRowIndex];
+            var row = data.Rows[index];
             var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
             foreach (DataColumn col in data.Columns)
             {
                 if (col.DataType == typeof(byte[])) continue;
-                object? cell = repRow[col];
+                object? cell = row[col];
                 if (cell is byte[] || (cell is string text && text.Length > 8192)) continue;
                 object? val = NormalizeValue(cell);
                 values[col.ColumnName] = val;
@@ -212,12 +212,79 @@ internal static class PrintGroupSelection
                 foreach (var (name, val) in rawParameters)
                     values["?" + name] = NormalizeValue(val);
             }
+            return values;
+        }
 
+        // Aggregates read each selected record, while the predicate below sees one
+        // representative per group. Reuse a formula's values across summaries and levels.
+        var calculated = new Dictionary<string, object?[]>(StringComparer.OrdinalIgnoreCase);
+        var inputs = new List<FormulaEngine.Rule>();
+        var omitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long remaining = availableCells ?? PrintData.MaxCells - (long)data.Rows.Count * data.Columns.Count;
+        foreach (var name in aggregates.Select(a => a.ValueField).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!name.StartsWith('@')) continue;
+            if (!definitions.TryGetValue(name[1..], out var field))
+                throw new NotSupportedException($"Group selection cannot resolve the formula field {name}.");
+            foreach (var check in Dependencies(field, definitions, functions))
+            {
+                if (check.Error != null) throw new NotSupportedException($"Group selection: {name}: {check.Error}");
+                if (check.Variables.Count > 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
+                    check.Identifiers.Contains("whileprintingrecords") || check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#')))
+                    throw new NotSupportedException($"Group selection needs {name} to be a formula calculated for each record before printing.");
+                // As in record projection, only declared database fields can be absent as SQL NULL.
+                foreach (var reference in check.References)
+                    if (layout?.Inputs?.Nulls?.Fields.ContainsKey(reference.Name.ToLowerInvariant()) == true &&
+                        PrintData.FindColumn(data, reference.Name) == null)
+                        omitted.Add(reference.Name);
+            }
+            remaining -= data.Rows.Count;
+            if (remaining < 0)
+                throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
+            calculated.Add(name, new object?[data.Rows.Count]);
+            inputs.Add(new(name, new("{" + name + "}")));
+        }
+        if (inputs.Count > 0)
+        {
+            foreach (var batch in targetPartitions.Values.SelectMany(rows => rows).Chunk(64))
+            {
+                var records = batch.Select(index =>
+                {
+                    var values = ReadRow(index);
+                    foreach (string field in omitted) values.TryAdd(field, null);
+                    var raw = JsonSerializer.SerializeToElement(values);
+                    return layout?.Inputs?.Bind(raw) ?? raw;
+                }).ToArray();
+                var answers = FormulaEngine.EvaluateRows(records, definitions, inputs, printClock, false, declaredParameters,
+                    functions, selections: layout?.Selections, inputs: layout?.Inputs);
+                for (int i = 0; i < batch.Length; i++)
+                    foreach (var (name, answer) in answers[i])
+                    {
+                        if (answer.Error != null)
+                            throw new ArgumentException($"Group selection: {name} on row {batch[i] + 1}: {answer.Error}");
+                        calculated[name][batch[i]] = answer.Value.ValueKind switch
+                        {
+                            JsonValueKind.Number => answer.Value.GetDouble(),
+                            JsonValueKind.True or JsonValueKind.False => answer.Value.GetBoolean(),
+                            JsonValueKind.String => answer.Value.GetString(),
+                            JsonValueKind.Null => null,
+                            _ => throw new NotSupportedException($"Group selection needs a scalar value for {name}.")
+                        };
+                    }
+            }
+        }
+
+        foreach (string key in partitionKeys)
+        {
+            int firstRowIndex = targetPartitions[key][0];
+            var values = ReadRow(firstRowIndex);
             foreach (var agg in aggregates)
             {
                 string aggKey = rowLevelKeys[firstRowIndex][agg.GroupLevel];
                 var aggRows = levelPartitions[agg.GroupLevel][aggKey];
-                values[agg.Key] = ComputeAggregate(agg.Function, data, PrintData.FindColumn(data, agg.ValueField), aggRows);
+                var computed = calculated.GetValueOrDefault(agg.ValueField);
+                var column = computed == null ? PrintData.FindColumn(data, agg.ValueField) : null;
+                values[agg.Key] = ComputeAggregate(agg.Function, data, column, aggRows, computed);
             }
 
             if (groupNumbers?[firstRowIndex] is { } printed)
@@ -355,24 +422,24 @@ internal static class PrintGroupSelection
         _ => value
     };
 
-    private static object? ComputeAggregate(string function, DataTable data, DataColumn? column, List<int> rows)
+    private static object? ComputeAggregate(string function, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated)
     {
         string fn = function.ToLowerInvariant();
+        if (column == null && calculated == null) return fn == "count" ? rows.Count : null;
+        object? Value(int index) => calculated != null ? calculated[index] : data.Rows[index][column!];
         if (fn == "count")
         {
-            if (column == null) return rows.Count;
             int count = 0;
             foreach (int r in rows)
-                if (data.Rows[r][column] is not null and not DBNull) count++;
+                if (Value(r) is not null and not DBNull) count++;
             return count;
         }
-        if (column == null) return null;
         if (fn == "distinctcount")
         {
             var distinct = new HashSet<string>(StringComparer.Ordinal);
             foreach (int r in rows)
             {
-                object? v = data.Rows[r][column];
+                object? v = Value(r);
                 if (v is not null and not DBNull)
                     distinct.Add(Convert.ToString(v, CultureInfo.InvariantCulture) ?? "");
             }
@@ -382,7 +449,7 @@ internal static class PrintGroupSelection
         var numbers = new List<double>();
         foreach (int r in rows)
         {
-            object? v = data.Rows[r][column];
+            object? v = Value(r);
             if (v is null or DBNull) continue;
             if (v is IConvertible && double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out double d))
                 numbers.Add(d);

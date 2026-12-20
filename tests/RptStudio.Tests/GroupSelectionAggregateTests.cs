@@ -1,0 +1,143 @@
+using System.Data;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class GroupSelectionAggregateTests
+{
+    private static byte[] SelectGroups(ReportDocument doc, string selection)
+    {
+        var rule = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+        return doc.SetScript(new("", rule.Name, "Crystal", "Boolean", selection) { Kind = rule.Kind, Ordinal = rule.Ordinal });
+    }
+
+    [Theory]
+    [InlineData("Sum({@Balance}, {customer.customer_id}) > 500")]
+    [InlineData("Average({@Balance}, {customer.customer_id}) = 385 And Sum({@PaidAmount}, {customer.customer_id}) = 65")]
+    [InlineData("Sum({invoice.amount_gross}, {customer.customer_id}) > 600")]
+    public async Task StatementSelectsCustomersAfterRemovingSmallInvoices(string selection)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt")));
+        var report = SelectGroups(doc, selection);
+        var data = StatementFormulaTests.WithEmptyBreakdown();
+        data["parameters"]!["Customer"] = new JsonArray(417, 418);
+        data["parameters"]!["ReportingCurrency"] = 50;
+        var example = data["rows"]![0]!;
+        JsonNode Invoice(int customer, int number, decimal gross, decimal paid)
+        {
+            var row = example.DeepClone();
+            row["customer.customer_id"] = customer;
+            row["invoice.customer_id"] = customer;
+            row["customer.name"] = customer == 417 ? "Alder" : "Birch";
+            row["invoice.invoice_id"] = number;
+            row["invoice.amount_gross"] = gross;
+            row["invoice_payment_totals.paid_total"] = paid;
+            row["exchange_rate_latest.rate_to_usd"] = customer == 417 ? 1 : 2;
+            return row;
+        }
+
+        // 417 has 250 + 204.50 after record selection. The excluded 49 would tip it over 500.
+        // 418 has 400 + 370, equivalent to 385 in the report currency.
+        data["rows"] = new JsonArray(Invoice(417, 101, 305, 55), Invoice(418, 201, 440, 40),
+            Invoice(417, 102, 254.50m, 50), Invoice(417, 103, 49, 0), Invoice(418, 202, 395, 25));
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Equal(["INV-000201", "INV-000202"], words.Where(w => w.StartsWith("INV-", StringComparison.Ordinal)).Order());
+        Assert.Contains("770.00", words);
+        Assert.Contains("$385.00", words);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FormulaSummariesSkipNullResultsButKeepThoseDetailsInTheSelectedGroup(bool sparse)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt")));
+        var formula = doc.SetScript(new("", "HalfLimit", "Crystal", "Number", "{customer.credit_limit} / 2"));
+        var report = SelectGroups(ReportDocument.Open(formula),
+            "Count({@HalfLimit}, {customer.tier}) = 1 And Sum({@HalfLimit}, {customer.tier}) = 42");
+        var data = JsonNode.Parse("""
+            [
+              {"customer.name":"Lime","customer.tier":"East","customer.credit_limit":84},
+              {"customer.name":"Ash","customer.tier":"East","customer.credit_limit":null},
+              {"customer.name":"Cedar","customer.tier":"West","customer.credit_limit":80},
+              {"customer.name":"Elm","customer.tier":"West","customer.credit_limit":4}
+            ]
+            """)!.AsArray();
+        if (sparse) data[1]!.AsObject().Remove("customer.credit_limit");
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Contains("Lime", words);
+        Assert.Contains("Ash", words);
+        Assert.DoesNotContain("Cedar", words);
+        Assert.DoesNotContain("Elm", words);
+    }
+
+    [Fact]
+    public async Task FormulaCountsTreatAnOmittedDatabaseColumnAsNull()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt")));
+        var formula = doc.SetScript(new("", "HalfLimit", "Crystal", "Number", "{customer.credit_limit} / 2"));
+        var report = SelectGroups(ReportDocument.Open(formula), "Count({@HalfLimit}, {customer.tier}) = 0");
+        using var rows = JsonDocument.Parse("""[{"customer.name":"Walnut","customer.tier":"West"}]""");
+        var result = await PrintedReport.RenderAsync(report, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Contains("Walnut", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text));
+    }
+
+    [Theory]
+    [InlineData("Count", null)]
+    [InlineData("Sum", "PageNumber")]
+    [InlineData("Count", "WhilePrintingRecords; NumberVar amount; amount")]
+    [InlineData("Sum", "Sum({orders.amount})")]
+    public async Task UnsupportedFormulaOperandsCannotUseAnUnrelatedColumn(string operation, string? source)
+    {
+        var report = new ReportDefinition
+        {
+            Groups = [new GroupDefinition { TableName = "orders", FieldName = "region" }],
+            GroupSelectionFormula = $"{operation}({{@InvoiceTotal}}, {{orders.region}}) > 0"
+        };
+        if (source != null)
+            report.Fields.Add(new FormulaField { Name = "InvoiceTotal", FormulaText = source, ResultType = "Float64" });
+        var rows = new DataTable();
+        rows.Columns.Add("orders.region");
+        rows.Columns.Add("InvoiceTotal", typeof(decimal));
+        rows.Rows.Add("North", 9m);
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() =>
+            PrintGroupSelection.FilterAsync(report, "<Report/>", rows, null, null, DateOnly.MinValue));
+        Assert.Contains("@InvoiceTotal", error.Message);
+    }
+
+    [Fact]
+    public async Task TwoSummariesOfTheSameFormulaShareTheRemainingCellBudget()
+    {
+        var report = new ReportDefinition
+        {
+            Groups = [new GroupDefinition { TableName = "orders", FieldName = "region" }],
+            GroupSelectionFormula = "Sum({@Net}, {orders.region}) > 0 And Count({@Net}, {orders.region}) = 2"
+        };
+        report.Fields.Add(new FormulaField { Name = "Net", FormulaText = "{orders.amount} - 1", ResultType = "Float64" });
+        var rows = new DataTable();
+        rows.Columns.Add("orders.region");
+        rows.Columns.Add("orders.amount", typeof(decimal));
+        rows.Rows.Add("North", 9m);
+        rows.Rows.Add("North", 5m);
+        Task<DataTable> Select(long available) =>
+            PrintGroupSelection.FilterAsync(report, "<Report/>", rows, null, null, DateOnly.MinValue, availableCells: available);
+        Assert.Equal(2, (await Select(2)).Rows.Count);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Select(1));
+        Assert.Contains("two million cells", error.Message);
+    }
+}

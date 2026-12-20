@@ -189,6 +189,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
+        // Formula inputs for a group filter live only for that invocation.
+        long availableCells = PrintData.AvailableCells(overrides);
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
@@ -213,10 +215,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, readPass, RecordError);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections);
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
+                    availableCells: availableCells);
             }
         }
 
@@ -250,7 +253,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         if (rootData != null)
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
-            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections);
+            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections,
+                availableCells: availableCells);
             if (runningTotals != null)
             {
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
