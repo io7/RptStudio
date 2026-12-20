@@ -1,3 +1,4 @@
+using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
 
@@ -5,6 +6,12 @@ namespace RptStudio.Tests;
 
 internal static class NativeReportFixture
 {
+    internal static SavedReportClock Clock(byte[] file, string storage = "")
+    {
+        var payload = ContentsCodec.Decode(StreamBytes(file, storage));
+        return NativeSubreportDirectory.Read(TslvReader.ReadAll(payload)[0])!.Modification;
+    }
+
     internal static byte[] Payload(byte[] file) => ContentsCodec.Decode(StreamBytes(file));
     internal static byte[] StreamBytes(byte[] bytes, string scope = "", string name = "Contents")
     {

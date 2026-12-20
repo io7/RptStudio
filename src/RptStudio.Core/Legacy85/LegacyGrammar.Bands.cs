@@ -28,8 +28,8 @@ internal sealed partial class LegacyGrammar
         if (type != RDGroupAreaPair) return;
         Unknown(4);
         input.Version();
-        int field = Read(IsField), order = input.Word();
-        Unknown(4);
+        int field = Read(IsField), condition = input.Word();
+        int dir1 = input.Word(), dir2 = input.Word();
         Back(owner);
         Unknown(2);
         input.CString();
@@ -37,7 +37,7 @@ internal sealed partial class LegacyGrammar
         input.CString();
         int name = Read(RDGroupNameFieldDefinition);
         int formula = Read(RDFormulaFieldDefinition);
-        model.Groups.Add(owner, new(group, field, order, name, formula));
+        model.Groups.Add(owner, new(group, field, condition, name, formula, dir1, dir2));
     }
 
     private LegacyBandFormat BandFormat()

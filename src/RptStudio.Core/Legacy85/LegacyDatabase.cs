@@ -29,8 +29,8 @@ internal sealed record LegacyTable(string Name, string Alias, string Qualified, 
 internal sealed record LegacyKey(string From, string To, bool Inferred);
 internal sealed record LegacyLink(string From, string To, LegacyKey[] Keys, int LinkType, bool AcrossSources)
 {
-    // This is an observation about Crystal's display of the old ODBC links.
-    // No joins are executed or rewritten from these values.
+    // QuerySessionWriter chooses the native join type from how Crystal
+    // displays these old ODBC links. Conversion never executes the join.
     internal bool AppearsLeftOuter => AcrossSources || LinkType == 4;
 }
 internal sealed record LegacyTag(int Number, int Offset, int Length);

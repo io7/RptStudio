@@ -16,7 +16,7 @@ internal sealed partial class LegacyGrammar
         var border = Get<LegacyBorder>(RDAdornmentType);
         input.Version(type is RDTextObject or RDTextObjectInCrossTab ? 1 : 0);
 
-        int kind, field = 0;
+        int kind, field = 0, endSection = 0;
         LegacyFont? font = null;
         LegacyFieldFormat? fieldFormat = null;
         LegacyParagraph[] paragraphs = [];
@@ -39,7 +39,7 @@ internal sealed partial class LegacyGrammar
             case RDLineObject:
             case RDBoxObject:
                 kind = type == RDLineObject ? 3 : 4;
-                Read(IsSection);
+                endSection = Read(IsSection);
                 Unknown(10);
                 input.Version();
                 Unknown(2);
@@ -62,7 +62,7 @@ internal sealed partial class LegacyGrammar
             default:
                 throw Invalid();
         }
-        var obj = new LegacyObject(owner, kind, placement, format, border, field, font, fieldFormat, paragraphs, title);
+        var obj = new LegacyObject(owner, kind, placement, format, border, field, font, fieldFormat, paragraphs, title, endSection);
         if (type is RDFieldObjectInCrossTab or RDTextObjectInCrossTab)
         {
             input.Version();
@@ -124,10 +124,14 @@ internal sealed partial class LegacyGrammar
                 Unknown(4);
                 int twips = input.Int();
                 Unknown(4);
-                bool underline = (input.Take(1)[0] & 4) != 0;
+                byte styleFlags = input.Take(1)[0];
+                bool italic = (styleFlags & 2) != 0;
+                bool underline = (styleFlags & 4) != 0;
+                bool strikeout = (styleFlags & 8) != 0;
                 Unknown(3);
-                values.Add(owner, new LegacyFont(face, pitch, twips, underline, input.Int()));
-                Unknown(4);
+                int weight = input.Int();
+                uint color = unchecked((uint)input.Int());
+                values.Add(owner, new LegacyFont(face, pitch, twips, underline, weight, italic, strikeout, color));
                 input.Version();
                 Unknown(2);
                 break;
@@ -192,25 +196,53 @@ internal sealed partial class LegacyGrammar
 
     private void FieldFormat()
     {
+        static int W(byte[] data, int at) => System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(at));
         // The two sets of number separators and both time labels are CStrings.
         // A fixed-size skip here would read into the next object on some reports.
         for (int i = 0; i < 4; i++) input.Version();
-        Unknown(2);
+        int u2Start = input.Offset;
+        int suppressIfDup = input.Word();
+        model.Unmapped.Add(new(owner, u2Start, 2));
         bool system = input.Flag();
-        Unknown(26);
+        byte[] u26 = TakeTracked(26);
         var text = new string[14];
         for (int i = 0; i < 3; i++) text[i] = input.CString();
-        Unknown(46);
+        byte[] u46 = TakeTracked(46);
         int currency = input.Word();
-        Unknown(4);
+        byte[] u4 = TakeTracked(4);
         for (int i = 3; i < 6; i++) text[i] = input.CString();
-        Unknown(56);
+        byte[] u56 = TakeTracked(56);
         for (int i = 6; i < 9; i++) text[i] = input.CString();
-        Unknown(34);
+        byte[] u34 = TakeTracked(34);
         for (int i = 9; i < 13; i++) text[i] = input.CString();
-        Unknown(26);
+        byte[] u26b = TakeTracked(26);
         text[13] = input.CString();
         Unknown(38);
-        values.Add(owner, new LegacyFieldFormat(system, currency, text));
+        static int[] WordsAt(byte[] data, int offset, int count)
+        {
+            var result = new int[count];
+            for (int i = 0; i < count; i++) result[i] = W(data, offset + i * 2);
+            return result;
+        }
+        var num1 = new LegacyNumericFormat(
+            WordsAt(u26, 8, 9),
+            text[0], text[1], text[2], W(u46, 0), WordsAt(u46, 4, 13));
+        var num2 = new LegacyNumericFormat(
+            [W(u46, 34), W(u46, 36), W(u46, 38), W(u46, 40), W(u46, 42), W(u46, 44), currency, W(u4, 0), W(u4, 2)],
+            text[3], text[4], text[5], W(u56, 0), WordsAt(u56, 4, 13));
+        var date = new LegacyDateFormat(
+            WordsAt(u56, 44, 6),
+            text[6], text[7], text[8], "", WordsAt(u34, 2, 9));
+        var time = new LegacyTimeFormat(
+            WordsAt(u34, 24, 5),
+            text[9], text[10], text[11], text[12], WordsAt(u26b, 2, 9));
+        var detail = new LegacyFieldFormatDetail(suppressIfDup != 0, num1, num2, W(u56, 34), date, time, W(u26b, 24), text[13]);
+        values.Add(owner, new LegacyFieldFormat(system, currency, text, detail));
+    }
+
+    private byte[] TakeTracked(int size)
+    {
+        model.Unmapped.Add(new(owner, input.Offset, size));
+        return input.Take(size).ToArray();
     }
 }

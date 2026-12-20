@@ -75,7 +75,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
-            updated = PrintGroupStatistics.Rewrite(updated);
+            updated = PrintGroupStatistics.Rewrite(updated, formats);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
             updated = PrintGroupNames.MonthlyCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
@@ -148,11 +148,15 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             PrintRunningTotalNames.Bind(child, PrintRunningTotalNames.Choose(child));
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
+            using (var statistics = new PrintGroupStatistics.Scope())
             using (var fields = new PrintFormulaPlacements())
             {
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
+                    {
+                        statistics.Mark(definition, scope.Layout, ref formats);
                         fields.Mark(definition, scope.Layout, ref formats);
+                    }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
