@@ -16,6 +16,8 @@ internal sealed class NativeReportFields
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
     private readonly Dictionary<int, (string Source, byte Operation)> summarySources = [];
+    private readonly Dictionary<int, byte> summaryTypes = [];
+    internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
     internal string? SummarySource(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Source : null;
     internal byte? SummaryOperation(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Operation : null;
     internal NativeCrossTabSummary? GridSummary((byte Pool, int Slot)? field) =>
@@ -74,8 +76,9 @@ internal sealed class NativeReportFields
         {
             foreach (int slot in part.Controls.Select(c => c.SummarySlot).OfType<int>().Distinct())
             {
-                if (slot >= summaries.Length || summaries[slot].Schema != 0x700 ||
-                    !NativeDatabaseFields.Nested(summaries[slot].Data, 126, out var body) ||
+                if (slot >= summaries.Length || summaries[slot].Schema != 0x700) continue;
+                if (FieldType(summaries[slot], 126) is byte type) result.summaryTypes.Add(slot, type);
+                if (!NativeDatabaseFields.Nested(summaries[slot].Data, 126, out var body) ||
                     NativeSummaryDefinition.Read(body) is not { Summarized.Pool: 0 } summary ||
                     part.DatabaseFields.FindDeclared(summary.Summarized.Name) is not { } field || field.Slot != summary.Summarized.Slot) continue;
                 result.summarySources.Add(slot, (field.Source, summary.Operation));

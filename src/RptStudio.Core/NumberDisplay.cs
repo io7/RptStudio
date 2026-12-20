@@ -80,7 +80,8 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             (Template.Symbol != 0 && Template.Currency.Length > 0 || Currency is { SymbolTypeFormula: not null }));
     internal bool HasStaticOneSymbolPerPage => OneSymbolPerPage &&
         (Template is { Symbol: not 0 } || Currency is { SymbolTypeFormula: not null });
-    internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment || HasStaticOneSymbolPerPage;
+    internal bool HasCustomSeparators { get; private init; }
+    internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment || HasStaticOneSymbolPerPage || HasCustomSeparators;
     internal bool NeedsPrintOverride => NeedsStaticOverride ||
         ReserveRoom && !SystemDefaults && !HasDynamicFormulas &&
         Template is { Symbol: 1, SymbolPosition: 0, Negative: 1, Currency.Length: > 0 };
@@ -99,7 +100,8 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
     internal static NumberDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType,
-        IReadOnlyList<NativeFormula?>? formulas = null, ObjectFormat? format = null, bool reserveRoom = true)
+        IReadOnlyList<NativeFormula?>? formulas = null, ObjectFormat? format = null, bool reserveRoom = true,
+        NumberFormatInfo? reportNumbers = null)
     {
         if (fieldType is not { } type || type > 7) return null;
         var blocks = control.FormatRecords(records).ToLookup(r => r.Tag);
@@ -117,6 +119,12 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         var currency = ReadCurrency(field, system, reserveRoom, formulas, format, storedSymbol);
         var extended = ReadExtendedFormulas(field, formulas);
         var template = RptParser.ExtractNumericTemplate(field);
+        // Row preview uses invariant punctuation. The converter picks one language
+        // for all fields and only emits a grouping placeholder for a stored comma.
+        // A field needs its template if either path would lose a saved separator.
+        bool customSeparators = !system && reportNumbers != null && template is { } t &&
+            (t.Grouping && (t.Thousands != "," || t.Thousands != reportNumbers.NumberGroupSeparator) ||
+             t.Decimals > 0 && (t.DecimalSep != "." || t.DecimalSep != reportNumbers.NumberDecimalSeparator));
         string? defaultPattern = format?.FormatString == null &&
             RptParser.CurrencyFormats(field, system, hasSymbolFormula: false, hasPositionFormula: false, reserveRoom) is { } fallback
             ? fallback.Formats[fallback.SymbolType is >= 0 and <= 2 ? fallback.SymbolType : 0][fallback.SymbolPosition is >= 0 and <= 3 ? fallback.SymbolPosition : 0] : null;
@@ -127,6 +135,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             StoredCurrencySymbol = storedSymbol,
             DefaultPattern = defaultPattern,
             Template = template,
+            HasCustomSeparators = customSeparators,
             SystemDefaults = system,
             ReserveRoom = reserveRoom,
             HasNegativeFormula = extended.Any(e => e.Property == "Negative"),
