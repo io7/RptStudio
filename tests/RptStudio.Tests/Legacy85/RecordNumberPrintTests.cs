@@ -69,6 +69,7 @@ public sealed class RecordNumberPrintTests
         var doc = ReportDocument.Open(LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade).Bytes);
         var counter = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.Binding == "Record Number");
         var saved = doc.SetObjectFormat(new(new("", counter.FormatIndex!.Value), [
+            new("BackColor", "#FF0000"),
             new("Suppress", Formula: "{?Region} = \"West\"", Syntax: "Crystal")
         ]));
         foreach (var region in new[] { "West", "East" })
@@ -78,6 +79,9 @@ public sealed class RecordNumberPrintTests
             Assert.Empty(print.Warnings);
             var lines = PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries);
             Assert.Equal(region == "East", lines.Contains("1"));
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+            bool hasFill = pdf.GetPage(1).Paths.Any(p => p.IsFilled && p.FillColor?.ToRGBValues() is (1, 0, 0));
+            Assert.Equal(region == "East", hasFill);
         }
     }
 
@@ -119,7 +123,10 @@ public sealed class RecordNumberPrintTests
         ]));
         var print = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(new[] { new { Customer = 10, Amount = 55 } }));
         Assert.Contains("10 55", PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries));
-        var filtered = await PrintedReport.RenderAsync(saved, Excluded);
-        Assert.Equal("Open orders\nCustomer Price", PrintedReport.ReadPage(filtered.Pdf, 1).Text.Trim().ReplaceLineEndings("\n"));
+        foreach (var rows in new[] { Excluded, Empty })
+        {
+            var filtered = await PrintedReport.RenderAsync(saved, rows);
+            Assert.Equal("Open orders\nCustomer Price", PrintedReport.ReadPage(filtered.Pdf, 1).Text.Trim().ReplaceLineEndings("\n"));
+        }
     }
 }

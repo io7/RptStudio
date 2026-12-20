@@ -334,6 +334,7 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    bool hideEmptyCounter = false;
                     if (target.RecordNumber && style.Parent is { Name.LocalName: "Textbox" } number &&
                         number.Element(ns + "Value") is { Value.Length: 0 } counter)
                     {
@@ -341,9 +342,12 @@ internal static class PrintConditionalFormats
                             counter.Value = "=RowNumber(Nothing)";
                         // The converter copies these bands into the table footer for an empty result.
                         // Crystal prints 1 in that copy even though there is no data row to count.
-                        else if (scope == "Report" && !target.SuppressEmptyCounter && number.Ancestors(ns + "Footer").Any() &&
+                        else if (scope == "Report" && number.Ancestors(ns + "Footer").Any() &&
                                  ((string?)number.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
-                            counter.Value = "=1";
+                        {
+                            hideEmptyCounter = target.SuppressEmptyCounter;
+                            if (!hideEmptyCounter) counter.Value = "=1";
+                        }
                     }
                     if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
                         literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
@@ -424,11 +428,13 @@ internal static class PrintConditionalFormats
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
                         limits[limitedName] = target.MaxLines;
                     }
-                    if ((target.Suppressed || target.FormulaField is { Suppressed: true }) && style.Parent is { Name.LocalName: "Textbox" } hidden)
+                    if ((hideEmptyCounter || target.Suppressed || target.FormulaField is { Suppressed: true }) &&
+                        style.Parent is { Name.LocalName: "Textbox" } hidden)
                     {
                         // Keep an evaluation position even when the report has no rows or a script fails.
                         // The placeholder must contribute no text, decoration or link to the output.
                         hidden.SetElementValue(ns + "Value", " ");
+                        if (hideEmptyCounter) SuppressTextbox(hidden, "True");
                         hidden.Element(ns + "Action")?.Remove();
                         style.Remove();
                     }
