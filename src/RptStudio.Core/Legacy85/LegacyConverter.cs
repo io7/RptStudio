@@ -24,12 +24,14 @@ internal sealed record LegacyConversionNotice(string Kind, string Message);
 internal sealed record LegacyConversionLoss(string Kind, string Message);
 
 internal sealed record LegacyConversionResult(
+    LegacyConvertMode Mode,
     byte[] Bytes,
     IReadOnlyList<LegacyPlaceholder> Placeholders,
     IReadOnlyList<LegacyConversionNotice> Notices,
     IReadOnlyList<LegacyConversionLoss> Losses)
 {
-    internal bool Lossless => Losses.Count == 0;
+    // Display reports omissions as notices. Only Upgrade checks for losses.
+    internal bool Lossless => Mode == LegacyConvertMode.Upgrade && Losses.Count == 0;
 }
 
 // Converts a Crystal Reports 8.5 (schema 0 MFC archive) .rpt into a Schema-7
@@ -168,7 +170,7 @@ internal static class LegacyConverter
             storage.ModifiedTime = stamp;
         }
 
-        return new(output.ToArray(), placeholders, notices, losses);
+        return new(mode, output.ToArray(), placeholders, notices, losses);
     }
 
     private static void WriteStream(RootStorage storage, string name, byte[] data)

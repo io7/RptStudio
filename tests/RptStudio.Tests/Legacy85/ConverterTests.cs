@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
@@ -40,6 +41,7 @@ public sealed class ConverterTests
             Assert.Equal(inferredKeys, upgrade.Losses.Count(l => l.Kind == "InferredLink"));
             if (PlaceholderReports.Contains(id))
             {
+                Assert.False(display.Lossless);
                 Assert.Single(display.Placeholders);
                 Assert.Equal(id == "NF04" ? "Cross-tab" : "Chart", display.Placeholders[0].Kind);
                 Assert.Equal("ReportFooterSection1", display.Placeholders[0].SectionName);
@@ -145,6 +147,81 @@ public sealed class ConverterTests
             .SelectMany(s => s.Objects)
             .Single(o => o.Id == textObj.Id);
         Assert.Equal("Updated heading", updatedObj.Text);
+    }
+
+    [Fact]
+    public void SummaryReferencesUseTheNativeNamesForAllEditableOperations()
+    {
+        foreach (var function in GroupSummaryFunction.All)
+            Assert.Equal(function.Prefix + " of ", LegacyFieldManagerWriter.SummaryPrefix(function.Operation));
+        Assert.Throws<InvalidDataException>(() => LegacyFieldManagerWriter.SummaryPrefix(999));
+    }
+
+    [Theory]
+    [InlineData(500, 0)]
+    [InlineData(0, 150)]
+    [InlineData(500, 150)]
+    public void HeaderLinesEndInTheirOwnPrintedSectionWithTheirOriginalDimensions(int width, int height)
+    {
+        byte[] archive = new LegacyArchiveWriter(grouped: true, groupOrder: true) { HeaderLine = (width, height) }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        var header = ReportDocument.Open(result.Bytes).Layout.Sections[0];
+        var line = Assert.Single(header.Objects, o => o.Kind == "Line");
+        Assert.Null(line.Stroke!.EndSection);
+        Assert.Equal(new ObjectBounds(120, 20, width, height), line.Bounds);
+        Assert.Equal(width != 0 && height != 0, line.IsDiagonal);
+    }
+
+    [Fact]
+    public void PreservesTheLargestEditableLeftCoordinate()
+    {
+        byte[] archive = new LegacyArchiveWriter { TitleLeft = 32767 }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        var title = Assert.Single(ReportDocument.Open(result.Bytes).Layout.Sections[0].Objects);
+        Assert.Equal(32767, title.Bounds.Left);
+        Assert.Equal(20, title.Bounds.Top);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(32768)]
+    [InlineData(70000)]
+    public void RejectsPositionsOutsideTheNativeEditorsRange(int left)
+    {
+        byte[] archive = new LegacyArchiveWriter { TitleLeft = left }.Report();
+        Assert.Throws<InvalidDataException>(() => LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("A\0B")]
+    [InlineData("West")]
+    public void ReportsUnrepresentableStringDefaultsAndKeepsThePromptEditable(string text)
+    {
+        byte[] archive = new LegacyArchiveWriter { PromptDefault = text }.Report();
+        var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, FixedStamp);
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        bool supported = text == "West";
+        Assert.Equal(!supported, display.Notices.Any(n => n.Kind == "ParameterDefault"));
+        Assert.Equal(!supported, upgrade.Losses.Any(l => l.Kind == "ParameterDefault"));
+        var prompt = Assert.Single(ReportDocument.Open(upgrade.Bytes).Layout.ParameterDefinitions!);
+        Assert.True(prompt.CanEdit, prompt.ReadOnlyReason);
+        Assert.Equal(supported ? text : null, prompt.Definition.DefaultValue);
+    }
+
+    [Fact]
+    public void ReportsEachOmittedSearchFormulaWithoutCertifyingDisplayForUpgrade()
+    {
+        byte[] archive = new LegacyArchiveWriter(recordSearch: "True", groupSearch: "False").Report();
+        var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, FixedStamp);
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+
+        Assert.Equal(2, display.Notices.Count(n => n.Kind == "SearchFormula"));
+        Assert.Empty(display.Losses);
+        Assert.False(display.Lossless);
+        Assert.Equal(2, upgrade.Losses.Count(l => l.Kind == "SearchFormula"));
+        Assert.False(upgrade.Lossless);
+        Assert.Equal(display.Bytes, upgrade.Bytes);
     }
 
     [Fact]

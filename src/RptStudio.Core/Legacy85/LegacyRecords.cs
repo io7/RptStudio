@@ -155,9 +155,23 @@ internal static class LegacyRecords
         var areasById = model.Areas.ToDictionary(a => a.Id);
         var sectionsById = model.Sections.ToDictionary(s => s.Id);
         var objectsById = model.Objects.ToDictionary(o => o.Id);
-        var sectionIndexById = new Dictionary<int, int>();
-        for (int i = 0; i < model.SectionOrder.Length; i++)
-            sectionIndexById[model.SectionOrder[i]] = i;
+        // Shape endpoints and placeholder indexes refer to NativeShapeModel.PrintOrder.
+        // The archive may list sections in header/footer pairs instead.
+        var sectionIndexById = model.Areas.OrderBy(a => (a.Kind, a.Header) switch
+            {
+                (2, true) => 0,  // report header
+                (1, true) => 1,  // page header
+                (3, true) => 2,  // group headers, outermost first
+                (4, true) => 3,  // details
+                (3, false) => 4, // group footers, innermost first
+                (2, false) => 5, // report footer
+                (1, false) => 6, // page footer
+                _ => throw new InvalidDataException("Unsupported Crystal 8.5 area.")
+            })
+            .ThenBy(a => a.Header ? a.Group : -a.Group)
+            .SelectMany(a => a.Sections)
+            .Select((id, index) => (id, index))
+            .ToDictionary(s => s.id, s => s.index);
 
         int groupCount = model.Groups.Count;
         var groupsOrdered = model.Groups.Values.OrderBy(g => g.Index).ToArray();
@@ -253,7 +267,7 @@ internal static class LegacyRecords
                         string kindName = obj.Kind == 7 ? "Chart" : "Cross-tab";
                         var bounds = new ObjectBounds(obj.Placement.Left, obj.Placement.Top, obj.Placement.Width, obj.Placement.Height);
                         placeholders.Add(new(secIdx, secName, kindName, obj.ChartTitle, bounds));
-                        string msg = $"{kindName} in {secName} is shown as a placeholder because Crystal 8.5 {kindName.ToLowerInvariant()} conversion is not yet supported.";
+                        string msg = $"The converted report omits the {kindName.ToLowerInvariant()} in {secName}. Its position is recorded in the placeholder metadata.";
                         if (mode == LegacyConvertMode.Upgrade) losses.Add(new(kindName, msg));
                         else notices.Add(new(kindName, msg));
                         continue;
@@ -341,7 +355,11 @@ internal static class LegacyRecords
         var p = obj.Placement;
         int endSec = obj.EndSection != 0 && sectionIndexById.TryGetValue(obj.EndSection, out int idx)
             ? idx : sectionIndex;
-        bool verticalLine = obj.Kind == 3 && p.Width == 0 && (p.Height != 0 || endSec != sectionIndex);
+        // Native diagonals use the vertical line record with width in the header.
+        bool verticalLine = obj.Kind == 3 && (p.Height != 0 || endSec != sectionIndex);
+        // Both the placement reader and the in-place editor require compact coordinates.
+        if ((uint)p.Left > short.MaxValue || (uint)p.Top > short.MaxValue)
+            throw new InvalidDataException("The native editor requires object positions between 0 and 32,767 twips.");
         byte[] header158 = BuildObjectHeader158(p.Width, p.Height, name);
         byte[] pos190 = Frame(190, [.. UInt16(p.Left), .. UInt16(p.Top)]);
         var objFormat = obj.Kind == 2 ? obj.Format with { Grow = obj.DisplayFormat.Grow } : obj.Format;

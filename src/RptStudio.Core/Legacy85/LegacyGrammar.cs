@@ -323,11 +323,16 @@ internal sealed partial class LegacyGrammar
                 pos = 7;
             }
         }
-        if (size < 0 || pos + size != raw.Length) return false;
+        // PromptManager requires a nonempty discrete value and XML-safe text.
+        if (size <= 0 || size != raw.Length - pos) return false;
         try
         {
-            text = input.DecodeText(raw.AsSpan(pos, size));
+            text = System.Xml.XmlConvert.VerifyXmlChars(input.DecodeText(raw.AsSpan(pos, size)));
             return true;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
         }
         catch (DecoderFallbackException)
         {

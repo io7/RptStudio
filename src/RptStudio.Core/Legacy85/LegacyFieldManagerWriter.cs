@@ -277,6 +277,16 @@ internal sealed class LegacyFieldManagerWriter
             : EncodeEmptySelection("Group_Selection", 2);
         byte[] savedDataSelection = EncodeEmptySelection("Saved Data Selection", 23);
 
+        // The last two entries hold search formulas. They must not become filters.
+        foreach (int id in model.SelectionFormulas.Skip(2))
+        {
+            if (!model.Fields.TryGetValue(id, out var search) || string.IsNullOrWhiteSpace(search.Source))
+                continue;
+            string msg = $"The converted report omits the search formula '{search.Name}'.";
+            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("SearchFormula", msg));
+            else notices.Add(new("SearchFormula", msg));
+        }
+
         // Sorts (tag 41, schema 0x0701)
         using var sorts = new MemoryStream();
         int sortCount = 0;
@@ -495,30 +505,25 @@ internal sealed class LegacyFieldManagerWriter
         _ => throw new InvalidDataException($"Unknown special field code {code}.")
     };
 
-    internal static string SummaryPrefix(int operation) => operation switch
+    internal static string SummaryPrefix(int operation)
     {
-        0 => "Sum of ",
-        1 => "Average of ",
-        2 => "Sample Variance of ",
-        3 => "Sample Std Dev of ",
-        4 => "Maximum of ",
-        5 => "Minimum of ",
-        6 => "Count of ",
-        7 => "Population Variance of ",
-        8 => "Population Std Dev of ",
-        9 => "Distinct Count of ",
-        10 => "Correlation of ",
-        11 => "Covariance of ",
-        12 => "Weighted Average of ",
-        13 => "Median of ",
-        14 => "Percentile of ",
-        15 => "Nth Largest of ",
-        16 => "Nth Smallest of ",
-        17 => "Mode of ",
-        18 => "Nth Most Frequent of ",
-        19 => "Percentage of ",
-        _ => "Sum of "
-    };
+        if (GroupSummaryFunction.All.FirstOrDefault(f => f.Operation == operation) is { } function)
+            return function.Prefix + " of ";
+        return operation switch
+        {
+            10 => "Correlation of ",
+            11 => "Covariance of ",
+            12 => "Weighted Average of ",
+            13 => "Median of ",
+            14 => "Percentile of ",
+            15 => "Nth Largest of ",
+            16 => "Nth Smallest of ",
+            17 => "Mode of ",
+            18 => "Nth Most Frequent of ",
+            19 => "Percentage of ",
+            _ => throw new InvalidDataException($"Unsupported Crystal 8.5 summary operation {operation}.")
+        };
+    }
 
     private static string DeterministicGuid(string label, ReadOnlySpan<byte> sourceSha256, int slot)
     {
