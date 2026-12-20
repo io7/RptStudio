@@ -134,7 +134,9 @@ internal static class EditorWorker
         var doc = ReportDocument.Open(template);
         var grid = request.Read<GridRequest>();
         string id = GridPreviewPlacement.Resolve(doc, grid.Id, grid.FormatIndex);
-        string data = GridPreviewTables.Normalize(template, doc, id, grid.Data);
+        // Older requests carry only an ID. Validate its placement before opening linked tables.
+        if (grid.FormatIndex == null) GridPreviewPlacement.IndexOf(doc, id);
+        string data = GridPreviewTables.Normalize(template, id[..id.LastIndexOf(':')], grid.Data);
         p.Json(doc.PreviewCrossTab(id, data, grid.Measure));
     }
 

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.EditorHost;
 using RptStudio.Printing;
@@ -284,6 +285,10 @@ public sealed class GridPreviewTablesTests
         var (rowsExit, rowsPreview, rowsErr) = await RunPreviewGrid(InvoiceAging, id, FlatAgingInvoices, measure: 0);
         Assert.True(rowsExit == 0, rowsErr);
         Assert.Equal(["Total", "-2.25", "1,234.50", "1,232.25"], rowsPreview!.Rows[^1]);
+
+        var (wrappedExit, wrapped, wrappedErr) = await RunPreviewGrid(InvoiceAging, id, $$"""{"input":{{FlatAgingInvoices}}}""");
+        Assert.True(wrappedExit == 0, wrappedErr);
+        Assert.Equal(rowsPreview.Rows, wrapped!.Rows);
     }
 
     [Theory]
@@ -338,12 +343,15 @@ public sealed class GridPreviewTablesTests
         Assert.Contains("5,000", error, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public async Task JoinExplosionExceedingFiveThousandJoinedRowsIsRejectedWithoutUnboundedAllocation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JoinRowLimitAppliesEvenWhenTheNextLinkFiltersMostMatches(bool filterByCity)
     {
-        // Small JSON (< 10 KiB): 100 invoices x 100 matching customers -> 10,000 joined rows (> 5,000).
+        // 100 invoices × 100 customers must stop at the first join even when only
+        // one customer matches the city, which would leave 100 final rows.
         var invoices = Enumerable.Range(1, 100).Select(i => new { invoice_id = i, customer_id = 1, due_date = "2025-11-01", amount_gross = 1m });
-        var customers = Enumerable.Range(1, 100).Select(_ => new { customer_id = 1, city_id = 10 });
+        var customers = Enumerable.Range(0, 100).Select(i => new { customer_id = 1, city_id = filterByCity ? 10 + i : 10 });
         string exploding = JsonSerializer.Serialize(new
         {
             reportDate = "2025-10-31",
@@ -359,6 +367,12 @@ public sealed class GridPreviewTablesTests
         });
         Assert.True(Encoding.UTF8.GetByteCount(exploding) < 16 * 1024);
 
+        // Printing shares the cell budget, but has no grid row limit.
+        using var data = JsonDocument.Parse(exploding);
+        using var template = new MemoryStream(InvoiceAging, writable: false);
+        var report = RptParser.Parse(template).Report!;
+        Assert.Equal(filterByCity ? 100 : 10_000, PrintData.Read(data.RootElement, report).Data!.Rows.Count);
+
         var (exit, preview, error) = await RunPreviewGrid(InvoiceAging, GridId(InvoiceAging), exploding, measure: 0);
         Assert.Equal(1, exit);
         Assert.Null(preview);
@@ -368,8 +382,8 @@ public sealed class GridPreviewTablesTests
     [Fact]
     public async Task PostJoinJsonExpansionExceedingOneMiBIsRejectedBoundedly()
     {
-        // Small input (< 40 KiB): 150 invoices join to 1 customer carrying an 8 KiB string -> > 1.2 MiB joined JSON.
-        string wideText = new('X', 8 * 1024);
+        // 150 copies of the same 2 KiB string exceed 1 MiB once JSON escapes the plus signs.
+        string wideText = new('+', 2 * 1024);
         var invoices = Enumerable.Range(1, 150).Select(i => new { invoice_id = i, customer_id = 1, due_date = "2025-11-01", amount_gross = 1m });
         string expanding = JsonSerializer.Serialize(new
         {
@@ -565,7 +579,7 @@ public sealed class GridPreviewTablesTests
               "city":[{"city_id":10,"province_id":100},{"city_id":20,"province_id":200}],
               "province":[{"province_id":100,"country_id":11},{"province_id":200,"country_id":12}],
               "country":[{"country_id":11,"region_id":21},{"country_id":12,"region_id":22}],
-              "region":[{"region_id":21,"name":"2"},{"region_id":22,"name":"10"}]
+              "REGION":[{"region_id":21,"name":"2"},{"region_id":22,"name":"10"}]
             }}
             """;
 
