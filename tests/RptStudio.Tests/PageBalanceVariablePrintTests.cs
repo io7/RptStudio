@@ -92,6 +92,40 @@ public sealed class PageBalanceVariablePrintTests
     private static decimal ParseCultureNumber(string text, CultureInfo culture) =>
         decimal.Parse(text.Replace('\u00A0', ' '), NumberStyles.Number, culture);
 
+    private static void AssertStatementTotals(PrintedReport result, Dictionary<string, decimal> balances, int minimumPages,
+        bool checkRows = false)
+    {
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages >= minimumPages, $"Expected at least {minimumPages} pages, got {pdf.NumberOfPages}.");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string subtotalPattern = CultureInfo.CurrentCulture.Name == "nb-NO"
+            ? @"PAGE_SUB=([^\r\n]+)" : @"PAGE_SUB=(-?[\d,]+\.\d{2})";
+        decimal grandTotal = 0m;
+        foreach (var page in pdf.GetPages())
+        {
+            string text = ContentOrderTextExtractor.GetText(page);
+            var rows = Regex.Matches(text, @"ROW_SUB=(-?[\d,]+\.\d{2})");
+            var invoices = Regex.Matches(text, @"INV-\d{6}");
+            if (checkRows) Assert.Equal(invoices.Count, rows.Count);
+            decimal running = 0m;
+            for (int i = 0; i < invoices.Count; i++)
+            {
+                string invoice = invoices[i].Value;
+                Assert.True(seen.Add(invoice), $"Duplicate invoice {invoice} across pages.");
+                running += balances[invoice];
+                if (checkRows) Assert.Equal(running, ParseCultureNumber(rows[i].Groups[1].Value, CultureInfo.InvariantCulture));
+            }
+            var subtotal = Assert.Single(Regex.Matches(text, subtotalPattern)).Groups[1].Value.Trim();
+            var culture = subtotal.Contains(',') && !subtotal.Contains('.') ? CultureInfo.CurrentCulture : CultureInfo.InvariantCulture;
+            decimal printed = ParseCultureNumber(subtotal, culture);
+            Assert.Equal(running, printed);
+            grandTotal += printed;
+        }
+        Assert.Equal(balances.Count, seen.Count);
+        Assert.Equal(balances.Values.Sum(), grandTotal);
+    }
+
     [Theory]
     [InlineData("Crystal", false)]
     [InlineData("Basic", false)]
@@ -103,30 +137,7 @@ public sealed class PageBalanceVariablePrintTests
         var data = BuildMultiPageStatementData(85, out var balanceByInvoice);
 
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-        Assert.Empty(result.Warnings);
-
-        using var pdf = PdfDocument.Open(result.Pdf);
-        Assert.True(pdf.NumberOfPages >= 3, $"Expected at least 3 pages, got {pdf.NumberOfPages}.");
-
-        var seenInvoices = new HashSet<string>(StringComparer.Ordinal);
-        decimal grandTotalFromPages = 0m;
-        for (int p = 1; p <= pdf.NumberOfPages; p++)
-        {
-            string text = ContentOrderTextExtractor.GetText(pdf.GetPage(p));
-            var pageInvoices = Regex.Matches(text, @"INV-\d{6}").Select(m => m.Value).ToArray();
-            foreach (string inv in pageInvoices)
-                Assert.True(seenInvoices.Add(inv), $"Invoice {inv} printed on more than one page.");
-
-            decimal expectedPageSum = pageInvoices.Sum(inv => balanceByInvoice[inv]);
-            grandTotalFromPages += expectedPageSum;
-
-            var match = Assert.Single(Regex.Matches(text, @"PAGE_SUB=(-?[\d,]+\.\d{2})"));
-            decimal actualPageSum = ParseCultureNumber(match.Groups[1].Value, CultureInfo.InvariantCulture);
-            Assert.Equal(expectedPageSum, actualPageSum);
-        }
-
-        Assert.Equal(balanceByInvoice.Count, seenInvoices.Count);
-        Assert.Equal(balanceByInvoice.Values.Sum(), grandTotalFromPages);
+        AssertStatementTotals(result, balanceByInvoice, 3);
     }
 
     [Fact]
@@ -143,37 +154,7 @@ public sealed class PageBalanceVariablePrintTests
             selectedCustomers: [417, 418]);
 
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-        Assert.Empty(result.Warnings);
-
-        using var pdf = PdfDocument.Open(result.Pdf);
-        Assert.True(pdf.NumberOfPages >= 3, $"Expected at least 3 pages, got {pdf.NumberOfPages}.");
-
-        var seenInvoices = new HashSet<string>(StringComparer.Ordinal);
-        decimal grandTotal = 0m;
-        for (int p = 1; p <= pdf.NumberOfPages; p++)
-        {
-            string text = ContentOrderTextExtractor.GetText(pdf.GetPage(p));
-            var pageInvoices = Regex.Matches(text, @"INV-\d{6}").Select(m => m.Value).ToArray();
-            var rowSubs = Regex.Matches(text, @"ROW_SUB=(-?[\d,]+\.\d{2})")
-                .Select(m => ParseCultureNumber(m.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
-
-            Assert.Equal(pageInvoices.Length, rowSubs.Length);
-            decimal running = 0m;
-            for (int i = 0; i < pageInvoices.Length; i++)
-            {
-                Assert.True(seenInvoices.Add(pageInvoices[i]), $"Duplicate invoice {pageInvoices[i]} across pages.");
-                running += balanceByInvoice[pageInvoices[i]];
-                Assert.Equal(running, rowSubs[i]);
-            }
-
-            var pageMatch = Assert.Single(Regex.Matches(text, @"PAGE_SUB=(-?[\d,]+\.\d{2})"));
-            decimal actualPageSub = ParseCultureNumber(pageMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-            Assert.Equal(running, actualPageSub);
-            grandTotal += actualPageSub;
-        }
-
-        Assert.Equal(balanceByInvoice.Count, seenInvoices.Count);
-        Assert.Equal(balanceByInvoice.Values.Sum(), grandTotal);
+        AssertStatementTotals(result, balanceByInvoice, 3, checkRows: true);
     }
 
     [Fact]
@@ -185,21 +166,7 @@ public sealed class PageBalanceVariablePrintTests
         var data = BuildMultiPageStatementData(70, out var balanceByInvoice);
 
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-        Assert.Empty(result.Warnings);
-
-        using var pdf = PdfDocument.Open(result.Pdf);
-        Assert.True(pdf.NumberOfPages >= 2);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (int p = 1; p <= pdf.NumberOfPages; p++)
-        {
-            string text = ContentOrderTextExtractor.GetText(pdf.GetPage(p));
-            var pageInvoices = Regex.Matches(text, @"INV-\d{6}").Select(m => m.Value).ToArray();
-            foreach (string inv in pageInvoices) Assert.True(seen.Add(inv));
-            decimal expected = pageInvoices.Sum(inv => balanceByInvoice[inv]);
-            var match = Assert.Single(Regex.Matches(text, @"PAGE_SUB=(-?[\d,]+\.\d{2})"));
-            Assert.Equal(expected, ParseCultureNumber(match.Groups[1].Value, CultureInfo.InvariantCulture));
-        }
-        Assert.Equal(balanceByInvoice.Count, seen.Count);
+        AssertStatementTotals(result, balanceByInvoice, 2);
     }
 
     [Fact, Culture("nb-NO")]
@@ -210,26 +177,7 @@ public sealed class PageBalanceVariablePrintTests
         var data = BuildMultiPageStatementData(70, out var balanceByInvoice);
 
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-        Assert.Empty(result.Warnings);
-
-        var nb = CultureInfo.GetCultureInfo("nb-NO");
-        using var pdf = PdfDocument.Open(result.Pdf);
-        Assert.True(pdf.NumberOfPages >= 2);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (int p = 1; p <= pdf.NumberOfPages; p++)
-        {
-            string text = ContentOrderTextExtractor.GetText(pdf.GetPage(p));
-            var pageInvoices = Regex.Matches(text, @"INV-\d{6}").Select(m => m.Value).ToArray();
-            foreach (string inv in pageInvoices) Assert.True(seen.Add(inv));
-            decimal expected = pageInvoices.Sum(inv => balanceByInvoice[inv]);
-            var match = Assert.Single(Regex.Matches(text, @"PAGE_SUB=([^\r\n]+)"));
-            string raw = match.Groups[1].Value.Trim();
-            decimal actual = raw.Contains(',') && !raw.Contains('.')
-                ? ParseCultureNumber(raw, nb)
-                : ParseCultureNumber(raw, CultureInfo.InvariantCulture);
-            Assert.Equal(expected, actual);
-        }
-        Assert.Equal(balanceByInvoice.Count, seen.Count);
+        AssertStatementTotals(result, balanceByInvoice, 2);
     }
 
     [Fact]
@@ -328,6 +276,15 @@ public sealed class PageBalanceVariablePrintTests
         });
     }
 
+    private static void AddSubtotal(ReportDefinition report, Dictionary<string, ReportFormula> formulas,
+        string amount, int left = 2800)
+    {
+        AddPlacedFormula(report, formulas, SectionType.Details, "PageAdd",
+            $"WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {amount}; \"\"", left, "String");
+        AddPlacedFormula(report, formulas, SectionType.PageFooter, "PageShow",
+            "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+    }
+
     private static async Task<PrintedReport> RenderSyntheticAsync(ReportDefinition report, ReportLayout layout, int rowCount = 2)
     {
         var data = JsonSerializer.SerializeToElement(new
@@ -389,10 +346,7 @@ public sealed class PageBalanceVariablePrintTests
         var (report, layout) = MakeSyntheticBindingReport((r, f) =>
         {
             AddPlacedFormula(r, f, SectionType.Details, "Target", targetText, 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@Target}; \"\"", 4700, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@Target}", 4700);
         });
 
         var result = await RenderSyntheticAsync(report, layout);
@@ -427,10 +381,7 @@ public sealed class PageBalanceVariablePrintTests
                     Format = new ObjectFormat { FontName = "Arial", FontSize = 9 }
                 });
             }
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@Target}; \"\"", 4700, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@Target}", 4700);
         });
 
         var (mainRdl, subreports) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
@@ -458,10 +409,7 @@ public sealed class PageBalanceVariablePrintTests
                 Name = "RtAmount", DataType = "Float64", SummarizedFieldName = "Amount", Function = AggregateFunction.Sum
             });
             AddPlacedFormula(r, f, SectionType.Details, "Target", targetText, 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@Target}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@Target}");
         });
 
         var result = await RenderSyntheticAsync(report, layout);
@@ -480,10 +428,7 @@ public sealed class PageBalanceVariablePrintTests
             f["InnerBad"] = new ReportFormula("Sum({Items.Amount})");
             r.Fields.Add(new FormulaField { Name = "InnerBad", FormulaText = "Sum({Items.Amount})", ResultType = "Float64" });
             AddPlacedFormula(r, f, SectionType.Details, "OuterCalc", "{@InnerBad} + 1", 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@OuterCalc}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@OuterCalc}");
         });
 
         var result = await RenderSyntheticAsync(report, layout);
@@ -496,10 +441,7 @@ public sealed class PageBalanceVariablePrintTests
         var (report, layout) = MakeSyntheticBindingReport((r, f) =>
         {
             AddPlacedFormula(r, f, SectionType.Details, "LineAmt", "{Items.Amount} * 2", 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + Sum({@LineAmt}); \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "Sum({@LineAmt})");
         });
 
         var result = await RenderSyntheticAsync(report, layout);
@@ -512,10 +454,7 @@ public sealed class PageBalanceVariablePrintTests
         var (report, layout) = MakeSyntheticBindingReport((r, f) =>
         {
             AddPlacedFormula(r, f, SectionType.Details, "BrokenCalc", "{Items.Amount} + {MissingTable.MissingCol}", 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@BrokenCalc}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@BrokenCalc}");
         });
 
         var result = await RenderSyntheticAsync(report, layout);
@@ -529,14 +468,57 @@ public sealed class PageBalanceVariablePrintTests
     {
         var (report, layout) = MakeSyntheticBindingReport((r, f) =>
         {
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@NoSuchFormula}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@NoSuchFormula}");
         });
 
         var result = await RenderSyntheticAsync(report, layout);
         Assert.Contains(result.Warnings, w => w.Contains("Cannot resolve the calculated field @NoSuchFormula in this report.", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AmbiguousCalculatedNamesCannotSubstituteAnotherFormulaInTheSubtotal(bool indirect)
+    {
+        var (report, layout) = MakeSyntheticBindingReport((r, f) =>
+        {
+            // Both names become Net_Amt in RDL. The first field would give 47.50 instead of 237.50.
+            f["Net Amt"] = new ReportFormula("{Items.Amount} * 2");
+            r.Fields.Add(new FormulaField { Name = "Net Amt", FormulaText = f["Net Amt"].Text, ResultType = "Float64" });
+            AddPlacedFormula(r, f, SectionType.Details, "Net_Amt", "{Items.Amount} * 10", 900);
+            if (indirect) AddPlacedFormula(r, f, SectionType.Details, "Total", "{@Net_Amt}", 4700);
+            AddSubtotal(r, f, indirect ? "{@Total}" : "{@Net_Amt}");
+        });
+        var result = await RenderSyntheticAsync(report, layout);
+        string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.DoesNotContain("SUB=", text);
+        Assert.Contains(result.Warnings, w => w.Contains("ambiguous", StringComparison.OrdinalIgnoreCase) &&
+            w.Contains("@Net_Amt", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NeighboringCalculatedValuesSurviveUnrelatedNamesAndText(bool literal)
+    {
+        var (report, layout) = MakeSyntheticBindingReport((r, f) =>
+        {
+            if (!literal)
+                r.Fields.Add(new DatabaseField { Name = "LineAmt_Stored", TableName = "Items", ColumnName = "LineAmt_Stored", DataType = "Double" });
+            AddPlacedFormula(r, f, SectionType.Details, "LineAmt",
+                literal ? "\"RunningValue(\" & ToText({Items.Id}, 0)" : "{Items.Amount} * 2", 900, literal ? "String" : "Float64");
+            string next = literal ? "Next({@LineAmt})" : "ToText(Next({@LineAmt}), 2)";
+            AddPlacedFormula(r, f, SectionType.Details, "Neighbor",
+                "WhilePrintingRecords; NumberVar visits; visits := visits + 1; " +
+                "If NextIsNull({@LineAmt}) Then \"END\" Else \"N=\" & " + next, 2800, "String");
+            AddPlacedFormula(r, f, SectionType.PageFooter, "Visits",
+                "WhilePrintingRecords; NumberVar visits; \"ROWS=\" & ToText(visits, 0)", 0, "String");
+        });
+        var result = await RenderSyntheticAsync(report, layout);
+        string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains("ROWS=2", text);
+        Assert.Contains(literal ? "N=RunningValue(2" : "N=25.00", text);
+        Assert.Empty(result.Warnings);
     }
 
     [Fact]
@@ -549,10 +531,7 @@ public sealed class PageBalanceVariablePrintTests
                 Name = "SharedName", DataType = "Float64", SummarizedFieldName = "Amount", Function = AggregateFunction.Sum
             });
             AddPlacedFormula(r, f, SectionType.Details, "SharedName", "{Items.Amount} * 10", 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@SharedName}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@SharedName}");
         });
 
         // PrintRunningTotalNames renames the running total before RDL conversion, so @SharedName
@@ -571,10 +550,7 @@ public sealed class PageBalanceVariablePrintTests
             // Formula named "Amount" collides with database column Items.Amount.
             // RdlConverter shadows the DB column so @Amount keeps its own formula (11.25*10 + 12.50*10 = 237.50).
             AddPlacedFormula(r, f, SectionType.Details, "Amount", "{Items.Amount} * 10", 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@Amount}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@Amount}");
         }, convertDatabaseNulls: true);
 
         var result = await RenderSyntheticAsync(report, layout);
@@ -593,10 +569,7 @@ public sealed class PageBalanceVariablePrintTests
                 Name = "SharedName", DataType = "Float64", SummarizedFieldName = "Amount", Function = AggregateFunction.Sum
             });
             AddPlacedFormula(r, f, SectionType.Details, "SharedName", "{Items.Amount} * 10", 900);
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@SharedName}; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@SharedName}");
         });
 
         // Without PrintRunningTotalNames.Bind, RdlConverter emits #SharedName's RunningValue under
@@ -642,10 +615,7 @@ public sealed class PageBalanceVariablePrintTests
         var (report, layout) = MakeSyntheticBindingReport((r, f) =>
         {
             AddPlacedFormula(r, f, SectionType.Details, "ArrCalc", "[1, 2, 3]", 900, "String");
-            AddPlacedFormula(r, f, SectionType.Details, "PageAdd",
-                "WhilePrintingRecords; NumberVar pgTot; pgTot := pgTot + {@ArrCalc}[1]; \"\"", 2800, "String");
-            AddPlacedFormula(r, f, SectionType.PageFooter, "PageShow",
-                "WhilePrintingRecords; NumberVar pgTot; \"SUB=\" & ToText(pgTot, 2)", 0, "String");
+            AddSubtotal(r, f, "{@ArrCalc}[1]");
         });
 
         var result = await RenderSyntheticAsync(report, layout);

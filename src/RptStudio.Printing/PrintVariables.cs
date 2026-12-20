@@ -964,26 +964,17 @@ internal sealed class PrintVariables
     {
         if (!scope.Layout.Formulas.TryGetValue(formulaName, out var rootFormula))
             throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
-        var definition = scope.Definition.Fields.OfType<FormulaField>()
+        // The converter keeps only one field per sanitized name. Check the owner of
+        // each RDL reference, including dependencies used by another calculated field.
+        static string Key(string field) => RdlConverter.SubreportRdlName("", field);
+        var formulas = scope.Definition.Fields.OfType<FormulaField>().ToLookup(f => Key(f.Name), StringComparer.OrdinalIgnoreCase);
+        var totals = scope.Definition.Fields.OfType<RunningTotalField>().Select(t => Key(t.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string rdlFieldName = Key(formulaName);
+        var definition = formulas[rdlFieldName]
             .FirstOrDefault(f => f.Name.Equals(formulaName, StringComparison.OrdinalIgnoreCase));
-        if (definition == null)
-            throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
-        string expression = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + name + "}" });
-        var fieldElement = fields.FirstOrDefault(f => f.Element(ns + "Value") != null &&
-            expression.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value", StringComparison.OrdinalIgnoreCase));
-        if (fieldElement == null)
-            throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
-        string rdlFieldName = (string)fieldElement.Attribute("Name")!;
-        string rdlValue = fieldElement.Element(ns + "Value")!.Value;
-
-        // Guard against RdlConverter name-collision skips where a running total or a
-        // ConvertDatabaseNulls database column owns the DataSet <Field Name="..."><Value>.
-        if (rdlValue.Contains("RunningValue(", StringComparison.OrdinalIgnoreCase) ||
-            scope.Definition.Fields.OfType<RunningTotalField>().Any(rt =>
-                expression.Equals(FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{@" + rt.Name + "}" }),
-                    StringComparison.OrdinalIgnoreCase)) ||
-            fields.Any(f => string.Equals((string?)f.Attribute("Name"), rdlFieldName + "_Stored", StringComparison.OrdinalIgnoreCase) &&
-                f.Element(ns + "DataField") != null))
+        var rdlValue = fields.FirstOrDefault(f => rdlFieldName.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))
+            ?.Element(ns + "Value")?.Value;
+        if (definition == null || rdlValue == null)
             throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
 
         var dataFields = fields.Select(e => e.Element(ns + "DataField")?.Value).OfType<string>()
@@ -1025,7 +1016,7 @@ internal sealed class PrintVariables
             },
             _ => throw new NotSupportedException($"Unsupported calculated field type '{definition.ResultType}' for {name}.")
         };
-        return new(name, expression[1..], type);
+        return new(name, $"Fields!{rdlFieldName}.Value", type);
 
         void Validate(string currentName, bool isRoot)
         {
@@ -1035,6 +1026,17 @@ internal sealed class PrintVariables
                 throw new NotSupportedException($"Circular or excessively nested calculated field {name}.");
             if (!scope.Layout.Formulas.TryGetValue(currentName, out var currentFormula))
                 throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
+            if (isRoot || !precomputedRecord)
+            {
+                string key = Key(currentName);
+                if (formulas[key].Skip(1).Any())
+                    throw new NotSupportedException($"The calculated field @{currentName} is ambiguous in this report.");
+                if (totals.Contains(key) || scope.Definition.ConvertDatabaseNulls && fields.Any(f =>
+                    f.Element(ns + "DataField") is { } data &&
+                    ((string?)f.Attribute("Name"))?.StartsWith(key + "_Stored", StringComparison.OrdinalIgnoreCase) == true &&
+                    Key(data.Value.Split('.')[^1]).Equals(key, StringComparison.OrdinalIgnoreCase)))
+                    throw new NotSupportedException($"Cannot resolve the calculated field @{currentName} in this report.");
+            }
             var check = FormulaEngine.CheckFormulas([currentFormula], scope.Layout.Inputs?.Types, scope.Layout.Functions)[0];
             if (isRoot) rootCheck = check;
             if (check.Error != null)
