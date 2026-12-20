@@ -1,3 +1,4 @@
+using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -51,28 +52,45 @@ internal static class PlacedFieldBindings
                 string source = matches[0], suffix = "." + field.FieldName;
                 if (!source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || source.Length <= suffix.Length) continue;
                 if (isSummary && source.IndexOfAny(['{', '}', '\r', '\n']) >= 0) continue;
-                string alias = source[..^suffix.Length];
-                var definitions = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, field.FieldName)).ToList();
-                if (definitions.Count > 0 && Names.Equals(definitions[0].TableName, alias)) continue;
-                if (!formulas.TryGetValue(source, out var formula))
-                {
-                    var database = definitions.FirstOrDefault(f => Names.Equals(f.TableName, alias));
-                    if (database == null)
-                    {
-                        var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(t.Alias.Length > 0 ? t.Alias : t.Name, alias));
-                        var column = schema?.Columns.FirstOrDefault(c => Names.Equals(c.Name, field.FieldName));
-                        if (column == null) continue;
-                        database = new DatabaseField { Name = column.Name, ColumnName = column.Name, TableName = alias, DataType = column.DataType };
-                        report.Fields.Add(database);
-                    }
-                    do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));
-                    formulas.Add(source, formula);
-                    report.Fields.Add(new FormulaField { Name = formula, FormulaText = "{" + source + "}", ResultType = database.DataType, DateOnly = database.DateOnly });
-                }
+                if (Bind(source, source[..^suffix.Length], field.FieldName) is not { } formula) continue;
                 objects[i] = new FieldObject { Name = field.Name, FieldName = "@" + formula, Bounds = field.Bounds,
                     SummaryFunction = field.SummaryFunction, PercentageOfGroupLevel = field.PercentageOfGroupLevel,
                     Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = field.SuppressOverride };
             }
+        }
+
+        // The converter discovers table-specific dataset fields from groups and formula
+        // fields before it translates record selection. Register the same bindings for
+        // columns read only by the filter, leaving the selection and its clauses intact.
+        if (shared.Count > 0 && report.RecordSelectionFormula is { Length: > 0 } selection)
+            foreach (var token in CrystalExpressions.Parse(selection).Tokens)
+            {
+                if (token.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm) continue;
+                string source = token.Text[1..^1].Trim();
+                int dot = source.LastIndexOf('.');
+                if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') continue;
+                string column = source[(dot + 1)..].Trim();
+                if (shared.Contains(column)) Bind(source, source[..dot].Trim(), column);
+            }
+
+        string? Bind(string source, string alias, string name)
+        {
+            if (formulas.TryGetValue(source, out var formula)) return formula;
+            var definitions = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, name)).ToList();
+            if (definitions.Count > 0 && Names.Equals(definitions[0].TableName, alias)) return null;
+            var database = definitions.FirstOrDefault(f => Names.Equals(f.TableName, alias));
+            if (database == null)
+            {
+                var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(t.Alias.Length > 0 ? t.Alias : t.Name, alias));
+                var column = schema?.Columns.FirstOrDefault(c => Names.Equals(c.Name, name));
+                if (column == null) return null;
+                database = new DatabaseField { Name = column.Name, ColumnName = column.Name, TableName = alias, DataType = column.DataType };
+                report.Fields.Add(database);
+            }
+            do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));
+            formulas.Add(source, formula);
+            report.Fields.Add(new FormulaField { Name = formula, FormulaText = "{" + source + "}", ResultType = database.DataType, DateOnly = database.DateOnly });
+            return formula;
         }
     }
 }
