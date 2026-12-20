@@ -127,6 +127,128 @@ public sealed class LinkedRowScopeTests
         Assert.Contains("$268.25", pages[^1]);
     }
 
+    private const string CustomerKey = "Pm-customer.customer_id";
+
+    private static byte[] OnDemandStatement(bool? optionalMinimum = null, bool indirect = false, string? initial = null)
+    {
+        var doc = ReportDocument.Open(Read("CustomerStatement.rpt"));
+        const string link = "{invoice.customer_id} = {?Pm-customer.customer_id}";
+        if (indirect)
+            doc = ReportDocument.Open(doc.SetScript(new("/1", "MatchesCustomer", "Crystal", "Boolean", link)));
+        if (optionalMinimum is bool optional)
+        {
+            doc = ReportDocument.Open(doc.SetParameter(new("/1", "Create", Definition: new ParameterDefinition
+            {
+                Name = "ChildMin", Type = "Number", PromptText = "Minimum invoice", Optional = optional, DefaultValue = initial
+            })));
+            var selection = doc.Layout.Subreports.Single(s => s.Id == "/1").Layout.Scripts.Single(s => s.Kind == "Record selection");
+            const string minimum = "{invoice.amount_gross} >= {?ChildMin}";
+            string rule = "Not ({payment_status.code} in [\"PAID\",\"VOID\"]) And " +
+                (indirect ? "{@MatchesCustomer}" : link) + " And " +
+                (optional ? "(Not HasValue({?ChildMin}) Or " + minimum + ")" : minimum);
+            doc = ReportDocument.Open(doc.SetScript(new("/1", selection.Name, "Crystal", "Boolean", rule)
+                { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        }
+        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Subreport1");
+        return doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value), [new("OnDemand", "true")]));
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "50")]
+    public async Task MissingSelectionPromptCannotBypassTheOnDemandInvoiceFilter(bool indirect, string? initial)
+    {
+        var template = OnDemandStatement(optionalMinimum: false, indirect, initial);
+        var data = Statement();
+        data["parameters"]!["Customer"] = null;
+        data["rows"]![1]!["customer.customer_id"] = null;
+        var input = JsonSerializer.SerializeToElement(data);
+        var main = await PrintedReport.RenderAsync(template, input);
+        foreach (string? key in new string?[] { null, "417" })
+        {
+            var target = Assert.Single(main.Links, link => link.Target.Parameters[CustomerKey] == key).Target;
+            var detail = await SubreportPreview.RenderAsync(template, input, [target]);
+            Assert.Empty(BreakdownAmounts(string.Join("\n", Pages(detail))));
+            Assert.Contains(detail.Warnings, w => w.Contains("ChildMin", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData(417, 0, false, "41.17")]
+    [InlineData(417, 40, true, "41.17")]
+    [InlineData(417, 50, false, null)]
+    [InlineData(0, 0, true, "70.07")]
+    [InlineData(null, 0, true, null)]
+    [InlineData(417, null, false, "41.17")]
+    public async Task InvoiceDrillUsesTheParentKeyAndTheEffectiveMinimum(int? customer, int? minimum, bool indirect, string? expected)
+    {
+        var template = OnDemandStatement(optionalMinimum: !minimum.HasValue, indirect);
+        var data = Statement();
+        data["parameters"]!["Customer"] = null;
+        foreach (var row in data["rows"]!.AsArray()) row!["customer.customer_id"] = customer;
+        if (minimum.HasValue)
+            data["subreportParameters"] = new JsonObject { ["/1"] = new JsonObject { ["ChildMin"] = minimum.Value } };
+        var input = JsonSerializer.SerializeToElement(data);
+        var main = await PrintedReport.RenderAsync(template, input);
+        var target = Assert.Single(main.Links).Target;
+        Assert.Equal(customer?.ToString(), target.Parameters[CustomerKey]);
+        var detail = await SubreportPreview.RenderAsync(template, input, [target]);
+        Assert.Equal(expected == null ? [] : new[] { expected }, BreakdownAmounts(string.Join("\n", Pages(detail))));
+        if (minimum.HasValue && customer.HasValue) Assert.Empty(detail.Warnings);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("invalid")]
+    public async Task UnansweredNumericLinkCannotMatchCustomerZero(string? key)
+    {
+        var template = OnDemandStatement();
+        var input = JsonSerializer.SerializeToElement(Statement());
+        var main = await PrintedReport.RenderAsync(template, input);
+        var target = Assert.Single(main.Links).Target;
+        target.Parameters[CustomerKey] = key;
+        var detail = await SubreportPreview.RenderAsync(template, input, [target]);
+        Assert.Empty(BreakdownAmounts(string.Join("\n", Pages(detail))));
+    }
+
+    [Fact]
+    public async Task EachOnDemandPlacementNeedsItsOwnSelectionAnswers()
+    {
+        var doc = ReportDocument.Open(Read("LinkedSubreport.rpt"));
+        string scope = Assert.Single(doc.Layout.Subreports).Id;
+        doc = ReportDocument.Open(doc.SetParameter(new(scope, "Create", Definition: new ParameterDefinition
+        {
+            Name = "Minimum", Type = "Number", PromptText = "Minimum line"
+        })));
+        var selection = Assert.Single(doc.Layout.Subreports).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new(scope, selection.Name, "Crystal", "Boolean",
+            "{CReport_Models_Customer.CustomerCity} = {?Child key} And {CReport_Models_Customer.CustomerID} >= {?Minimum}")
+            { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        foreach (string name in new[] { "ByName", "ByCity" })
+        {
+            int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", index), [new("OnDemand", "true")])));
+        }
+        var template = doc.SaveDesign(new());
+        var data = JsonNode.Parse(Read("LinkedSubreport.json"))!;
+        data["subreportParameters"] = new JsonObject { ["ByName"] = new JsonObject { ["Minimum"] = 12 } };
+        var input = JsonSerializer.SerializeToElement(data);
+        var main = await PrintedReport.RenderAsync(template, input);
+        Assert.Equal(4, main.Links.Count);
+        foreach (var link in main.Links)
+        {
+            var detail = await SubreportPreview.RenderAsync(template, input, [link.Target]);
+            string lines = string.Join("\n", Pages(detail));
+            Assert.Equal(link.Target.Parameters["Child key"] == "ParentA", lines.Contains("LineTwo"));
+            Assert.DoesNotContain("LineOne", lines);
+            Assert.DoesNotContain("LineAlt", lines);
+            Assert.DoesNotContain("Orphan", lines);
+        }
+    }
+
     [Fact]
     public async Task AnOnDemandChildCannotShowEveryLineWhenItsParentKeyIsNull()
     {

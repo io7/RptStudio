@@ -202,6 +202,45 @@ internal static class PrintSubreportParameters
         }
     }
 
+    // A drill-down is rendered as a root report. An unanswered parameter there
+    // normally bypasses the entire filter, including its parent comparison.
+    internal static bool HasDrillSelectionValues(SubreportObject placement, ReportLayout layout,
+        IReadOnlyDictionary<string, object?> values, bool savedSelection)
+    {
+        var fields = placement.Report!.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        if (fields.Count == 0) return true;
+        bool Answered(string name) => values.GetValueOrDefault(name) != null ||
+            (!placement.Links.ContainsKey(name) && !name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase) &&
+             !string.IsNullOrEmpty(fields[name].DefaultValue));
+
+        // Follow named formulas once. A guarded optional value can legitimately
+        // be absent, so inspect the same reachable branches as the print pass.
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>();
+        // The parsed placement can still carry the original selection after an edit.
+        if (layout.Selections.Record is { Length: > 0 } selection) pending.Enqueue(selection);
+        if (savedSelection && layout.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text is { Length: > 0 } saved)
+            pending.Enqueue(saved);
+        while (pending.TryDequeue(out string? source))
+        {
+            var folded = PrintParameters.FoldOptional(source, fields, Answered);
+            foreach (var token in CrystalExpressions.Parse(folded).Tokens)
+            {
+                if (token.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm || !seen.Add(token.Text)) continue;
+                if (token.Text.StartsWith("{@", StringComparison.Ordinal) && layout.Formulas.TryGetValue(token.Text[2..^1], out var formula))
+                    pending.Enqueue(formula.Text);
+                if (!token.Text.StartsWith("{?", StringComparison.Ordinal) || !fields.TryGetValue(token.Text[2..^1], out var field)) continue;
+                if (!Answered(field.Name)) return false;
+                if (values.GetValueOrDefault(field.Name) is not { } value || field.DataType == "String") continue;
+                // Blank and invalid numeric keys would otherwise become a real zero key.
+                if (string.IsNullOrWhiteSpace(value.ToString())) return false;
+                if (value is string && ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] },
+                    new Dictionary<string, object?> { [field.Name] = value }).Warnings.Count != 0) return false;
+            }
+        }
+        return true;
+    }
+
     internal static IEnumerable<ParameterField> SelectionLinks(SubreportObject placement)
     {
         if (placement.Report is not { RecordSelectionFormula: { Length: > 0 } selection } child ||

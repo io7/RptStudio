@@ -17,8 +17,10 @@ public static class SubreportPreview
         // A drill-down renders a child storage on its own. Its inherited clock must come
         // from the original main report, including when the user opens a tab later.
         var startedAt = path[0]?.StartedAtUnixSeconds;
-        var clock = PrintClock.Read(data, ReportDocument.OpenForPrint(template).FixedPrintClock,
+        var layout = ReportDocument.OpenForPrint(template);
+        var clock = PrintClock.Read(data, layout.FixedPrintClock,
             startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : null);
+        string scope = "";
         foreach (var target in path)
         {
             if (target is null || target.Section < 0 || target.Placement < 0)
@@ -28,7 +30,10 @@ public static class SubreportPreview
             var sub = parsed.Report?.Sections.ElementAtOrDefault(target.Section)?.Objects.OfType<SubreportObject>().ElementAtOrDefault(target.Placement);
             if (sub is not { OnDemand: true, Report: not null } || target.Parameters == null)
                 throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
-            data = ChildData(parsed.Report!, sub, data, target);
+            scope = PrintData.ChildScope(scope, sub);
+            layout = layout.Subreports.FirstOrDefault(s => s.Id == scope)?.Layout
+                ?? throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
+            data = ChildData(parsed.Report!, sub, data, target, layout, savedSelection);
             file.Position = 0;
             using var source = RootStorage.Open(file, StorageModeFlags.LeaveOpen);
             using var output = new MemoryStream();
@@ -40,7 +45,8 @@ public static class SubreportPreview
         return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection);
     }
 
-    private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target)
+    private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target,
+        ReportLayout layout, bool savedSelection)
     {
         string scope = PrintData.ChildScope("", sub);
         var result = new Dictionary<string, object?>();
@@ -68,7 +74,7 @@ public static class SubreportPreview
         }
         // A drill-down opens the child as a root report. Its selection must
         // still be scoped to the parent row that produced the link.
-        if (PrintSubreportParameters.SelectionLinks(sub).Any(p => parameters.GetValueOrDefault(p.Name) == null))
+        if (!PrintSubreportParameters.HasDrillSelectionValues(sub, layout, parameters, savedSelection))
         {
             result.Remove("tables");
             result["rows"] = Array.Empty<object>();
