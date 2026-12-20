@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -228,6 +230,30 @@ public sealed class EmbeddedTextElementTests
         Assert.Single(words, w => w.Text == "0.00" && w.BoundingBox.Left is > 420 and < 430);
         Assert.Single(words, w => w.Text == "0.00" && w.BoundingBox.Left > 530);
         var caption = Assert.Single(words, w => w.Text == "Grand");
+        Assert.InRange(page.Height - caption.Letters[0].StartBaseLine.Y, 186, 188);
+        Assert.DoesNotContain(page.Paths, p => p.IsStroked && p.GetBoundingRectangle() is { } box &&
+            box.Left is > 270 and < 280 && box.Height > 10);
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyParentOmitsTheLinkedFrameEvenWithDuplicateColumnNames(bool duplicate)
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt"));
+        var layout = ReportDocument.Open(file).Layout;
+        using var stream = new MemoryStream(file);
+        var report = RptParser.Parse(stream).Report!;
+        var key = report.Fields.OfType<DatabaseField>().First(f => f.ColumnName == "customer_id");
+        if (duplicate)
+            report.Fields.Insert(0, new DatabaseField { TableName = "alternate", ColumnName = key.ColumnName,
+                Name = key.Name, DataType = key.DataType });
+        using var data = JsonDocument.Parse("""{"rows":[],"subreports":{"/1":[]}}""");
+        var input = PrintData.Read(data.RootElement, report);
+        var print = await ModelPrinter.RenderAsync(report, input, new HashSet<string>(), layout: layout);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var caption = Assert.Single(page.GetWords(), w => w.Text == "Grand");
         Assert.InRange(page.Height - caption.Letters[0].StartBaseLine.Y, 186, 188);
         Assert.DoesNotContain(page.Paths, p => p.IsStroked && p.GetBoundingRectangle() is { } box &&
             box.Left is > 270 and < 280 && box.Height > 10);

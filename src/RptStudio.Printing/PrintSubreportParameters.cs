@@ -18,14 +18,18 @@ internal static class PrintSubreportParameters
     // SP40 AccSub prints the empty parent detail once. Its absent database
     // key supplies no linked child, even when the child has a visible border.
     // Leave the normal row and its parameter alone, including real zero keys.
-    internal static string SkipMissingParentLinks(ReportDefinition report, ReportLayout? layout, string rdl)
+    internal static HashSet<string> NumericDetailLinks(ReportDefinition report, ReportLayout? layout)
     {
         if (report.Groups.Count != 0 || report.DetailColumns != null || layout?.Inputs?.Nulls is not { ConvertDatabase: false } nulls
-            || report.Sections.Where(s => s.Type == SectionType.Details).ToArray() is not [var detail]) return rdl;
-        var children = detail.Objects.OfType<SubreportObject>()
+            || report.Sections.Where(s => s.Type == SectionType.Details).ToArray() is not [var detail]) return [];
+        return detail.Objects.OfType<SubreportObject>()
             .Where(s => !s.OnDemand && s.Links.Values.ToArray() is [var field]
                 && nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) == 1)
             .Select(s => RdlConverter.SubreportRdlName("Report_", s.SubreportName)).ToHashSet(StringComparer.Ordinal);
+    }
+
+    internal static string SkipMissingParentLinks(IReadOnlySet<string> children, string rdl)
+    {
         if (children.Count == 0) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;

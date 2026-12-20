@@ -127,6 +127,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 PrintNumberSpacing.Apply(definition, scope.Layout);
             }
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
+        // Resolve native column types before colliding link sources become formula aliases.
+        var numericDetailLinks = PrintSubreportParameters.NumericDetailLinks(printModel, layout);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
         var missingByStem = PrintData.MissingSubreportWarnings(printModel, overrides, compilation.Placements, subreportData, companions);
@@ -171,7 +173,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             // while the conversion markers still distinguish the two.
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
-        mainRdl = PrintSubreportParameters.SkipMissingParentLinks(printModel, layout, mainRdl);
+        mainRdl = PrintSubreportParameters.SkipMissingParentLinks(numericDetailLinks, mainRdl);
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
             definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
