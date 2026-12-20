@@ -154,6 +154,52 @@ public sealed class LinkedRowScopeTests
     }
 
     [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public async Task OptionalSelectionCannotWaiveANullParentKey(bool indirect, bool withMinimum, bool openOnly)
+    {
+        var doc = ReportDocument.Open(Read("CustomerStatement.rpt"));
+        const string guard = "Not HasValue({?Pm-customer.customer_id}) Or {invoice.customer_id} = {?Pm-customer.customer_id}";
+        if (indirect)
+            doc = ReportDocument.Open(doc.SetScript(new("/1", "MatchesCustomer", "Crystal", "Boolean", guard)));
+        string rule = indirect ? "{@MatchesCustomer}" : guard;
+        if (withMinimum)
+        {
+            doc = ReportDocument.Open(doc.SetParameter(new("/1", "Create", Definition: new ParameterDefinition
+            {
+                Name = "ChildMin", Type = "Number", PromptText = "Minimum invoice", Optional = true
+            })));
+            rule = "(" + rule + ") And (Not HasValue({?ChildMin}) Or {invoice.amount_gross} >= {?ChildMin})";
+            if (openOnly) rule = "Not ({payment_status.code} in [\"PAID\",\"VOID\"]) And " + rule;
+        }
+        var selection = doc.Layout.Subreports.Single(s => s.Id == "/1").Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var regular = doc.SetScript(new("/1", selection.Name, "Crystal", "Boolean", rule)
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        doc = ReportDocument.Open(regular);
+        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Subreport1");
+        var template = doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var data = Statement();
+        data["parameters"]!["Customer"] = null;
+        data["rows"]![1]!["customer.customer_id"] = null;
+        var input = JsonSerializer.SerializeToElement(data);
+        var main = await PrintedReport.RenderAsync(template, input);
+        string[] expected = openOnly ? ["41.17"] : ["41.17", "99.99", "88.88"];
+        foreach (string? key in new string?[] { null, "417" })
+        {
+            var target = Assert.Single(main.Links, link => link.Target.Parameters[CustomerKey] == key).Target;
+            var detail = await SubreportPreview.RenderAsync(template, input, [target]);
+            string[] amounts = BreakdownAmounts(string.Join("\n", Pages(detail)));
+            if (key == null) Assert.Empty(amounts);
+            else Assert.Equal(expected, amounts);
+        }
+        var inline = await PrintedReport.RenderAsync(regular, input);
+        Assert.Equal(expected, BreakdownAmounts(string.Join("\n", Pages(inline))));
+    }
+
+    [Theory]
     [InlineData(false, null)]
     [InlineData(true, null)]
     [InlineData(false, "50")]

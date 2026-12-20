@@ -318,7 +318,11 @@ internal static class PrintParameters
         }
         return current;
 
-        string Slice(ParseTreeNode n) => current.Substring(n.Span.Location.Position, n.Span.Length);
+        string Slice(ParseTreeNode node)
+        {
+            var (start, end) = Bounds(node);
+            return current[start..end];
+        }
         bool? BoolLiteral(ParseTreeNode n)
         {
             while (n.Token == null && n.ChildNodes.Count == 1) n = n.ChildNodes[0];
@@ -341,13 +345,13 @@ internal static class PrintParameters
                 n = n.ChildNodes[0];
             return n;
         }
-        void AddEdit(ParseTreeNode node, string replacement)
+        (int Start, int End) Bounds(ParseTreeNode node)
         {
             int start = node.Span.Location.Position;
             int end = start + node.Span.Length;
-            // Irony marks '(' and ')' as punctuation, so an inner expression span can stop before
-            // its closing ')' if a child was parenthesized. Consume any unmatched trailing ')'.
-            int depth = 0;
+            // Irony excludes outer punctuation. A parenthesized left or right
+            // operand can leave its opening or closing delimiter outside the span.
+            int depth = 0, missingOpen = 0;
             char quote = '\0';
             void Step(char ch, ref int index)
             {
@@ -362,15 +366,30 @@ internal static class PrintParameters
                 }
                 if (ch is '"' or '\'') quote = ch;
                 else if (ch == '(') depth++;
-                else if (ch == ')') depth--;
+                else if (ch == ')')
+                {
+                    if (depth > 0) depth--;
+                    else missingOpen++;
+                }
             }
             for (int i = start; i < end; i++) Step(current[i], ref i);
+            while (missingOpen > 0 && start > 0)
+            {
+                if (current[start - 1] == '(') missingOpen--;
+                else if (!char.IsWhiteSpace(current[start - 1])) break;
+                start--;
+            }
             while (depth > 0 && end < current.Length)
             {
                 int i = end;
                 Step(current[i], ref i);
                 end = i + 1;
             }
+            return (start, end);
+        }
+        void AddEdit(ParseTreeNode node, string replacement)
+        {
+            var (start, end) = Bounds(node);
             edits.Add((start, end - start, replacement));
         }
         void Visit(ParseTreeNode node)

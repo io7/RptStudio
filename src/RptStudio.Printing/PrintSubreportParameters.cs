@@ -227,6 +227,10 @@ internal static class PrintSubreportParameters
             pending.Enqueue(saved);
         while (pending.TryDequeue(out string? source))
         {
+            // Folding "Not HasValue(key) Or ..." can erase the parent comparison.
+            // A missing parent key still selects no rows, even inside a named formula.
+            if (source.Contains("HasValue", StringComparison.OrdinalIgnoreCase) &&
+                SelectionLinks(placement, source).Any(p => !Answered(p.Name))) return false;
             var folded = PrintParameters.FoldOptional(source, fields, Answered);
             foreach (var token in CrystalExpressions.Parse(folded).Tokens)
             {
@@ -245,10 +249,11 @@ internal static class PrintSubreportParameters
         return true;
     }
 
-    internal static IEnumerable<ParameterField> SelectionLinks(SubreportObject placement)
+    internal static IEnumerable<ParameterField> SelectionLinks(SubreportObject placement, string? selection = null)
     {
-        if (placement.Report is not { RecordSelectionFormula: { Length: > 0 } selection } child ||
-            !selection.Contains("{?", StringComparison.Ordinal)) yield break;
+        if (placement.Report is not { } child) yield break;
+        selection ??= child.RecordSelectionFormula;
+        if (selection == null || !selection.Contains("{?", StringComparison.Ordinal)) yield break;
         var references = CrystalExpressions.Parse(selection).Tokens
             .Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && t.Text.StartsWith("{?", StringComparison.Ordinal))
             .Select(t => t.Text[2..^1]).ToHashSet(StringComparer.OrdinalIgnoreCase);

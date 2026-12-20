@@ -44,6 +44,11 @@ internal static partial class PrintScripts
     internal static string? RecordSelection(ReportLayout layout)
     {
         string? selection = layout.Selections.Record;
+        // The converter emits no filter for a bare calculated field. Make the
+        // comparison explicit when the named formula itself is the predicate.
+        if (selection?.Trim() is { Length: > 3 } reference && reference.StartsWith("{@", StringComparison.Ordinal) &&
+            reference.EndsWith('}') && layout.Formulas.GetValueOrDefault(reference[2..^1])?.ResultKind == 3)
+            return reference + " = True";
         if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
         var match = NumericComparison().Match(selection);
         if (!match.Success) return selection;
