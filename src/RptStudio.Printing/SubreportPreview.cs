@@ -33,20 +33,22 @@ public static class SubreportPreview
             scope = PrintData.ChildScope(scope, sub);
             layout = layout.Subreports.FirstOrDefault(s => s.Id == scope)?.Layout
                 ?? throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
-            data = ChildData(parsed.Report!, sub, data, target, layout, savedSelection);
             file.Position = 0;
             using var source = RootStorage.Open(file, StorageModeFlags.LeaveOpen);
             using var output = new MemoryStream();
+            var child = source.OpenStorage(FormattableString.Invariant($"Subdocument {sub.SubdocumentIndex}"));
             using (var root = RootStorage.Create(output, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
-                NativeSubreport.CopyStorage(source.OpenStorage(FormattableString.Invariant($"Subdocument {sub.SubdocumentIndex}")), root);
+                NativeSubreport.CopyStorage(child, root);
             ReportDocument.CheckFileSize(output.Length);
             template = output.ToArray();
+            bool hasAnswers = child.EnumerateEntries().Any(e => e.Name.StartsWith("ReportParametersStream ", StringComparison.Ordinal));
+            data = ChildData(parsed.Report!, sub, data, target, layout, savedSelection, hasAnswers ? template : null);
         }
         return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection);
     }
 
     private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target,
-        ReportLayout layout, bool savedSelection)
+        ReportLayout layout, bool savedSelection, byte[]? childWithAnswers)
     {
         string scope = PrintData.ChildScope("", sub);
         var result = new Dictionary<string, object?>();
@@ -72,9 +74,21 @@ public static class SubreportPreview
                 }
             }
         }
-        // A drill-down opens the child as a root report. Its selection must
-        // still be scoped to the parent row that produced the link.
-        if (!PrintSubreportParameters.HasDrillSelectionValues(sub, layout, parameters, savedSelection))
+        // The extracted child owns its saved answers. Its prompt IDs can overlap
+        // with the parent's. Keep these values out of the explicit print overrides.
+        var selectionValues = parameters;
+        if (childWithAnswers != null)
+        {
+            var prompts = ReportDocument.OpenForPrint(childWithAnswers).Inputs?.Prompts;
+            var saved = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            var ranges = SavedParameterRanges.Read(childWithAnswers, sub.Report, prompts, saved);
+            foreach (var (name, intervals) in ranges) saved[name] = intervals;
+            selectionValues = new(parameters, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in saved)
+                if (!sub.Links.ContainsKey(name) && !name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase))
+                    selectionValues.TryAdd(name, value);
+        }
+        if (!PrintSubreportParameters.HasDrillSelectionValues(sub, layout, selectionValues, savedSelection))
         {
             result.Remove("tables");
             result["rows"] = Array.Empty<object>();
