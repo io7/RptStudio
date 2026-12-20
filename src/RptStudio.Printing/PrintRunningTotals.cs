@@ -657,7 +657,7 @@ internal sealed partial class PrintRunningTotals
         {
             var calcExpressions = fields.Elements(ns + "Field")
                 .Where(f => f.Element(ns + "Value") != null && f.Attribute("Name") != null)
-                .ToDictionary(f => f.Attribute("Name")!.Value, f => f.Element(ns + "Value")!.Value, StringComparer.OrdinalIgnoreCase);
+                .ToDictionary(f => f.Attribute("Name")!.Value, f => ProbeCode(f.Element(ns + "Value")!.Value), StringComparer.OrdinalIgnoreCase);
             dependent = computed.ToDictionary(
                 t => t.Field,
                 t => new HashSet<string>(StringComparer.OrdinalIgnoreCase) { t.Native.Name },
@@ -699,6 +699,12 @@ internal sealed partial class PrintRunningTotals
             }
         }
 
+        void MarkTotal(XElement box, Total target, int tooltipIndex)
+        {
+            PrintItemMarks.Append(box, $"\"{prefix}p|{totalTargets.Count.ToString(CultureInfo.InvariantCulture)}\"");
+            totalTargets.Add((target, tooltipIndex));
+        }
+
         foreach (var box in footerRows[^count..].SelectMany(row => row.Descendants(ns + "Textbox")))
         {
             string value = ((string?)box.Element(ns + "Value"))?.Trim() ?? "";
@@ -707,19 +713,23 @@ internal sealed partial class PrintRunningTotals
             string format = formatEl?.Value.Trim() ?? "";
             string? existingTooltip = box.Element(ns + "ToolTip")?.Value;
             int tooltipIndex = -1;
+            bool unsupportedVariable = false;
             if (pending != null && dependent != null && unsupported != null &&
                 existingTooltip != null && existingTooltip.StartsWith('=') &&
-                FieldReference().Matches(existingTooltip).Select(m => m.Groups[1].Value).ToArray() is { Length: > 0 } tooltipRefs &&
+                FieldReference().Matches(ProbeCode(existingTooltip)).Select(m => m.Groups[1].Value).ToArray() is { Length: > 0 } tooltipRefs &&
                 tooltipRefs.Any(dependent.ContainsKey))
             {
                 bool isVarTooltip = PrintVariables.IsMarked(existingTooltip);
                 string checkTooltip = isVarTooltip
                     ? existingTooltip.Replace("RowNumber(Nothing)", "0", StringComparison.Ordinal)
                     : existingTooltip;
-                string? tipReason = UnsupportedProbeReason(checkTooltip) ??
+                string? tipReason = UnsupportedProbeReason(ProbeCode(checkTooltip)) ??
                     tooltipRefs.Select(r => unsupported.GetValueOrDefault(r)).FirstOrDefault(r => r != null);
                 if (tipReason != null)
+                {
                     WarnSkippedPageFooter(tooltipRefs, tipReason);
+                    unsupportedVariable = isVarTooltip;
+                }
                 else
                 {
                     tooltipIndex = pending.Count;
@@ -727,27 +737,33 @@ internal sealed partial class PrintRunningTotals
                 }
             }
 
-            if (byValue.TryGetValue(value, out var total) && !format.StartsWith('=') &&
-                !string.Equals(format, "html", StringComparison.OrdinalIgnoreCase))
+            if (byValue.TryGetValue(value, out var total) && (pending == null || unsupportedVariable ||
+                !format.StartsWith('=') && !string.Equals(format, "html", StringComparison.OrdinalIgnoreCase)))
             {
-                PrintItemMarks.Append(box, $"\"{prefix}p|{totalTargets.Count.ToString(CultureInfo.InvariantCulture)}\"");
-                totalTargets.Add((total, tooltipIndex));
+                MarkTotal(box, total, tooltipIndex);
                 continue;
             }
             if (pending == null || dependent == null || unsupported == null || exprTargets == null) continue;
-            var valueRefs = FieldReference().Matches(value).Select(m => m.Groups[1].Value).ToArray();
-            var formatRefs = format.StartsWith('=') ? FieldReference().Matches(format).Select(m => m.Groups[1].Value).ToArray() : [];
+            string valueCode = value.StartsWith('=') ? ProbeCode(value) : "";
+            string formatCode = format.StartsWith('=') ? ProbeCode(format) : "";
+            var valueRefs = FieldReference().Matches(valueCode).Select(m => m.Groups[1].Value).ToArray();
+            var formatRefs = FieldReference().Matches(formatCode).Select(m => m.Groups[1].Value).ToArray();
             bool valueOrFormatDepends = valueRefs.Any(dependent.ContainsKey) || formatRefs.Any(dependent.ContainsKey);
             if (!valueOrFormatDepends && tooltipIndex < 0) continue;
             int valueIndex = -1;
             if (valueOrFormatDepends)
             {
-                string? exprReason = UnsupportedProbeReason(value) ??
-                    (format.StartsWith('=') ? UnsupportedProbeReason(format) : null) ??
+                string? exprReason = UnsupportedProbeReason(valueCode) ?? UnsupportedProbeReason(formatCode) ??
                     valueRefs.Concat(formatRefs).Select(r => unsupported.GetValueOrDefault(r)).FirstOrDefault(r => r != null);
                 if (exprReason != null)
                 {
                     WarnSkippedPageFooter(valueRefs.Concat(formatRefs), exprReason);
+                    // The renderer still has a format for this page. Supply the correct amount.
+                    if (total != null)
+                    {
+                        MarkTotal(box, total, tooltipIndex);
+                        continue;
+                    }
                     if (tooltipIndex < 0) continue;
                 }
                 else
@@ -775,6 +791,14 @@ internal sealed partial class PrintRunningTotals
                      ((string?)e.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray())
             PrintItemMarks.Append(item, tag);
     }
+
+    // Ignore caption text when looking for references and calls. RDL escapes a
+    // quote by doubling it, which matches as two adjacent quoted spans here.
+    private static string ProbeCode(string expression) =>
+        expression.Contains('"') ? QuotedText().Replace(expression, " ") : expression;
+
+    [GeneratedRegex("\"[^\"]*\"")]
+    private static partial Regex QuotedText();
 
     private static string? UnsupportedProbeReason(string expression)
     {
@@ -916,7 +940,7 @@ internal sealed partial class PrintRunningTotals
                     new XElement(ns + "Textbox",
                         new XAttribute("Name", $"Expr{idx}"),
                         new XElement(ns + "Value", cellExpr),
-                        new XElement(ns + "Tooltip", $"=CStr(Fields!{rowIdField}.Value) & \"|{idx.ToString(CultureInfo.InvariantCulture)}\""),
+                        new XElement(ns + "ToolTip", $"=CStr(Fields!{rowIdField}.Value) & \"|{idx.ToString(CultureInfo.InvariantCulture)}\""),
                         new XElement(ns + "CanGrow", "true"),
                         new XElement(ns + "Custom", new XElement(ns + "NoWrap", "true")),
                         style)));
@@ -997,9 +1021,10 @@ internal sealed partial class PrintRunningTotals
     /// the last record printed on or before its page (before any record its initial value). SP40
     /// formats a group or report footer that prints after the last record, suppressed records
     /// included, so then the last page shows the total's final value.</summary>
-    internal void ApplyPages(Pages pages)
+    internal IReadOnlyDictionary<PageItem, decimal?>? ApplyPages(Pages pages)
     {
-        if (pageFooterTexts.Count == 0 && pageFooterExpressionTexts.Count == 0) return;
+        if (pageFooterTexts.Count == 0 && pageFooterExpressionTexts.Count == 0) return null;
+        Dictionary<PageItem, decimal?>? amounts = null;
         var last = new int[lastRecords.Length];
         for (int n = 0; n < last.Length; n++) last[n] = Math.Max(lastRecords[n], n > 0 ? last[n - 1] : 0);
         bool closing = layout.Sections.Any(s => (s.Name.StartsWith("Group footer", StringComparison.Ordinal) ||
@@ -1013,6 +1038,13 @@ internal sealed partial class PrintRunningTotals
             text.Text = Display(value, text);
             if (footer.Tooltips != null && (uint)index < (uint)footer.Tooltips.Length)
                 text.Tooltip = footer.Tooltips[index];
+            else if (!string.IsNullOrEmpty(text.Tooltip) && footer.Total.Result is ValueKind.Int or ValueKind.Number or ValueKind.Currency)
+            {
+                // An unsupported rule can still have a tooltip evaluated on the next row.
+                // Pass the actual amount separately so the rule cannot restore that row's total.
+                amounts ??= new(ReferenceEqualityComparer.Instance);
+                amounts[text] = value == null ? null : System.Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+            }
         }
         foreach (var (page, text, expression) in pageFooterExpressionTexts)
         {
@@ -1029,6 +1061,7 @@ internal sealed partial class PrintRunningTotals
             if (expression.Tooltips != null)
                 text.Tooltip = expression.Tooltips[index];
         }
+        return amounts;
     }
 
     // The value as the engine prints the textbox: its format in the report's language.

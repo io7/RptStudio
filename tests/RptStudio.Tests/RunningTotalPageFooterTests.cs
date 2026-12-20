@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -937,6 +938,97 @@ public sealed class RunningTotalPageFooterTests
         string zeroLast = zeroLines.Select(l => l.Split(' ')[0]).Last();
         double zeroTotal = zeroRows.Sum(r => r.Qty ?? 0);
         Assert.Contains(zeroTotal.ToString("#,##0", CultureInfo.InvariantCulture), Assert.Single(NonDetailLines(zeroLines, zeroLast + " ")));
+    }
+
+    [Fact]
+    public async Task CaptionsWithQuotedNamesAndAggregateWordsUseThePageEndTotal()
+    {
+        const string caption = "Sum (USD) \"Globals!\"";
+        var rows = MakeRows(70);
+        var (report, layout) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(new TextObject
+            {
+                Name = "PfCaption", Text = caption + " {#QtySum}",
+                Bounds = new ObjectBounds(0, 0, 6200, 240),
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9 }
+            });
+        });
+        var (lines, warnings) = await PrintAsync(report, layout, ToJson(rows));
+        var (last, sum, _) = Page1Expectation(lines, rows);
+        Assert.InRange(last, 1, rows.Length - 1);
+        Assert.Equal($"1 {caption} {sum.ToString("0", CultureInfo.InvariantCulture)}", Assert.Single(NonDetailLines(lines, "1 ")));
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public async Task UnsupportedNumberRuleCannotReplaceThePageEndAmountWithTheNextRecord()
+    {
+        var rows = MakeRows(70);
+        var (report, layout) = MakeCustomPageFooterReport((r, _, objects) =>
+        {
+            var amount = new FieldObject
+            {
+                Name = "PfTotal", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 2000, 240),
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" }
+            };
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(amount);
+            objects.Add(new LayoutObject(amount.Name, "Field", "", false, amount.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum",
+                NumberDisplay = new NumberDisplay(2, null, 3),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DecimalPlaces", "Decimal places",
+                        "WhilePrintingRecords; Shared NumberVar acc; If Previous({Items.Id}) > acc Then 3 Else 1", "Crystal")
+                ]
+            });
+        });
+        var (lines, warnings) = await PrintPipelineAsync(report, layout, ToJson(rows));
+        var (last, amount, _) = Page1Expectation(lines, rows);
+        Assert.InRange(last, 1, rows.Length - 1);
+        Assert.Contains(warnings, w => w.Contains("#QtySum") && w.Contains("page-footer"));
+        var footer = Assert.Single(NonDetailLines(lines, "1 "));
+        Assert.Equal(amount, double.Parse(footer[2..], CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task PageDependentFormatKeepsTheBareTotalAtThePageEnd()
+    {
+        var (report, layout) = MakePageFooterReport(includeText: false, includeFormula: false);
+        var data = PrintData.Read(JsonSerializer.SerializeToElement(ToJson(MakeRows(5))), report);
+        var clock = PrintClock.Read();
+        var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+        var plan = Assert.IsType<PrintRunningTotals>(PrintRunningTotals.Plan(report, layout));
+        var rows = await PrintGroupSelection.PrepareRowsAsync(report, rdl, TableJoiner.QualifyColumns(report, data.Data!), null, data.Parameters, clock, layout, null);
+        var warnings = new List<string>();
+        await plan.ApplyAsync(report, rdl, rows, null, data.Parameters, clock, warnings);
+
+        var doc = XDocument.Parse(rdl);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var box = doc.Descendants(ns + "Footer").Descendants(ns + "Textbox")
+            .Single(t => t.Element(ns + "Value")?.Value == "=Fields!QtySum.Value");
+        box.Element(ns + "Style")!.SetElementValue(ns + "Format", "=IIf(Globals!PageNumber = 1, \"0.00\", \"0\")");
+        var marked = XDocument.Parse(await plan.RewriteAsync(doc.ToString(), warnings));
+        Assert.Contains(warnings, w => w.Contains("#QtySum") && w.Contains("page-level"));
+        var footer = marked.Descendants(ns + "Footer").Descendants(ns + "Textbox")
+            .Single(t => t.Element(ns + "Value")?.Value == "=Fields!QtySum.Value");
+        string prefix = Assert.Single(Regex.Matches(marked.ToString(), @"RptStudioRunningTotal[0-9a-f]{32}\|").Select(m => m.Value).Distinct());
+        var pages = new Majorsilence.Reporting.Rdl.Pages(null!);
+        var page = new Majorsilence.Reporting.Rdl.Page(1);
+        page.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|2" });
+        var text = new Majorsilence.Reporting.Rdl.PageText("60.00")
+        {
+            Tooltip = footer.Element(ns + "ToolTip")?.Value.Trim('=', '"'),
+            SI = new Majorsilence.Reporting.Rdl.StyleInfo { _Format = "0.00", Language = "en-US" }
+        };
+        page.AddObject(text);
+        pages.AddPage(page);
+        pages.AddPage(new Majorsilence.Reporting.Rdl.Page(2));
+        plan.ReadMarks(pages);
+        plan.ApplyPages(pages);
+        Assert.Equal("30.00", text.Text);
     }
 
     [Fact]
