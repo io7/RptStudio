@@ -57,6 +57,50 @@ public sealed class GroupSelectionAggregateTests
     }
 
     [Theory]
+    [InlineData("Sum({@Balance}, {customer.customer_id}) > 500 And {@Balance} >= 600")]
+    [InlineData("{@Balance} >= 600")]
+    [InlineData("IsNull({invoice_payment_totals.paid_total}) And {invoice.amount_gross} >= 600")]
+    public async Task GroupPredicateReadsAnOmittedPaymentAsNull(string selection)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt")));
+        var report = SelectGroups(doc, selection);
+        var data = StatementFormulaTests.WithEmptyBreakdown();
+        data["parameters"]!["Customer"] = new JsonArray(417, 418);
+        var rows = data["rows"]!.AsArray();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i]!.AsObject();
+            row["customer.customer_id"] = 417 + i;
+            row["invoice.customer_id"] = 417 + i;
+            row["invoice.invoice_id"] = 2301 + i;
+            row["invoice.amount_gross"] = i == 0 ? 550 : 700;
+            row["exchange_rate_latest.rate_to_usd"] = 1;
+            row.Remove("invoice_payment_totals.paid_total");
+        }
+
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Equal(["INV-002302"], words.Where(w => w.StartsWith("INV-", StringComparison.Ordinal)));
+        Assert.Contains("$700.00", words);
+    }
+
+    [Fact]
+    public async Task GroupPredicateFailureIdentifiesTheRecordInsteadOfKeepingTheGroup()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt")));
+        var report = SelectGroups(doc, """{customer.name}[Len({customer.name}) - 1] = "O" """);
+        using var data = JsonDocument.Parse("""
+            [{"customer.tier":"East","customer.name":"Ox"},{"customer.tier":"West","customer.name":"A"}]
+            """);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, data.RootElement));
+        Assert.Contains("Group selection", error.Message);
+        Assert.Contains("row 2", error.Message);
+        Assert.Contains("subscript", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task FormulaSummariesSkipNullResultsButKeepThoseDetailsInTheSelectedGroup(bool sparse)

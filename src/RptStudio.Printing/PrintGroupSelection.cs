@@ -220,6 +220,23 @@ internal static class PrintGroupSelection
         var calculated = new Dictionary<string, object?[]>(StringComparer.OrdinalIgnoreCase);
         var inputs = new List<FormulaEngine.Rule>();
         var omitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void CollectOmitted(FormulaEngine.Check check)
+        {
+            // As in record projection, only declared database fields can be absent as SQL NULL.
+            foreach (var reference in check.References)
+                if (layout?.Inputs?.Nulls?.Fields.ContainsKey(reference.Name.ToLowerInvariant()) == true &&
+                    PrintData.FindColumn(data, reference.Name) == null)
+                    omitted.Add(reference.Name);
+        }
+
+        JsonElement BindRow(Dictionary<string, object?> values)
+        {
+            foreach (string field in omitted) values.TryAdd(field, null);
+            var raw = JsonSerializer.SerializeToElement(values);
+            return layout?.Inputs?.Bind(raw) ?? raw;
+        }
+
         long remaining = availableCells ?? PrintData.MaxCells - (long)data.Rows.Count * data.Columns.Count;
         foreach (var name in aggregates.Select(a => a.ValueField).Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -232,11 +249,7 @@ internal static class PrintGroupSelection
                 if (check.Variables.Count > 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
                     check.Identifiers.Contains("whileprintingrecords") || check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#')))
                     throw new NotSupportedException($"Group selection needs {name} to be a formula calculated for each record before printing.");
-                // As in record projection, only declared database fields can be absent as SQL NULL.
-                foreach (var reference in check.References)
-                    if (layout?.Inputs?.Nulls?.Fields.ContainsKey(reference.Name.ToLowerInvariant()) == true &&
-                        PrintData.FindColumn(data, reference.Name) == null)
-                        omitted.Add(reference.Name);
+                CollectOmitted(check);
             }
             remaining -= data.Rows.Count;
             if (remaining < 0)
@@ -248,13 +261,7 @@ internal static class PrintGroupSelection
         {
             foreach (var batch in targetPartitions.Values.SelectMany(rows => rows).Chunk(64))
             {
-                var records = batch.Select(index =>
-                {
-                    var values = ReadRow(index);
-                    foreach (string field in omitted) values.TryAdd(field, null);
-                    var raw = JsonSerializer.SerializeToElement(values);
-                    return layout?.Inputs?.Bind(raw) ?? raw;
-                }).ToArray();
+                var records = batch.Select(index => BindRow(ReadRow(index))).ToArray();
                 var answers = FormulaEngine.EvaluateRows(records, definitions, inputs, printClock, false, declaredParameters,
                     functions, selections: layout?.Selections, inputs: layout?.Inputs);
                 for (int i = 0; i < batch.Length; i++)
@@ -274,6 +281,10 @@ internal static class PrintGroupSelection
             }
         }
 
+        // A predicate can read fields and named formulas independently of its summaries.
+        omitted.Clear();
+        if (layout?.Inputs?.Nulls != null)
+            foreach (var check in Dependencies(predicate, definitions, functions)) CollectOmitted(check);
         foreach (string key in partitionKeys)
         {
             int firstRowIndex = targetPartitions[key][0];
@@ -292,7 +303,7 @@ internal static class PrintGroupSelection
                 values[PrintGroupNumbers.Input] = printed.Levels[targetLevel];
                 foreach (var (name, value) in printed.Names) values[name] = value;
             }
-            evalRows.Add(JsonSerializer.SerializeToElement(values));
+            evalRows.Add(BindRow(values));
         }
 
         var rules = new List<FormulaEngine.Rule> { new("keep", predicate) };
@@ -304,11 +315,10 @@ internal static class PrintGroupSelection
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < partitionKeys.Count; i++)
         {
-            if (!results[i].TryGetValue("keep", out var answer) || answer.Error != null)
-            {
-                keptPartitions.Add(partitionKeys[i]);
-                continue;
-            }
+            if (!results[i].TryGetValue("keep", out var answer))
+                throw new InvalidDataException("The formula engine returned no group selection result.");
+            if (answer.Error != null)
+                throw new ArgumentException($"Group selection on row {targetPartitions[partitionKeys[i]][0] + 1}: {answer.Error}");
             if (IsTruthy(answer.Value))
                 keptPartitions.Add(partitionKeys[i]);
         }
