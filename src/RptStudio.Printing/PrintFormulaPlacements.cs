@@ -14,8 +14,8 @@ internal sealed class PrintFormulaPlacements : IDisposable
 
     internal void Mark(ReportDefinition report, ReportLayout layout, ref PrintConditionalFormats.Plan? formats)
     {
-        // A tabular detail row has no data column for the native Record Number field.
-        // Keep the placement identity so the printer can number the selected, sorted rows.
+        // Track the native Record Number placement through conversion, including
+        // the copy of a detail row or group header printed for an empty result.
         foreach (var band in layout.Sections)
             foreach (var item in band.Objects)
                 if (item.RecordNumberIndex is int index &&

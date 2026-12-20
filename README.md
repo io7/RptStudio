@@ -88,7 +88,7 @@ A refresh accepts up to 10,000 rows, two million cells and 8 MiB of preview data
 
 ## Print preview and PDF export
 
-If your design already has a **Record Number** field in Details, print preview and PDF export number the selected rows in print order. The count starts at 1 and continues across groups and pages.
+If your design already has a **Record Number** field in Details, print preview and PDF export number the selected rows in print order. The count starts at 1 and continues across groups and pages. When no records match, a visible **Record Number** in the main report’s Details or group header prints 1 in the empty section. The data fields stay blank.
 
 To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. If saved rows are missing, incomplete or unreadable, the editor refuses the load.
 

@@ -1,4 +1,5 @@
 using System.Text;
+using Majorsilence.Crystal.Model;
 using OpenMcdf;
 
 namespace RptStudio.Tests.Legacy85;
@@ -17,7 +18,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
 
     internal Dictionary<string, int> Positions { get; } = [];
     internal string? PromptDefault { get; init; }
-    internal bool RecordNumber { get; init; }
+    internal SectionType? RecordNumberSection { get; init; }
     internal bool SumGross { get; init; }
     internal (int Width, int Height)? HeaderLine { get; init; }
     internal int TitleLeft { get; init; } = 120;
@@ -168,10 +169,10 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Formula("total", "Gross", "{Orders.Amount} * 1.25", 0, "amount");
         if (groupOrder)
             Formula("order", "Group #1 Order", "if IsNull ({Orders.Customer}) then 2 else 2", 5, "key");
-        Int(RecordNumber ? 2 : 1);
+        Int(RecordNumberSection != null ? 2 : 1);
         Definition("SpecialVar", "page", "", 5, 4);
         Word(8);
-        if (RecordNumber)
+        if (RecordNumberSection != null)
         {
             Definition("SpecialVar", "recordNumber", "", 5, 4);
             Word(6);
@@ -256,14 +257,16 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
                 Int(2); Label(section, "customer", 120, "Customer"); Label(section, "price", 2080, "Price");
                 break;
             case "Detail":
-                Int(2 + (secondSource ? 1 : 0) + (RecordNumber ? 1 : 0));
+                Int(2 + (secondSource ? 1 : 0) + (RecordNumberSection == SectionType.Details ? 1 : 0));
                 Field(section, "number", 120, "key");
                 Field(section, "value", 2080, "amount");
                 if (secondSource) Field(section, "grade", 4020, "rating");
-                if (RecordNumber) Field(section, "sequence", 6000, "recordNumber");
+                if (RecordNumberSection == SectionType.Details) Field(section, "sequence", 6000, "recordNumber");
                 break;
             case "GroupHeader":
-                Int(1); Field(section, "groupLabel", 120, "groupName");
+                Int(RecordNumberSection == SectionType.GroupHeader ? 2 : 1);
+                Field(section, "groupLabel", 120, "groupName");
+                if (RecordNumberSection == SectionType.GroupHeader) Field(section, "sequence", 6000, "recordNumber");
                 break;
             case "GroupFooter":
                 Int(1); Label(section, "end", 120, "End of customer");
