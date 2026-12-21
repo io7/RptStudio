@@ -1,0 +1,68 @@
+# Report workflows and print references
+
+Start with the invoice handoff. It checks whether an edit in one editor survives a save in the other. It also checks that the child rows, amounts and page breaks survive both edits.
+
+## First workflow
+
+1. Copy `tests/fixtures/meridian/CustomerStatement.rpt` and load `InvoiceHandoff.json` from the same folder.
+2. Use the saved test inputs for Customer, StatementDate and ReportingCurrency. Keep the report date and child rows fixed.
+3. Change the main heading in Visual Studio. Save the copy, preview it and export the PDF.
+4. Open the copy in VS Code. Check the heading, change the child heading and save. Export again.
+5. Reopen the file in Visual Studio. Check both headings, the total of 174.75 and all three pages.
+6. Compare the exported pages with the previews. Check that the child edit left the parent-only pages unchanged.
+7. Check that the original file still has the same hash.
+
+[The Windows test](../tools/Test-InvoiceHandoff.ps1) specifies the expected text at each step. A matching Crystal export of this edited invoice is missing.
+
+## Coverage by task
+
+The examples use fictional data. Paths for reports and data start at [tests/fixtures](../tests/fixtures). Native means a later editable RPT file. Record the writer version separately if known. The desktop hosts are Visual Studio and VS Code. App rows use the .NET printing API. Unless a row says otherwise, the output is a PDF and the test supplies no prompts.
+
+**Tested** means the linked check covers the stated operation. **Missing** means the feature or reference is absent. **Open** means the operation needs verification. Each result applies only to the named example. A test of the engine leaves the installed editor check open.
+
+| Report and task | File, input and host | Read | Edit | Create | Expected result or gap |
+|---|---|---|---|---|---|
+| Invoice with child rows, save between editors | Native, invoice inputs above, desktop | Tested | Tested | Open | Three pages and the same total in both editors. See the first workflow. |
+| New table report, place a field and refresh | Native, `meridian/PreviewCustomers.sqlite`, Microsoft.Data.Sqlite, desktop | Tested | Tested | Tested | [New table tests](../tests/RptStudio.Tests/NewTableTests.cs) check printed rows. Check a changed database and a cancelled refresh on the target machine. |
+| SQL Server report, choose a table or view | Native, [fixture setup](../tools/New-SqlServerFixture.ps1), ODBC Driver 18, desktop | Open | Open | Open | [Source tests](../tests/RptStudio.Tests/SqlServerReportTests.cs) cover settings and failures. Target permissions and print reference remain open. |
+| Conditional text, use Format Editor | Native, `meridian/ConditionalFormatDialects.rpt`, desktop, offline | Tested | Tested | Open | Check [Crystal and Basic edits](../tools/Test-ConditionalFormats.ps1) and [script editing](../src/RptStudio.VSCode/test/report-scripts.cjs). Check the stored syntax after reopening. |
+| Currency, read two tables with the same column names | Generated native layout, synthetic joined rows, engine | Tested | Tested | Tested | [Currency tests](../tests/RptStudio.Tests/QualifiedCurrencyTests.cs) check each row and both field orders. The same value in both tables hides an incorrect binding. |
+| Multiple values, change prompts and print | Native, `MultiValuePrompts.rpt` and its JSON prompt lists, engine | Tested | Tested | Open | [Prompt tests](../tests/RptStudio.Tests/MultiValueParameterTests.cs) check printed values. Mixed ranges and single values need a separate example. |
+| Invoice aging, change a grid calculation | Native, `meridian/InvoiceAging.rpt`, fictional rows, engine | Tested | Tested | Open | [Grid tests](../tests/RptStudio.Tests/CrossTabCalculationTests.cs) check calculations. Verify new grids with multiple levels separately. |
+| Monthly chart, print stored rows | Native, pinned SavedOrders fixture, saved cache, engine | Tested | Tested | Open | [Chart tests](../tests/RptStudio.Tests/ChartTextPrintTests.cs) check six pages, colors and searchable labels. Exact geometry remains open. |
+| Legacy design, review losses and upgrade | 8.5, `Legacy85Upgrade.rpt`, desktop, offline | Tested | Missing on original | Tested for copies | [Copy tests](../tests/RptStudio.Tests/Legacy85/UpgradeCopyTests.cs) cover the new file. Check seven sections, two omitted search formulas and unchanged source bytes. |
+| Legacy design, print an upgraded copy | 8.5 to Schema-7, 23 pinned designs, synthetic JSON tables and prompts, engine | Tested | Open | Tested for copies | Compare both selections with archived pages. Check charts and cross-tabs separately from amounts. |
+| Catalog, supply linked tables from an app | Native, `meridian/ProductCatalog.rpt`, [DataSet example](examples/PrintFromDataSet/Program.cs), app | Tested | Open | Open | [DataSet tests](../tests/RptStudio.Tests/DataSetReportTests.cs) check saved links. A print from the consuming application is missing. |
+| New design, supply a table from an app | Native, [DataTable example](examples/PrintFromDataTable/Program.cs), app | Tested | Tested | Tested | [DataTable tests](../tests/RptStudio.Tests/DataTableReportTests.cs) cover the API. Compare the target application's PDF and physical output separately. |
+
+## Checks in both editors
+
+For each editable example, open the object from the canvas and outline. Right-click it and check the properties. Change one setting in Format Editor. Undo, redo, save and reopen in the other editor. Repeat for a new object. Check Crystal and Basic separately. Record the host version, command, saved value and PDF for each result.
+
+The [control checklist](../ROADMAP.md#control-authoring-parity) tracks the remaining objects. Keep drawings across pages, formatted text, group order, running totals, subreport links, maps, OLAP grids and OLE objects in scope. Physical printing, exports beyond PDF and the target application's driver and paper settings remain open.
+
+## Comparing prints
+
+Keep the report bytes, rows, prompt answers, clock, fonts, paper and reference pages fixed. Record substituted fonts. Keep these counts separate.
+
+* Print each of the 23 upgrades with its selection and with all three rows. Compare text, warnings and page count separately.
+* Score the 615 historical references twice. The second view corrects six inputs. Count the 40 child reports separately.
+* Compare 510 further pairs, including eight that require saved rows. Exclude the 40 temporary rule changes, 18 clock controls and two missing prompt cases from this score.
+* Compare 3,000 runs with the previous build. Check each refused input and its diagnostic. A refusal does not count as a matching PDF.
+
+For each page, record words, positions, font differences and graphics. Record missing references and any checks the measurement omits. Text agreement alone cannot establish image placement, drawing order or printer output.
+
+### Baseline for 0.3.263
+
+The comparison on 21 December 2026 used the source tree at `dd4eeb23` and archived SP40 pages. The historical results use the fixed clock from the previous build of that tree. The further pairs use a fresh render. Both use substitute fonts on Linux. The visible score accounts for clipping. The strict score retains the original text and shape measurements.
+
+| Set | Strict report matches | Strict page matches | Visible report matches |
+|---|---:|---:|---:|
+| Historical | 577/615 | 1,011/1,082 | 599/615 |
+| Same references with six input corrections | 583/615 | 1,021/1,082 | 605/615 |
+| Child reports | 40/40 | 40/40 | 40/40 |
+| Further pairs | 398/510 | 1,538/1,744 | 398/510 |
+
+All 510 pairs agreed on page count and words per page. The 112 differences involved 64 child headings, 36 layouts without explicit margins, four currency positions and eight charts. Repeat the comparison with Tahoma before attributing a difference to font metrics.
+
+The separate 8.5 comparison matched normalized text on 41 of 46 prints in each of en-US and C.UTF-8. The five differences occurred after clearing the selection. One affected currency formatting. The other four involved charts and a cross-tab.
