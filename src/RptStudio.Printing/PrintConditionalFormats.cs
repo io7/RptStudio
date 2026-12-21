@@ -744,6 +744,11 @@ internal static class PrintConditionalFormats
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
+        PlacedFieldBindings.RegisterFormatInputs(report, checks
+            .Where((check, i) => deferred.Contains(possible[i].Key) && check.Error == null)
+            .SelectMany(check => check.References)
+            .Select(reference => reference.Name));
+
         void MarkStaticDetailsShadows()
         {
             foreach (var obj in staticDetailsShadows)

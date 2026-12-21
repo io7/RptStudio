@@ -117,6 +117,7 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, bool> dropShadowDefaults = [];
     private readonly Dictionary<int, PrintDisplayTarget> displayFormats = [];
+    private readonly Dictionary<ReportDefinition, HashSet<string>> sharedColumns = [];
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
@@ -953,10 +954,15 @@ internal sealed class PrintVariables
         string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
         if (allowCalculated && fieldName.StartsWith('@'))
             return BindCalculatedInput(scope, fields, ns, doc, name, fieldName[1..], readColumns, callerName);
+        // Conversion may have retained only the first table's column for a bare name.
+        bool bare = !fieldName.Contains('.');
+        if (bare && !sharedColumns.ContainsKey(scope.Definition))
+            sharedColumns.Add(scope.Definition, PlacedFieldBindings.SharedColumns(scope.Definition));
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
-            (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || !fieldName.Contains('.') &&
+            (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || bare &&
              data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        if (matches.Length != 1) throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
+        if (matches.Length != 1 || bare && sharedColumns[scope.Definition].Contains(fieldName))
+            throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
     }

@@ -17,7 +17,7 @@ internal static class PlacedFieldBindings
         SharedColumns(report).Count > 0 || report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
             .Any(sub => sub.Report != null && HasSharedColumns(sub.Report));
 
-    private static HashSet<string> SharedColumns(ReportDefinition report) =>
+    internal static HashSet<string> SharedColumns(ReportDefinition report) =>
         report.DataSources.SelectMany(s => s.Tables).SelectMany(t => t.Columns.Select(c => (Table: t.Alias.Length > 0 ? t.Alias : t.Name, Column: c.Name)))
             .Concat(report.Fields.OfType<DatabaseField>().Where(f => f.TableName.Length > 0).Select(f => (f.TableName, f.ColumnName)))
             .GroupBy(p => p.Item2, Names).Where(g => g.Select(p => p.Item1).Distinct(Names).Skip(1).Any())
@@ -26,9 +26,7 @@ internal static class PlacedFieldBindings
     public static void Apply(ReportDefinition report, ReportLayout layout)
     {
         var shared = SharedColumns(report);
-        var formulas = new Dictionary<string, string>(Names);
-        var taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(Names);
-        int next = 0;
+        var bindings = new Bindings(report, shared);
         foreach (var band in layout.Sections)
         {
             var objects = report.Sections[band.FileIndex].Objects;
@@ -52,7 +50,7 @@ internal static class PlacedFieldBindings
                 string source = matches[0], suffix = "." + field.FieldName;
                 if (!source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || source.Length <= suffix.Length) continue;
                 if (isSummary && source.IndexOfAny(['{', '}', '\r', '\n']) >= 0) continue;
-                if (Bind(source, source[..^suffix.Length], field.FieldName) is not { } formula) continue;
+                if (bindings.Bind(source, source[..^suffix.Length], field.FieldName) is not { } formula) continue;
                 objects[i] = new FieldObject { Name = field.Name, FieldName = "@" + formula, Bounds = field.Bounds,
                     SummaryFunction = field.SummaryFunction, PercentageOfGroupLevel = field.PercentageOfGroupLevel,
                     Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = field.SuppressOverride };
@@ -66,14 +64,38 @@ internal static class PlacedFieldBindings
             foreach (var token in CrystalExpressions.Parse(selection).Tokens)
             {
                 if (token.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm) continue;
-                string source = token.Text[1..^1].Trim();
-                int dot = source.LastIndexOf('.');
-                if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') continue;
-                string column = source[(dot + 1)..].Trim();
-                if (shared.Contains(column)) Bind(source, source[..dot].Trim(), column);
+                bindings.Register(token.Text[1..^1].Trim());
             }
+    }
 
-        string? Bind(string source, string alias, string name)
+    // A display rule is evaluated after conversion, so the converter cannot see its
+    // field references. Give each qualified input its own dataset column just as
+    // we do for a placement or a record selection.
+    internal static void RegisterFormatInputs(ReportDefinition report, IEnumerable<string> sources)
+    {
+        var qualified = sources.Where(s => s.Contains('.')).ToHashSet(Names);
+        if (qualified.Count == 0) return;
+        var shared = SharedColumns(report);
+        if (shared.Count == 0) return;
+        var bindings = new Bindings(report, shared);
+        foreach (string source in qualified) bindings.Register(source);
+    }
+
+    private sealed class Bindings(ReportDefinition report, HashSet<string> shared)
+    {
+        private readonly Dictionary<string, string> formulas = new(Names);
+        private readonly HashSet<string> taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(Names);
+        private int next;
+
+        public void Register(string source)
+        {
+            int dot = source.LastIndexOf('.');
+            if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') return;
+            string column = source[(dot + 1)..].Trim();
+            if (shared.Contains(column)) Bind(source, source[..dot].Trim(), column, registerOnly: true);
+        }
+
+        public string? Bind(string source, string alias, string name, bool registerOnly = false)
         {
             if (formulas.TryGetValue(source, out var formula)) return formula;
             var definitions = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, name)).ToList();
@@ -87,9 +109,11 @@ internal static class PlacedFieldBindings
                 database = new DatabaseField { Name = column.Name, ColumnName = column.Name, TableName = alias, DataType = column.DataType };
                 report.Fields.Add(database);
             }
+            string expression = "{" + source + "}";
+            if (registerOnly && report.Fields.OfType<FormulaField>().Any(f => Names.Equals(f.FormulaText, expression))) return null;
             do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));
             formulas.Add(source, formula);
-            report.Fields.Add(new FormulaField { Name = formula, FormulaText = "{" + source + "}", ResultType = database.DataType, DateOnly = database.DateOnly });
+            report.Fields.Add(new FormulaField { Name = formula, FormulaText = expression, ResultType = database.DataType, DateOnly = database.DateOnly });
             return formula;
         }
     }
