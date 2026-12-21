@@ -1,3 +1,4 @@
+using System.Data;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
@@ -31,7 +32,9 @@ internal static class PlacedFieldBindings
             var aliases = tables.Select(TableName).ToHashSet(Names);
             var owners = tables.Where(t => !aliases.Contains(t.Name)).GroupBy(t => t.Name, Names)
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => TableName(g.Single()), Names);
-            fields = fields.Select(f => (Table: owners.GetValueOrDefault(f.Table, f.Table), f.Column));
+            var declared = schema.Select(p => p.Column).ToHashSet(Names);
+            fields = fields.Select(f => (Table: owners.GetValueOrDefault(f.Table, f.Table), f.Column))
+                .Where(f => aliases.Contains(f.Table) || !declared.Contains(f.Column));
         }
         return schema.Concat(fields)
             .GroupBy(p => bareInput ? p.Column : RdlConverter.SubreportRdlName("", p.Column), Names)
@@ -41,19 +44,18 @@ internal static class PlacedFieldBindings
 
     private static string TableName(TableDefinition table) => table.Alias.Length > 0 ? table.Alias : table.Name;
 
-    // Do not manufacture another database field if the one unaliased table
-    // already supplies this column under its physical name.
-    internal static string? PhysicalSource(ReportDefinition report, string source)
+    // Only a unique physical table can stand in for its saved alias.
+    internal static DatabaseField? PhysicalField(ReportDefinition report, string source)
     {
         int dot = source.LastIndexOf('.');
-        if (dot <= 0) return null;
+        if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') return null;
         string alias = source[..dot], column = source[(dot + 1)..];
         var tables = report.DataSources.SelectMany(s => s.Tables).ToArray();
         var table = tables.FirstOrDefault(t => Names.Equals(t.Alias, alias));
         if (table == null || table.Name.Length == 0 || tables.Any(t => Names.Equals(TableName(t), table.Name)) ||
             tables.Count(t => Names.Equals(t.Name, table.Name)) != 1) return null;
-        return report.Fields.OfType<DatabaseField>().Any(f => Names.Equals(f.TableName, table.Name) && Names.Equals(f.ColumnName, column))
-            ? table.Name + "." + column : null;
+        var fields = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, column));
+        return fields.Any(f => Names.Equals(f.TableName, alias)) ? null : fields.FirstOrDefault(f => Names.Equals(f.TableName, table.Name));
     }
 
     public static void Apply(ReportDefinition report, ReportLayout layout)
@@ -104,11 +106,27 @@ internal static class PlacedFieldBindings
     // A display rule is evaluated after conversion, so the converter cannot see its
     // field references. Give each qualified input its own dataset column just as
     // we do for a placement or a record selection.
-    internal static void RegisterFormatInputs(ReportDefinition report, IReadOnlySet<string> sources)
+    internal static void RegisterFormatInputs(ReportDefinition report, IReadOnlySet<string> sources, IReadOnlySet<DataTable> tables)
     {
         if (sources.Count == 0) return;
         var bindings = new Bindings(report);
-        foreach (string source in sources) bindings.Register(source);
+        foreach (string source in sources)
+        {
+            // A joined table uses aliases. Prejoined rows can still use the
+            // original table name. Keep one owner when all rows agree.
+            if (PhysicalField(report, source) is { } field)
+            {
+                string physical = field.TableName + "." + field.ColumnName;
+                if (!tables.Any(t => t.Columns.Contains(source)))
+                {
+                    bindings.Register(physical);
+                    continue;
+                }
+                if (tables.All(t => t.Columns.Contains(source) && !t.Columns.Contains(physical)))
+                    field.TableName = source[..source.LastIndexOf('.')];
+            }
+            bindings.Register(source);
+        }
     }
 
     private sealed class Bindings(ReportDefinition report)
@@ -132,7 +150,6 @@ internal static class PlacedFieldBindings
             var database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && Names.Equals(f.TableName, alias));
             if (database == null)
             {
-                if (registerOnly && PhysicalSource(report, source) != null) return null;
                 var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(TableName(t), alias));
                 if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
                 database = new DatabaseField { Name = column.Name, ColumnName = column.Name,

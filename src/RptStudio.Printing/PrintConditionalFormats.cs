@@ -753,7 +753,7 @@ internal static class PrintConditionalFormats
             if (script.Current != null && (rule.Property == "SuppressDuplicate" || check.Identifiers.Contains("currentfieldvalue")))
                 formatInputs.Add(script.Current);
         }
-        PlacedFieldBindings.RegisterFormatInputs(report, formatInputs);
+        PlacedFieldBindings.RegisterFormatInputs(report, formatInputs, tables);
 
         void MarkStaticDetailsShadows()
         {

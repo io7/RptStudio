@@ -87,6 +87,20 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Sign"));
     }
 
+    [Theory]
+    [InlineData("Other", false)]
+    [InlineData("Other", true)]
+    [InlineData("Sign", false)]
+    [InlineData("Sign", true)]
+    public async Task SavedPhysicalFieldUsesTheSuppliedColumn(string otherSign, bool aliasRows)
+    {
+        var print = await Print(true, false, otherSign: otherSign, physical: true, aliasRows: aliasRows);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+    }
+
     [Fact]
     public async Task AFormulaCanNameTheSameColumnWithAndWithoutItsAlias()
     {
@@ -115,7 +129,7 @@ public sealed class QualifiedCurrencyTests
 
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -150,7 +164,7 @@ public sealed class QualifiedCurrencyTests
         report.Fields.Clear();
         foreach (var table in tables)
             foreach (var column in table.Columns)
-                report.Fields.Add(new DatabaseField { TableName = physical && column.Name == sign ? table.Name : table.Alias,
+                report.Fields.Add(new DatabaseField { TableName = physical && table.Alias == "Orders" && column.Name == sign ? table.Name : table.Alias,
                     Name = column.Name, ColumnName = column.Name, DataType = column.DataType });
 
         if (schemaOnly)
@@ -179,7 +193,7 @@ public sealed class QualifiedCurrencyTests
         var rows = JsonSerializer.SerializeToElement(new[] { Row(12.34m, "AA"), Row(56.78m, "CC") });
         Dictionary<string, object> Row(decimal amount, string symbol) => new()
         {
-            ["Orders.Amount"] = amount, [(physical ? "OrderLines." : "Orders.") + sign] = symbol,
+            ["Orders.Amount"] = amount, [(physical && !aliasRows ? "OrderLines." : "Orders.") + sign] = symbol,
             ["Prices.Amount"] = 99.99m, ["Prices." + otherSign] = "BB"
         };
         var originals = new Dictionary<DataRow, JsonElement>();

@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
@@ -145,6 +146,11 @@ internal sealed class PrintTextElements
         // the XML can point to raw storage before Crystal's null conversion.
         foreach (var (source, column) in GroupedColumns(null, report))
             fields.TryAdd(source, column);
+        var shadowed = ShadowedColumns(null, report);
+        if (shadowed.Count > 0)
+            foreach (var field in report.Fields.OfType<DatabaseField>())
+                if (shadowed.TryGetValue(RdlConverter.SubreportRdlName("", field.ColumnName), out var column))
+                    fields.TryAdd(field.TableName + "." + field.ColumnName, column);
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
@@ -180,7 +186,11 @@ internal sealed class PrintTextElements
                     Add(element.Column == null ? span : "Fields!" + element.Column + ".Value", span);
                     if (run.IsField)
                     {
-                        if (element.PrintedName != null) element.ValueFormat = format(run.Text[1..^1]);
+                        string reference = run.Text[1..^1];
+                        if (element.PrintedName != null) element.ValueFormat = format(reference);
+                        if (!fields.ContainsKey(reference) && PlacedFieldBindings.PhysicalField(report, reference) is { } saved &&
+                            fields.TryGetValue(saved.TableName + "." + saved.ColumnName, out var column))
+                            fields.Add(reference, column);
                         // Text beside the reference selects the converter's joined date/number
                         // display and HTML escaping for the actual field or parameter value.
                         string field = FieldValue(null, run.Text + "</span>", fields, groups, report.ReportComments, report.ReportTitle, parameters, format, e => HtmlValue(null, e));
@@ -237,6 +247,8 @@ internal sealed class PrintTextElements
     private static extern Dictionary<string, string> KnownFields(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupedColumns")]
     private static extern Dictionary<string, string> GroupedColumns(RdlConverter? _, ReportDefinition report);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ShadowedColumns")]
+    private static extern Dictionary<string, string> ShadowedColumns(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildParameterMap")]
     private static extern Dictionary<string, string> ParameterNames(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]
