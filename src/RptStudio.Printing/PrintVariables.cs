@@ -958,6 +958,8 @@ internal sealed class PrintVariables
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
             (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || bare &&
              data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (!bare && matches.Length == 0 && PlacedFieldBindings.PhysicalSource(scope.Definition, fieldName) is { } physical)
+            matches = fields.Where(e => string.Equals(e.Element(ns + "DataField")?.Value, physical, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (matches.Length != 1 || Ambiguous(scope.Definition, fieldName))
             throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];

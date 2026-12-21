@@ -20,17 +20,40 @@ internal static class PlacedFieldBindings
 
     internal static HashSet<string> SharedColumns(ReportDefinition report, bool bareInput = false)
     {
-        var schema = report.DataSources.SelectMany(s => s.Tables)
-            .SelectMany(t => t.Columns.Select(c => (t.Alias.Length > 0 ? t.Alias : t.Name, c.Name)));
+        var tables = report.DataSources.SelectMany(s => s.Tables).ToArray();
+        var schema = tables.SelectMany(t => t.Columns.Select(c => (Table: TableName(t), Column: c.Name)));
         var fields = report.Fields.OfType<DatabaseField>().Where(f => f.TableName.Length > 0)
-            .Select(f => (f.TableName, f.ColumnName));
-        // The schema can use an alias while a field still has its physical or former
-        // table name. Count owners in each source separately for an unqualified read.
-        return (bareInput ? Repeated(schema).Concat(Repeated(fields)) : Repeated(schema.Concat(fields))).ToHashSet(Names);
+            .Select(f => (Table: f.TableName, Column: f.ColumnName));
+        if (bareInput)
+        {
+            // A parsed field may still carry the physical table name. Combine
+            // both sources of column ownership without counting an alias twice.
+            var aliases = tables.Select(TableName).ToHashSet(Names);
+            var owners = tables.Where(t => !aliases.Contains(t.Name)).GroupBy(t => t.Name, Names)
+                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => TableName(g.Single()), Names);
+            fields = fields.Select(f => (Table: owners.GetValueOrDefault(f.Table, f.Table), f.Column));
+        }
+        return schema.Concat(fields)
+            .GroupBy(p => bareInput ? p.Column : RdlConverter.SubreportRdlName("", p.Column), Names)
+            .Where(g => g.Select(p => p.Table).Distinct(Names).Skip(1).Any())
+            .SelectMany(g => g.Select(p => p.Column)).ToHashSet(Names);
+    }
 
-        static IEnumerable<string> Repeated(IEnumerable<(string Table, string Column)> columns) =>
-            columns.GroupBy(p => p.Column, Names).Where(g => g.Select(p => p.Table).Distinct(Names).Skip(1).Any())
-                .Select(g => g.Key);
+    private static string TableName(TableDefinition table) => table.Alias.Length > 0 ? table.Alias : table.Name;
+
+    // Do not manufacture another database field if the one unaliased table
+    // already supplies this column under its physical name.
+    internal static string? PhysicalSource(ReportDefinition report, string source)
+    {
+        int dot = source.LastIndexOf('.');
+        if (dot <= 0) return null;
+        string alias = source[..dot], column = source[(dot + 1)..];
+        var tables = report.DataSources.SelectMany(s => s.Tables).ToArray();
+        var table = tables.FirstOrDefault(t => Names.Equals(t.Alias, alias));
+        if (table == null || table.Name.Length == 0 || tables.Any(t => Names.Equals(TableName(t), table.Name)) ||
+            tables.Count(t => Names.Equals(t.Name, table.Name)) != 1) return null;
+        return report.Fields.OfType<DatabaseField>().Any(f => Names.Equals(f.TableName, table.Name) && Names.Equals(f.ColumnName, column))
+            ? table.Name + "." + column : null;
     }
 
     public static void Apply(ReportDefinition report, ReportLayout layout)
@@ -109,10 +132,11 @@ internal static class PlacedFieldBindings
             var database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && Names.Equals(f.TableName, alias));
             if (database == null)
             {
-                var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(t.Alias.Length > 0 ? t.Alias : t.Name, alias));
+                if (registerOnly && PhysicalSource(report, source) != null) return null;
+                var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(TableName(t), alias));
                 if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
                 database = new DatabaseField { Name = column.Name, ColumnName = column.Name,
-                    TableName = schema.Alias.Length > 0 ? schema.Alias : schema.Name, DataType = column.DataType };
+                    TableName = TableName(schema), DataType = column.DataType };
                 report.Fields.Add(database);
                 taken.Add(database.Name);
             }

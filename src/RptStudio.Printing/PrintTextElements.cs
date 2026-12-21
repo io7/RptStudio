@@ -141,21 +141,17 @@ internal sealed class PrintTextElements
         XNamespace ns = doc.Root!.Name.Namespace;
         var textObjects = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().ToLookup(o => RdlConverter.SubreportRdlName("", o.Name));
         var fields = KnownFields(null, report);
-        // Rewriting a styled text run happens after conversion. Keep the table's
-        // dataset name so the printed value and CurrentFieldValue use the same row.
-        var dataSet = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
-            .FirstOrDefault(e => (string?)e.Attribute("Name") == "DataSet1");
-        foreach (var field in dataSet?.Element(ns + "Fields")?.Elements(ns + "Field") ?? [])
-            if (field.Element(ns + "DataField")?.Value is { } source && source.Contains('.') &&
-                (string?)field.Attribute("Name") is { } column)
-                fields.TryAdd(source, column);
+        // Resolve the same qualified names as the converter. The DataField in
+        // the XML can point to raw storage before Crystal's null conversion.
+        foreach (var (source, column) in GroupedColumns(null, report))
+            fields.TryAdd(source, column);
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
         foreach (var (name, elements) in names)
         {
             if (boxes[name].ToArray() is not [var box] || textObjects[name].ToArray() is not [var source] ||
-                box.Element(ns + "Style") is not { } style || box.Element(ns + "Value") is not { } value) continue;
+                box.Element(ns + "Value") is not { } value) continue;
             var format = EmbeddedFormats(null, source, report);
             var expression = new List<string>();
             var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
@@ -204,6 +200,9 @@ internal sealed class PrintTextElements
             }
             if (expression.Count == 0) continue;
             value.Value = "=" + string.Join(" & ", expression);
+            // The converter omits Style for a text box with only run-level formatting.
+            var style = box.Element(ns + "Style");
+            if (style == null) box.Add(style = new XElement(ns + "Style"));
             style.SetElementValue(ns + "Format", "html");
             if (emptyExpression != null)
             {
@@ -236,6 +235,8 @@ internal sealed class PrintTextElements
     private static extern ObjectFormat? HtmlBaseFormat(RdlConverter? _, TextObject source);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildKnownFieldsMap")]
     private static extern Dictionary<string, string> KnownFields(RdlConverter? _, ReportDefinition report);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupedColumns")]
+    private static extern Dictionary<string, string> GroupedColumns(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildParameterMap")]
     private static extern Dictionary<string, string> ParameterNames(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]

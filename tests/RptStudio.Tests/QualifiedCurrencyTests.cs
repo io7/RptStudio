@@ -81,9 +81,30 @@ public sealed class QualifiedCurrencyTests
     }
 
     [Fact]
-    public async Task EmbeddedStyleReadsItsOwnTableThroughCurrentFieldValue()
+    public async Task SchemaAndFieldListCanEachSupplyOneOwner()
     {
-        var print = await Print(true, false, "{Prices.Sign}", embedded: true);
+        var print = await Print(true, false, "{Sign}", schemaOnly: true, incompleteSchema: true);
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Sign"));
+    }
+
+    [Fact]
+    public async Task AFormulaCanNameTheSameColumnWithAndWithoutItsAlias()
+    {
+        var print = await Print(true, false, "If RecordNumber = 1 Then {Orders.Sign} Else {Sign}",
+            otherSign: "Other", physical: true);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+    }
+
+    [Theory]
+    [InlineData("If RecordNumber = 1 And CurrentFieldValue = \"AA\" Then crRed Else crBlack")]
+    [InlineData("If RecordNumber = 1 Then crRed Else crBlack")]
+    [InlineData("If CurrentFieldValue = \"AA\" Then crRed Else crBlack")]
+    public async Task EmbeddedTextAndStyleReadTheSameTable(string color)
+    {
+        var print = await Print(true, false, "{Prices.Sign}", color: color);
         Assert.Empty(print.Warnings);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
         var words = pdf.GetPage(1).GetWords().ToArray();
@@ -93,7 +114,8 @@ public sealed class QualifiedCurrencyTests
     }
 
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
-        bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false, bool embedded = false)
+        bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
+        bool incompleteSchema = false, string? color = null)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -134,6 +156,9 @@ public sealed class QualifiedCurrencyTests
         if (schemaOnly)
             report.Fields.RemoveAll(f => f is DatabaseField { TableName: "Orders", ColumnName: "Sign" });
 
+        if (incompleteSchema)
+            tables.Single(t => t.Alias == "Prices").Columns.RemoveAll(c => c.Name == "Sign");
+
         if (imported == "{@Symbol}")
         {
             report.Fields.Add(new FormulaField { Name = "Symbol", FormulaText = "{Sign}", ResultType = "String" });
@@ -141,10 +166,9 @@ public sealed class QualifiedCurrencyTests
                 { Name = "PlacedSymbol", FieldName = "@Symbol", Bounds = new(2600, 0, 1800, 260) });
             layout = layout with { Formulas = new Dictionary<string, ReportFormula> { ["Symbol"] = new("{Sign}") } };
         }
-        if (embedded)
+        if (color != null)
         {
             const string text = "{Orders.Sign}";
-            const string color = "If RecordNumber = 1 And CurrentFieldValue = \"AA\" Then crRed Else crBlack";
             var element = new LayoutTextElement(0, 0, text, true, new("Arial", 10, false, false, false, false), null)
                 { FontRules = [new("", "FontColor", "Color", color, "Crystal")] };
             var label = new LayoutObject("Symbol", "Text", text, true, new(2900, 0, 1800, 260),
