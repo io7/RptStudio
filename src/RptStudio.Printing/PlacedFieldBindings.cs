@@ -106,24 +106,28 @@ internal static class PlacedFieldBindings
     // A display rule is evaluated after conversion, so the converter cannot see its
     // field references. Give each qualified input its own dataset column just as
     // we do for a placement or a record selection.
-    internal static void RegisterFormatInputs(ReportDefinition report, IReadOnlySet<string> sources, IReadOnlySet<DataTable> tables)
+    internal static void RegisterFormatInputs(ReportDefinition report, IReadOnlySet<string> sources,
+        IReadOnlySet<DataTable> tables, Action<long> reserve)
     {
         if (sources.Count == 0) return;
         var bindings = new Bindings(report);
         foreach (string source in sources)
         {
-            // A joined table uses aliases. Prejoined rows can still use the
-            // original table name. Keep one owner when all rows agree.
+            // Other formulas may still read the physical name. Preserve the
+            // declared field and supply its value from alias-keyed preview rows.
             if (PhysicalField(report, source) is { } field)
             {
                 string physical = field.TableName + "." + field.ColumnName;
-                if (!tables.Any(t => t.Columns.Contains(source)))
+                foreach (var table in tables)
                 {
-                    bindings.Register(physical);
-                    continue;
+                    if (table.Columns.Contains(physical) || !table.Columns.Contains(source)) continue;
+                    reserve(table.Rows.Count);
+                    var input = table.Columns[source]!;
+                    var output = table.Columns.Add(physical, input.DataType);
+                    foreach (DataRow row in table.Rows) row[output] = row[input];
                 }
-                if (tables.All(t => t.Columns.Contains(source) && !t.Columns.Contains(physical)))
-                    field.TableName = source[..source.LastIndexOf('.')];
+                bindings.Register(physical);
+                continue;
             }
             bindings.Register(source);
         }
@@ -140,16 +144,22 @@ internal static class PlacedFieldBindings
             int dot = source.LastIndexOf('.');
             if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') return;
             string column = source[(dot + 1)..].Trim();
-            if (shared == null || shared.Contains(column)) Bind(source, source[..dot].Trim(), column, registerOnly: true);
+            if (shared == null || shared.Contains(column))
+                Bind(source, source[..dot].Trim(), column, registerOnly: true, formatInput: shared == null);
         }
 
-        public string? Bind(string source, string alias, string name, bool registerOnly = false)
+        public string? Bind(string source, string alias, string name, bool registerOnly = false, bool formatInput = false)
         {
             if (formulas.TryGetValue(source, out var formula)) return formula;
             var fields = report.Fields.OfType<DatabaseField>();
             var database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && Names.Equals(f.TableName, alias));
             if (database == null)
             {
+                // A new dataset column can displace a placed formula. Keep the
+                // existing formula and unresolved-input warning in that case.
+                if (formatInput && report.Fields.OfType<FormulaField>().Any(f =>
+                    Names.Equals(RdlConverter.SubreportRdlName("", f.Name.TrimStart('@')), RdlConverter.SubreportRdlName("", name))))
+                    return null;
                 var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(TableName(t), alias));
                 if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
                 database = new DatabaseField { Name = column.Name, ColumnName = column.Name,

@@ -101,6 +101,19 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains("CC56,78", text);
     }
 
+    [Theory]
+    [InlineData("{OrderLines.Sign}", "Sign")]
+    [InlineData("{Sign}", "OrderLines.Sign")]
+    public async Task AnEmbeddedAliasDoesNotReplaceTheExistingSymbolInput(string expression, string extraColumn)
+    {
+        var print = await Print(true, false, expression, otherSign: "Other", physical: true, aliasRows: true,
+            extraColumn: extraColumn, color: "If RecordNumber = 1 Then crRed Else crBlack");
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+    }
+
     [Fact]
     public async Task AFormulaCanNameTheSameColumnWithAndWithoutItsAlias()
     {
@@ -129,7 +142,7 @@ public sealed class QualifiedCurrencyTests
 
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null, bool aliasRows = false)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -191,11 +204,16 @@ public sealed class QualifiedCurrencyTests
             layout = layout with { Sections = layout.Sections.Select((s, i) => i == 2 ? s with { Objects = [.. s.Objects, label] } : s).ToArray() };
         }
         var rows = JsonSerializer.SerializeToElement(new[] { Row(12.34m, "AA"), Row(56.78m, "CC") });
-        Dictionary<string, object> Row(decimal amount, string symbol) => new()
+        Dictionary<string, object> Row(decimal amount, string symbol)
         {
-            ["Orders.Amount"] = amount, [(physical && !aliasRows ? "OrderLines." : "Orders.") + sign] = symbol,
-            ["Prices.Amount"] = 99.99m, ["Prices." + otherSign] = "BB"
-        };
+            var row = new Dictionary<string, object>
+            {
+                ["Orders.Amount"] = amount, [(physical && !aliasRows ? "OrderLines." : "Orders.") + sign] = symbol,
+                ["Prices.Amount"] = 99.99m, ["Prices." + otherSign] = "BB"
+            };
+            if (extraColumn != null) row.Add(extraColumn, symbol);
+            return row;
+        }
         var originals = new Dictionary<DataRow, JsonElement>();
         var data = PrintData.Read(rows, report, originals);
         PlacedFieldBindings.Apply(report, layout);
