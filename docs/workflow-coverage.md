@@ -16,7 +16,7 @@ Start with the invoice handoff. It checks whether an edit in one editor survives
 
 ## Coverage by task
 
-The examples use fictional data. Paths for reports and data start at [tests/fixtures](../tests/fixtures). Native means a later editable RPT file. Record the writer version separately if known. The desktop hosts are Visual Studio and VS Code. App rows use the .NET printing API. Unless a row says otherwise, the output is a PDF and the test supplies no prompts.
+The examples use fictional data. Paths for reports and data start at [tests/fixtures](../tests/fixtures). Native means a later editable RPT file. Record the writer version separately if known. The desktop hosts are Visual Studio and VS Code. App rows use the .NET printing API. Unless a row says otherwise, the output is a PDF and the test supplies no prompts. A native file with no writer version listed has an unverified writer version. Treat the matching SP40 export as missing unless the row identifies archived pages.
 
 **Tested** means the linked check covers the stated operation. **Missing** means the feature or reference is absent. **Open** means the operation needs verification. Each result applies only to the named example. A test of the engine leaves the installed editor check open.
 
@@ -36,6 +36,14 @@ The examples use fictional data. Paths for reports and data start at [tests/fixt
 | New design, supply a table from an app | Native, [DataTable example](examples/PrintFromDataTable/Program.cs), app | Tested | Tested | Tested | [DataTable tests](../tests/RptStudio.Tests/DataTableReportTests.cs) cover the API. Compare the target application's PDF and physical output separately. |
 
 ## Checks in both editors
+
+| Action | Visual Studio | VS Code |
+|---|---|---|
+| Create from the example SQLite database | [Tested](../tools/Test-BlankReport.ps1) | [Tested](../src/RptStudio.VSCode/test/new-sqlite-report.cjs) |
+| Open a context menu on the canvas | [Tested with a caption](../tools/Test-Canvas.ps1) | [Tested with a formula](../src/RptStudio.VSCode/test/report-scripts.cjs) |
+| Edit a format and reopen a saved formula | [Tested with Crystal and Basic colors](../tools/Test-ConditionalFormats.ps1) | [Tested with a Basic duplicate condition](../src/RptStudio.VSCode/test/report-scripts.cjs) |
+| Change the script language and save | [Tested with Basic and Crystal](../tools/Test-FormulaWorkshop.ps1) | [Tested with Basic and Crystal](../src/RptStudio.VSCode/test/report-scripts.cjs) |
+| Reopen the other editor's saved invoice | [Tested after the child edit](../tools/Test-InvoiceHandoff.ps1) | [Tested after the parent edit](../tools/Test-InvoiceHandoff.ps1) |
 
 For each editable example, open the object from the canvas and outline. Right-click it and check the properties. Change one setting in Format Editor. Undo, redo, save and reopen in the other editor. Repeat for a new object. Check Crystal and Basic separately. Record the host version, command, saved value and PDF for each result.
 

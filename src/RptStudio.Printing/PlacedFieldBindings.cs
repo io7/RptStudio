@@ -1,3 +1,4 @@
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -17,16 +18,25 @@ internal static class PlacedFieldBindings
         SharedColumns(report).Count > 0 || report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
             .Any(sub => sub.Report != null && HasSharedColumns(sub.Report));
 
-    internal static HashSet<string> SharedColumns(ReportDefinition report) =>
-        report.DataSources.SelectMany(s => s.Tables).SelectMany(t => t.Columns.Select(c => (Table: t.Alias.Length > 0 ? t.Alias : t.Name, Column: c.Name)))
-            .Concat(report.Fields.OfType<DatabaseField>().Where(f => f.TableName.Length > 0).Select(f => (f.TableName, f.ColumnName)))
-            .GroupBy(p => p.Item2, Names).Where(g => g.Select(p => p.Item1).Distinct(Names).Skip(1).Any())
-            .Select(g => g.Key).ToHashSet(Names);
+    internal static HashSet<string> SharedColumns(ReportDefinition report, bool bareInput = false)
+    {
+        var schema = report.DataSources.SelectMany(s => s.Tables)
+            .SelectMany(t => t.Columns.Select(c => (t.Alias.Length > 0 ? t.Alias : t.Name, c.Name)));
+        var fields = report.Fields.OfType<DatabaseField>().Where(f => f.TableName.Length > 0)
+            .Select(f => (f.TableName, f.ColumnName));
+        // The schema can use an alias while a field still has its physical or former
+        // table name. Count owners in each source separately for an unqualified read.
+        return (bareInput ? Repeated(schema).Concat(Repeated(fields)) : Repeated(schema.Concat(fields))).ToHashSet(Names);
+
+        static IEnumerable<string> Repeated(IEnumerable<(string Table, string Column)> columns) =>
+            columns.GroupBy(p => p.Column, Names).Where(g => g.Select(p => p.Table).Distinct(Names).Skip(1).Any())
+                .Select(g => g.Key);
+    }
 
     public static void Apply(ReportDefinition report, ReportLayout layout)
     {
         var shared = SharedColumns(report);
-        var bindings = new Bindings(report, shared);
+        var bindings = new Bindings(report);
         foreach (var band in layout.Sections)
         {
             var objects = report.Sections[band.FileIndex].Objects;
@@ -64,51 +74,53 @@ internal static class PlacedFieldBindings
             foreach (var token in CrystalExpressions.Parse(selection).Tokens)
             {
                 if (token.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm) continue;
-                bindings.Register(token.Text[1..^1].Trim());
+                bindings.Register(token.Text[1..^1].Trim(), shared);
             }
     }
 
     // A display rule is evaluated after conversion, so the converter cannot see its
     // field references. Give each qualified input its own dataset column just as
     // we do for a placement or a record selection.
-    internal static void RegisterFormatInputs(ReportDefinition report, IEnumerable<string> sources)
+    internal static void RegisterFormatInputs(ReportDefinition report, IReadOnlySet<string> sources)
     {
-        var qualified = sources.Where(s => s.Contains('.')).ToHashSet(Names);
-        if (qualified.Count == 0) return;
-        var shared = SharedColumns(report);
-        if (shared.Count == 0) return;
-        var bindings = new Bindings(report, shared);
-        foreach (string source in qualified) bindings.Register(source);
+        if (sources.Count == 0) return;
+        var bindings = new Bindings(report);
+        foreach (string source in sources) bindings.Register(source);
     }
 
-    private sealed class Bindings(ReportDefinition report, HashSet<string> shared)
+    private sealed class Bindings(ReportDefinition report)
     {
         private readonly Dictionary<string, string> formulas = new(Names);
         private readonly HashSet<string> taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(Names);
         private int next;
 
-        public void Register(string source)
+        public void Register(string source, HashSet<string>? shared = null)
         {
             int dot = source.LastIndexOf('.');
             if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') return;
             string column = source[(dot + 1)..].Trim();
-            if (shared.Contains(column)) Bind(source, source[..dot].Trim(), column, registerOnly: true);
+            if (shared == null || shared.Contains(column)) Bind(source, source[..dot].Trim(), column, registerOnly: true);
         }
 
         public string? Bind(string source, string alias, string name, bool registerOnly = false)
         {
             if (formulas.TryGetValue(source, out var formula)) return formula;
-            var definitions = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, name)).ToList();
-            if (definitions.Count > 0 && Names.Equals(definitions[0].TableName, alias)) return null;
-            var database = definitions.FirstOrDefault(f => Names.Equals(f.TableName, alias));
+            var fields = report.Fields.OfType<DatabaseField>();
+            var database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && Names.Equals(f.TableName, alias));
             if (database == null)
             {
                 var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(t.Alias.Length > 0 ? t.Alias : t.Name, alias));
-                var column = schema?.Columns.FirstOrDefault(c => Names.Equals(c.Name, name));
-                if (column == null) return null;
-                database = new DatabaseField { Name = column.Name, ColumnName = column.Name, TableName = alias, DataType = column.DataType };
+                if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
+                database = new DatabaseField { Name = column.Name, ColumnName = column.Name,
+                    TableName = schema.Alias.Length > 0 ? schema.Alias : schema.Name, DataType = column.DataType };
                 report.Fields.Add(database);
+                taken.Add(database.Name);
             }
+            // Conversion keeps the first field for each sanitized name. A new
+            // schema-only column may already own that slot without a formula.
+            string key = RdlConverter.SubreportRdlName("", name);
+            var first = fields.First(f => Names.Equals(RdlConverter.SubreportRdlName("", f.ColumnName), key));
+            if (Names.Equals(first.TableName, alias)) return null;
             string expression = "{" + source + "}";
             if (registerOnly && report.Fields.OfType<FormulaField>().Any(f => Names.Equals(f.FormulaText, expression))) return null;
             do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));

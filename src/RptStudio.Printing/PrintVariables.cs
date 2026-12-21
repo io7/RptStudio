@@ -954,20 +954,26 @@ internal sealed class PrintVariables
         string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
         if (allowCalculated && fieldName.StartsWith('@'))
             return BindCalculatedInput(scope, fields, ns, doc, name, fieldName[1..], readColumns, callerName);
-        // Conversion may have retained only the first table's column for a bare name.
         bool bare = !fieldName.Contains('.');
-        if (bare && !sharedColumns.ContainsKey(scope.Definition))
-            sharedColumns.Add(scope.Definition, PlacedFieldBindings.SharedColumns(scope.Definition));
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
             (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || bare &&
              data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        if (matches.Length != 1 || bare && sharedColumns[scope.Definition].Contains(fieldName))
+        if (matches.Length != 1 || Ambiguous(scope.Definition, fieldName))
             throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
     }
 
-    private static Input BindCalculatedInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc,
+    // Conversion may have retained only the first table's column for a bare name.
+    private bool Ambiguous(ReportDefinition report, string name)
+    {
+        if (name.Contains('.')) return false;
+        if (!sharedColumns.TryGetValue(report, out var columns))
+            sharedColumns.Add(report, columns = PlacedFieldBindings.SharedColumns(report, bareInput: true));
+        return columns.Contains(name);
+    }
+
+    private Input BindCalculatedInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc,
         string name, string formulaName, IReadOnlyDictionary<string, string>? readColumns, string? callerName)
     {
         if (!scope.Layout.Formulas.TryGetValue(formulaName, out var rootFormula))
@@ -1075,7 +1081,7 @@ internal sealed class PrintVariables
                 int dbMatches = dataFields.Count(data =>
                     data.Equals(reference.Name, StringComparison.OrdinalIgnoreCase) ||
                     !reference.Name.Contains('.') && data.Split('.')[^1].Equals(reference.Name, StringComparison.OrdinalIgnoreCase));
-                if (dbMatches != 1)
+                if (dbMatches != 1 || Ambiguous(scope.Definition, reference.Name))
                     throw new NotSupportedException($"Cannot resolve {reference.Name} in calculated field {name} in this report.");
             }
             visiting.Remove(currentName);

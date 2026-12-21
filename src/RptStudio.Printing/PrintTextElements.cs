@@ -141,6 +141,14 @@ internal sealed class PrintTextElements
         XNamespace ns = doc.Root!.Name.Namespace;
         var textObjects = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().ToLookup(o => RdlConverter.SubreportRdlName("", o.Name));
         var fields = KnownFields(null, report);
+        // Rewriting a styled text run happens after conversion. Keep the table's
+        // dataset name so the printed value and CurrentFieldValue use the same row.
+        var dataSet = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+            .FirstOrDefault(e => (string?)e.Attribute("Name") == "DataSet1");
+        foreach (var field in dataSet?.Element(ns + "Fields")?.Elements(ns + "Field") ?? [])
+            if (field.Element(ns + "DataField")?.Value is { } source && source.Contains('.') &&
+                (string?)field.Attribute("Name") is { } column)
+                fields.TryAdd(source, column);
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));

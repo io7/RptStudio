@@ -727,6 +727,7 @@ internal static class PrintConditionalFormats
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
         var deferred = new HashSet<string>();
+        var formatInputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < possible.Length; i++)
         {
             var check = possible[i].Rule.Property == "Suppress" && checks[i].References.Any(r => r.Name.StartsWith('@'))
@@ -743,11 +744,12 @@ internal static class PrintConditionalFormats
                 { TextElement = element, DisplayFormat = displayFormat, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticRules.Contains(key) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
+            if (check.Error != null) continue;
+            formatInputs.UnionWith(check.References.Select(reference => reference.Name));
+            if (script.Current != null && check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase))
+                formatInputs.Add(script.Current);
         }
-        PlacedFieldBindings.RegisterFormatInputs(report, checks
-            .Where((check, i) => deferred.Contains(possible[i].Key) && check.Error == null)
-            .SelectMany(check => check.References)
-            .Select(reference => reference.Name));
+        PlacedFieldBindings.RegisterFormatInputs(report, formatInputs);
 
         void MarkStaticDetailsShadows()
         {
