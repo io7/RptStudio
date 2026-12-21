@@ -140,9 +140,21 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains(words, w => w.Text == "CC" && w.Letters[0].Color.ToRGBValues() == (0d, 0d, 0d));
     }
 
+    [Fact]
+    public async Task StyledRunningTotalKeepsItsValueWhenTheSymbolExistsOnlyInTheSchema()
+    {
+        var print = await Print(true, false, schemaOnly: true, otherSign: "Other",
+            color: "If RecordNumber = 1 Then crRed Else crBlack", total: true);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().Select(w => w.Text).ToArray();
+        Assert.Contains(words, w => w.Replace(',', '.') == "69.12");
+        Assert.DoesNotContain("CC", words);
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Orders.Sign"));
+    }
+
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, bool total = false)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -195,7 +207,9 @@ public sealed class QualifiedCurrencyTests
         }
         if (color != null)
         {
-            const string text = "{Orders.Sign}";
+            string text = total ? "{#Sign}" : "{Orders.Sign}";
+            if (total)
+                report.Fields.Add(new RunningTotalField { Name = "Sign", DataType = "Float64", SummarizedFieldName = "Orders.Amount" });
             var element = new LayoutTextElement(0, 0, text, true, new("Arial", 10, false, false, false, false), null)
                 { FontRules = [new("", "FontColor", "Color", color, "Crystal")] };
             var label = new LayoutObject("Symbol", "Text", text, true, new(2900, 0, 1800, 260),

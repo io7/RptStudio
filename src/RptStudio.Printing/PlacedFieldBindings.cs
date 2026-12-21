@@ -155,11 +155,14 @@ internal static class PlacedFieldBindings
             var database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && Names.Equals(f.TableName, alias));
             if (database == null)
             {
-                // A new dataset column can displace a placed formula. Keep the
-                // existing formula and unresolved-input warning in that case.
-                if (formatInput && report.Fields.OfType<FormulaField>().Any(f =>
-                    Names.Equals(RdlConverter.SubreportRdlName("", f.Name.TrimStart('@')), RdlConverter.SubreportRdlName("", name))))
-                    return null;
+                // Do not displace an existing formula or running total for a
+                // format-only input. Keep its unresolved-input warning instead.
+                if (formatInput)
+                {
+                    string slot = RdlConverter.SubreportRdlName("", name);
+                    if (report.Fields.Any(f => f is FormulaField or RunningTotalField &&
+                        Names.Equals(RdlConverter.SubreportRdlName("", f.Name.TrimStart('@', '#')), slot))) return null;
+                }
                 var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(TableName(t), alias));
                 if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
                 database = new DatabaseField { Name = column.Name, ColumnName = column.Name,
