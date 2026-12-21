@@ -152,17 +152,17 @@ internal static class PlacedFieldBindings
         {
             if (formulas.TryGetValue(source, out var formula)) return formula;
             var fields = report.Fields.OfType<DatabaseField>();
+            // The first column owns the sanitized name. Later tables get their
+            // own qualified dataset fields without displacing another value.
+            string key = RdlConverter.SubreportRdlName("", name);
+            var first = fields.FirstOrDefault(f => Names.Equals(RdlConverter.SubreportRdlName("", f.ColumnName), key));
             var database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && Names.Equals(f.TableName, alias));
             if (database == null)
             {
-                // Do not displace an existing formula or running total for a
-                // format-only input. Keep its unresolved-input warning instead.
-                if (formatInput)
-                {
-                    string slot = RdlConverter.SubreportRdlName("", name);
-                    if (report.Fields.Any(f => f is FormulaField or RunningTotalField &&
-                        Names.Equals(RdlConverter.SubreportRdlName("", f.Name.TrimStart('@', '#')), slot))) return null;
-                }
+                // Keep an existing calculation and the unresolved-input warning
+                // if the new schema column would take its dataset name.
+                if (formatInput && first == null && report.Fields.Any(f => f is FormulaField or RunningTotalField &&
+                    Names.Equals(RdlConverter.SubreportRdlName("", f.Name), key))) return null;
                 var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(TableName(t), alias));
                 if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
                 database = new DatabaseField { Name = column.Name, ColumnName = column.Name,
@@ -170,11 +170,7 @@ internal static class PlacedFieldBindings
                 report.Fields.Add(database);
                 taken.Add(database.Name);
             }
-            // Conversion keeps the first field for each sanitized name. A new
-            // schema-only column may already own that slot without a formula.
-            string key = RdlConverter.SubreportRdlName("", name);
-            var first = fields.First(f => Names.Equals(RdlConverter.SubreportRdlName("", f.ColumnName), key));
-            if (Names.Equals(first.TableName, alias)) return null;
+            if (first == null || Names.Equals(first.TableName, alias)) return null;
             string expression = "{" + source + "}";
             if (registerOnly && report.Fields.OfType<FormulaField>().Any(f => Names.Equals(f.FormulaText, expression))) return null;
             do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));

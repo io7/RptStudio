@@ -140,21 +140,33 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains(words, w => w.Text == "CC" && w.Letters[0].Color.ToRGBValues() == (0d, 0d, 0d));
     }
 
-    [Fact]
-    public async Task StyledRunningTotalKeepsItsValueWhenTheSymbolExistsOnlyInTheSchema()
+    [Theory]
+    [InlineData("Sign", "Sign")]
+    [InlineData("@Sign", "_Sign")]
+    public async Task StyledRunningTotalKeepsItsValueWhenTheSymbolExistsOnlyInTheSchema(string total, string sign)
     {
-        var print = await Print(true, false, schemaOnly: true, otherSign: "Other",
-            color: "If RecordNumber = 1 Then crRed Else crBlack", total: true);
+        var print = await Print(true, false, schemaOnly: true, sign: sign, otherSign: "Other",
+            color: "If RecordNumber = 1 Then crRed Else crBlack", total: total);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
         var words = pdf.GetPage(1).GetWords().Select(w => w.Text).ToArray();
         Assert.Contains(words, w => w.Replace(',', '.') == "69.12");
         Assert.DoesNotContain("CC", words);
-        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Orders.Sign"));
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Orders." + sign));
+    }
+
+    [Theory]
+    [InlineData("Sign", "Sign")]
+    [InlineData("@Sign", "Other")]
+    public async Task IndependentDatasetSlotsKeepTheQualifiedSymbol(string total, string otherSign)
+    {
+        var print = await Print(true, false, schemaOnly: true, otherSign: otherSign, total: total);
+        Assert.Empty(print.Warnings);
+        Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, bool total = false)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -193,7 +205,7 @@ public sealed class QualifiedCurrencyTests
                     Name = column.Name, ColumnName = column.Name, DataType = column.DataType });
 
         if (schemaOnly)
-            report.Fields.RemoveAll(f => f is DatabaseField { TableName: "Orders", ColumnName: "Sign" });
+            report.Fields.RemoveAll(f => f is DatabaseField { TableName: "Orders" } db && db.ColumnName == sign);
 
         if (incompleteSchema)
             tables.Single(t => t.Alias == "Prices").Columns.RemoveAll(c => c.Name == "Sign");
@@ -205,11 +217,11 @@ public sealed class QualifiedCurrencyTests
                 { Name = "PlacedSymbol", FieldName = "@Symbol", Bounds = new(2600, 0, 1800, 260) });
             layout = layout with { Formulas = new Dictionary<string, ReportFormula> { ["Symbol"] = new("{Sign}") } };
         }
+        if (total != null)
+            report.Fields.Add(new RunningTotalField { Name = total, DataType = "Float64", SummarizedFieldName = "Orders.Amount" });
         if (color != null)
         {
-            string text = total ? "{#Sign}" : "{Orders.Sign}";
-            if (total)
-                report.Fields.Add(new RunningTotalField { Name = "Sign", DataType = "Float64", SummarizedFieldName = "Orders.Amount" });
+            string text = total != null ? "{#" + total + "}" : "{Orders.Sign}";
             var element = new LayoutTextElement(0, 0, text, true, new("Arial", 10, false, false, false, false), null)
                 { FontRules = [new("", "FontColor", "Color", color, "Crystal")] };
             var label = new LayoutObject("Symbol", "Text", text, true, new(2900, 0, 1800, 260),
