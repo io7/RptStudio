@@ -110,7 +110,7 @@ internal static class PrintParameters
                 if (!seen.Add(field.Name)) throw new ArgumentException($"Duplicate print parameter '{field.Name}'.");
                 var v = property.Value;
                 var prompt = prompts?.GetValueOrDefault(field.Name);
-                prompt?.CheckSingleShape(v);
+                prompt?.CheckAnswer(v);
                 if (prompt is { Multiple: true })
                 {
                     if (v.ValueKind == JsonValueKind.Null)

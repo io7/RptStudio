@@ -59,7 +59,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 string name = parameter.Name.TrimStart('?');
                 if (!layout.Parameters.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException($"Unknown preview parameter '{name}'.");
-                layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckSingleShape(parameter.Value);
+                layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckAnswer(parameter.Value);
                 if (!explicitParameters.TryAdd("?" + name, parameter.Value))
                     throw new ArgumentException($"Duplicate preview parameter '{name}'.");
             }

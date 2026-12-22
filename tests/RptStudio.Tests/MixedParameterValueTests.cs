@@ -157,6 +157,32 @@ public sealed class MixedParameterValueTests
         Assert.Equal("Missing parameter values. Supply 'Names'.", error.Message);
     }
 
+    // An entry without a bound would be a range that holds every value.
+    [Theory]
+    [InlineData("DiscreteAndRange", "[5,null]", NullEntry)]
+    [InlineData("DiscreteAndRange", "[null]", NullEntry)]
+    [InlineData("Range", "[null]", NullEntry)]
+    [InlineData("Discrete", "[5,null]", NullEntry)]
+    [InlineData("DiscreteAndRange", "[5,{}]", "Supply a lower or upper bound for 'Names'.")]
+    [InlineData("DiscreteAndRange", """[5,{"lower":null,"upper":null}]""", OpenEntry)]
+    [InlineData("DiscreteAndRange", """{"lower":null,"upper":null}""", OpenEntry)]
+    [InlineData("Range", """[{"lower":null}]""", OpenEntry)]
+    [InlineData("Range", """[{"lower":2,"upper":3},{"lower":null,"upper":null}]""", OpenEntry)]
+    public async Task AnEmptyListEntryIsRefused(string kind, string answers, string message)
+    {
+        var doc = Select(Report("Number", kind), "{customer.credit_limit} = {?Names}");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, answers));
+        Assert.StartsWith(message, error.Message, StringComparison.Ordinal);
+        var preview = Assert.Throws<ArgumentException>(() => doc.PreviewRow("",
+            """{"row":{"customer.name":"Ada","customer.tier":"Tier","customer.credit_limit":1},"parameters":{"Names":""" + answers + "}}"));
+        Assert.Contains("'Names'", preview.Message, StringComparison.Ordinal);
+        var direct = Assert.Throws<ArgumentException>(() => doc.PreviewRow("", """{"customer.name":"Ada","customer.credit_limit":1,"?Names":""" + answers + "}"));
+        Assert.Contains("'Names'", direct.Message, StringComparison.Ordinal);
+    }
+
+    private const string NullEntry = "'Names' cannot take null as an entry in its list.";
+    private const string OpenEntry = "A range for 'Names' needs a lower or upper bound.";
+
     [Theory]
     [InlineData("L", true)]
     [InlineData("ECHO", true)]

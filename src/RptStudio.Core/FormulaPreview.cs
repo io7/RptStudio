@@ -182,6 +182,9 @@ internal static partial class FormulaEngine
             row = wrapped;
         }
         else clock = PrintClock.Read(stored: layout.FixedPrintClock);
+        // A preview row can also name a parameter's answer directly, as {?name}.
+        foreach (var field in row.EnumerateObject())
+            if (field.Name.StartsWith('?')) layout.Inputs?.Prompts.GetValueOrDefault(field.Name[1..])?.CheckListEntries(field.Value);
         if (saved?.Count > 0 || supplied.ValueKind != JsonValueKind.Undefined)
         {
             var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
@@ -194,7 +197,7 @@ internal static partial class FormulaEngine
                 {
                     if (!layout.Parameters.Any(p => p.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase)))
                         throw new ArgumentException($"Unknown preview parameter '{parameter.Name}'.");
-                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckSingleShape(parameter.Value);
+                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckAnswer(parameter.Value);
                     if (!fields.TryAdd("?" + parameter.Name, parameter.Value)) throw new ArgumentException($"Duplicate preview parameter '{parameter.Name}'.");
                 }
             }
