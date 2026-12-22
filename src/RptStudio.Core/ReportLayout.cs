@@ -70,6 +70,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? OtherSubreportLinks { get; init; }
     internal NativeSubreportLink.Table? LinkTable { get; init; }
+    /// <summary>A link on this placement can create its child parameter.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanLinkNewParameter { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -223,6 +226,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
         var linkParameterTypes = new HashSet<byte>();
+        bool canLinkNew = false;
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
 
@@ -416,11 +420,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
+                    bool canCreate = links != null && children[sub.SubdocumentIndex].Layout.CanCreateParameter;
+                    canLinkNew |= canCreate;
                     var editable = links?.Existing.Select(l => l.Parameter).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
                     var otherLinks = sub.Links.Where(l => !editable.Contains(l.Key)).Select(l => new SubreportFieldLink(l.Key, l.Value, 0)).ToArray();
                     display = display with { OtherSubreportLinks = otherLinks.Length > 0 ? otherLinks : null, SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
                         SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
-                        SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
+                        SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null, CanLinkNewParameter = canCreate };
                 }
                 else display = display with { Detail = "The embedded design is unavailable." };
             }
@@ -563,8 +569,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
                 NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
-            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : linkSources.Values
-                .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
+            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 && !canLinkNew ? null : linkSources.Values
+                .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType) ||
+                    canLinkNew && NativeSubreportLink.NewParameterType(f.ParameterType) != null)
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],

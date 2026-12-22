@@ -341,6 +341,27 @@ internal sealed class NativeParameterRecord
     }
 
     /// <summary>
+    /// The definition SP40 adds to a subreport when a link creates its parameter: the name doubles as the prompt text,
+    /// the word after it marks the link, the value is nullable and the unused limits hold the type's extremes. Read from
+    /// SP40's <c>Pm-customer.customer_id</c> (Number, the Meridian customer statement) and <c>Pm-?U_Link</c> (String,
+    /// a report linked in SP40). Other types have no SP40 example.
+    /// </summary>
+    internal static NativeParameterRecord CreateLink(string name, string type, int id, string link)
+    {
+        var (max, min) = type switch
+        {
+            "Number" => ((double)float.MaxValue, (double)-float.MaxValue),
+            "String" => (ParameterDefinition.MaxTextLength, 0d),
+            _ => throw new ArgumentException("A subreport link parameter takes a Number or String value.")
+        };
+        var definition = new ParameterDefinition { Name = name, Type = type, PromptText = name }.Normalize();
+        var context = Context.New(id, link);
+        var (parts, head) = Build(definition, context with { Fixed = [0, 1], Flags = [1, .. context.Flags.Skip(1)] });
+        parts[Field.Limits] = [.. UInt16(0), .. Double(max), .. Double(min)];
+        return new(parts, head) { Type = type, Id = id, Link = link, Definition = definition, Nullable = true };
+    }
+
+    /// <summary>
     /// Rewrite the fields whose meaning differs between two definitions. Every other field keeps its stored bytes,
     /// including encodings this writer would not produce.
     /// </summary>

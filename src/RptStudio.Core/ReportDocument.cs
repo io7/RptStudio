@@ -346,21 +346,31 @@ public sealed partial class ReportDocument
             }
             string scope = change.Id[..change.Id.LastIndexOf(':')];
             var (part, _) = current.WritableScope(scope);
-            bytes = current.SetSubreportLink(change with { Id = part.Controls[index].Id });
+            bytes = current.ApplySubreportLink(change with { Id = part.Controls[index].Id });
             if (edited.Count < changes.Count) current = Open(bytes);
         }
-        return changes.Count == 0 ? (byte[])original.Clone() : bytes;
+        if (changes.Count == 0) return (byte[])original.Clone();
+        CheckNewParameterSelections(changes, bytes);
+        return bytes;
     }
 
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
+        byte[] bytes = ApplySubreportLink(change);
+        CheckNewParameterSelections([change], bytes);
+        return bytes;
+    }
+
+    private byte[] ApplySubreportLink(SubreportLinkChange change)
+    {
         if (change.SelectData.HasValue) return SetLinkSelection(change);
         if (change.SelectionField != null) throw new ArgumentException("Choose whether to select data using the child field.");
         if (string.IsNullOrEmpty(change.Id) || !controls.TryGetValue(change.Id, out var obj) || obj.LinkTable is not { } table)
             throw new ArgumentException("Choose a placement with editable subreport links.");
         var (part, layout) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
         var field = layout.SubreportLinkFields?.SingleOrDefault(f => string.Equals(f.Source, change.Source, StringComparison.OrdinalIgnoreCase));
+        if (change.Action == "Create") return LinkNewParameter(change, obj, part, table, field);
         if (change.Action == "Add")
         {
             var target = table.Available.SingleOrDefault(p => p.Parameter == change.Parameter);
@@ -376,7 +386,7 @@ public sealed partial class ReportDocument
                 o.SubreportId == obj.SubreportId && o.SubreportLinks?.Any(l => l.Parameter == link.Parameter && l.SelectData == true) == true))
             {
                 var cleared = SetLinkSelection(change with { Action = "Change", Source = link.Source, SelectData = false });
-                return Open(cleared).SetSubreportLink(change);
+                return Open(cleared).ApplySubreportLink(change);
             }
             return WriteContents(part, NativeSubreportLink.Remove(part, table, link));
         }

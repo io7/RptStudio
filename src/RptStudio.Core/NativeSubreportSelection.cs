@@ -68,11 +68,11 @@ public sealed partial class ReportDocument
     private byte[] SetLinkSelection(SubreportLinkChange change)
     {
         bool enabled = change.SelectData!.Value;
-        if (change.Action is not ("Add" or "Change") || enabled != !string.IsNullOrWhiteSpace(change.SelectionField))
+        if (change.Action is not ("Add" or "Change" or "Create") || enabled != !string.IsNullOrWhiteSpace(change.SelectionField))
             throw new ArgumentException("Choose a compatible child field when enabling subreport data selection.");
 
         // Capture parent binding and child formula changes in the same returned edit.
-        var sourceBytes = SetSubreportLink(change with { SelectData = null, SelectionField = null });
+        var sourceBytes = ApplySubreportLink(change with { SelectData = null, SelectionField = null });
         var document = original.AsSpan().SequenceEqual(sourceBytes) ? this : Open(sourceBytes);
         var obj = document.controls[change.Id];
         var (child, childLayout) = document.WritableScope(obj.SubreportId!);

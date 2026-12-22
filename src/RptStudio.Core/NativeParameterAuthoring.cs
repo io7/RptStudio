@@ -199,6 +199,21 @@ internal sealed class NativeParameterAuthoring
         return new(payload, stream);
     }
 
+    /// <summary>The parameter a new subreport link feeds. It is never prompted.</summary>
+    internal Result CreateLink(string name, string type, int id)
+    {
+        Require();
+        CheckUnique(name, null);
+        string link = "crobj://" + Guid.NewGuid().ToString("B").ToUpperInvariant();
+        string group = "crobj://" + Guid.NewGuid().ToString("B").ToUpperInvariant();
+        var record = NativeParameterRecord.CreateLink(name, type, id, link);
+        Prompts!.Add(record.Definition, link, group, link: true);
+        var stream = Prompts.Write(out byte[] table);
+        var payload = WithTable(table);
+        payload = NativeFieldPool.Locate(payload, Part.Records)!.Append(NativeFieldPool.Parameter, record.Frame());
+        return new(payload, stream);
+    }
+
     internal Result? Edit(string name, ParameterDefinition definition)
     {
         Require();

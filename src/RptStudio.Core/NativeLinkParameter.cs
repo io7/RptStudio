@@ -5,6 +5,8 @@ namespace RptStudio.Core;
 internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType)
 {
     internal NativeParameterPrompt? Prompt { get; init; }
+    /// <summary>The value type of a <c>Pm-</c> parameter that a subreport link can feed, or null.</summary>
+    internal byte? PmType { get; init; }
 
     internal static IReadOnlyDictionary<string, NativeParameterPrompt> Prompts(ReportDefinitionPart part, IReadOnlySet<int>? uniqueIds) =>
         part.Records.Where(r => r.Tag == 122).Select(Read).OfType<NativeLinkParameter>()
@@ -31,8 +33,11 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
     {
         if (Header(record) is not { } header) return null;
         int at = record.Schema is 0x0700 or 0x0701 ? AcceptanceFlags(record, header.AfterId, header.Type) : -1;
-        bool linkable = at >= 0 && record.ReadInt16BE(at) == 0 && record.ReadInt16BE(at + 2) <= 1 &&
-            record.ReadInt16BE(at + 4) == 0 && !header.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase);
+        bool single = at >= 0 && record.ReadInt16BE(at + 2) <= 1 && record.ReadInt16BE(at + 4) == 0;
+        bool pm = header.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase);
+        bool linkable = single && record.ReadInt16BE(at) == 0 && !pm;
+        // SP40 sets the word after the prompt text on a parameter that a link created, and makes it nullable.
+        bool fed = single && pm && (record.ReadInt16BE(at) == 0 || LinkMark(record, header.AfterId));
         NativeParameterPrompt? prompt = null;
         if (at >= 0 && record.Data.Length - at >= 14 && record.ReadInt16BE(at + 4) <= 1 &&
             record.ReadInt16BE(at + 6) <= 1 && record.ReadInt16BE(at + 8) <= 1)
@@ -42,8 +47,11 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
                 prompt = new(header.Id, header.Name, header.Type, record.ReadInt16BE(at + 4) == 1, discrete, range,
                     record.ReadInt16BE(record.Data.Length - 2) == 1);
         }
-        return new(header.Id, header.Name, linkable ? header.Type : null) { Prompt = prompt };
+        return new(header.Id, header.Name, linkable ? header.Type : null) { Prompt = prompt, PmType = fed ? header.Type : null };
     }
+
+    private static bool LinkMark(TslvRecord record, int at) =>
+        SkipString(record, ref at) && record.Data.Length - at >= 2 && record.ReadInt16BE(at) == 1;
 
     private static (int Id, string Name, byte Type, int AfterId)? Header(TslvRecord record)
     {
