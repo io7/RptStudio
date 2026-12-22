@@ -40,7 +40,7 @@ public sealed partial class ReportDocument
             rows.Add(Row("Order", "Group", "Group order", group.Order, group.CanEditOrder ? "choice" : "readonly",
                 group.CanEditOrder ? Choices(["Ascending", "Descending"]).ToArray() : null));
             if (group.Interval != null) rows.Add(Row("Interval", "Group", "Group interval", group.Interval,
-                group.CanEditInterval ? "choice" : "readonly", group.CanEditInterval ? Choices(groupLayout.GroupDateIntervals).ToArray() : null));
+                group.CanEditInterval ? "choice" : "readonly", group.CanEditInterval ? Choices(group.Intervals!).ToArray() : null));
             return new("Group by " + group.Field, rows);
         }
         if (target.Declaration != null)

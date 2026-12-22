@@ -319,10 +319,11 @@ export function createInspector({
     const layout = state.layout;
     properties.append(element("h3", "Group by " + group.field));
     if (group.canEditInterval) {
-      const label = element("label", "Calendar interval"), interval = element("select");
+      // A Time field has no calendar intervals to choose from.
+      const label = element("label", group.intervals.includes("Daily") ? "Calendar interval" : "Time interval"), interval = element("select");
       interval.id = "group-calendar-interval";
       label.htmlFor = interval.id;
-      for (const name of layout.groupDateIntervals) interval.append(new Option(name, name));
+      for (const name of group.intervals) interval.append(new Option(name, name));
       interval.value = groupIntervals.get(group.id) ?? group.interval;
       interval.disabled = state.preview;
       interval.onchange = () => {

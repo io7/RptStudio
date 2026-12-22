@@ -49,7 +49,7 @@ internal sealed class TemplateLayout
     [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
     [DataMember] public string[] GroupFields { get; set; } = Array.Empty<string>();
     [DataMember] public string[] GroupDateFields { get; set; } = Array.Empty<string>();
-    [DataMember] public string[] GroupDateIntervals { get; set; } = Array.Empty<string>();
+    [DataMember] public Dictionary<string, string[]> GroupFieldIntervals { get; set; } = new();
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
@@ -84,6 +84,7 @@ internal sealed class TemplateGroup
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Order { get; set; } = "";
     [DataMember] public string? Interval { get; set; }
+    [DataMember] public string[]? Intervals { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }

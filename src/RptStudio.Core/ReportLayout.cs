@@ -147,7 +147,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<SubreportLinkField>? SubreportSelectionFields { get; init; }
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateFields { get; init; } = [];
-    public IReadOnlyList<string> GroupDateIntervals => GroupDateFields.Count > 0 || Groups.Any(g => g.CanEditInterval) ? NativeGroupRecords.CalendarIntervals : [];
+    // The intervals each of GroupDateFields offers: calendar ones, time-of-day ones or both.
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> GroupFieldIntervals { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>();
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
@@ -575,6 +577,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
+            GroupFieldIntervals = part.GroupInsertion?.FieldIntervals ?? new(),
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],

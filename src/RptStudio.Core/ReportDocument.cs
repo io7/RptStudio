@@ -559,8 +559,8 @@ public sealed partial class ReportDocument
         foreach (var (id, interval) in changes.GroupIntervals)
         {
             if (!groups.TryGetValue(id, out var group) || !group.CanEditInterval)
-                throw new ArgumentException("Choose a date or date-time group with an editable calendar interval.");
-            if (!NativeGroupRecords.CalendarIntervals.Contains(interval)) throw new ArgumentException("Choose a supported calendar interval.");
+                throw new ArgumentException("Choose a date, time or date-time group with an editable interval.");
+            if (group.Intervals?.Contains(interval) != true) throw new ArgumentException("Choose an interval that this group's field supports.");
             if (interval != group.Interval) edits.GroupIntervals.Add(id, interval);
         }
         foreach (var (id, direction) in changes.RecordSortOrders)

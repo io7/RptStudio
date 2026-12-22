@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 
@@ -30,6 +31,17 @@ internal static class PrintGroupNames
                 var caption = "=" + Caption(null, group);
                 captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
             }
+            // A Time column has no date of its own, so its interval is named by the time
+            // alone instead of the converter's 1899 base date and the time.
+            else if (group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
+                GroupCondition.ByHour or GroupCondition.ByAmPm && TimeOnly(report, group))
+            {
+                var caption = "=" + Caption(null, group);
+                // Cut the date and the space after it: Format(start, "d") & " <rest>.
+                const string date = ", \"d\") & \" ";
+                int end = caption.IndexOf(date, StringComparison.Ordinal);
+                if (end > 0) captions[caption] = "=\"" + caption[(end + date.Length)..];
+            }
             else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
             {
                 var caption = "=" + Caption(null, group);
@@ -48,6 +60,10 @@ internal static class PrintGroupNames
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
+
+    private static bool TimeOnly(ReportDefinition report, GroupDefinition group) => report.Fields.OfType<DatabaseField>().Any(f =>
+        f.TimeOnly && f.ColumnName.Equals(group.FieldName, StringComparison.OrdinalIgnoreCase) &&
+        f.TableName.Equals(group.TableName, StringComparison.OrdinalIgnoreCase));
 
     // Read the same key the converted table groups on. For dates this is the start of the
     // interval, for a formula group it is the evaluated formula column of this report.

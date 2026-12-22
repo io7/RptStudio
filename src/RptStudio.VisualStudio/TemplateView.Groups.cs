@@ -13,6 +13,7 @@ internal sealed partial class TemplateView
     private enum GroupSetting { Order, Interval }
     private readonly WrapPanel groupOptions = new(), intervalOptions = new();
     private readonly ComboBox calendarInterval = new();
+    private readonly Label intervalLabel = new();
     private readonly WrapPanel summaryOptions = new();
     private readonly ComboBox summaryFunction = new(), summaryField = new();
     private readonly Label summaryArgumentLabel = new();
@@ -33,7 +34,8 @@ internal sealed partial class TemplateView
         groupOptions.Children.Add(ascending);
         groupOptions.Children.Add(descending);
         inspector.Children.Add(groupOptions);
-        intervalOptions.Children.Add(new Label { Content = "Calendar interval", Target = calendarInterval });
+        intervalLabel.Target = calendarInterval;
+        intervalOptions.Children.Add(intervalLabel);
         AutomationProperties.SetAutomationId(calendarInterval, "RptStudioGroupInterval");
         calendarInterval.SelectionChanged += (_, _) =>
         {
@@ -121,7 +123,8 @@ internal sealed partial class TemplateView
         description.Text = "Group by " + group.Field;
         if (group.CanEditInterval)
         {
-            calendarInterval.ItemsSource = current.GroupDateIntervals;
+            intervalLabel.Content = group.Intervals!.Contains("Daily") ? "Calendar interval" : "Time interval";
+            calendarInterval.ItemsSource = group.Intervals;
             calendarInterval.SelectedItem = GroupValue(group, GroupSetting.Interval);
             intervalOptions.IsEnabled = !readOnly && !showingPreview;
         }

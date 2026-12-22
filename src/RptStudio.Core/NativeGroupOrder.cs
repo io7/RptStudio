@@ -10,11 +10,14 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     public bool CanEditInterval { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Interval { get; init; }
+    // The choices for an editable interval, which depend on the field's stored type.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Intervals { get; init; }
 }
 
 internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
 {
-    private sealed record Condition(int Level, string Field, int Order, int Offset, bool HasFormula, bool Ordinary, byte Interval, bool DateField);
+    private sealed record Condition(int Level, string Field, int Order, int Offset, bool HasFormula, bool Ordinary, byte Interval, byte? DateType);
     private sealed record RecordSort(string Field, int Order, int Offset, bool Ordinary);
 
     internal void Write(byte[] bytes, string order)
@@ -106,14 +109,16 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 part.WritableSections.TryGetValue(bands[footer].FileIndex, out var section) &&
                 part.SummaryPool?.CanPlace(section) == true;
             if (canPlace) part.SummaryTargets.Add(id, (group.Level, footer));
-            string? interval = c != null && c.Interval < NativeGroupRecords.CalendarIntervals.Length &&
-                NativeGroupRecords.CalendarIntervals[c.Interval] == group.Condition.ToString() ? group.Condition.ToString() : null;
-            bool canEditInterval = interval != null && c is { Ordinary: true, Order: 0 or 1, DateField: true } && !formula && group.TopN == null;
+            string? interval = c != null && NativeGroupRecords.IntervalName(c.Interval) == group.Condition.ToString()
+                ? group.Condition.ToString() : null;
+            var intervals = NativeGroupRecords.IntervalsFor(c?.DateType);
+            bool canEditInterval = interval != null && intervals.Contains(interval) && c is { Ordinary: true, Order: 0 or 1 } &&
+                !formula && group.TopN == null;
             if (canEditInterval) part.GroupIntervals.Add(id, c!.Offset - 1);
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
                 CanAddSummary = canPlace,
-                Interval = interval, CanEditInterval = canEditInterval
+                Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null
             };
         }).ToArray();
     }
@@ -123,8 +128,9 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
     private static Condition? ReadCondition(TslvRecord r, string field, int cursor, int start, NativeDatabaseFields.Field? declared)
     {
         if (cursor + 6 > r.Data.Length) return null;
-        bool dateField = declared?.NativeType?.Type is 9 or 15 && r.Data[cursor] == 0 &&
-            System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(r.Data.AsSpan(cursor + 1)) == declared.Slot;
+        byte? dateType = declared?.NativeType?.Type is 9 or 10 or 15 && r.Data[cursor] == 0 &&
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(r.Data.AsSpan(cursor + 1)) == declared.Slot
+            ? declared.NativeType.Type : null;
         int direction = cursor + 4;
         cursor += 6;
         if (ReadString(r, ref cursor) == null || cursor + 4 > r.Data.Length) return null;
@@ -140,7 +146,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         bool hasFormula = r.Data.AsSpan().IndexOf("@Group Sort Order Formula"u8) >= 0;
         int order = r.Data[direction] == r.Data[direction + 1] ? r.Data[direction] : -1;
         bool ordinary = r.Schema == 0x700 && n == 0;
-        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateField);
+        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateType);
     }
 
     private static string? ReadString(TslvRecord r, ref int cursor)
