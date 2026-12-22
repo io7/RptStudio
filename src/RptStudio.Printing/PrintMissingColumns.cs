@@ -36,7 +36,7 @@ internal static partial class PrintMissingColumns
         {
             if (rows is { Rows.Count: > 0 } && visited.Add((definition, rows)) && Missing(definition, rows).ToHashSet(Names) is { Count: > 0 } missing)
             {
-                missing.IntersectWith(new Reader(definition, scope, rows, missing).Fields(declared, savedSelection));
+                missing.IntersectWith(new Reader(definition, scope, rows).Fields(declared, savedSelection));
                 if (missing.Count > 0)
                     yield return $"{owner}The rows have no column for {string.Join(", ", missing.Order(Names))}. " +
                         "Lines, totals or fields can be missing from this print. Add the column, with null where a row has no value.";
@@ -81,7 +81,7 @@ internal static partial class PrintMissingColumns
 
     // Follows the report from what it prints and selects by to the database fields behind that.
     // A formula that nothing uses reads nothing.
-    private sealed class Reader(ReportDefinition report, ReportLayout layout, DataTable rows, HashSet<string> missing)
+    private sealed class Reader(ReportDefinition report, ReportLayout layout, DataTable rows)
     {
         // Fields that choose lines or make totals, and fields that are only printed.
         private readonly HashSet<string> deciding = new(Names), printed = new(Names);
@@ -103,14 +103,15 @@ internal static partial class PrintMissingColumns
             }
             foreach (var sort in report.SortFields) Field(Qualified(sort.TableName, sort.FieldName), false);
             // The print model names a chart's formula without its mark, like a column. The layout keeps the mark.
-            var charted = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []).Select(f => f[1..]).ToHashSet(Names);
+            var charted = layout.Sections.SelectMany(s => s.Objects)
+                .SelectMany(o => (o.Chart?.FormulaInputs ?? []).Select(f => (Chart: o.Name, Formula: f[1..]))).ToLookup(f => f.Chart, f => f.Formula);
             foreach (var item in Printed(report))
             {
                 IEnumerable<string> names = item switch
                 {
                     SubreportObject sub => sub.Links.Values,
                     CrossTabObject grid => grid.RowGroupFields.Concat(grid.ColumnGroupFields).Concat(grid.Cells.Select(c => c.FieldName)),
-                    ChartObject chart => chart.CategoryFields.Append(chart.SeriesField).Where(f => f == null || !charted.Contains(f)),
+                    ChartObject chart => chart.CategoryFields.Append(chart.SeriesField).Except(charted[chart.Name], Names),
                     _ => []
                 };
                 foreach (string name in names) Field(name, true);
@@ -162,8 +163,8 @@ internal static partial class PrintMissingColumns
                 if (of >= 0) name = name[(of + 4)..];
                 if (of >= 0 || name[0] == '#') decides = true;
                 if (!(decides ? deciding : printed).Add(name)) return;
-                // Charts and cross-tabs name a column without its table. Another table's column of that name can be the one they read.
-                if (!name.Contains('.') && columns[name].All(missing.Contains)) (decides ? deciding : printed).UnionWith(columns[name]);
+                // Charts and cross-tabs name a column without its table. The print then reads the first table that has it.
+                if (!name.Contains('.')) (decides ? deciding : printed).UnionWith(columns[name].Take(1));
                 // Rows can supply the value of a formula, which then reads no column. A row without it evaluates the formula.
                 if (rows.Columns.Contains(name) && !rows.Rows.Cast<DataRow>().Any(r => r.IsNull(name))) return;
                 if (name[0] == '@' && layout.Formulas.TryGetValue(name[1..], out var formula)) Formula(formula, decides);

@@ -2,6 +2,8 @@ using System.Data;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -173,6 +175,25 @@ public sealed class MissingColumnTests
         // The chart's formula @Digit reads the country. Nothing else on the report does.
         var printed = await PrintedReport.RenderAsync(file, JsonDocument.Parse("""[{"Sales.Region":"North","Sales.Quarter":"Q1","Sales.Amount":1}]""").RootElement);
         Assert.Contains("no column for Sales.Country.", Assert.Single(printed.Warnings));
+    }
+
+    [Theory]
+    [InlineData("""[{"B.Amount":1,"A.Region":"North"}]""", true)]
+    [InlineData("""[{"A.Amount":1,"A.Region":"North"}]""", false)]
+    public void AChartReadsTheFirstTableThatHasTheColumn(string rows, bool missing)
+    {
+        static ChartObject Chart(string name, string category) => new() { Name = name, CategoryFields = [category], Bounds = new(0, 0, 1000, 1000) };
+        var report = new ReportDefinition
+        {
+            Fields = [.. new[] { ("A", "Region"), ("A", "Amount"), ("B", "Amount") }.Select(f =>
+                new DatabaseField { Name = f.Item1 + "." + f.Item2, TableName = f.Item1, ColumnName = f.Item2, DataType = "String" })],
+            Sections = [new Section { Type = SectionType.ReportHeader, Objects = [Chart("Shown", "Amount")] },
+                new Section { Type = SectionType.ReportFooter, Suppress = true, Objects = [Chart("Hidden", "Amount")] }]
+        };
+        var layout = new ReportLayout(1000, []);
+        var warnings = PrintMissingColumns.Warnings(report, layout, PrintData.Read(JsonDocument.Parse(rows).RootElement, report), declared: false, savedSelection: false).ToArray();
+        if (missing) Assert.Contains("no column for A.Amount.", Assert.Single(warnings));
+        else Assert.Empty(warnings);
     }
 
     [Fact]

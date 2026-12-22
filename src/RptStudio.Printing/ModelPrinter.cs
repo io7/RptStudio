@@ -82,11 +82,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             updated = PrintGroupNames.DateCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
-            updated = PrintChartText.Apply(layout, updated);
             // A subreport in the page footer prints one page there, with its own page numbers. The converter
             // writes them so, and the fields written since need the same.
             if (footerReports.Contains(definition))
                 updated = updated.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
+            updated = PrintChartText.Apply(layout, updated);
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
