@@ -11,6 +11,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
 {
     public string Footnote { get; init; } = "";
     internal string? FormulaSeries { get; private init; }
+    internal byte? ReportGroupIndex { get; init; }
     internal string[] CategoryFields { get; private init; } = [];
     internal IEnumerable<string> FormulaInputs => CategoryFields.Where(name => name.StartsWith('@'))
         .Concat(FormulaSeries == null ? [] : [FormulaSeries]);

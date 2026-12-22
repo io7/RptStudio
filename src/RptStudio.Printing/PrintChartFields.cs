@@ -25,6 +25,11 @@ internal static class PrintChartFields
                 var categories = sources.CategoryFields.Any(f => f.StartsWith('@'))
                     ? sources.CategoryFields.Select(field => field.StartsWith('@') ? field[1..] : field[(field.IndexOf('.') + 1)..]).ToList()
                     : chart.CategoryFields;
+                // A saved report group takes precedence over a field name the
+                // reader happened to recognize in the chart's axis captions.
+                if (sources.UserDefined && sources.ReportGroupIndex is { } index &&
+                    index < report.Groups.Count && report.Groups[index].FieldName is { Length: > 0 } group)
+                    categories = [group];
                 bool wide = sources.WideStyle;
                 var appearance = wide ? sources.Appearance : null;
                 // The sizes were already read from the drawing template.

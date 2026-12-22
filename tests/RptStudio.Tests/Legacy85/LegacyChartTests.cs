@@ -86,6 +86,22 @@ public sealed class LegacyChartTests
     }
 
     [Theory]
+    [InlineData("Faturação", "Placed")]
+    [InlineData("Orders", "")]
+    public void AnAxisCaptionThatNamesAnotherFieldCannotChangeTheCategory(string title, string categoryCaption)
+    {
+        var archive = new ChartArchive
+        {
+            Group = "Placed", Title = title, Captions = ["", "", "", "", categoryCaption, "Amount", ""]
+        }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Empty(result.Losses);
+        var chart = Assert.Single(Charts(Parse(result.Bytes)));
+        Assert.Equal(["Placed"], chart.CategoryFields);
+        Assert.Equal(("Amount", "Amount"), (chart.SeriesField, chart.ValueAxisTitle));
+    }
+
+    [Theory]
     [InlineData(1, AggregateFunction.Average)]
     [InlineData(2, AggregateFunction.Variance)]
     [InlineData(3, AggregateFunction.StandardDeviation)]
