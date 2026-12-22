@@ -59,7 +59,8 @@ jobs:
         working-directory: src/RptStudio.VSCode
       - run: npm run package
         working-directory: src/RptStudio.VSCode
-      - name: Edit, reopen and print one invoice in Visual Studio and VS Code
+      - run: node tools/get-legacy85-fixtures.cjs
+      - name: Edit and reopen upgraded reports and print an invoice in both editors
         shell: powershell
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This test requires a disposable GitHub-hosted runner.' }
@@ -70,4 +71,4 @@ jobs:
           $file = (Resolve-Path artifacts/RptStudio.vsix).Path
           $install = Start-Process $installer -ArgumentList "/quiet /instanceIds:$($vs.instanceId) `"$file`"" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "VSIXInstaller failed with exit code $($install.ExitCode)." }
-          ./tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath -InvoiceHandoffOnly
+          ./tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath -HandoffOnly
