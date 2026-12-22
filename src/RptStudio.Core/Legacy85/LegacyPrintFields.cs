@@ -16,9 +16,23 @@ internal sealed class LegacyPrintFields
     // Match the print reader's braced and bare references. It assigns table
     // names from raw formula text, including comments and string literals
     // that have no entry in the saved dependency list.
-    private static readonly Regex QualifiedColumn = new(
-        @"\{(?<table>[A-Za-z_][A-Za-z0-9_ ]*(?:;\d+)?)\.(?<column>[A-Za-z_][A-Za-z0-9_ ]*)\}" +
-        @"|(?<![{@#?.\w])(?<table>[A-Za-z_][A-Za-z0-9_]*)\.(?<column>[A-Za-z_][A-Za-z0-9_]*)(?!\w)");
+    private static readonly Regex Braced = new(@"\{([A-Za-z_][A-Za-z0-9_ ]*(?:;\d+)?)\.([A-Za-z_][A-Za-z0-9_ ]*)\}");
+    private static readonly Regex Bare = new(@"(?<![{@#?.\w])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?!\w)");
+
+    private static IEnumerable<(string Table, string Column)> Claims(string text, QuerySessionWriter query)
+    {
+        // The reader runs two passes over the same text. A name containing
+        // spaces can also contain a shorter, bare reference. The first claim
+        // wins within a formula. A later braced reference can still create
+        // another field if that table and column exist in the query.
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var match in Braced.Matches(text).Concat(Bare.Matches(text)))
+        {
+            string table = match.Groups[1].Value, column = match.Groups[2].Value;
+            if (seen.Add(column) || (match.Value[0] == '{' && query.Fields.ContainsKey((table, column))))
+                yield return (table, column);
+        }
+    }
 
     internal LegacyPrintFields(LegacyModel model, QuerySessionWriter query, LegacyCrossTabPlan? grid)
     {
@@ -31,8 +45,8 @@ internal sealed class LegacyPrintFields
         var schema = query.Fields.Keys.ToLookup(f => PrintName(f.Column), StringComparer.OrdinalIgnoreCase);
         var claims = model.FieldPools[1].Concat(model.SelectionFormulas)
             .Select(id => model.Fields.GetValueOrDefault(id)?.Source ?? "")
-            .SelectMany(text => QualifiedColumn.Matches(text))
-            .ToLookup(m => m.Groups["column"].Value, m => m.Groups["table"].Value, StringComparer.OrdinalIgnoreCase);
+            .SelectMany(text => Claims(text, query))
+            .ToLookup(c => c.Column, c => c.Table, StringComparer.OrdinalIgnoreCase);
         var columns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (int id in model.FieldPools[0].Where(referenced.Contains))
         {

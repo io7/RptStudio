@@ -174,6 +174,8 @@ public sealed class LegacyCrossTabTests
     [InlineData("5")]
     [InlineData("5 // {Orders.Amount}")]
     [InlineData("5 // Details.AmountTax")]
+    [InlineData("{Orders.Amount} * 2 // was {OldOrders.Amount}")]
+    [InlineData("5 // OldOrders.Amount then {Orders.Amount}")]
     public void AGridBindsToItsOwnTableWhenAnotherTableOnlyDeclaresTheColumns(string expression)
     {
         var result = Upgrade(new() { JoinedField = "Amount", FormulaExpression = expression });
@@ -189,6 +191,8 @@ public sealed class LegacyCrossTabTests
     [InlineData("Amount", "5 // {Details.Amount}")]
     [InlineData("Amount", "5 // OtherDetails.Amount")]
     [InlineData(null, "5 // OtherDetails.Amount")]
+    [InlineData("Amount", "5 // {Order Details.Amount Due}")]
+    [InlineData("Amount", "{Orders.Amount} // {Details.Amount}")]
     public void AFormulaCommentCannotRedirectAStoredGridMeasure(string? joinedField, string expression)
     {
         var result = Upgrade(new() { JoinedField = joinedField, FormulaExpression = expression });

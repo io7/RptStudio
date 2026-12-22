@@ -247,12 +247,24 @@ public sealed class LegacyChartTests
     [Theory]
     [InlineData("5 // {OldOrders.Amount}")]
     [InlineData("5 // {OldOrders.Placed}")]
+    [InlineData("5 // {Order Details.Amount Due}")]
     public void AnObsoleteTableNameCannotTakeASingleTablesChartField(string expression)
     {
         var archive = new ChartArchive { ConstantFormula = expression }.Report();
         var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
         Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Chart").Message);
         Assert.Empty(Charts(Parse(result.Bytes)));
+    }
+
+    [Fact]
+    public void AnObsoleteNameAfterTheCorrectTableDoesNotHideTheChart()
+    {
+        var archive = new ChartArchive { ConstantFormula = "{Orders.Amount} * 2 // was {OldOrders.Amount}" }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Empty(result.Losses);
+        var report = Parse(result.Bytes);
+        Assert.Single(Charts(report));
+        Assert.Equal("Orders", Assert.Single(report.Fields.OfType<DatabaseField>(), f => f.ColumnName == "Amount").TableName);
     }
 
     [Theory]
