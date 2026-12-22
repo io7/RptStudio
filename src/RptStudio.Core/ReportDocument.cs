@@ -222,6 +222,8 @@ public sealed partial class ReportDocument
         if (special == "Record Number" && band != "Details" &&
             !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
             throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
+        if (special != null && part.ReportFields.Namesake(special) is { } namesake)
+            throw new ArgumentException($"This report has a {namesake} named {special}, which would print in place of the special field.");
         return WriteContents(part, section.Insert(part, request));
     }
 

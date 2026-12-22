@@ -114,6 +114,53 @@ public sealed class SpecialFieldPlacementTests
         AssertNativePlacement(Place(original, "", "Details", "record number", bounds, "Lower"), "", "Lower", "Record Number", 6);
     }
 
+    private static byte[] WithParameter(byte[] report, string scope, string name) =>
+        ReportDocument.Open(report).SetParameter(new(scope, "Create", Definition: new ParameterDefinition { Name = name, Type = "String" }));
+
+    [Theory]
+    [InlineData("Page Number")]
+    [InlineData("Total Page Count")]
+    [InlineData("Page N of M")]
+    [InlineData("Report Title")]
+    [InlineData("Report Comments")]
+    [InlineData("Record Number")]
+    public void AParameterOfTheSameNameRefusesTheSpecialField(string name)
+    {
+        byte[] report = WithParameter(ReportDocument.CreateBlank(), "", name.ToUpperInvariant());
+        var bounds = new ObjectBounds(0, 0, 900, 240);
+        Assert.Contains($"parameter named {name}", Assert.Throws<ArgumentException>(() =>
+            Place(report, "", "Details", name, bounds)).Message);
+    }
+
+    [Fact]
+    public void AFormulaOfTheSameNameRefusesTheSpecialField()
+    {
+        byte[] report = ReportDocument.Open(ReportDocument.CreateBlank())
+            .SetScript(new("", "Total Page Count", "Crystal", "Number", "7"));
+        Assert.Contains("formula named Total Page Count", Assert.Throws<ArgumentException>(() =>
+            Place(report, "", "Details", "Total Page Count", new(0, 0, 900, 240))).Message);
+    }
+
+    [Fact]
+    public void ASubreportsParameterRefusesOnlyItsOwnSpecialField()
+    {
+        byte[] report = WithParameter(Sample("CustomerStatement.rpt"), "/1", "Record Number");
+        var bounds = new ObjectBounds(0, 0, 900, 240);
+        Assert.Throws<ArgumentException>(() => Place(report, "/1", "Details", "Record Number", bounds));
+        AssertNativePlacement(Place(report, "", "Details", "Record Number", bounds), "", "RecordNumber", "Record Number", 6);
+    }
+
+    [Fact]
+    public async Task ADateFieldPrintsItsDateBesideAParameterOfItsName()
+    {
+        byte[] report = Place(WithParameter(ReportDocument.CreateBlank(), "", "Print Date"), "", "Page footer",
+            "Print Date", new(0, 0, 4000, 240));
+        using var rows = JsonDocument.Parse("""{"rows":[],"reportDate":"2025-10-31","parameters":{"Print Date":"typed answer"}}""");
+        string text = PrintedReport.ReadPage((await PrintedReport.RenderAsync(report, rows.RootElement)).Pdf, 1).Text;
+        Assert.Contains("10/31/2025", text);
+        Assert.DoesNotContain("typed answer", text);
+    }
+
     [Fact]
     public async Task EditorsPlaceMoveAndReopenTheAddedFields()
     {
