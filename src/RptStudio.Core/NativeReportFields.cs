@@ -96,7 +96,7 @@ internal sealed class NativeReportFields
             ReadGridTypes(121, 10, 4, null); // Row or column group name
         }
         ReadPool(119, 4, 1, "Formula", r => Named(r, 118, formulas, "@"));
-        ReadPool(120, 6, 3, "Special", Special);
+        ReadPool(120, 6, 3, "Special", r => Special(r, part.Scope.Length == 0));
         ReadPool(121, 10, 4, "Group name", r => GroupName(r, levels));
         ReadPool(122, 12, 5, "Parameter", r => Named(r, null, parameters, "?"));
         ReadPool(128, 14, 9, "Running total", r => Named(r, 126, totals, "#"));
@@ -156,12 +156,17 @@ internal sealed class NativeReportFields
         return name != null && known.Contains(name) ? prefix + name : null;
     }
 
-    private static string? Special(TslvRecord record)
+    private static string? Special(TslvRecord record, bool mainReport)
     {
         if (!NativeDatabaseFields.Nested(record.Data, 113, out var definition) || record.Data.Length != definition.Length + 9) return null;
         // These identifiers are stored separately from the slot. For example, Page
         // Number is identifier 7 at slot 17 in the public reports.
-        return record.Data[^1] switch { 0 => "Print Date", 1 => "Print Time", 2 => "Modification Date", 3 => "Modification Time", 7 => "Page Number", 10 => "Report Title", 17 => "Page N of M", _ => null };
+        // A placement stores the name too, so offer only names seen in reports that Crystal saved.
+        // Total Page Count and Report Comments stay in the main report. A subreport has no summary
+        // information of its own, and printing would give it the whole document's page count.
+        return record.Data[^1] switch { 0 => "Print Date", 1 => "Print Time", 2 => "Modification Date", 3 => "Modification Time",
+            6 => "Record Number", 7 => "Page Number", 9 when mainReport => "Total Page Count", 10 => "Report Title",
+            11 when mainReport => "Report Comments", 17 => "Page N of M", _ => null };
     }
 
     private static string? GroupName(TslvRecord record, HashSet<int> levels)

@@ -214,6 +214,11 @@ public sealed partial class ReportDocument
             var field = part.DatabaseFields.ResolvePicture(request.Binding);
             return WriteContents(part, storage => section.InsertDatabasePicture(part, request, field, NativeDatabasePicture.UnusedCache(part, storage)));
         }
+        // Printing numbers records only beside the rows: in Details and the main report's group headers.
+        string band = layout.Sections[request.Section].Name;
+        if (request is { BindingKind: "Special", Binding: "Record Number" } && band != "Details" &&
+            !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
+            throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
         return WriteContents(part, section.Insert(part, request));
     }
 
