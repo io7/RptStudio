@@ -165,7 +165,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers);
-            mainRdl = pagination.Sheets.Mark(mainRdl);
+            mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.
             foreach (string name in subreportRdls.Keys.ToList())

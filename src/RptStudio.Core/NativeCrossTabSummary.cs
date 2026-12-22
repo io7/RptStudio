@@ -3,17 +3,27 @@ using Majorsilence.Crystal.Parser.Chunks;
 namespace RptStudio.Core;
 
 // Crystal computes a grid cell from its pool-2 slot, even when the display text
-// still names a previous summary. A group summary uses a different trailer.
+// still names a previous summary. The definition ends in a big-endian Int32 with
+// the number of the grid that owns it. That number differs between reports.
+// A group summary has 1 in the high word instead, followed by the group level.
 internal sealed record NativeCrossTabSummary(CrossTabMeasure Measure, string? Error = null)
 {
+    internal int Owner { get; init; }
+
     internal static NativeCrossTabSummary Missing { get; } =
         new(new("", "Unknown"), "Cannot find the stored definition for a cross-tab summary.");
 
     internal static NativeCrossTabSummary? Read(TslvRecord record, NativeDatabaseFields database, byte resultType)
     {
         if (!NativeDatabaseFields.Nested(record.Data, 126, out var body) ||
-            record.Data.AsSpan(8 + body.Length) is not [0, 0, 0, 0x77] ||
+            record.Data.AsSpan(8 + body.Length) is not [0, 0, var high, var low] || (high | low) == 0 ||
             NativeSummaryDefinition.Read(body) is not { Name.Length: 0 } summary) return null;
+        return Definition(summary, database, resultType) with { Owner = high << 8 | low };
+    }
+
+    private static NativeCrossTabSummary Definition(NativeSummaryDefinition summary, NativeDatabaseFields database,
+        byte resultType)
+    {
         var source = summary.Summarized;
         if (source.Pool != 0 || database.FindDeclared(source.Name) is not { } field)
             return new(new(source.Name, "Unknown"), "Cannot find the source field for a cross-tab summary.");

@@ -115,7 +115,8 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
 
     internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language,
-        NativeReportFields? reportFields = null, IReadOnlyList<NativeFormula?>? formulas = null, NativeDatabaseFields? database = null)
+        NativeReportFields? reportFields = null, IReadOnlyList<NativeFormula?>? formulas = null, NativeDatabaseFields? database = null,
+        System.Globalization.NumberFormatInfo? reportNumbers = null)
     {
         var rows = new List<CrossTabAxis>();
         var columns = new List<CrossTabAxis>();
@@ -138,7 +139,8 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             {
                 var placement = fieldsByStart.GetValueOrDefault(i);
                 currentSummaries.Add(new(placement?.Reference, placement?.FormatIndex, placement == null ? null :
-                    NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField), formulas, reserveRoom: false),
+                    NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField), formulas,
+                        reserveRoom: false, reportNumbers: reportNumbers),
                     reportFields?.GridSummary(placement?.GridField)));
             }
             if (rec.Tag == 216 && currentSummaries != null)
@@ -178,6 +180,12 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             error ??= NativeCrossTabSummary.Missing.Error;
         if (stored && placements.Values.Any(group => !group.Select(p => p.Summary).SequenceEqual(summaryOrder.Select(p => p.Summary))))
             error ??= "The stored cross-tab summary fields differ between cells.";
+        if (stored)
+        {
+            int? owner = GridNumber(records[control.Start]);
+            if (summaryOrder.Any(p => p.Summary!.Owner != owner))
+                error ??= "A stored cross-tab summary belongs to another object.";
+        }
         var measures = stored ? summaryOrder.Select(p => p.Summary!.Measure).ToArray() : grid.Cells.Select(s =>
         {
             string fn = s.Function.ToString();
@@ -192,5 +200,16 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
                 CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language,
                 SummaryOrder = summaryOrder, SummaryPlacements = placements, HasStoredSummaries = stored, SummaryError = error
             };
+    }
+
+    // The grid object holds its own number after its name record and position.
+    // Only the one-byte form, up to 127, is known. Other forms are not decoded.
+    private static int? GridNumber(TslvRecord grid)
+    {
+        if (!NativeDatabaseFields.Nested(grid.Data, 184, out var body) ||
+            !NativeDatabaseFields.Nested(body, 158, out var header)) return null;
+        var rest = body.AsSpan(8 + header.Length);
+        // Each coordinate takes two bytes unless its high bit is set.
+        return rest.Length > 20 && rest[16] < 0x80 && rest[18] < 0x80 && rest[20] is > 0 and < 0x80 ? rest[20] : null;
     }
 }

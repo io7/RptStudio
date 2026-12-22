@@ -97,7 +97,8 @@ internal sealed class NativeCrossTabEdit
     {
         var updated = summary with { Operation = operation.Code, Parameter = parameter };
         var result = operation.Counts ? new NativeDatabaseFields.StorageType(4, 4, 4) : new(6, 8, 8);
-        return [..updated.Encode(result), 0, 0, 0, 0x77];
+        // Keep the number of the owning grid.
+        return [..updated.Encode(result), ..record.Data.AsSpan(record.Data.Length - 4)];
     }
 
     internal void Change(IReadOnlyDictionary<string, string> changes, SortedDictionary<int, (int Size, byte[] Data)> replacements)

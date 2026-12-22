@@ -62,8 +62,10 @@ internal sealed class NativeCrossTabColumn
         // Full schema-7 axis. Only the unmodified daily/default options are
         // understood for both strings and dates. Preserve its display settings.
         int used = String(column.Field).Length;
+        // The generated order name includes the grid number and varies in
+        // length. Match each reference below before checking the fixed tail.
         if (records.GetRange(a, b - a).Where(r => r.Tag == 229).ToArray() is not [var axis] ||
-            axis.Data.Length != used + 164 || axis.Data.AsSpan(used + 3, 3).ContainsAnyExcept((byte)0)) return null;
+            axis.Data.Length < used + 6 || axis.Data.AsSpan(used + 3, 3).ContainsAnyExcept((byte)0)) return null;
         int at = used;
         int Slot(byte kind)
         {

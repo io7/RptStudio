@@ -250,7 +250,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             {
                 bool hasRule = item.StoredFormatRules?.Any(rule => FormatProperties.IsNumericFormatProperty(rule.Property)) == true;
                 var nd = NumberDisplay.Read(part.Records, control, fieldType, part.Formulas, format,
-                    reserveRoom: control.GridId == null, reportNumbers: control.GridId == null ? reportNumbers : null);
+                    reserveRoom: control.GridId == null, reportNumbers: reportNumbers);
                 if (nd != null && (hasRule || nd.HasDynamicFormulas || nd.NeedsPrintOverride))
                     return item with { NumberDisplay = nd, NumberPattern = format.FormatString, NumberLanguage = report.Language };
             }
@@ -425,7 +425,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is CrossTabObject grid && control is not null)
             {
                 var cells = gridCells[control.Id].ToArray();
-                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language, part.ReportFields, part.Formulas, part.DatabaseFields);
+                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language,
+                    part.ReportFields, part.Formulas, part.DatabaseFields, reportNumbers);
                 yield return display with { CrossTab = definition, Text = "", Detail = definition.Description };
                 foreach (var cell in cells)
                 {
