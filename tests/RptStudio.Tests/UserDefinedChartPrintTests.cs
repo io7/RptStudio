@@ -33,7 +33,7 @@ public sealed class UserDefinedChartPrintTests
         var appearance = Assert.IsType<ChartAppearance>(definition.Appearance);
         Assert.True(appearance.ShowLegend);
         Assert.Equal(0, appearance.LegendPosition);
-        Assert.True(appearance.ValueGrid);
+        Assert.False(appearance.ValueGrid);
         Assert.False(appearance.CategoryGrid);
         Assert.Equal(("Arial", true), (appearance.Title.Family, appearance.Title.Bold));
         Assert.Equal(("Arial", false), (appearance.Legend.Family, appearance.Legend.Bold));
@@ -86,7 +86,9 @@ public sealed class UserDefinedChartPrintTests
         int firstColumn = paths.FindIndex(p => p.IsFilled && IsColumn(p.GetBoundingRectangle()!.Value));
         var gridlines = paths.Select((path, index) => (path, index)).Where(p => p.path.IsStroked &&
             p.path.GetBoundingRectangle() is { Height: < 0.1, Width: > 500 and < 700 }).ToArray();
-        Assert.NotEmpty(gridlines);
+        // The user-defined drawing has a line for every tick even when the
+        // standard grid flag is clear. The outline alone gives only two heights.
+        Assert.Equal(9, gridlines.Select(p => Math.Round(p.path.GetBoundingRectangle()!.Value.Bottom)).Distinct().Count());
         Assert.All(gridlines, p => Assert.True(p.index < firstColumn));
     }
 
@@ -278,7 +280,7 @@ public sealed class UserDefinedChartPrintTests
         for (int i = 0; i < 8; i++) Text("Arial");
         Bytes(0, showLegend ? (byte)1 : (byte)0, 0); // legend flags and place
         Zeros(2 + 3); // orientation and marker settings
-        Bytes(0, 0, 2, 0); // major gridlines on the value axis
+        Zeros(4); // no grid specified outside the user-defined drawing
         Zeros(48 + 9 + 12 + 3 + 26); // ranges, formats and data labels
         Text("Arial");
         Text("Arial");
