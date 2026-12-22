@@ -60,6 +60,7 @@ internal sealed class MfcArchive
     }
 
     internal int Word() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
+    internal int PeekWord() => data.Length - Offset >= 2 ? BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(Offset)) : 0;
     internal int Int() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
     internal bool Flag()
     {

@@ -146,8 +146,13 @@ internal sealed class ControlRecord
             TextRecord? title = null;
             var chart = kind == "Chart" && Child(289) is { } definition
                 ? ChartDefinition.Read(bytes, definition, id, out title) : null;
-            if (chart != null && Child(284) is { Data: [_, _, 0, ..] })
-                chart = chart.ReadDetailFields(chunks, i + 2, end);
+            if (chart != null && Child(284) is { } source)
+                chart = source.Data switch
+                {
+                    [_, _, 0, ..] => chart.ReadDetailFields(chunks, i + 2, end),
+                    [_, _, 1, var group, ..] => chart with { ReportGroupIndex = group },
+                    _ => chart
+                };
             if (kind == "Map")
             {
                 binding = Child(281)?.ReadMutf8String(0, out _);

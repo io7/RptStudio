@@ -30,7 +30,8 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             var layout = layoutFor(definition);
             var footers = definition.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
             bool breaks = footers.Any(s => s.NewPageBefore || s.NewPageBeforeFormula != null);
-            if (breaks || definition != report && HasFormerPageFooterContent(definition, layout, footers, linked))
+            if (breaks || DropsGrid(definition, footers) ||
+                definition != report && HasFormerPageFooterContent(definition, layout, footers, linked))
             {
                 // The converter joins plain captions and drops blank footers. A field reference
                 // routes each section through its positioned table row, in its original order.
@@ -69,6 +70,15 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         }
         Visit(report, true);
     }
+
+    // With a details table, even a suppressed one, the converter moves a report footer
+    // into the table's footer band. That band carries only captions, so a cross-tab is
+    // lost unless something else in its section already asks for a positioned row.
+    private static bool DropsGrid(ReportDefinition definition, Section[] footers) =>
+        definition.Fields.OfType<DatabaseField>().Any() &&
+        definition.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Count > 0) &&
+        footers.Any(s => s.Objects.Any(o => o is CrossTabObject) &&
+            !s.Objects.Any(o => o is FieldObject or ChartObject or SubreportObject { Report: not null }));
 
     // A child's former page footer is its second report footer. The converter takes
     // plain text from the first one only. Give both their own rows in the child's

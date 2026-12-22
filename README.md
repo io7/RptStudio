@@ -319,6 +319,10 @@ Pre-Unicode MFC archives open for read-only inspection. Both editors list the de
 2. Choose the original `.rpt`. The review shows the section and object counts for the new Schema-7 report and lists known changes. Check for omitted charts, cross-tabs and search formulas, or table links that need review.
 3. Cancel to leave the files as they are. To continue, accept any listed losses and choose an unused `.rpt` filename. RptStudio opens the new copy. If the original changed since you reviewed it, start again.
 
+The copy can keep a vertical bar chart for one group summary or a cross-tab with one row field, one column field and one summary. You can change the chart title or the grid settings and save the copy. Charts use a default palette and lettering. Review the appearance before printing.
+
+Chart titles and captions can contain accented characters. The print engine requires printable ASCII in the series reference. Charts and cross-tabs also need distinct field names. The upgrade lists an object as a loss if the printer could confuse columns across tables or a formula with a column. Review these warnings before approving a copy without the affected objects.
+
 Check the copy’s layout, formulas and printed totals with your own test data. Some archives can be inspected but cannot be converted. Keep the original for comparison.
 
 ## Use the .NET library

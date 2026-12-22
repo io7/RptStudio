@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$InstallationPath,
-    [switch]$InvoiceHandoffOnly
+    [switch]$InvoiceHandoffOnly,
+    [switch]$HandoffOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -279,6 +280,22 @@ EndGlobal
         } "enabled $id"
         $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
+    function Save-EditedReport([string]$path) {
+        Wait-For { $ide.ActiveDocument.FullName -eq $path -and !$ide.ActiveDocument.Saved } "dirty report $path" | Out-Null
+        # The shell can refuse Save after a dialog closes, even when IsAvailable
+        # is true. Retry only while the same document still has unsaved changes.
+        Wait-For {
+            $document = $ide.ActiveDocument
+            if ($document.FullName -ne $path) { return $false }
+            if ($document.Saved) { return $true }
+            $null = $document.Activate()
+            if (!$ide.Commands.Item('File.SaveSelectedItems').IsAvailable) { return $false }
+            if ($ide.ActiveDocument.FullName -ne $path -or $ide.ActiveDocument.Saved) { return $false }
+            $ide.ExecuteCommand('File.SaveSelectedItems')
+            return $true
+        } "Save command on $path" | Out-Null
+        Wait-For { $ide.ActiveDocument.FullName -eq $path -and $ide.ActiveDocument.Saved } "saved report $path" | Out-Null
+    }
     function Close-Report([string]$path) {
         Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
         # Save As can leave DTE busy after the new file appears on disk. Retry
@@ -353,10 +370,14 @@ EndGlobal
     }
 
     . "$PSScriptRoot/Test-PrintPreview.ps1"
-    if ($InvoiceHandoffOnly) {
+    if ($InvoiceHandoffOnly -or $HandoffOnly) {
         . "$PSScriptRoot/Test-Canvas.ps1"
         . "$PSScriptRoot/Test-InvoiceHandoff.ps1"
         Test-InvoiceHandoff "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/InvoiceHandoff.json"
+        if ($HandoffOnly) {
+            . "$PSScriptRoot/Test-UpgradeHandoff.ps1"
+            Test-UpgradeHandoff
+        }
         return
     }
     . "$PSScriptRoot/Test-InsertPicture.ps1"

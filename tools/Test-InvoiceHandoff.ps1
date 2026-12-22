@@ -88,20 +88,7 @@ function Test-InvoiceHandoff([string]$template, [string]$dataFile) {
     $scriptBox.SetValue('"' + $parentNew + '"')
     InvokeFormat 'RptStudioScriptApply'
     Wait-For { !(FindFormatControl 'RptStudioWorkshopDialog') } 'closed Formula Workshop' | Out-Null
-    Wait-For { $ide.ActiveDocument.FullName -eq $file -and !$ide.ActiveDocument.Saved } 'dirty invoice after parent heading edit' | Out-Null
-    # Visual Studio can refuse Save just after the workshop closes, even when IsAvailable
-    # is true. Retry only while the same invoice still has unsaved changes.
-    Wait-For {
-        $invoice = $ide.ActiveDocument
-        if ($invoice.FullName -ne $file) { return $false }
-        if ($invoice.Saved) { return $true }
-        $null = $invoice.Activate()
-        if (!$ide.Commands.Item('File.SaveSelectedItems').IsAvailable) { return $false }
-        if ($ide.ActiveDocument.FullName -ne $file -or $ide.ActiveDocument.Saved) { return $false }
-        $ide.ExecuteCommand('File.SaveSelectedItems')
-        return $true
-    } 'Save command on the edited invoice' | Out-Null
-    Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved } 'saved invoice after parent heading edit' | Out-Null
+    Save-EditedReport $file
 
     $stage1Model = Read-Report $file
     $savedParent = ($stage1Model.Scripts | Where-Object Name -ceq 'ReportTitle').Text

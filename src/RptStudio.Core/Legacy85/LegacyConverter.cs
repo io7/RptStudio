@@ -56,6 +56,7 @@ internal static class LegacyConverter
         LegacyModel model;
         LegacyDatabase database;
         byte[]? summaryInfo = null;
+        var templates = new Dictionary<int, byte[]>();
         using (var input = new MemoryStream(sourceBytes, writable: false))
         using (var root = RootStorage.Open(input))
         {
@@ -77,6 +78,19 @@ internal static class LegacyConverter
             model = LegacyGrammar.Read(contents, encoding);
             database = LegacyLayoutReader.Database(root, encoding)
                 ?? throw new InvalidDataException("The Crystal 8.5 report has no Database (TLV) stream.");
+
+            foreach (int number in model.Objects.Where(o => o.Chart != null).Select(o => o.Chart!.Definition.Template).Distinct())
+            {
+                if (!root.TryOpenStream($"CHART {number}l", out var templateStream)) continue;
+                using (templateStream)
+                {
+                    if (templateStream.Length is > 0 and <= LegacyChartTemplate.MaxSize)
+                    {
+                        templates[number] = new byte[(int)templateStream.Length];
+                        templateStream.ReadExactly(templates[number]);
+                    }
+                }
+            }
 
             if (root.TryOpenStream("\u0005SummaryInformation", out var summaryStream))
             {
@@ -110,10 +124,22 @@ internal static class LegacyConverter
         }
 
         // 2. Build field manager, selection formulas, sorts, variables, and PromptManager.
-        var fm = LegacyFieldManagerWriter.Build(model, qe, blank.ContentsPayload, blank.Records, sourceSha256, mode, notices, losses);
+        // An unsupported cross-tab has no plan; its section reports the omission.
+        var (crossTab, crossTabProblem) = LegacyCrossTabPlan.Read(model);
+        var fields = new LegacyPrintFields(model, qe, crossTab);
+        if (crossTab != null && fields.GridProblem(crossTab.Rows.Field, crossTab.Columns.Field, crossTab.Measure) is { } problem)
+        {
+            crossTabProblem = problem;
+            crossTab = null;
+            // The omitted grid no longer contributes fields to the dataset.
+            fields = new LegacyPrintFields(model, qe, null);
+        }
+        var fm = LegacyFieldManagerWriter.Build(model, qe, blank.ContentsPayload, blank.Records, sourceSha256, mode, notices, losses,
+            crossTab, fields.Referenced);
 
         // 3. Build areas, sections, and placed objects.
-        byte[] bands = LegacyRecords.BuildBands(model, fm, mode, placeholders, notices, losses);
+        var charts = LegacyChartWriter.Plan(model, fm, templates, fields);
+        byte[] bands = LegacyRecords.BuildBands(model, fm, charts, mode, placeholders, notices, losses, crossTab, crossTabProblem);
 
         if (model.Guides.Count > 0)
             notices.Add(new("Guidelines", $"{model.Guides.Count} design guideline(s) from the Crystal 8.5 ruler were omitted."));
@@ -165,6 +191,11 @@ internal static class LegacyConverter
             WriteStream(storage, "ReportInfo", blank.ReportInfo);
             if (fm.PromptManagerStream != null)
                 WriteStream(storage, "PromptManager", fm.PromptManagerStream);
+            // A chart template has no header of its own. It is read with the key
+            // and IV of the Contents stream beside it.
+            foreach (string name in charts.Values.Where(c => c.Retained).Select(c => c.StreamName))
+                WriteStream(storage, name, ContentsCodec.Mint(LegacyChartTemplate.BuildVerticalBar(),
+                    blank.ContentsEnvelope, contentsIv)[ContentsCodec.HeaderSize..]);
             if (summaryInfo != null)
                 WriteStream(storage, "\u0005SummaryInformation", summaryInfo);
             storage.ModifiedTime = stamp;

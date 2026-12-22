@@ -21,6 +21,7 @@ internal sealed partial class LegacyGrammar
         LegacyFieldFormat? fieldFormat = null;
         LegacyParagraph[] paragraphs = [];
         string? title = null;
+        LegacyChart? chart = null;
         switch (type)
         {
             case RDFieldObject:
@@ -46,23 +47,20 @@ internal sealed partial class LegacyGrammar
                 break;
             case RDChartObject:
                 kind = 7;
-                input.Version();
-                Unknown(24);
-                input.Version();
-                title = Get<string>(RDChartDefinition);
-                Unknown(15);
+                chart = ChartBody();
+                title = chart.Definition.Title;
                 break;
             case RDCrossTabObject:
                 kind = 8;
-                Unknown(24);
-                ListOf(RDCrossTabCell);
-                ListOf(RDCrossTabRow);
-                ListOf(RDCrossTabColumn);
+                var settings = input.Take(24).ToArray();
+                int[] gridCells = ListOf(RDCrossTabCell);
+                int[] gridRows = ListOf(RDCrossTabRow);
+                model.CrossTabs.Add(owner, new(owner, settings, gridCells, gridRows, ListOf(RDCrossTabColumn)));
                 break;
             default:
                 throw Invalid();
         }
-        var obj = new LegacyObject(owner, kind, placement, format, border, field, font, fieldFormat, paragraphs, title, endSection);
+        var obj = new LegacyObject(owner, kind, placement, format, border, field, font, fieldFormat, paragraphs, title, endSection) { Chart = chart };
         if (type is RDFieldObjectInCrossTab or RDTextObjectInCrossTab)
         {
             input.Version();
@@ -70,6 +68,23 @@ internal sealed partial class LegacyGrammar
             model.CellObjects.Add(obj);
         }
         else model.Objects.Add(obj);
+    }
+
+    private LegacyChart ChartBody()
+    {
+        input.Version();
+        byte[] extent = TakeTracked(24);
+        input.Version();
+        var definition = Get<LegacyChartDefinition>(RDChartDefinition);
+        // The title belongs to the definition. The object stores the other seven captions.
+        var captions = new string[7];
+        for (int i = 0; i < captions.Length; i++) captions[i] = input.CString();
+        int[] thumbnail = [input.Int(), input.Int()];
+        static int Little(byte[] data, int at) => System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(at));
+        // The leading 16 bytes have only been seen empty. Keep that visible to the
+        // converter by reporting no size when they are not.
+        int[] size = extent.AsSpan(0, 16).IndexOfAnyExcept((byte)0) < 0 ? [Little(extent, 16), Little(extent, 20)] : [];
+        return new(definition, size, captions, thumbnail);
     }
 
     private void ObjectPart(MfcClass type)
@@ -161,33 +176,40 @@ internal sealed partial class LegacyGrammar
                     : new LegacyElement(font, null, Read(IsField), Get<LegacyFieldFormat>(RDFieldFormat)));
                 break;
             case RDChartDefinition:
-                Read(t => IsField(t) || IsPair(t));
-                Unknown(26);
-                Read(RDSummaryFieldDefinition);
-                values.Add(owner, input.CString());
+                // The first word numbers the template stream, not an object in this
+                // archive. Any other form is followed as the reference it looks like.
+                int template = input.PeekWord();
+                if (template is > 0 and < 0x7fff) input.Word();
+                else template = Read(t => IsField(t) || IsPair(t));
+                byte[] chartOptions = TakeTracked(26);
+                int summary = Read(RDSummaryFieldDefinition);
+                values.Add(owner, new LegacyChartDefinition(template, summary, input.CString(), chartOptions));
                 break;
+            // The cross-tab parts are kept as stored. LegacyCrossTabPlan decides
+            // which values it can carry into the current format.
             case RDCrossTabCell:
-                Unknown(26);
+                var box = input.Take(26).ToArray();
                 input.Version();
-                Unknown(16);
-                Read(RDFieldObjectInCrossTab);
-                Read(RDCrossTabObject);
+                var flags = input.Take(16).ToArray();
+                int content = Read(RDFieldObjectInCrossTab);
+                model.CrossTabCells.Add(owner, new(owner, Read(RDCrossTabObject), box, flags, content));
                 break;
             case RDCrossTabRow:
             case RDCrossTabColumn:
-                Unknown(20);
-                ListOf(RDCrossTabCell);
-                Read(t => t == RDFieldObjectInCrossTab, optional: true);
+                var area = input.Take(20).ToArray();
+                int[] levelCells = ListOf(RDCrossTabCell);
+                int heading = Read(t => t == RDFieldObjectInCrossTab, optional: true);
                 input.Version();
-                Read(IsField, optional: true);
-                Unknown(10);
-                input.CString();
-                Unknown(4);
-                input.CString();
-                Read(t => t == RDGroupNameFieldDefinition, optional: true);
-                Unknown(2);
-                Read(RDTextObjectInCrossTab);
-                Read(RDCrossTabObject);
+                int axisField = Read(IsField, optional: true);
+                var options = input.Take(10).ToArray();
+                string others = input.CString();
+                var otherFlags = input.Take(4).ToArray();
+                string othersName = input.CString();
+                int groupName = Read(t => t == RDGroupNameFieldDefinition, optional: true);
+                var closing = input.Take(2).ToArray();
+                int total = Read(RDTextObjectInCrossTab);
+                model.CrossTabLevels.Add(owner, new(owner, Read(RDCrossTabObject), area, levelCells, heading,
+                    axisField, options, others, otherFlags, othersName, groupName, closing, total));
                 break;
             default:
                 throw Invalid();

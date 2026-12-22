@@ -1,6 +1,6 @@
 using System.Collections;
 using System.Xml.Linq;
-
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
@@ -10,6 +10,31 @@ namespace RptStudio.Printing;
 internal sealed partial class PrintCrossTabFormats
 {
     private readonly List<CrossTabMeasure> summaries = [];
+
+    // The print reader leaves the table blank when several tables in the
+    // schema have a column. Use a stored grid binding only when one qualified
+    // source and one dataset field agree on the column.
+    internal static void BindFieldTables(ReportDefinition report, ReportLayout layout)
+    {
+        var grids = layout.Sections.SelectMany(s => s.Objects).Select(o => o.CrossTab)
+            .OfType<CrossTabDefinition>().Where(g => g.HasStoredSummaries).ToArray();
+        if (grids.Length == 0) return;
+        var names = StringComparer.OrdinalIgnoreCase;
+        var fields = report.Fields.OfType<DatabaseField>().ToLookup(f => f.ColumnName, names);
+        var sources = grids.SelectMany(g => g.Rows.Concat(g.Columns).Select(a => a.Field)
+                .Concat(g.Measures.Select(m => m.Field)))
+            .Where(s => !s.StartsWith('@') && s.IndexOf('.') > 0)
+            .Distinct(names).GroupBy(s => s[(s.IndexOf('.') + 1)..], names);
+        foreach (var group in sources)
+        {
+            if (group.Take(2).ToArray() is not [var source] ||
+                fields[group.Key].Take(2).ToArray() is not [var field] || field.TableName.Length != 0) continue;
+            string table = source[..source.IndexOf('.')];
+            if (report.DataSources.SelectMany(s => s.Tables).Any(t =>
+                names.Equals(t.Alias.Length > 0 ? t.Alias : t.Name, table) && t.Columns.Any(c => names.Equals(c.Name, group.Key))))
+                field.TableName = table;
+        }
+    }
 
     private static bool NeedsCalculation(CrossTabMeasure measure) =>
         measure.Function is not ("Sum" or "Count" or "DistinctCount");

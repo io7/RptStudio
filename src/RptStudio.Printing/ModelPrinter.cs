@@ -165,7 +165,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers);
-            mainRdl = pagination.Sheets.Mark(mainRdl);
+            mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.
             foreach (string name in subreportRdls.Keys.ToList())
@@ -264,7 +264,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
                 printRdl = await runningTotals.RewriteAsync(printRdl, warnings);
             }
-            printRdl = PrintChartPalette.Apply(printModel, printRdl, rows);
+            var charted = PrintChartPalette.NeedsSelection(printModel, layout)
+                ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
+            printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);
         }
 
         if (pagination.Patterns.NeedsRewrite)

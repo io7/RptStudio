@@ -103,6 +103,7 @@ internal static partial class PrintScripts
         {
             if (!visited.Add(definition)) return;
             PrintChartFields.Apply(definition, scope);
+            PrintCrossTabFormats.BindFieldTables(definition, scope);
             definition.RecordSelectionFormula = RecordSelection(scope);
             definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;

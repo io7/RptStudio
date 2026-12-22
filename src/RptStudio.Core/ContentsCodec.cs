@@ -8,7 +8,7 @@ namespace RptStudio.Core;
 // the AES primitive is documented by Majorsilence.Crystal (see THIRD-PARTY-NOTICES).
 internal static class ContentsCodec
 {
-    private const int HeaderSize = 34;
+    internal const int HeaderSize = 34;
     internal const int MaxPayloadSize = 32 * 1024 * 1024;
     private static ReadOnlySpan<byte> Key =>
         [0x11, 0xdd, 0x18, 0x96, 0xbd, 0x4a, 0x15, 0xcd, 0xbf, 0xf2, 0x54, 0x35, 0x03, 0xe6, 0x76, 0x0f];
