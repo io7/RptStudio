@@ -42,15 +42,17 @@ internal sealed class LegacyPrintFields
 
     private static string PrintName(string name) => RdlConverter.SubreportRdlName("", name);
 
-    // Grids retain their qualified bindings. The parser discards the table
-    // name for a chart series, so a second possible owner is enough to stop it.
-    internal string? ChartProblem(int category, int value) => Problem(unresolved, category, value);
-    internal string? GridProblem(int row, int column, int measure) => Problem(shared, row, column, measure);
+    // Report groups and grids retain their qualified bindings. Only a chart
+    // series loses its table name and needs a unique owner in the full schema.
+    internal string? ChartProblem(int category, int value) =>
+        Problem(shared.Contains(category) || unresolved.Contains(value));
+    internal string? GridProblem(int row, int column, int measure) =>
+        Problem(shared.Contains(row) || shared.Contains(column) || shared.Contains(measure));
 
-    private string? Problem(HashSet<int> conflicts, params int[] fields)
+    private string? Problem(bool ambiguous)
     {
         if (formulaClash) return "The print engine cannot distinguish a formula and a column with the same name.";
-        if (fields.Any(conflicts.Contains)) return "A field used here matches columns in more than one table.";
+        if (ambiguous) return "A field used here matches columns in more than one table.";
         return null;
     }
 }

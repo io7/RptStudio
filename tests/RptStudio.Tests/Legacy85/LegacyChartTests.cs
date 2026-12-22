@@ -233,14 +233,18 @@ public sealed class LegacyChartTests
         Assert.Empty(Charts(report));
     }
 
-    [Fact]
-    public void ASharedJoinKeyDoesNotHideAnUnambiguousChart()
+    [Theory]
+    [InlineData("Placed")]
+    [InlineData("Customer")]
+    public void ASharedJoinKeyDoesNotHideAnUnambiguousChart(string group)
     {
-        var archive = new ChartArchive { JoinedColumn = "Customer" }.Report();
+        var archive = new ChartArchive { JoinedColumn = "Customer", Group = group }.Report();
         var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
         Assert.Empty(result.Losses);
-        var chart = Assert.Single(Charts(Parse(result.Bytes)));
-        Assert.Equal(["Placed"], chart.CategoryFields);
+        var report = Parse(result.Bytes);
+        var chart = Assert.Single(Charts(report));
+        Assert.Equal([group], chart.CategoryFields);
+        Assert.Equal("Orders", Assert.Single(report.Fields.OfType<DatabaseField>(), f => f.ColumnName == group).TableName);
         Assert.Equal("Amount", chart.SeriesField);
     }
 
@@ -503,7 +507,7 @@ public sealed class LegacyChartTests
             if (kind == 4) return;
             Version();
             if (kind != 3) return;
-            Int(0); Version(); Ref(JoinedColumn == Group ? "detail" : Group); Word(Interval); Word(0); Word(0); Ref(name);
+            Int(0); Version(); Ref(JoinedColumn == "Placed" ? "detail" : Group); Word(Interval); Word(0); Word(0); Ref(name);
             Word(0); Text("Other"); Int(0); Text("Other");
             if (ids.ContainsKey("groupName")) Ref("groupName"); else GroupName();
             Ref("order");

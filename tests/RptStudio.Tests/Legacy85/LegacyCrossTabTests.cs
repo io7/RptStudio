@@ -169,10 +169,12 @@ public sealed class LegacyCrossTabTests
         Assert.DoesNotContain(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.CrossTab != null);
     }
 
-    [Fact]
-    public void AGridBindsToItsOwnTableWhenAnotherTableOnlyDeclaresTheColumns()
+    [Theory]
+    [InlineData("{Orders.Amount} / 2")]
+    [InlineData("5")]
+    public void AGridBindsToItsOwnTableWhenAnotherTableOnlyDeclaresTheColumns(string expression)
     {
-        var result = Upgrade(new() { JoinedField = "Amount" });
+        var result = Upgrade(new() { JoinedField = "Amount", FormulaExpression = expression });
         Assert.Empty(result.Losses);
         using var input = new MemoryStream(result.Bytes);
         var report = RptParser.Parse(input).Report!;
@@ -222,6 +224,7 @@ public sealed class LegacyCrossTabTests
         internal bool DetailField { get; init; }
         internal string? JoinedField { get; init; }
         internal string FormulaName { get; init; } = "Half";
+        internal string FormulaExpression { get; init; } = "{Orders.Amount} / 2";
         internal int LevelColor { get; init; } = -1;
         internal byte SortOption { get; init; }
         internal int Style { get; init; }
@@ -353,7 +356,7 @@ public sealed class LegacyCrossTabTests
             Column("region", "Region", 11, 11);
             Column("amount", "Amount", 6, 8);
             Int(1);
-            Formula("half", FormulaName, "{Orders.Amount} / 2", 0);
+            Formula("half", FormulaName, FormulaExpression, 0);
             Int(0); // special fields
             Int(1);
             Definition("Summary", "total", "", 6, 8);
