@@ -48,11 +48,12 @@ internal static class NativeGroupRecords
         return Frame(121, [..Value("", 11, field.NameWidth, field.NameBytes), kind, ..UInt16(level), 0, 0, 0, 1, 0]);
     }
 
-    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function)
+    // The trailing word names the summary's group, 1 the outermost. Level -1 stores 0, the whole report.
+    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0)
     {
         // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
         NativeDatabaseFields.StorageType resultType = function.Operation is 6 or 9 ? new(4, 4, 4) : new(6, 8, 8);
-        var definition = new NativeSummaryDefinition("", function.Operation, 0,
+        var definition = new NativeSummaryDefinition("", function.Operation, parameter,
             NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)).Encode(resultType);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }

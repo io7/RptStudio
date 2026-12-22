@@ -15,11 +15,17 @@ internal sealed class NativeReportFields
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
-    private readonly Dictionary<int, (string Source, byte Operation)> summarySources = [];
+    private readonly Dictionary<int, (string Source, byte Operation, int Parameter, bool Numeric)> summarySources = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
     internal string? SummarySource(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Source : null;
-    internal byte? SummaryOperation(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Operation : null;
+    // Summaries the converter cannot compute, which printing replaces: the population statistics and, for a number
+    // with a usable rank or percentile, the median, percentile, mode and ranked values.
+    internal (byte Operation, int Parameter)? PrintedStatistic(int slot) =>
+        summarySources.TryGetValue(slot, out var entry) && (entry.Operation is 7 or 8 ||
+            entry.Numeric && CrossTabCalculation.Find(entry.Operation) is { Code: >= 13 } calculation &&
+            CrossTabStatistics.Supports(new("", calculation.Function) { Parameter = entry.Parameter }))
+            ? (entry.Operation, entry.Parameter) : null;
     internal NativeCrossTabSummary? GridSummary((byte Pool, int Slot)? field) =>
         field is { Pool: 2 } key ? gridSummaries.GetValueOrDefault(key.Slot, NativeCrossTabSummary.Missing) : null;
     internal byte? GridType((byte Pool, int Slot)? field) =>
@@ -81,7 +87,7 @@ internal sealed class NativeReportFields
                 if (!NativeDatabaseFields.Nested(summaries[slot].Data, 126, out var body) ||
                     NativeSummaryDefinition.Read(body) is not { Summarized.Pool: 0 } summary ||
                     part.DatabaseFields.FindDeclared(summary.Summarized.Name) is not { } field || field.Slot != summary.Summarized.Slot) continue;
-                result.summarySources.Add(slot, (field.Source, summary.Operation));
+                result.summarySources.Add(slot, (field.Source, summary.Operation, summary.Parameter, field.NativeType?.Type <= 7));
             }
         }
         if (part.Controls.Any(c => c.GridField.HasValue))

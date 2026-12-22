@@ -23,6 +23,8 @@ internal sealed class ReportDefinitionPart
     public NativeGroupInsertion? GroupInsertion { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
+    /// <summary>The layout section that receives a total over the whole report, when one can.</summary>
+    public int? ReportSummaryFooter { get; set; }
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<string, int> GroupIntervals { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];

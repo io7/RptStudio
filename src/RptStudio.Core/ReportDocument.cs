@@ -228,10 +228,12 @@ public sealed partial class ReportDocument
     public byte[] InsertGroupSummary(NewGroupSummary request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (string.IsNullOrEmpty(request.GroupId) || !groups.TryGetValue(request.GroupId, out var group) || !group.CanAddSummary)
+        if (string.IsNullOrEmpty(request.GroupId) || !groups.TryGetValue(request.GroupId, out var group) || !request.WholeReport && !group.CanAddSummary)
             throw new ArgumentException("Choose a group with a writable footer and a native summary field pool.");
         var (part, layout) = WritableScope(request.GroupId[..request.GroupId.LastIndexOf(':')]);
-        return WriteContents(part, part.SummaryPool!.Insert(part, layout, part.SummaryTargets[group.Id], request));
+        var target = !request.WholeReport ? part.SummaryTargets[group.Id] : part.ReportSummaryFooter is int footer ? (Level: -1, FooterSection: footer) :
+            throw new ArgumentException("This report has no writable report footer for a total.");
+        return WriteContents(part, part.SummaryPool!.Insert(part, layout, target, request));
     }
 
     /// <summary>Delete one native object from a writable section and return a new report revision.</summary>

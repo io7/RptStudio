@@ -51,6 +51,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? Binding { get; init; }
     internal (string Source, int ModelIndex)? PlacedSummary { get; init; }
     internal byte? SummaryOperation { get; init; }
+    internal int SummaryParameter { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
@@ -147,6 +148,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
+    public bool CanSummarizeReport { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormulaComponentGroup>? FormulaVocabulary => Revision == null ? null : FormulaComponents.Vocabulary;
     public IReadOnlyList<FormulaComponentGroup> FormulaReferences => FormulaComponents.ForReport(this);
@@ -342,11 +344,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 }
             }
             else if (obj is FieldObject { SummaryFunction: null } &&
-                control is { SummarySlot: int populationSlot, Reference: { } populationSummary } &&
-                part.ReportFields.SummaryOperation(populationSlot) is byte populationOperation and (7 or 8))
+                control is { SummarySlot: int statisticSlot, Reference: { } statisticSummary } &&
+                part.ReportFields.PrintedStatistic(statisticSlot) is { } statistic)
             {
-                display = display with { Detail = populationSummary, SummaryOperation = populationOperation };
-                if (part.ReportFields.SummarySource(populationSlot) is { } qualified)
+                display = display with { Detail = statisticSummary, SummaryOperation = statistic.Operation, SummaryParameter = statistic.Parameter };
+                if (part.ReportFields.SummarySource(statisticSlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
             }
             // The general parser splits a dotted reference at the first period and skips
@@ -516,6 +518,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections, nativeTotals);
         part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
+        part.ReportSummaryFooter = sections.Select((section, i) => (section, i))
+            .Where(p => p.section.Type == SectionType.ReportFooter &&
+                part.WritableSections.TryGetValue(bands[p.i].FileIndex, out var written) && part.SummaryPool?.CanPlace(written) == true)
+            .Select(p => (int?)p.i).FirstOrDefault();
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -565,6 +571,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],
+            CanSummarizeReport = part.ReportSummaryFooter != null,
             Functions = ReportScripts.Functions(part),
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
