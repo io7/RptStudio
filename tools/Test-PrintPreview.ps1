@@ -150,6 +150,22 @@ function Test-RangePrint([string]$template, [string]$dataFile) {
     Write-Host 'Verified saved and edited parameter bounds, reset and native save/reopen in Visual Studio.'
 }
 
+function Show-PrintPanels {
+    foreach ($id in 'RptStudioPrintData', 'RptStudioPrintTextSection') {
+        $panel = (Editor-Control $id).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        if ($panel.Current.ExpandCollapseState -ne [Windows.Automation.ExpandCollapseState]::Expanded) { $panel.Expand() }
+    }
+}
+# Pages forward from page 1 of the open preview and returns the text of every page by number.
+function Read-PrintedPages([int]$count) {
+    $pages = @{ 1 = (Get-EditorValue 'RptStudioPrintText') }
+    for ($number = 2; $number -le $count; $number++) {
+        Invoke-EditorButton 'RptStudioPrintNext'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq "Page $number of $count" } "printed page $number of $count" | Out-Null
+        $pages[$number] = Get-EditorValue 'RptStudioPrintText'
+    }
+    return $pages
+}
 function Assert-ExportedPages([string]$pdf, [hashtable]$pages, [scriptblock]$checkPage) {
     Invoke-EditorButton 'RptStudioPrintSave'
     # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.

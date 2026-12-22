@@ -1,24 +1,24 @@
+function Connect-SqlFixture([string]$server) {
+    $inputPattern = [Windows.Automation.ValuePattern]::Pattern
+    $hostBox = (FormatControl 'RptStudioSqlServerServer').GetCurrentPattern($inputPattern)
+    $dbBox = (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern($inputPattern)
+    if ($hostBox.Current.Value -or $dbBox.Current.Value) { throw 'A connection was preselected.' }
+    $hostBox.SetValue($server)
+    $dbBox.SetValue('tempdb')
+    InvokeFormat 'RptStudioSqlServerOK'
+    $result = Wait-For {
+        if (!(FindFormatControl 'RptStudioSqlServerServer')) { return 'Loaded' }
+        $status = FindFormatControl 'RptStudioSqlServerStatus'
+        if ($status -and $status.Current.Name -cmatch 'ODBC [A-Z0-9]{5} \(-?[0-9]+\)') { return $Matches[0] }
+    } 'SQL Server catalog to load' 45
+    if ($result -ne 'Loaded') { throw "SQL Server catalog failed. $result" }
+}
+
 # Use the installed editor with a fresh per-run local database. No caller-supplied connection.
 function Test-SqlServer {
     & "$PSScriptRoot/New-SqlServerFixture.ps1"
     $server = $env:RPTSTUDIO_TEST_LOCALDB
     if ($server -cnotmatch '^\(localdb\)\\RptStudioTest[a-f0-9]{32}$') { throw 'Unexpected test instance.' }
-
-    function Connect-Fixture {
-        $inputPattern = [Windows.Automation.ValuePattern]::Pattern
-        $hostBox = (FormatControl 'RptStudioSqlServerServer').GetCurrentPattern($inputPattern)
-        $dbBox = (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern($inputPattern)
-        if ($hostBox.Current.Value -or $dbBox.Current.Value) { throw 'A connection was preselected.' }
-        $hostBox.SetValue($server)
-        $dbBox.SetValue('tempdb')
-        InvokeFormat 'RptStudioSqlServerOK'
-        $result = Wait-For {
-            if (!(FindFormatControl 'RptStudioSqlServerServer')) { return 'Loaded' }
-            $status = FindFormatControl 'RptStudioSqlServerStatus'
-            if ($status -and $status.Current.Name -cmatch 'ODBC [A-Z0-9]{5} \(-?[0-9]+\)') { return $Matches[0] }
-        } 'SQL Server catalog to load' 45
-        if ($result -ne 'Loaded') { throw "SQL Server catalog failed. $result" }
-    }
 
     $folder = New-Item -Type Directory -Path (Join-Path $temp 'SQL preview')
     $start = Join-Path $folder 'Source.rpt'
@@ -32,7 +32,7 @@ function Test-SqlServer {
     if (Test-Path $file) { throw 'Cancel created a file.' }
 
     $ide.ExecuteCommand($command.Name)
-    Connect-Fixture
+    Connect-SqlFixture $server
     InvokeFormat 'RptStudioSqlServerFieldsNone'
     Wait-For { !(FormatControl 'RptStudioSqlServerFieldsOK').Current.IsEnabled } 'empty selection' | Out-Null
     (FormatControl 'RptStudioSqlServerFieldsField1').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
@@ -62,7 +62,7 @@ function Test-SqlServer {
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-EditorButton 'RptStudioPrintSqlServer'
-    Connect-Fixture
+    Connect-SqlFixture $server
     InvokeFormat 'RptStudioSqlServerOrderOK'
     Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name -like 'Loaded 3 rows from SQL Server.*' } 'three SQL Server rows' | Out-Null
     $words = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value

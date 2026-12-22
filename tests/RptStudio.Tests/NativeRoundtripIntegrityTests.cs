@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
@@ -375,6 +377,115 @@ public sealed class NativeRoundtripIntegrityTests
         Assert.Contains("Child Dup Second Edited", text);
         Assert.Contains("Audit Detail Revised", text);
         Assert.Contains("87.00", text);
+    }
+
+    // A name identifies an object only within its own report. The editors address these two
+    // labels by scope and record, so each edit must stay in the report where it was made.
+    [Fact]
+    public async Task OneObjectNameInAnInvoiceAndItsChildKeepsEachEditInItsOwnReport()
+    {
+        byte[] start = ReportDocument.Open(LoadFixture("CustomerStatement.rpt"))
+            .InsertControl(new("", 3, "Text", "SharedNote", new(2100, 40, 4600, 380), "Shared caption"));
+        start = ReportDocument.Open(start)
+            .InsertControl(new("/1", 1, "Text", "SharedNote", new(1400, 20, 1500, 220), "Shared caption"));
+
+        static byte[] SetParentFont(byte[] bytes)
+        {
+            var doc = ReportDocument.Open(bytes);
+            var note = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SharedNote");
+            return doc.SaveDesign(new DesignChanges { Fonts = { [note.Id] = note.Font! with { Family = "Arial", Size = 14 } } });
+        }
+        static byte[] SetChildCaption(byte[] bytes)
+        {
+            var doc = ReportDocument.Open(bytes);
+            var note = doc.Layout.Subreports[0].Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SharedNote");
+            return doc.SaveDesign(new DesignChanges { Labels = { [note.Id] = "Child caption only" } });
+        }
+        static byte[] AddAccount(byte[] bytes) => ReportDocument.Open(bytes)
+            .InsertControl(new("", 3, "Field", "AccountCode", new(3000, 700, 2400, 240)) { Binding = "customer.account_code" });
+
+        byte[] parentEdited = SetParentFont(start);
+        AssertOnlyStreamsChanged(start, parentEdited, "Contents");
+        byte[] childEdited = SetChildCaption(start);
+        AssertOnlyStreamsChanged(start, childEdited, "Subdocument 1/Contents");
+        byte[] both = SetChildCaption(parentEdited);
+        AssertOnlyStreamsChanged(parentEdited, both, "Subdocument 1/Contents");
+        AssertOnlyStreamsChanged(both, SetParentFont(childEdited)); // The order of the two edits leaves no trace.
+        byte[] saved = AddAccount(both);
+        AssertOnlyStreamsChanged(both, saved, "Contents");
+        AssertReopenAndNoOp(saved);
+
+        // Read both reports with the parser. It has its own object model and does not use the editor's layout.
+        var before = ReadNotes(start);
+        var after = ReadNotes(saved);
+        Assert.Equal(("Shared caption", "Arial", 10d), Describe(before.Parent));
+        Assert.Equal(("Shared caption", "Arial", 10d), Describe(before.Child));
+        Assert.Equal(("Shared caption", "Arial", 14d), Describe(after.Parent));
+        Assert.Equal(("Child caption only", "Arial", 10d), Describe(after.Child));
+        Assert.Equal(before.Parent.Bounds, after.Parent.Bounds);
+        Assert.Equal(before.Child.Bounds, after.Child.Bounds);
+        var account = Assert.IsType<FieldObject>(Assert.Single(
+            after.Main.Sections.Single(s => s.Objects.Contains(after.Parent)).Objects, o => o.Name == "AccountCode"));
+        Assert.Equal("account_code", account.FieldName); // The parser keeps the table elsewhere.
+        Assert.Equal("customer.account_code", ReportDocument.Open(saved).Layout.Sections[3].Objects.Single(o => o.Name == "AccountCode").Binding);
+        Assert.DoesNotContain(after.Inner.Sections.SelectMany(s => s.Objects), o => o.Name == "AccountCode");
+
+        // An empty invoice, the two-row invoice and one that breaks across pages.
+        var invoice = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "InvoiceHandoff.json")))!.AsObject();
+        foreach (int count in new[] { 0, 2, 120 })
+        {
+            var data = JsonSerializer.SerializeToElement(WithInvoices(invoice, count));
+            string[] original = await PageTextsAsync(start, data);
+            string[] edited = await PageTextsAsync(both, data);
+            Assert.Equal(count switch { 0 => 2, 2 => 3, _ => 7 }, original.Length);
+            Assert.Equal(original.Length, edited.Length);
+            Assert.Equal(Occurrences(original, "Shared caption"), Occurrences(edited, "Shared caption") + Occurrences(edited, "Child caption only"));
+            Assert.NotEqual(0, Occurrences(edited, "Shared caption"));
+            Assert.NotEqual(0, Occurrences(edited, "Child caption only"));
+            for (int page = 0; page < original.Length; page++)
+                if (!edited[page].Contains("Child caption only") && !edited[page].Contains("Shared caption"))
+                    Assert.Equal(original[page], edited[page]);
+            if (count == 0) continue;
+            string total = count == 2 ? "$174.75" : "$8,340.00";
+            Assert.Contains(total, original[^1]);
+            Assert.Contains(total, edited[^1]);
+        }
+
+        static (string, string?, double?) Describe(TextObject note) => (note.Text, note.Format.FontName, note.Format.FontSize);
+        static int Occurrences(string[] pages, string text) => pages.Sum(p => Regex.Matches(p, Regex.Escape(text)).Count);
+        static (ReportDefinition Main, ReportDefinition Inner, TextObject Parent, TextObject Child) ReadNotes(byte[] file)
+        {
+            var main = RptParser.Parse(new MemoryStream(file, writable: false)).Report!;
+            var inner = Assert.Single(main.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()).Report!;
+            TextObject Note(ReportDefinition report) =>
+                Assert.IsType<TextObject>(Assert.Single(report.Sections.SelectMany(s => s.Objects), o => o.Name == "SharedNote"));
+            return (main, inner, Note(main), Note(inner));
+        }
+        static JsonObject WithInvoices(JsonObject source, int count)
+        {
+            var data = source.DeepClone().AsObject();
+            if (count == 2) return data;
+            foreach (var rows in new[] { data["rows"]!.AsArray(), data["subreports"]!["/1"]!.AsArray() })
+            {
+                var row = rows[0]!.DeepClone();
+                rows.Clear();
+                for (int i = 0; i < count; i++)
+                {
+                    var next = row.DeepClone();
+                    next["invoice.invoice_id"] = 1000 + i;
+                    next["invoice.amount_gross"] = 10 + i;
+                    rows.Add(next);
+                }
+            }
+            return data;
+        }
+        static async Task<string[]> PageTextsAsync(byte[] report, JsonElement data)
+        {
+            var printed = await PrintedReport.RenderAsync(report, data);
+            Assert.Empty(printed.Warnings);
+            var first = PrintedReport.ReadPage(printed.Pdf, 1);
+            return Enumerable.Range(1, first.Count).Select(n => n == 1 ? first.Text : PrintedReport.ReadPage(printed.Pdf, n).Text).ToArray();
+        }
     }
 
     [Fact]
