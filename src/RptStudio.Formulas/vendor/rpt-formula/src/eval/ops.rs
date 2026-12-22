@@ -97,7 +97,7 @@ pub(super) fn apply_unary(code: u8, v: Value) -> Result<Value, EvalError> {
 pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalError> {
     // `<>` against several values could mean "none of them" or "differs from any of them". Refuse
     // it, also where the single value is null.
-    if code == op::NE && single_against_array(&l, &r) {
+    if code == op::NE && (single_against_array(&l, &r) || single_against_array(&r, &l)) {
         return Err(EvalError::Formula(
             "<> with several values is not supported. Write Not ({field} In {?param}) instead."
                 .into(),
@@ -172,6 +172,7 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
         // The designer writes `{Field} = {?Param}` for a multiple-value parameter too, so a single
         // value against an array is membership. Its elements are values, ranges or both.
         op::EQ if single_against_array(&l, &r) => value_in(&l, &r),
+        op::EQ if single_against_array(&r, &l) => value_in(&r, &l),
         op::EQ | op::CASE_EQ => Ok(Value::Bool(values_eq(&l, &r)?)),
         op::NE | op::CASE_NE => Ok(Value::Bool(!values_eq(&l, &r)?)),
         op::LT | op::GT | op::GE | op::LE => {
@@ -569,7 +570,7 @@ fn sub(l: Value, r: Value) -> Result<Value, EvalError> {
     }
 }
 
-/// Whether a comparison sets one value against a list of them. A `Case` test never does: it has its
+/// Whether a comparison sets one value, `l`, against a list of them, `r`. A `Case` test never does: it has its
 /// own codes and keeps plain equality.
 fn single_against_array(l: &Value, r: &Value) -> bool {
     matches!(r, Value::Array(_)) && !matches!(l, Value::Array(_) | Value::Range { .. })

@@ -121,6 +121,18 @@ public sealed class MixedParameterValueTests
         }
     }
 
+    [Theory]
+    [InlineData("Record selection", "Discrete", """["Ada","Eva"]""", "Ada,Eva")]
+    [InlineData("Record selection", "Range", """[{"lower":"Bea","upper":"Cia"}]""", "Bea,Cia")]
+    [InlineData("Record selection", "DiscreteAndRange", """[{"lower":"Bea","upper":"Cia"},"Ada"]""", "Ada,Bea,Cia")]
+    [InlineData("Group selection", "Discrete", """["Ada","Eva"]""", "Ada,Eva")]
+    [InlineData("Group selection", "DiscreteAndRange", """[{"lower":"Bea","upper":"Cia"},"Ada"]""", "Ada,Bea,Cia")]
+    public async Task TheParameterCanBeWrittenFirst(string where, string kind, string answers, string rows)
+    {
+        var (_, printed) = await Print(Filter(Report(kind: kind), where, "{?Names} = {customer.name}"), answers);
+        Assert.Equal(rows.Split(','), printed);
+    }
+
     // `<>` against several values could mean "none of them" or "differs from any of them". A group
     // selection with a range parameter is rewritten before the interpreter and is not covered here.
     [Theory]
@@ -128,9 +140,11 @@ public sealed class MixedParameterValueTests
     [InlineData("Record selection", "Range", """[{"lower":"Bea","upper":"Cia"}]""")]
     [InlineData("Record selection", "DiscreteAndRange", """[{"lower":"Bea","upper":"Cia"},"Ada"]""")]
     [InlineData("Group selection", "Discrete", """["Ada","Eva"]""")]
-    public async Task InequalityWithSeveralValuesIsRefused(string where, string kind, string answers)
+    [InlineData("Record selection", "Discrete", """["Ada","Eva"]""", "{?Names} <> {customer.name}")]
+    [InlineData("Group selection", "Discrete", """["Ada","Eva"]""", "{?Names} <> {customer.name}")]
+    public async Task InequalityWithSeveralValuesIsRefused(string where, string kind, string answers, string formula = "{customer.name} <> {?Names}")
     {
-        var doc = Filter(Report(kind: kind), where, "{customer.name} <> {?Names}");
+        var doc = Filter(Report(kind: kind), where, formula);
         var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, answers));
         Assert.Equal(where + " on row 1: <> with several values is not supported. Write Not ({field} In {?param}) instead.",
             error.Message);

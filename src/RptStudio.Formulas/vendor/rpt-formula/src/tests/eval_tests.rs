@@ -1432,3 +1432,26 @@ fn inequality_with_a_list_is_refused_where_a_null_reaches_it() {
         )),
     );
 }
+
+#[test]
+fn a_list_can_be_written_first() {
+    assert!(boolean(r#"["Ada", "Bea" To "Cia"] = "Bia""#));
+    assert!(!boolean(r#"["Ada", "Bea" To "Cia"] = "Dag""#));
+    assert!(boolean("[1, 3] = 3"));
+    assert_eq!(
+        run(r#"["Ada", "Eva"] <> "Dag""#),
+        Err(EvalError::Formula(
+            "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                .into()
+        )),
+    );
+    // Two lists are compared as before: they are not one value and a list.
+    assert!(matches!(
+        run(r#"["Ada"] = ["Ada"]"#),
+        Err(EvalError::TypeMismatch { .. })
+    ));
+    assert!(matches!(
+        run(r#"["Ada"] <> ["Eva"]"#),
+        Err(EvalError::TypeMismatch { .. })
+    ));
+}
