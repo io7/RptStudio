@@ -117,6 +117,7 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, bool> dropShadowDefaults = [];
     private readonly Dictionary<int, PrintDisplayTarget> displayFormats = [];
+    private readonly Dictionary<ReportDefinition, HashSet<string>> sharedColumns = [];
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
@@ -953,15 +954,31 @@ internal sealed class PrintVariables
         string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
         if (allowCalculated && fieldName.StartsWith('@'))
             return BindCalculatedInput(scope, fields, ns, doc, name, fieldName[1..], readColumns, callerName);
+        bool bare = !fieldName.Contains('.');
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
-            (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || !fieldName.Contains('.') &&
+            (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || bare &&
              data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        if (matches.Length != 1) throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
+        if (!bare && matches.Length == 0 && PlacedFieldBindings.PhysicalField(scope.Definition, fieldName) is { } saved)
+        {
+            string physical = saved.TableName + "." + saved.ColumnName;
+            matches = fields.Where(e => string.Equals(e.Element(ns + "DataField")?.Value, physical, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+        if (matches.Length != 1 || Ambiguous(scope.Definition, fieldName))
+            throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
     }
 
-    private static Input BindCalculatedInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc,
+    // Conversion may have retained only the first table's column for a bare name.
+    private bool Ambiguous(ReportDefinition report, string name)
+    {
+        if (name.Contains('.')) return false;
+        if (!sharedColumns.TryGetValue(report, out var columns))
+            sharedColumns.Add(report, columns = PlacedFieldBindings.SharedColumns(report, bareInput: true));
+        return columns.Contains(name);
+    }
+
+    private Input BindCalculatedInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc,
         string name, string formulaName, IReadOnlyDictionary<string, string>? readColumns, string? callerName)
     {
         if (!scope.Layout.Formulas.TryGetValue(formulaName, out var rootFormula))
@@ -1069,7 +1086,7 @@ internal sealed class PrintVariables
                 int dbMatches = dataFields.Count(data =>
                     data.Equals(reference.Name, StringComparison.OrdinalIgnoreCase) ||
                     !reference.Name.Contains('.') && data.Split('.')[^1].Equals(reference.Name, StringComparison.OrdinalIgnoreCase));
-                if (dbMatches != 1)
+                if (dbMatches != 1 || Ambiguous(scope.Definition, reference.Name))
                     throw new NotSupportedException($"Cannot resolve {reference.Name} in calculated field {name} in this report.");
             }
             visiting.Remove(currentName);

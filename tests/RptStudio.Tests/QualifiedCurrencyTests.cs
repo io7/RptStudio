@@ -1,0 +1,250 @@
+using System.Data;
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class QualifiedCurrencyTests
+{
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AmountAndSymbolUseTheirOwnTableInEitherOrder(bool otherFirst, bool basic)
+    {
+        var print = await Print(otherFirst, basic);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+        Assert.DoesNotContain("BB", text);
+        Assert.DoesNotContain("99,99", text);
+    }
+
+    [Theory]
+    [InlineData(false, "Sign")]
+    [InlineData(true, "Sign")]
+    [InlineData(false, "Other")]
+    [InlineData(true, "Other")]
+    public async Task AFormatCanReadAColumnDeclaredOnlyInTheTableSchema(bool basic, string otherSign)
+    {
+        var print = await Print(true, basic, schemaOnly: true, otherSign: otherSign);
+        Assert.Empty(print.Warnings);
+        Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    [Theory]
+    [InlineData("{Missing.Sign}")]
+    [InlineData("{Sign}")]
+    public async Task UnresolvedSymbolKeepsThePrintWarning(string expression)
+    {
+        var print = await Print(false, false, expression);
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve") && w.Contains("Sign"));
+    }
+
+    [Fact]
+    public async Task BareColumnInCalculatedSymbolIsStillAmbiguous()
+    {
+        var print = await Print(true, false, "{@Symbol}");
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Sign"));
+    }
+
+    [Fact]
+    public async Task AQualifiedSymbolCanComeFromAnotherTable()
+    {
+        var print = await Print(true, false, "{Prices.Sign}");
+        Assert.Empty(print.Warnings);
+        Assert.Contains("BB12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public async Task APhysicalTableAndItsAliasCountAsOneOwner()
+    {
+        var print = await Print(true, false, "{Sign}", otherSign: "Other", physical: true);
+        Assert.Empty(print.Warnings);
+        Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public async Task DistinctColumnNamesCanShareADatasetIdentifier()
+    {
+        var print = await Print(true, false, sign: "Currency_Sign", otherSign: "Currency Sign");
+        Assert.Empty(print.Warnings);
+        Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public async Task SchemaAndFieldListCanEachSupplyOneOwner()
+    {
+        var print = await Print(true, false, "{Sign}", schemaOnly: true, incompleteSchema: true);
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Sign"));
+    }
+
+    [Theory]
+    [InlineData("Other", false)]
+    [InlineData("Other", true)]
+    [InlineData("Sign", false)]
+    [InlineData("Sign", true)]
+    public async Task SavedPhysicalFieldUsesTheSuppliedColumn(string otherSign, bool aliasRows)
+    {
+        var print = await Print(true, false, otherSign: otherSign, physical: true, aliasRows: aliasRows);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+    }
+
+    [Theory]
+    [InlineData("{OrderLines.Sign}", "Sign")]
+    [InlineData("{Sign}", "OrderLines.Sign")]
+    public async Task AnEmbeddedAliasDoesNotReplaceTheExistingSymbolInput(string expression, string extraColumn)
+    {
+        var print = await Print(true, false, expression, otherSign: "Other", physical: true, aliasRows: true,
+            extraColumn: extraColumn, color: "If RecordNumber = 1 Then crRed Else crBlack");
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+    }
+
+    [Fact]
+    public async Task AFormulaCanNameTheSameColumnWithAndWithoutItsAlias()
+    {
+        var print = await Print(true, false, "If RecordNumber = 1 Then {Orders.Sign} Else {Sign}",
+            otherSign: "Other", physical: true);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("AA12,34", text);
+        Assert.Contains("CC56,78", text);
+    }
+
+    [Theory]
+    [InlineData("If RecordNumber = 1 And CurrentFieldValue = \"AA\" Then crRed Else crBlack")]
+    [InlineData("If RecordNumber = 1 Then crRed Else crBlack")]
+    [InlineData("If CurrentFieldValue = \"AA\" Then crRed Else crBlack")]
+    public async Task EmbeddedTextAndStyleReadTheSameTable(string color)
+    {
+        var print = await Print(true, false, "{Prices.Sign}", color: color);
+        Assert.Empty(print.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        Assert.Contains(words, w => w.Text == "BB12,34");
+        Assert.Contains(words, w => w.Text == "AA" && w.Letters[0].Color.ToRGBValues() == (1d, 0d, 0d));
+        Assert.Contains(words, w => w.Text == "CC" && w.Letters[0].Color.ToRGBValues() == (0d, 0d, 0d));
+    }
+
+    [Theory]
+    [InlineData("Sign", "Sign")]
+    [InlineData("@Sign", "_Sign")]
+    public async Task StyledRunningTotalKeepsItsValueWhenTheSymbolExistsOnlyInTheSchema(string total, string sign)
+    {
+        var print = await Print(true, false, schemaOnly: true, sign: sign, otherSign: "Other",
+            color: "If RecordNumber = 1 Then crRed Else crBlack", total: total);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().Select(w => w.Text).ToArray();
+        Assert.Contains(words, w => w.Replace(',', '.') == "69.12");
+        Assert.DoesNotContain("CC", words);
+        Assert.Contains(print.Warnings, w => w.Contains("Cannot resolve Orders." + sign));
+    }
+
+    [Theory]
+    [InlineData("Sign", "Sign")]
+    [InlineData("@Sign", "Other")]
+    public async Task IndependentDatasetSlotsKeepTheQualifiedSymbol(string total, string otherSign)
+    {
+        var print = await Print(true, false, schemaOnly: true, otherSign: otherSign, total: total);
+        Assert.Empty(print.Warnings);
+        Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
+        bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
+            new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
+        doc = ReportDocument.Open(doc.InsertControl(new("", 2, "Field", "Cost", new(0, 0, 2400, 260))
+            { Binding = "Orders.Amount" }));
+        var target = new FormatTarget("", Assert.Single(doc.Layout.Sections[2].Objects).FormatIndex!.Value);
+        var bytes = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"), new("CurrencySymbolType", "2"), new("CurrencyPosition", "0"),
+            new("DecimalPlaces", "2"), new("DecimalSymbol", ","), new("ThousandsSymbol", "."),
+            new("CurrencySymbol", Formula: basic ? "Formula = {orders.sign}" : "{Orders." + sign + "}", Syntax: basic ? "Basic" : "Crystal")
+        ]));
+        var layout = ReportDocument.OpenForPrint(bytes);
+        // An imported format can contain references the authoring UI would reject.
+        if (imported != null)
+        {
+            var cost = layout.Sections[2].Objects.Single() with
+            {
+                StoredFormatRules = [new("", "CurrencySymbol", "Currency symbol", imported, "Crystal")]
+            };
+            layout = layout with { Sections = layout.Sections.Select((s, i) => i == 2 ? s with { Objects = [cost] } : s).ToArray() };
+        }
+        using var input = new MemoryStream(bytes);
+        var report = RptParser.Parse(input).Report!;
+        // Simulate a second table in the imported report. Both aliases supply Amount.
+        var tables = report.DataSources.Single().Tables;
+        tables[0] = new TableDefinition { Name = "OrderLines", Alias = "Orders", Columns = tables[0].Columns };
+        tables.Insert(otherFirst ? 0 : tables.Count, new TableDefinition
+        {
+            Name = "OtherPrices", Alias = "Prices", Columns = [
+                new() { Name = "Amount", DataType = "Double" }, new() { Name = otherSign, DataType = "String" }]
+        });
+        report.Fields.Clear();
+        foreach (var table in tables)
+            foreach (var column in table.Columns)
+                report.Fields.Add(new DatabaseField { TableName = physical && table.Alias == "Orders" && column.Name == sign ? table.Name : table.Alias,
+                    Name = column.Name, ColumnName = column.Name, DataType = column.DataType });
+
+        if (schemaOnly)
+            report.Fields.RemoveAll(f => f is DatabaseField { TableName: "Orders" } db && db.ColumnName == sign);
+
+        if (incompleteSchema)
+            tables.Single(t => t.Alias == "Prices").Columns.RemoveAll(c => c.Name == "Sign");
+
+        if (imported == "{@Symbol}")
+        {
+            report.Fields.Add(new FormulaField { Name = "Symbol", FormulaText = "{Sign}", ResultType = "String" });
+            report.Sections[layout.Sections[2].FileIndex].Objects.Add(new FieldObject
+                { Name = "PlacedSymbol", FieldName = "@Symbol", Bounds = new(2600, 0, 1800, 260) });
+            layout = layout with { Formulas = new Dictionary<string, ReportFormula> { ["Symbol"] = new("{Sign}") } };
+        }
+        if (total != null)
+            report.Fields.Add(new RunningTotalField { Name = total, DataType = "Float64", SummarizedFieldName = "Orders.Amount" });
+        if (color != null)
+        {
+            string text = total != null ? "{#" + total + "}" : "{Orders.Sign}";
+            var element = new LayoutTextElement(0, 0, text, true, new("Arial", 10, false, false, false, false), null)
+                { FontRules = [new("", "FontColor", "Color", color, "Crystal")] };
+            var label = new LayoutObject("Symbol", "Text", text, true, new(2900, 0, 1800, 260),
+                "Arial", 10, false, false, false, null, null, "Left") { TextElements = [element] };
+            report.Sections[layout.Sections[2].FileIndex].Objects.Add(new TextObject { Name = label.Name, Bounds = label.Bounds, Text = text });
+            layout = layout with { Sections = layout.Sections.Select((s, i) => i == 2 ? s with { Objects = [.. s.Objects, label] } : s).ToArray() };
+        }
+        var rows = JsonSerializer.SerializeToElement(new[] { Row(12.34m, "AA"), Row(56.78m, "CC") });
+        Dictionary<string, object> Row(decimal amount, string symbol)
+        {
+            var row = new Dictionary<string, object>
+            {
+                ["Orders.Amount"] = amount, [(physical && !aliasRows ? "OrderLines." : "Orders.") + sign] = symbol,
+                ["Prices.Amount"] = 99.99m, ["Prices." + otherSign] = "BB"
+            };
+            if (extraColumn != null) row.Add(extraColumn, symbol);
+            return row;
+        }
+        var originals = new Dictionary<DataRow, JsonElement>();
+        var data = PrintData.Read(rows, report, originals);
+        PlacedFieldBindings.Apply(report, layout);
+        var clock = PrintClock.Read();
+        var formats = PrintConditionalFormats.Apply(report, layout, data, originals, clock);
+        return await ModelPrinter.RenderAsync(report, data, new HashSet<string>(), formats, clock, layout);
+    }
+}

@@ -2,6 +2,8 @@
 
 An existing Crystal Reports user should be able to edit an invoice in Visual Studio on Windows, continue in VS Code, and print the same pages as Crystal Reports. The MIT-licensed .NET 10 engine must preserve the source format on ordinary saves. An upgrade writes a separate copy at the user's request.
 
+See [report workflows and print references](docs/workflow-coverage.md) for the invoice handoff, sample inputs and comparison sets.
+
 ## Compatibility at 0.3.259
 
 This snapshot covers [the source for 0.3.259](https://github.com/io7/RptStudio/tree/3b5ce820) through [PR #256](https://github.com/io7/RptStudio/pull/256). Both desktop editors use the same report engine. The browser offers a subset of the editing commands.
