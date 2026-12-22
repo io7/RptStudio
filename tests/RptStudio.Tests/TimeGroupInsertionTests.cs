@@ -132,6 +132,16 @@ public sealed class TimeGroupInsertionTests
             await Printed("TemporalStamps.rpt", "ByAmPm", "Ascending", ""));
     }
 
+    // On an invariant host the converter's "d" pads month and day; a daily group name there uses the
+    // machine's short date, and so does the date before a time of day.
+    [Theory, InvariantCulture]
+    [InlineData("ByHour", "1/3/2024 8:00AM=1;1/3/2024 9:00AM=6;1/3/2024 11:00PM=8;1/4/2024 12:00AM=16;1/4/2024 9:00AM=32")]
+    [InlineData("ByMinute", "1/3/2024 8:59AM=1;1/3/2024 9:00AM=6;1/3/2024 11:59PM=8;1/4/2024 12:00AM=16;1/4/2024 9:00AM=32")]
+    [InlineData("BySecond", "1/3/2024 8:59:59AM=1;1/3/2024 9:00:00AM=6;1/3/2024 11:59:59PM=8;1/4/2024 12:00:00AM=16;1/4/2024 9:00:00AM=32")]
+    [InlineData("ByAmPm", "1/3/2024 12:00AM=7;1/3/2024 12:00PM=8;1/4/2024 12:00AM=48")]
+    public async Task InvariantHostsDateTimeOfDayGroupsLikeDailyOnes(string interval, string groups) =>
+        Assert.Equal(groups.Split(';'), await Printed("TemporalStamps.rpt", interval, "Ascending", ""));
+
     [Theory, Culture("en-US")]
     [InlineData("ByHour", "12:00AM=16;8:00AM=1;9:00AM=38;11:00PM=8")]
     [InlineData("ByMinute", "12:00AM=16;8:59AM=1;9:00AM=38;11:59PM=8")]

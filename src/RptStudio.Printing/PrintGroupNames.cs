@@ -25,17 +25,11 @@ internal static class PrintGroupNames
         var times = new List<(string Dated, string Time)>();
         foreach (var group in report.Groups)
         {
-            // On an invariant host the engine's "d" pads month and day. A date
-            // field uses the machine fallback (M/d/yyyy) on the same print.
-            if (group.Condition == GroupCondition.Daily && CultureInfo.CurrentCulture.Name.Length == 0)
-            {
-                var caption = "=" + Caption(null, group);
-                captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
-            }
+            bool timeOfDay = group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
+                GroupCondition.ByHour or GroupCondition.ByAmPm;
             // A Time column has no date of its own, so its interval is named by the time
             // alone instead of the converter's 1899 base date and the time.
-            else if (group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
-                GroupCondition.ByHour or GroupCondition.ByAmPm && TimeOnly(report, group))
+            if (timeOfDay && TimeOnly(report, group))
             {
                 var caption = Caption(null, group);
                 // Cut the date and the space after it: Format(start, "d") & " <rest>.
@@ -43,6 +37,13 @@ internal static class PrintGroupNames
                 int end = caption.IndexOf(date, StringComparison.Ordinal);
                 // A text object holds the name inside a longer expression.
                 if (end > 0) times.Add((caption, "\"" + caption[(end + date.Length)..]));
+            }
+            // On an invariant host the engine's "d" pads month and day. A date
+            // field uses the machine fallback (M/d/yyyy) on the same print.
+            else if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
+            {
+                var caption = "=" + Caption(null, group);
+                captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
             }
             else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
             {
