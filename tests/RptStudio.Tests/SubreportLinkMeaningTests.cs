@@ -344,4 +344,36 @@ public sealed partial class ControlTests
         Assert.Contains(true, expected);
         Assert.Equal(expected, Selected(appended, rows));
     }
+
+    // A stored link can select on a parameter field of the child, which RptStudio does not offer for a new selection.
+    [Fact]
+    public void ALinkThatJoinsASelectionOnAChildParameterTakesItsStoredField()
+    {
+        const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        doc = ReportDocument.Open(doc.SetParameter(new("/7", "Create", Definition: new ParameterDefinition { Name = "Other", Type = "String" })));
+        var source = Assert.Single(Placement(doc, "ByName").SubreportLinks!).Source;
+        doc = ReportDocument.Open(doc.SetSubreportLink(
+            new(Placement(doc, "ByName").Id, ChildKey, source) { SelectData = true, SelectionField = CitySource }));
+
+        // Point both stored links and the comparison at the child's parameter field.
+        (ReportDefinitionPart Part, ReportLayout Layout) Scope(ReportDocument report, string scope) =>
+            ((ReportDefinitionPart, ReportLayout))typeof(ReportDocument).GetMethod("WritableScope", Private)!.Invoke(report, [scope])!;
+        var other = Scope(doc, "/7").Part.ReportFields.LinkSources.Single(f => f.Source == "?Other");
+        var rule = doc.Layout.Subreports.Single().Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("/7", rule.Name, "Crystal", "Boolean",
+            rule.Text.Replace("{" + CitySource + "}", "{?Other}")) { Kind = rule.Kind, Ordinal = rule.Ordinal }));
+        var part = Scope(doc, "").Part;
+        var links = new[] { "ByName", "ByCity" }.SelectMany(name => Placement(doc, name).SubreportLinks!).ToArray();
+        byte[] contents = NativeSubreportLink.SetSelection(part, links, other);
+        doc = ReportDocument.Open((byte[])typeof(ReportDocument)
+            .GetMethod("WriteContents", Private, [typeof(ReportDefinitionPart), typeof(byte[])])!.Invoke(doc, [part, contents])!);
+        var stored = Assert.Single(Placement(doc, "ByName").SubreportLinks!);
+        Assert.Equal(("?Other", true), (stored.SelectionField, stored.CanSetSelection));
+
+        var removed = ReportDocument.Open(doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove")));
+        var added = ReportDocument.Open(removed.SetSubreportLink(new(Placement(removed, "ByName").Id, ChildKey, source, "Add")));
+        var link = Assert.Single(Placement(added, "ByName").SubreportLinks!);
+        Assert.Equal(((bool?)true, "?Other", true), (link.SelectData, link.SelectionField, link.CanSetSelection));
+    }
 }

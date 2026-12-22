@@ -29,6 +29,8 @@ public sealed record SubreportFieldLink(string Parameter, string Source, byte Ty
     public bool? SelectData { get; init; }
     public string? SelectionField { get; init; }
     internal int RecordIndex { get; init; }
+    // The child field handle that a filtered link stores. It can name a field that no new selection offers.
+    internal SubreportLinkField? Selection { get; init; }
 }
 
 internal static class NativeSubreportLink
@@ -90,15 +92,17 @@ internal static class NativeSubreportLink
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
             string? selectionField = null;
+            SubreportLinkField? selected = null;
             if (filtered)
             {
                 int pool = tail[5], slot = BinaryPrimitives.ReadUInt16BigEndian(tail[6..]);
                 selectionField = pool == 0 ? child.DatabaseFields.Declared.FirstOrDefault(f => f.Slot == slot)?.Source
                     : child.ReportFields.LinkSources.FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
+                if (selectionField != null) selected = new(selectionField, field.Type) { Pool = (byte)pool, Slot = slot };
             }
             bool canSelect = selection != null && (direct || selectionField != null &&
                 NativeSubreportSelection.Find(selection.Text, selectionField, matches[0].Name) != null);
-            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField,
+            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField, Selection = selected,
                 CanSetSelection = canSelect,
                 // Removing a link would strand its Pm- parameter, which Field Explorer cannot delete.
                 CanRemove = (direct || canSelect) && named.TryGetValue(matches[0].Name, out var target) && target.StoredType == field.ParameterType });

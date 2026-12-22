@@ -313,15 +313,14 @@ public sealed partial class ReportDocument
                     "or clear Select data in subreport based on field.");
 
             var direct = links.Where(l => l.SelectData != true).ToArray();
-            var shared = links.Where(l => l.SelectData == true && l.CanSetSelection).Select(l => l.SelectionField!)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var shared = links.Where(l => l.SelectData == true && l.CanSetSelection)
+                .DistinctBy(l => l.SelectionField, StringComparer.OrdinalIgnoreCase).ToArray();
             // A new link, or a new source, takes the shared state. So does a mix that an earlier version stored.
             bool settles = change.Action is "Add" or "Create" || change.Action == "Change" &&
                 Links(controls[change.Id], change.Parameter).Any(l => !l.Source.Equals(change.Source, StringComparison.OrdinalIgnoreCase));
             if (!settles || direct.Length == 0 || shared.Length != 1) continue;
             var (part, _) = result.WritableScope(scope);
-            var field = NativeSubreportSelection.Fields(result.WritableScope(child).Part).Single(f => f.Source == shared[0]);
-            bytes = result.WriteContents(part, NativeSubreportLink.SetSelection(part, direct, field));
+            bytes = result.WriteContents(part, NativeSubreportLink.SetSelection(part, direct, shared[0].Selection!));
             result = Open(bytes);
         }
         return bytes;
