@@ -372,9 +372,15 @@ public sealed partial class ControlTests
         Assert.Equal(("?Other", true), (stored.SelectionField, stored.CanSetSelection));
 
         var removed = ReportDocument.Open(doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove")));
-        var added = ReportDocument.Open(removed.SetSubreportLink(new(Placement(removed, "ByName").Id, ChildKey, source, "Add")));
-        var link = Assert.Single(Placement(added, "ByName").SubreportLinks!);
-        Assert.Equal(((bool?)true, "?Other", true), (link.SelectData, link.SelectionField, link.CanSetSelection));
+        var add = new SubreportLinkChange(Placement(removed, "ByName").Id, ChildKey, source, "Add");
+        // Without data selection, and with the selection an editor sends after it shows the other placement's field.
+        foreach (var change in new[] { add, add with { SelectData = true, SelectionField = "?Other" } })
+        {
+            var added = ReportDocument.Open(removed.SetSubreportLink(change));
+            var link = Assert.Single(Placement(added, "ByName").SubreportLinks!);
+            Assert.Equal(((bool?)true, "?Other", true), (link.SelectData, link.SelectionField, link.CanSetSelection));
+        }
+        Assert.Throws<ArgumentException>(() => removed.SetSubreportLink(add with { SelectData = true, SelectionField = "?" + ChildKey }));
     }
 
     // Saving normalizes line breaks, so a lone carriage return ends a comment in what is written.

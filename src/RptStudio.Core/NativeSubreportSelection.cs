@@ -277,7 +277,9 @@ public sealed partial class ReportDocument
         // Repeated placements of one embedded report share its record-selection formula.
         var active = links.Where(l => l.SelectData == true).Select(l => l.SelectionField).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (active.Length > 1) throw new ArgumentException("The shared subreport has conflicting selection fields for this parameter.");
-        var target = childLayout.SubreportSelectionFields?.SingleOrDefault(f => f.Source.Equals(change.SelectionField, StringComparison.OrdinalIgnoreCase));
+        // A field that another link already selects on stays valid, also one that no new selection offers.
+        var stored = links.FirstOrDefault(l => l.Selection?.Source.Equals(change.SelectionField, StringComparison.OrdinalIgnoreCase) == true)?.Selection;
+        var target = childLayout.SubreportSelectionFields?.SingleOrDefault(f => f.Source.Equals(change.SelectionField, StringComparison.OrdinalIgnoreCase)) ?? stored;
         if (enabled && (target == null || links.Any(l => NativeSubreportLink.ParameterType(l.Type) != target.ParameterType)))
             throw new ArgumentException("Choose a child field with the same value type as the linked parameter.");
         string? next = enabled ? target!.Source : null, previous = active.FirstOrDefault();
@@ -298,7 +300,7 @@ public sealed partial class ReportDocument
         if (modified.Length == 0) return (byte[])document.original.Clone();
         // Writing the formula can declare a previously unused database column. Use its
         // actual slot from the revised child field manager in the parent link records.
-        var field = next == null ? null : NativeSubreportSelection.Fields(child).Single(f => f.Source == next);
+        var field = next == null ? null : NativeSubreportSelection.Fields(child).SingleOrDefault(f => f.Source == next) ?? stored;
         return document.WriteContents(parent, NativeSubreportLink.SetSelection(parent, modified, field));
     }
 
