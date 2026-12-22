@@ -174,7 +174,12 @@ function Assert-ExportedPages([string]$pdf, [hashtable]$pages, [scriptblock]$che
         if ($handle -ne [IntPtr]::Zero) { return $handle }
     } 'PDF save dialog'
     if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not confirm the default PDF destination.' }
-    Wait-For { (Test-Path $pdf) -and (Get-Item $pdf).Length -gt 1000 } 'printed PDF on disk' | Out-Null
+    # A page without text makes a PDF below 1,000 bytes, so look for the end marker instead of a size.
+    Wait-For {
+        if (!(Test-Path $pdf)) { return $false }
+        $written = [IO.File]::ReadAllBytes($pdf)
+        return $written.Length -gt 32 -and [Text.Encoding]::ASCII.GetString($written, $written.Length - 32, 32).Contains('%%EOF')
+    } 'printed PDF on disk' | Out-Null
     $pdfBytes = [IO.File]::ReadAllBytes($pdf)
     if ([Text.Encoding]::ASCII.GetString($pdfBytes,0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
     foreach ($number in @($pages.Keys)) {
