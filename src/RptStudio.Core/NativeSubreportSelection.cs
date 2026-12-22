@@ -1,4 +1,4 @@
-using Majorsilence.Crystal.Converter.Formula;
+using System.Text;
 
 namespace RptStudio.Core;
 
@@ -22,44 +22,110 @@ internal static class NativeSubreportSelection
         foreach (var field in child.ReportFields.LinkSources.Where(f => f.Pool == 1)) yield return field;
     }
 
-    internal static string Append(string source, string field, string parameter) => string.IsNullOrWhiteSpace(source)
-        ? $" (  {{{field}}} = {{?{parameter}}}  )  "
-        : source + And + $"{{{field}}}={{?{parameter}}}";
+    // Operators that bind less tightly than And, and constructs whose last branch would take an added comparison.
+    private static readonly HashSet<string> LooserThanAnd = new(StringComparer.OrdinalIgnoreCase)
+        { "or", "xor", "eqv", "imp", "if", "select", "for", "while", "do" };
+
+    /// <summary>Add the link comparison to a selection so that it narrows the whole of it.</summary>
+    internal static string Append(string source, string field, string parameter)
+    {
+        string first = $" (  {{{field}}} = {{?{parameter}}}  )  ";
+        if (string.IsNullOrWhiteSpace(source)) return first;
+        var tokens = Scan(source);
+        int last = tokens.Count - 1;
+        while (last >= 0 && tokens[last].Is(source, ";")) last--;
+        if (last < 0) return source + "\r\n" + first;
+
+        // The value of a formula is its last statement. Only that one takes the comparison.
+        int start = last;
+        while (start > 0 && !(tokens[start - 1].Is(source, ";") && tokens[start - 1].Depth == 0)) start--;
+        var head = new StringBuilder(source);
+        // A semicolon ends the formula, so nothing can follow it.
+        for (int i = tokens.Count - 1; i > last; i--) head.Remove(tokens[i].At, tokens[i].Length);
+        if (tokens.Skip(start).Take(last - start + 1).Any(t => t.Depth == 0 && LooserThanAnd.Contains(source.Substring(t.At, t.Length))))
+            head.Insert(tokens[last].End, ')').Insert(tokens[start].At, '(');
+        return head.Append(And).Append('{').Append(field).Append("}={?").Append(parameter).Append('}').ToString();
+    }
 
     // SP40 emits the first rule in parentheses and appends later rules with an AND on
     // its own line. Keep the rest of the user's source, including comments, verbatim.
-    internal static Clause? Find(string source, string field, string parameter)
+    internal static Clause? Find(string source, string field, string parameter) =>
+        Find(source, Scan(source), 0, source.Length, "{" + field + "}", "{?" + parameter + "}");
+
+    // Searches the And terms of one range, and the inside of a term that is parenthesized as a whole.
+    private static Clause? Find(string source, List<Token> tokens, int from, int to, string left, string right)
     {
-        string left = "{" + field + "}", right = "{?" + parameter + "}";
-        HashSet<int>? references = null;
-        int end = source.Length;
-        while (end > 0)
+        var inside = tokens.Where(t => t.At >= from && t.End <= to).ToList();
+        if (inside.Count == 0) return null;
+        int depth = inside.Min(t => t.Depth);
+        var separators = inside.Where(t => t.Depth == depth && t.Is(source, "and") && t.At - 2 >= from && t.End + 2 <= to &&
+            source.AsSpan(t.At - 2, 2).SequenceEqual("\r\n") && source.AsSpan(t.End, 2).SequenceEqual("\r\n"))
+            .Select(t => t.At - 2).ToList();
+        for (int i = separators.Count; i >= 0; i--)
         {
-            int previous = source.LastIndexOf(And, end - 1, end, StringComparison.OrdinalIgnoreCase);
-            int start = previous < 0 ? 0 : previous + And.Length;
-            var term = source.AsSpan(start, end - start).Trim();
-            while (term.Length > 1 && term[0] == '(' && term[^1] == ')') term = term[1..^1].Trim();
-            if (term.StartsWith(left, StringComparison.OrdinalIgnoreCase))
+            int start = i == 0 ? from : separators[i - 1] + And.Length;
+            int end = i == separators.Count ? to : separators[i];
+            var term = inside.Where(t => t.At >= start && t.End <= end).ToList();
+            int open = 0, close = term.Count - 1;
+            while (open < close && term[open].Is(source, "(") && Closing(source, term, open) == close) (open, close) = (open + 1, close - 1);
+            if (close - open == 2 && term[open].Is(source, left) && term[open + 1].Is(source, "=") && term[open + 2].Is(source, right))
             {
-                var rest = term[left.Length..].TrimStart();
-                if (rest.Length > 0 && rest[0] == '=' && rest[1..].Trim().Equals(right, StringComparison.OrdinalIgnoreCase))
-                {
-                    int at = source.IndexOf(left, start, end - start, StringComparison.OrdinalIgnoreCase);
-                    // Identical text inside a string or a block comment is not a link.
-                    references ??= CrystalExpressions.Parse(source).Tokens.Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm)
-                        .Select(t => t.Location.Position).ToHashSet();
-                    if (references.Contains(at))
-                    {
-                        int removeAt = previous < 0 ? start : previous;
-                        int removeEnd = previous < 0 && end < source.Length ? end + And.Length : end;
-                        return new(at, left.Length, removeAt, removeEnd - removeAt);
-                    }
-                }
+                // The first term takes the separator after it. Comments before that term stay.
+                int removeAt = i > 0 ? separators[i - 1] : source.AsSpan(start, term[0].At - start).Trim().IsEmpty ? start : term[0].At;
+                int removeEnd = i == 0 && separators.Count > 0 ? end + And.Length : end;
+                return new(term[open].At, left.Length, removeAt, removeEnd - removeAt);
             }
-            if (previous < 0) break;
-            end = previous;
+            if (open > 0 && Find(source, tokens, term[open - 1].End, term[close + 1].At, left, right) is { } nested) return nested;
         }
         return null;
+    }
+
+    private static int Closing(string source, List<Token> term, int open)
+    {
+        for (int i = open + 1; i < term.Count; i++)
+            if (term[i].Depth == term[open].Depth && term[i].Is(source, ")")) return i;
+        return -1;
+    }
+
+    // A token outside comments. A bracket has the depth of the text around it.
+    private readonly record struct Token(int At, int Length, int Depth)
+    {
+        internal int End => At + Length;
+        internal bool Is(string source, string text) => source.AsSpan(At, Length).Equals(text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Words, strings, field references and single marks. The formula parser does not read every Crystal
+    // statement, such as a variable declaration, so the writer does not depend on it.
+    private static List<Token> Scan(string source)
+    {
+        var tokens = new List<Token>();
+        int depth = 0;
+        for (int at = 0; at < source.Length;)
+        {
+            char c = source[at];
+            if (char.IsWhiteSpace(c)) { at++; continue; }
+            if (c == '/' && at + 1 < source.Length && source[at + 1] is '/' or '*')
+            {
+                bool line = source[at + 1] == '/';
+                int stop = line ? source.IndexOfAny(['\r', '\n'], at) : source.IndexOf("*/", at + 2, StringComparison.Ordinal);
+                at = stop < 0 ? source.Length : line ? stop : stop + 2;
+                continue;
+            }
+            int end = at + 1;
+            // A doubled quote reads as two adjacent strings, which hides the same text.
+            if (c is '"' or '\'' or '{')
+            {
+                int close = source.IndexOf(c == '{' ? '}' : c, end);
+                end = close < 0 ? source.Length : close + 1;
+            }
+            else if (char.IsLetterOrDigit(c) || c == '_')
+                while (end < source.Length && (char.IsLetterOrDigit(source[end]) || source[end] == '_')) end++;
+            if (c is ')' or ']') depth--;
+            tokens.Add(new(at, end - at, depth));
+            if (c is '(' or '[') depth++;
+            at = end;
+        }
+        return tokens;
     }
 }
 

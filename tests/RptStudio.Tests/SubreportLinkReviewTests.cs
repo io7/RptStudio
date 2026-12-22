@@ -1,0 +1,141 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed partial class ControlTests
+{
+    private const string CountrySource = CustomerTable + ".CustomerCountry";
+
+    private static object LinkRow(int id, string name, string city, string country) =>
+        new { CustomerID = id, CustomerName = name, CustomerCity = city, CustomerCountry = country, CustomerBalance = 1 };
+
+    // A parent with one subreport whose own selection is the given formula.
+    private static ReportDocument ParentWithSelection(string selection)
+    {
+        byte[] source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
+        var child = ReportDocument.Open(source);
+        var rule = child.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        byte[] filtered = child.SetScript(new("", rule.Name, "Crystal", "Boolean", selection) { Kind = rule.Kind, Ordinal = rule.Ordinal });
+        var parent = ReportDocument.Open(source);
+        int details = Enumerable.Range(0, parent.Layout.Sections.Count).Single(i => parent.Layout.Sections[i].Name == "Details");
+        return ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", "Lines", new(0, 500, 9000, 600))
+            { Report = filtered, ReportName = "Lines" }));
+    }
+
+    private static string SharedRule(ReportDocument doc) =>
+        doc.Layout.Subreports.Single().Layout.Scripts.Single(s => s.Kind == "Record selection").Text;
+
+    private static async Task<string> PrintedText(byte[] report, object data)
+    {
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+        var first = PrintedReport.ReadPage(printed.Pdf, 1);
+        return string.Join("\n", Enumerable.Range(1, first.Count).Select(n => n == 1 ? first.Text : PrintedReport.ReadPage(printed.Pdf, n).Text));
+    }
+
+    [Theory]
+    [InlineData("""{CReport_Models_Customer.CustomerCountry} = "Open" Or {CReport_Models_Customer.CustomerCountry} = "Pending" """)]
+    [InlineData("{CReport_Models_Customer.CustomerCountry} = \"Open\" Or {CReport_Models_Customer.CustomerCountry} = \"Pending\" // open lines")]
+    [InlineData("""If {CReport_Models_Customer.CustomerCountry} = "Open" Then True Else {CReport_Models_Customer.CustomerCountry} = "Pending" """)]
+    public async Task ALinkFiltersTheWholeExistingSelectionForEachParent(string selection)
+    {
+        var doc = ParentWithSelection(selection);
+        var placement = Assert.Single(Subreports(doc));
+        byte[] linked = doc.SetSubreportLink(NewLink(placement.Id, CitySource, CitySource));
+        string text = await PrintedText(linked, new
+        {
+            rows = new[] { LinkRow(1, "ParentA", "CityA", ""), LinkRow(2, "ParentB", "CityB", "") },
+            subreports = new Dictionary<string, object>
+            {
+                ["Lines"] = new[]
+                {
+                    LinkRow(11, "OpenA", "CityA", "Open"), LinkRow(12, "PendA", "CityA", "Pending"), LinkRow(13, "ShutA", "CityA", "Closed"),
+                    LinkRow(21, "OpenB", "CityB", "Open"), LinkRow(22, "PendB", "CityB", "Pending")
+                }
+            }
+        });
+        Assert.Equal(new[] { "OpenA", "PendA", "OpenB", "PendB" }, Regex.Matches(text, "OpenA|PendA|ShutA|OpenB|PendB").Select(m => m.Value));
+    }
+
+    [Theory]
+    // These need parentheses: a lower-precedence operator or an open branch would take the comparison.
+    [InlineData("{T.a} = 1 Or {T.a} = 2", "({T.a} = 1 Or {T.a} = 2)")]
+    [InlineData("{T.a} = 1 xor {T.b}", "({T.a} = 1 xor {T.b})")]
+    [InlineData("{T.a} = 1 Eqv {T.b}", "({T.a} = 1 Eqv {T.b})")]
+    [InlineData("{T.a} = 1 Imp {T.b}", "({T.a} = 1 Imp {T.b})")]
+    [InlineData("If {?p} Then {T.a} = 1 Else {T.a} = 2", "(If {?p} Then {T.a} = 1 Else {T.a} = 2)")]
+    [InlineData("Select {T.a} Case 1: True Default: False", "(Select {T.a} Case 1: True Default: False)")]
+    [InlineData("// either state\r\n{T.a} = 1 Or {T.a} = 2 // or (more)", "// either state\r\n({T.a} = 1 Or {T.a} = 2) // or (more)")]
+    [InlineData("{T.a} = 1 /* x */ Or {T.a} = 2 /* y */", "({T.a} = 1 /* x */ Or {T.a} = 2) /* y */")]
+    [InlineData("NumberVar n := 1;\r\n{T.a} = n Or {T.a} = 2;", "NumberVar n := 1;\r\n({T.a} = n Or {T.a} = 2)")]
+    [InlineData("{T.a} = 1;", "{T.a} = 1")]
+    // These need none and stay byte for byte.
+    [InlineData("{T.a} = 1", null)]
+    [InlineData("  {T.a} = 1 And Not {T.b}  ", null)]
+    [InlineData("({T.a} = 1 Or {T.a} = 2)", null)]
+    [InlineData("{T.or} = \"a or b\" and {T.a} = 'if' // or", null)]
+    [InlineData("({T.a} = 1 or {T.b}) and {T.c} /* or */", null)]
+    [InlineData("NumberVar n := 1; {T.a} = n", null)]
+    public void TheLinkComparisonIsAddedToTheWholeSelectionAndCanBeChangedAndCleared(string selection, string? wrapped)
+    {
+        const string field = "Orders.Id", parameter = "Pm-orders.id", comparison = "{Orders.Id}={?Pm-orders.id}";
+        string head = wrapped ?? selection;
+        string appended = NativeSubreportSelection.Append(selection, field, parameter);
+        Assert.Equal(head + "\r\nand\r\n" + comparison, appended);
+
+        var found = Assert.IsType<NativeSubreportSelection.Clause>(NativeSubreportSelection.Find(appended, field, parameter));
+        Assert.Equal("{" + field + "}", appended.Substring(found.FieldAt, found.FieldLength));
+        Assert.Equal(head, appended.Remove(found.RemoveAt, found.RemoveLength));
+
+        // A second link adds no parentheses, and the first one is still found.
+        string two = NativeSubreportSelection.Append(appended, "Orders.Line", "Pm-orders.line");
+        Assert.Equal(appended + "\r\nand\r\n{Orders.Line}={?Pm-orders.line}", two);
+        Assert.NotNull(NativeSubreportSelection.Find(two, field, parameter));
+    }
+
+    [Fact]
+    public void ACommentOnlySelectionTakesTheComparisonAndGivesItBack()
+    {
+        const string comment = "// nothing yet";
+        string appended = NativeSubreportSelection.Append(comment, "Orders.Id", "p");
+        Assert.Equal(comment + "\r\n (  {Orders.Id} = {?p}  )  ", appended);
+        var found = Assert.IsType<NativeSubreportSelection.Clause>(NativeSubreportSelection.Find(appended, "Orders.Id", "p"));
+        Assert.StartsWith(comment, appended.Remove(found.RemoveAt, found.RemoveLength));
+        Assert.DoesNotContain("{", appended.Remove(found.RemoveAt, found.RemoveLength));
+    }
+
+    // Selections written before the parentheses were added can have one comparison behind an Or. A further link puts them
+    // in parentheses, and the earlier comparison stays findable.
+    [Fact]
+    public void AnEarlierComparisonStaysFindableInsideTheAddedParentheses()
+    {
+        const string earlier = "{T.a} = 1 Or {T.a} = 2\r\nand\r\n{Orders.Id}={?first}";
+        string appended = NativeSubreportSelection.Append(earlier, "Orders.Line", "second");
+        Assert.Equal("(" + earlier + ")\r\nand\r\n{Orders.Line}={?second}", appended);
+        var found = Assert.IsType<NativeSubreportSelection.Clause>(NativeSubreportSelection.Find(appended, "Orders.Id", "first"));
+        Assert.Equal("({T.a} = 1 Or {T.a} = 2)\r\nand\r\n{Orders.Line}={?second}", appended.Remove(found.RemoveAt, found.RemoveLength));
+    }
+
+    [Fact]
+    public void ALinkOnASelectionWithOrCanBeChangedAndCleared()
+    {
+        const string manual = """{CReport_Models_Customer.CustomerCountry} = "Open" Or {CReport_Models_Customer.CustomerCountry} = "Pending" """;
+        var doc = ParentWithSelection(manual);
+        var placement = Assert.Single(Subreports(doc));
+        var linked = ReportDocument.Open(doc.SetSubreportLink(NewLink(placement.Id, CitySource, CitySource)));
+        var link = Assert.Single(Assert.Single(Subreports(linked)).SubreportLinks!);
+        Assert.True(link.CanSetSelection);
+
+        var changed = ReportDocument.Open(linked.SetSubreportLink(new(Subreports(linked)[0].Id, link.Parameter, link.Source)
+            { SelectData = true, SelectionField = NameSource }));
+        Assert.Contains("{" + NameSource + "}={?" + link.Parameter + "}", SharedRule(changed));
+        var cleared = ReportDocument.Open(changed.SetSubreportLink(new(Subreports(changed)[0].Id, link.Parameter, link.Source)
+            { SelectData = false }));
+        Assert.DoesNotContain("{?", SharedRule(cleared));
+        Assert.Contains("\"Pending\"", SharedRule(cleared));
+        Assert.False(Assert.Single(Assert.Single(Subreports(cleared)).SubreportLinks!).SelectData);
+    }
+}
