@@ -61,4 +61,26 @@ public sealed class QualifiedRecordSelectionTests
         // One invoice remains in each surviving region, two distinct invoices overall.
         Assert.Contains(totals + " 1 1 2", text);
     }
+
+    [Theory]
+    [InlineData(false, "{city.name}", "Stream", "North", "Total 12.25 70.50 82.75")]
+    [InlineData(true, "{city.name}", "Stream", "North", "Total 12.25 70.50 82.75")]
+    [InlineData(false, "{customer.name}", "Birch", "West", "Total 12.25 -2.75 9.50")]
+    [InlineData(true, "{customer.name}", "Birch", "West", "Total 12.25 -2.75 9.50")]
+    public async Task SelectionSurvivesRewritingAFormulaThatReadsTheSameColumn(bool linked, string reference,
+        string excludedName, string excludedRegion, string totals)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "NameOrDefault", "Crystal", "String", reference)
+            { DefaultValuesForNulls = true }));
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var bytes = doc.SetScript(new("", slot.Name, "Crystal", "Boolean", $"{reference} <> \"{excludedName}\"")
+            { Kind = slot.Kind, Ordinal = slot.Ordinal });
+
+        var result = await PrintedReport.RenderAsync(bytes, Invoices(linked));
+        Assert.Empty(result.Warnings);
+        string text = Regex.Replace(PrintedReport.ReadPage(result.Pdf, 1).Text, @"\s+", " ");
+        Assert.DoesNotContain(excludedRegion, text);
+        Assert.Contains(totals + " 1 1 2", text);
+    }
 }

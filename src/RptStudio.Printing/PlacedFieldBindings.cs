@@ -145,10 +145,10 @@ internal static class PlacedFieldBindings
             if (dot <= 0 || source[0] is '@' or '#' or '?' or '%') return;
             string column = source[(dot + 1)..].Trim();
             if (shared == null || shared.Contains(column))
-                Bind(source, source[..dot].Trim(), column, registerOnly: true, formatInput: shared == null);
+                Bind(source, source[..dot].Trim(), column, formatInput: shared == null);
         }
 
-        public string? Bind(string source, string alias, string name, bool registerOnly = false, bool formatInput = false)
+        public string? Bind(string source, string alias, string name, bool formatInput = false)
         {
             if (formulas.TryGetValue(source, out var formula)) return formula;
             var fields = report.Fields.OfType<DatabaseField>();
@@ -172,7 +172,9 @@ internal static class PlacedFieldBindings
             }
             if (first == null || Names.Equals(first.TableName, alias)) return null;
             string expression = "{" + source + "}";
-            if (registerOnly && report.Fields.OfType<FormulaField>().Any(f => Names.Equals(f.FormulaText, expression))) return null;
+            // Only format inputs are registered after record formulas have been rewritten.
+            // A selection needs its own binding even if a formula still reads the same column.
+            if (formatInput && report.Fields.OfType<FormulaField>().Any(f => Names.Equals(f.FormulaText, expression))) return null;
             do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));
             formulas.Add(source, formula);
             report.Fields.Add(new FormulaField { Name = formula, FormulaText = expression, ResultType = database.DataType, DateOnly = database.DateOnly });
