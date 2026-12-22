@@ -117,6 +117,21 @@ public static class RptStudioTestAutomation {
         }
         return found;
     }
+    public static List<string> DescribeWindows(Process process) {
+        var lines = new List<string>();
+        foreach (ProcessThread thread in process.Threads) {
+            EnumThreadWindows((uint)thread.Id, (window, unused) => {
+                var type = new StringBuilder(256);
+                GetClassName(window, type, type.Capacity);
+                var title = new StringBuilder(256);
+                GetWindowText(window, title, title.Capacity);
+                if (IsWindowVisible(window) || title.Length > 0)
+                    lines.Add(type + " '" + title + "'" + (IsWindowVisible(window) ? "" : " hidden") + (IsWindowEnabled(window) ? "" : " disabled"));
+                return true;
+            }, IntPtr.Zero);
+        }
+        return lines;
+    }
     [DllImport("ole32.dll", PreserveSig=false)]
     static extern void CreateBindCtx(uint reserved, out IBindCtx context);
     public static object Find(int processId) {
@@ -273,6 +288,9 @@ EndGlobal
     function Set-EditorValue([string]$id, [string]$value) {
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
     }
+    function Get-EditorValue([string]$id) {
+        (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    }
     function Invoke-EditorButton([string]$id) {
         $button = Wait-For {
             $control = Editor-Control $id
@@ -375,6 +393,11 @@ EndGlobal
         . "$PSScriptRoot/Test-InvoiceHandoff.ps1"
         Test-InvoiceHandoff "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/InvoiceHandoff.json"
         if ($HandoffOnly) {
+            . "$PSScriptRoot/Test-SharedNameHandoff.ps1"
+            Test-SharedNameHandoff "$root/artifacts/invoice-handoff"
+            . "$PSScriptRoot/Test-SqlServer.ps1"
+            . "$PSScriptRoot/Test-SqlRefresh.ps1"
+            Test-SqlRefresh "$root/artifacts/invoice-handoff"
             . "$PSScriptRoot/Test-UpgradeHandoff.ps1"
             Test-UpgradeHandoff
         }
@@ -780,16 +803,22 @@ EndGlobal
     Test-SavedRows $embeddedFixture -WithSubreport
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
-    if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }
-    if ($condition) {
-        $field = Find-Label
-        if ($field) { Write-Host "Visible label: $($field.Current.Value)" }
-        foreach ($id in 'RptStudioSelection','RptStudioReportTools') {
-            $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
-            foreach ($e in Find-EditorControls $q) { Write-Host "$id '$($e.Current.Name)' at $($e.Current.BoundingRectangle)" }
+    if ($process) { $process.Refresh() }
+    if ($process -and $process.HasExited) { Write-Host "Visual Studio exited with code $($process.ExitCode)." }
+    elseif ($process) {
+        Write-Host "Window title: $($process.MainWindowTitle). Responding: $($process.Responding)."
+        # A dialog that never opened and one that UI Automation cannot read need different fixes.
+        foreach ($line in [RptStudioTestAutomation]::DescribeWindows($process)) { Write-Host "Window: $line" }
+        if ($condition) {
+            $field = Find-Label
+            if ($field) { Write-Host "Visible label: $($field.Current.Value)" }
+            foreach ($id in 'RptStudioSelection','RptStudioReportTools') {
+                $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+                foreach ($e in Find-EditorControls $q) { Write-Host "$id '$($e.Current.Name)' at $($e.Current.BoundingRectangle)" }
+            }
         }
+        if ($ide) { Write-Host "Active document: $($ide.ActiveDocument.FullName). Active window: $($ide.ActiveWindow.Caption)." }
     }
-    if ($ide) { Write-Host "Active document: $($ide.ActiveDocument.FullName). Active window: $($ide.ActiveWindow.Caption)." }
     if (Test-Path $activity) {
         ([xml](Get-Content $activity -Raw)).activity.entry | Where-Object type -eq 'Error' | Select-Object -Last 5 source,description | Format-List | Out-Host
     }

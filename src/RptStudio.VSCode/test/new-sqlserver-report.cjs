@@ -59,7 +59,9 @@ async function testSqlServer({page,palette,editor,saveFile,openFile,closeFile},w
     await heading('Database');
     await input.fill('tempdb');
     await input.press('Enter');
-    await picker.getByText('dbo.Posted entries',{exact:true}).click({timeout:45000});
+    // The widget keeps the rows of its last list until the new one opens.
+    await picker.getByText('SQL Server · Choose a table or view',{exact:true}).waitFor({timeout:45000});
+    await picker.getByText('dbo.Posted entries',{exact:true}).click();
   }
   await start();
   await chooseView();

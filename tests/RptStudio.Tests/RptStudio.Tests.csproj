@@ -104,6 +104,7 @@
     <None Include="../fixtures/meridian/TransitTime.rpt" Link="TransitTime.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/TransitShipments.json" Link="TransitShipments.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/CustomerStatement.rpt" Link="CustomerStatement.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/InvoiceHandoff.json" Link="InvoiceHandoff.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/StatementFields.json" Link="StatementFields.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/PreviewCustomers.sqlite" Link="PreviewCustomers.sqlite" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/ProductPictures.sqlite" Link="ProductPictures.sqlite" CopyToOutputDirectory="PreserveNewest" />

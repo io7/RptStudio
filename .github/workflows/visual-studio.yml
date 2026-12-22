@@ -72,3 +72,9 @@ jobs:
           $install = Start-Process $installer -ArgumentList "/quiet /instanceIds:$($vs.instanceId) `"$file`"" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "VSIXInstaller failed with exit code $($install.ExitCode)." }
           ./tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath -HandoffOnly
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: RptStudio-invoice-handoff
+          path: artifacts/invoice-handoff
+          if-no-files-found: warn
