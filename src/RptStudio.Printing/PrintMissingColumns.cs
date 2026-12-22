@@ -36,7 +36,7 @@ internal static partial class PrintMissingColumns
         {
             if (rows is { Rows.Count: > 0 } && visited.Add((definition, rows)) && Missing(definition, rows).ToHashSet(Names) is { Count: > 0 } missing)
             {
-                missing.IntersectWith(new Reader(definition, scope, rows).Fields(declared, savedSelection));
+                missing.IntersectWith(new Reader(definition, scope, rows, missing).Fields(declared, savedSelection));
                 if (missing.Count > 0)
                     yield return $"{owner}The rows have no column for {string.Join(", ", missing.Order(Names))}. " +
                         "Lines, totals or fields can be missing from this print. Add the column, with null where a row has no value.";
@@ -58,10 +58,13 @@ internal static partial class PrintMissingColumns
 
     private static bool Hidden(Section section) => section.Suppress && string.IsNullOrWhiteSpace(section.SuppressFormula);
     private static bool Hidden(ReportObject item) => item.SuppressOverride == true && string.IsNullOrWhiteSpace(item.SuppressFormula);
+    private static bool Hidden(LayoutObject item) => item.Suppressed && string.IsNullOrWhiteSpace(item.SuppressFormula);
 
     // A hidden formula can still set a variable that a printed one shows.
     [GeneratedRegex(@":=|\b(?:shared|global)\b", RegexOptions.IgnoreCase)]
     private static partial Regex Assignment();
+    [GeneratedRegex(@"\{@([^{}]+)\}")]
+    private static partial Regex Called();
 
     private static string Source(DatabaseField field) => field.TableName + "." + field.ColumnName;
 
@@ -78,7 +81,7 @@ internal static partial class PrintMissingColumns
 
     // Follows the report from what it prints and selects by to the database fields behind that.
     // A formula that nothing uses reads nothing.
-    private sealed class Reader(ReportDefinition report, ReportLayout layout, DataTable rows)
+    private sealed class Reader(ReportDefinition report, ReportLayout layout, DataTable rows, HashSet<string> missing)
     {
         // Fields that choose lines or make totals, and fields that are only printed.
         private readonly HashSet<string> deciding = new(Names), printed = new(Names);
@@ -99,13 +102,15 @@ internal static partial class PrintMissingColumns
                 if (group.TopN is { FieldName.Length: > 0 } ranking) Field(Qualified(ranking.TableName, ranking.FieldName), true);
             }
             foreach (var sort in report.SortFields) Field(Qualified(sort.TableName, sort.FieldName), false);
+            // The print model names a chart's formula without its mark, like a column. The layout keeps the mark.
+            var charted = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []).Select(f => f[1..]).ToHashSet(Names);
             foreach (var item in Printed(report))
             {
                 IEnumerable<string> names = item switch
                 {
                     SubreportObject sub => sub.Links.Values,
                     CrossTabObject grid => grid.RowGroupFields.Concat(grid.ColumnGroupFields).Concat(grid.Cells.Select(c => c.FieldName)),
-                    ChartObject chart => chart.CategoryFields.Append(chart.SeriesField),
+                    ChartObject chart => chart.CategoryFields.Append(chart.SeriesField).Where(f => f == null || !charted.Contains(f)),
                     _ => []
                 };
                 foreach (string name in names) Field(name, true);
@@ -114,14 +119,15 @@ internal static partial class PrintMissingColumns
             {
                 bool hidden = section.Suppressed && string.IsNullOrWhiteSpace(section.SuppressFormula);
                 foreach (var rule in hidden ? [] : section.StoredFormatRules ?? []) Formula(rule.Expression, rule.Property == "SectionSuppress");
+                var hiddenGrids = section.Objects.Where(Hidden).Select(o => o.Id).ToHashSet();
                 foreach (var item in section.Objects)
                 {
-                    if (hidden || item.Suppressed && string.IsNullOrWhiteSpace(item.SuppressFormula))
+                    if (hidden || Hidden(item) || item.GridId != null && hiddenGrids.Contains(item.GridId))
                     {
-                        if (item.Binding is ['@', .. var name] && layout.Formulas.TryGetValue(name, out var assigns) && Assignment().IsMatch(assigns.Text))
-                            Field(item.Binding, false);
+                        if (item.Binding is ['@', .. var name] && Assigns(name, new(Names))) Field(item.Binding, false);
                         continue;
                     }
+                    foreach (string formula in item.Chart?.FormulaInputs ?? []) Field(formula, true);
                     // A placement keeps the table name that the converted model drops.
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
                     else if (item.Kind == "Field") Field(item.Binding, false);
@@ -156,8 +162,8 @@ internal static partial class PrintMissingColumns
                 if (of >= 0) name = name[(of + 4)..];
                 if (of >= 0 || name[0] == '#') decides = true;
                 if (!(decides ? deciding : printed).Add(name)) return;
-                // Charts and cross-tabs name a column without its table.
-                if (!name.Contains('.')) foreach (string source in columns[name]) (decides ? deciding : printed).Add(source);
+                // Charts and cross-tabs name a column without its table. Another table's column of that name can be the one they read.
+                if (!name.Contains('.') && columns[name].All(missing.Contains)) (decides ? deciding : printed).UnionWith(columns[name]);
                 // Rows can supply the value of a formula, which then reads no column. A row without it evaluates the formula.
                 if (rows.Columns.Contains(name) && !rows.Rows.Cast<DataRow>().Any(r => r.IsNull(name))) return;
                 if (name[0] == '@' && layout.Formulas.TryGetValue(name[1..], out var formula)) Formula(formula, decides);
@@ -173,6 +179,9 @@ internal static partial class PrintMissingColumns
                         else Field(condition, true);
                 }
             }
+
+            bool Assigns(string name, HashSet<string> seen) => seen.Add(name) && layout.Formulas.TryGetValue(name, out var formula) &&
+                (Assignment().IsMatch(formula.Text) || Called().Matches(formula.Text).Any(m => Assigns(m.Groups[1].Value, seen)));
 
             void Formula(ReportFormula formula, bool decides)
             {

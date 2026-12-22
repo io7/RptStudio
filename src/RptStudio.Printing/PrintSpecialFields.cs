@@ -21,7 +21,6 @@ internal sealed class PrintSpecialFields : IDisposable
     private sealed record Alias(string Name, string Expression, bool CountsRecords);
 
     private const int LongestName = 17; // Modification Date
-    private bool ownPages;
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
@@ -29,10 +28,8 @@ internal sealed class PrintSpecialFields : IDisposable
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
 
-    // The page numbers of a subreport in a page footer are its own, and it prints one page there.
-    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed, bool inPageFooter)
+    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed)
     {
-        ownPages = inPageFooter;
         var taken = report.Fields.SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shared = taken.Where(IsName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -103,8 +100,6 @@ internal sealed class PrintSpecialFields : IDisposable
     {
         string name = prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
         expression ??= Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
-        if (ownPages && source.ToLowerInvariant() is "page number" or "total page count" or "page n of m")
-            expression = expression.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
         bool counts = expression.Contains("RowNumber(", StringComparison.Ordinal);
         // The converter keeps a formula that reads no data in its page band and moves one that counts
         // records into the table, as it does with the special fields themselves.
@@ -132,7 +127,13 @@ internal sealed class PrintSpecialFields : IDisposable
         foreach (var text in doc.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains(prefix, StringComparison.Ordinal)).ToArray())
             foreach (var alias in aliases)
             {
-                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Name + "\")";
+                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Name + "\")", unread = "{@" + alias.Name + "}";
+                // The converter writes the text in some cells of a group footer as it stands, with the field's name in it.
+                if (text.Value.Contains(unread, StringComparison.Ordinal))
+                {
+                    if (!text.Value.StartsWith('=')) text.Value = "=\"" + text.Value.Replace("\"", "\"\"") + "\"";
+                    text.Value = text.Value.Replace(unread, "\" & " + alias.Expression + " & \"", StringComparison.Ordinal);
+                }
                 // Beside other text the converter guards a field against null. A special field always has a value.
                 foreach (string part in new[] { field, literal })
                     text.Value = text.Value.Replace($"IIf(IsNothing({part}), \"\", {part})", part, StringComparison.Ordinal);

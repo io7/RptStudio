@@ -142,6 +142,50 @@ public sealed class MissingColumnTests
         Assert.Contains("invoice.amount_gross", Assert.Single(Warnings(report, """[{"@AgingBucket":"Current","name":"East","invoice_id":1}]""")));
     }
 
+    [Fact]
+    public void AHiddenFormulaThatCallsAVariableWriterNamesTheColumn()
+    {
+        // The balance is added up in a formula that the hidden one calls, and can print elsewhere.
+        var file = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var layout = file.Layout with { Sections = [] };
+        var field = new LayoutObject("Hidden", "Field", "", false, new(0, 0, 1200, 200), null, null, false, false, false, null, null, "Left") { Binding = "@Caller", Suppressed = true };
+        string[] Declared(string called)
+        {
+            using var input = new MemoryStream(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+            var report = RptParser.Parse(input).Report!;
+            var design = layout with
+            {
+                Sections = [new("Details", 240, false, [field])],
+                Formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase) { ["Caller"] = new("{@Called}"), ["Called"] = new(called) }
+            };
+            return PrintMissingColumns.Warnings(report, design, PrintData.Read(JsonDocument.Parse("""[{"name":"Alder"}]""").RootElement, report), declared: true, savedSelection: false).ToArray();
+        }
+        Assert.Empty(Declared("{customer.credit_limit}"));
+        Assert.Contains("customer.credit_limit", Assert.Single(Declared("Shared NumberVar Balance; Balance := Balance + {customer.credit_limit}")));
+    }
+
+    [Theory]
+    [InlineData("ScriptChartCategory.rpt")]
+    [InlineData("ScriptChartSeries.rpt")]
+    public async Task AChartOverAFormulaNamesTheFormulasColumn(string name)
+    {
+        byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
+        // The chart's formula @Digit reads the country. Nothing else on the report does.
+        var printed = await PrintedReport.RenderAsync(file, JsonDocument.Parse("""[{"Sales.Region":"North","Sales.Quarter":"Q1","Sales.Amount":1}]""").RootElement);
+        Assert.Contains("no column for Sales.Country.", Assert.Single(printed.Warnings));
+    }
+
+    [Fact]
+    public void AHiddenGridNamesNoColumn()
+    {
+        byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt"));
+        const string rows = """[{"@AgingBucket":"Current","name":"East"}]""";
+        Assert.NotEmpty(Warnings(file, rows));
+        var grid = ReportDocument.Open(file).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Cross-tab");
+        file = ReportDocument.Open(file).SetObjectFormat(new(new FormatTarget("", grid.FormatIndex!.Value), [new PropertyEdit("Suppress", "true")]));
+        Assert.Empty(Warnings(file, rows));
+    }
+
     private static string[] Warnings(byte[] file, string json)
     {
         using var input = new MemoryStream(file);

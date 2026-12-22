@@ -354,6 +354,23 @@ public sealed class SpecialFieldPlacementTests
     }
 
     [Fact]
+    public async Task ADateInAGroupFooterOfCellsPrintsItsValue()
+    {
+        // A text under each column of the details makes the footer a row of cells.
+        byte[] report = Sample("GroupDrawingsSpan.rpt");
+        report = ReportDocument.Open(report).DeleteControl(ReportDocument.Open(report).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupSum1").Id);
+        int footer = Section(ReportDocument.Open(report).Layout, "Group footer 0");
+        (int Left, int Width)[] columns = [(0, 1800), (1800, 1000), (2800, 900), (3700, 1100), (4800, 1900), (6700, 1400), (8100, 1100), (9200, 1267)];
+        for (int i = 0; i < columns.Length; i++)
+            report = ReportDocument.Open(report).InsertControl(new("", footer, "Text", "Foot" + i, new(columns[i].Left, 0, columns[i].Width, 240), i == 4 ? "On {Print Date}" : "F" + i));
+        var pages = await Pages(report, System.Text.Json.Nodes.JsonNode.Parse(
+            """{"reportDate":"2025-10-31","rows":[{"name":"Alder","tier":"Key","account_code":"A","credit_limit":1}]}""")!);
+        string text = string.Join(" ", pages.SelectMany(p => p.GetWords()).Select(w => w.Text));
+        Assert.DoesNotContain("RptStudioSpecial", text);
+        Assert.Contains("On 10/31/2025", text);
+    }
+
+    [Fact]
     public async Task ASubreportInThePageFooterKeepsItsOwnPageNumber()
     {
         byte[] child = Place(Sample("BasicSyntax.rpt"), "", "Report header", "Page N of M", new(4000, 0, 2400, 240));
