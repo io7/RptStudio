@@ -199,6 +199,30 @@ public sealed class LegacyChartTests
     }
 
     [Theory]
+    [InlineData("Amount")]
+    [InlineData("Placed")]
+    public void AChartCannotSilentlyUseAnotherTablesField(string shared)
+    {
+        var archive = new ChartArchive { JoinedColumn = shared }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        var loss = Assert.Single(result.Losses, l => l.Kind == "Chart");
+        Assert.Contains("more than one table", loss.Message);
+        Assert.Single(result.Placeholders);
+        Assert.Empty(Charts(Parse(result.Bytes)));
+    }
+
+    [Fact]
+    public void ASharedJoinKeyDoesNotHideAnUnambiguousChart()
+    {
+        var archive = new ChartArchive { JoinedColumn = "Customer" }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Empty(result.Losses);
+        var chart = Assert.Single(Charts(Parse(result.Bytes)));
+        Assert.Equal(["Placed"], chart.CategoryFields);
+        Assert.Equal("Amount", chart.SeriesField);
+    }
+
+    [Theory]
     [InlineData("Beløb", "Gross", false)]
     [InlineData("Amount", "Totalt beløb", true)]
     public void ASeriesThePrinterCannotReadRequiresLossApproval(string amount, string formula, bool plotFormula)
@@ -305,6 +329,7 @@ public sealed class LegacyChartTests
         internal bool PlotFormula { get; init; }
         internal string Amount { get; init; } = "Amount";
         internal string FormulaName { get; init; } = "Gross";
+        internal string? JoinedColumn { get; init; }
         internal bool ReportSummary { get; init; }
         internal bool InGroupFooter { get; init; }
         internal bool AlsoInHeader { get; init; }
@@ -397,10 +422,10 @@ public sealed class LegacyChartTests
         {
             Begin("RDFieldManager", "fields");
             Version(); Ref("report");
-            void Column(string name, int type, int width)
+            void Column(string name, int type, int width, string table = "Orders")
             {
-                Definition("Database", name, name, type, width);
-                string column = "Orders." + name;
+                Definition("Database", table == "Orders" ? name : "detail", name, type, width);
+                string column = table + "." + name;
                 Version(); Word(0x1008); Word(column.Length + 1);
                 writer.Write(Encoding.Latin1.GetBytes(column));
                 writer.Write((byte)0);
@@ -414,11 +439,14 @@ public sealed class LegacyChartTests
                 Version();
             }
 
-            Int(4);
+            Int(JoinedColumn == null ? 4 : 5);
             Column("Customer", 4, 4);
             Column("Placed", 9, 4);
             Column("Seller", 11, 11);
             Column(Amount, 6, 8);
+            if (JoinedColumn == "Amount") Column(Amount, 6, 8, "Details");
+            if (JoinedColumn == "Placed") Column("Placed", 9, 4, "Details");
+            if (JoinedColumn == "Customer") Column("Customer", 4, 4, "Details");
             Int(2);
             Formula("gross", FormulaName, "{Orders." + Amount + "} * 2", 0, Amount);
             Formula("order", "Group #1 Order", "if IsNull ({Orders." + Group + "}) then 2 else 2", 5, Group);
@@ -426,7 +454,7 @@ public sealed class LegacyChartTests
             Int(1);
             Definition("Summary", "summary", "", Operation is 6 or 9 ? 7 : 6, 8);
             if (ReportSummary) Pair("Report", 2); else Pair("Group", 3);
-            Word(0); Ref(PlotFormula ? "gross" : Amount); Word(Operation); Zero(2);
+            Word(0); Ref(PlotFormula ? "gross" : JoinedColumn == Amount ? "detail" : Amount); Word(Operation); Zero(2);
             Int(1);
             if (ids.ContainsKey("groupName")) Ref("groupName"); else GroupName();
             Int(0); // parameters
@@ -451,7 +479,7 @@ public sealed class LegacyChartTests
             if (kind == 4) return;
             Version();
             if (kind != 3) return;
-            Int(0); Version(); Ref(Group); Word(Interval); Word(0); Word(0); Ref(name);
+            Int(0); Version(); Ref(JoinedColumn == Group ? "detail" : Group); Word(Interval); Word(0); Word(0); Ref(name);
             Word(0); Text("Other"); Int(0); Text("Other");
             if (ids.ContainsKey("groupName")) Ref("groupName"); else GroupName();
             Ref("order");
@@ -555,31 +583,46 @@ public sealed class LegacyChartTests
                 foreach (var word in words) db.Write(word);
             }
             void Name(int tag, string value) => Tag(tag, Encoding.Latin1.GetBytes(value + '\0'));
-            (string Name, ushort Type, ushort Size)[] columns =
-                [("Customer", 4, 4), ("Placed", 9, 4), ("Seller", 11, 11), (Amount, 6, 8)];
             Tag(0x44, [5, 0, 0, 0, (byte)'b']); Tag(0, [0, 0, 1, 0, 0, 0, (byte)'T']);
-            Tag(0x23, new byte[12]); Words(3, 1, 0);
-            Name(6, "pdsodbc.dll"); Name(4, "sample.Orders"); Tag(5, [0]); Name(0x11, "Orders");
-            Words(0x12, 1, 27, 0, 1, 0, 1);
-            Words(0x39, 0);
-            Name(0x19, "ODBC - Store"); Name(0x1a, "Store"); Name(0x1b, "Sample");
-            Name(0x1c, "Reader"); Tag(0x21, [0]); Name(0x22, "Orders"); Words(7, (ushort)columns.Length);
-            ushort offset = 0;
-            foreach (var (name, type, size) in columns)
+            Tag(0x23, new byte[12]); Words(3, JoinedColumn == null ? (ushort)1 : (ushort)2, 0);
+            Table("Orders", [("Customer", 4, 4), ("Placed", 9, 4), ("Seller", 11, 11), (Amount, 6, 8)]);
+            if (JoinedColumn != null)
             {
-                Name(8, name); Words(9, type, size, 1, 0, 1, size, offset, size, 0);
-                Words(0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-                offset += size;
+                Table("Details", JoinedColumn switch
+                {
+                    "Amount" => [("Customer", 4, 4), (Amount, 6, 8)],
+                    "Placed" => [("Customer", 4, 4), ("Placed", 9, 4)],
+                    _ => [("Customer", 4, 4)]
+                });
+                Words(13, 1);
+                Name(14, "Orders"); Words(0x13, 1); Name(15, "Customer"); Name(14, "Details");
+                Words(0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0);
             }
-            Words(0x2a, 0); Words(10, (ushort)columns.Length);
-            for (ushort i = 0; i < columns.Length; i++)
-            {
-                Words(11, 0, 1, 1, 1, 0, 1, 1); Words(12, i);
-            }
-            Words(0x2f, 0);
-            Words(13, 0);
+            else Words(13, 0);
             Tag(0x36, new byte[90]);
             return stream.ToArray();
+
+            void Table(string table, (string Name, ushort Type, ushort Size)[] columns)
+            {
+                Name(6, "pdsodbc.dll"); Name(4, "sample." + table); Tag(5, [0]); Name(0x11, table);
+                Words(0x12, 1, (ushort)columns.Sum(c => c.Size), 0, 1, 0, 1);
+                Words(0x39, 0);
+                Name(0x19, "ODBC - Store"); Name(0x1a, "Store"); Name(0x1b, "Sample");
+                Name(0x1c, "Reader"); Tag(0x21, [0]); Name(0x22, table); Words(7, (ushort)columns.Length);
+                ushort offset = 0;
+                foreach (var (name, type, size) in columns)
+                {
+                    Name(8, name); Words(9, type, size, 1, 0, 1, size, offset, size, 0);
+                    Words(0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+                    offset += size;
+                }
+                Words(0x2a, 0); Words(10, (ushort)columns.Length);
+                for (ushort i = 0; i < columns.Length; i++)
+                {
+                    Words(11, 0, 1, 1, 1, 0, 1, 1); Words(12, i);
+                }
+                Words(0x2f, 0);
+            }
         }
 
         internal byte[] Report()
