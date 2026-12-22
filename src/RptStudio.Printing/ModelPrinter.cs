@@ -152,6 +152,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             using (var statistics = new PrintGroupStatistics.Scope())
             using (var fields = new PrintFormulaPlacements())
+            using (var specials = new PrintSpecialFields())
             {
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
@@ -159,10 +160,12 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         PrintScripts.BindBooleanSelection(definition);
                         statistics.Mark(definition, scope.Layout, ref formats);
                         fields.Mark(definition, scope.Layout, ref formats);
+                        specials.Mark(definition, scope.Layout);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
+                specials.Rewrite(ref mainRdl, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers);
             mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
@@ -249,9 +252,12 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
         // The formats, drawings and variables above transpile formulas of their own.
         // Rewrite Crystal's Time functions before running-total page-footer probes compile printRdl.
-        printRdl = PrintTimeFunctions.Rewrite(printRdl);
+        // Text that names the print date or time would read the engine's own clock, so give it the report's.
+        string printedAt = FormattableString.Invariant($"CDate(\"{printClock.Moment:yyyy-MM-dd HH:mm:ss}\")");
+        string Clocked(string rdl) => PrintTimeFunctions.Rewrite(rdl).Replace("Globals!ExecutionTime", printedAt, StringComparison.Ordinal);
+        printRdl = Clocked(printRdl);
         var printed = printSubreports ?? subreportRdls;
-        foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
+        foreach (var name in printed.Keys.ToList()) printed[name] = Clocked(printed[name]);
 
         DataTable? rows = null;
         if (rootData != null)

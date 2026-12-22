@@ -118,37 +118,16 @@ public sealed class SpecialFieldPlacementTests
     private static byte[] WithParameter(byte[] report, string scope, string name) =>
         ReportDocument.Open(report).SetParameter(new(scope, "Create", Definition: new ParameterDefinition { Name = name, Type = "String" }));
 
-    [Theory]
-    [InlineData("Page Number")]
-    [InlineData("Total Page Count")]
-    [InlineData("Page N of M")]
-    [InlineData("Report Title")]
-    [InlineData("Report Comments")]
-    [InlineData("Record Number")]
-    public void AParameterOfTheSameNameRefusesTheSpecialField(string name)
-    {
-        byte[] report = WithParameter(ReportDocument.CreateBlank(), "", name.ToUpperInvariant());
-        var bounds = new ObjectBounds(0, 0, 900, 240);
-        Assert.Contains($"parameter named {name}", Assert.Throws<ArgumentException>(() =>
-            Place(report, "", "Details", name, bounds)).Message);
-    }
-
     [Fact]
-    public void AFormulaOfTheSameNameRefusesTheSpecialField()
+    public void AFieldOfTheSameNameDoesNotStopAPlacement()
     {
-        byte[] report = ReportDocument.Open(ReportDocument.CreateBlank())
-            .SetScript(new("", "Total Page Count", "Crystal", "Number", "7"));
-        Assert.Contains("formula named Total Page Count", Assert.Throws<ArgumentException>(() =>
-            Place(report, "", "Details", "Total Page Count", new(0, 0, 900, 240))).Message);
-    }
-
-    [Fact]
-    public void ASubreportsParameterRefusesOnlyItsOwnSpecialField()
-    {
-        byte[] report = WithParameter(Sample("CustomerStatement.rpt"), "/1", "Record Number");
         var bounds = new ObjectBounds(0, 0, 900, 240);
-        Assert.Throws<ArgumentException>(() => Place(report, "/1", "Details", "Record Number", bounds));
-        AssertNativePlacement(Place(report, "", "Details", "Record Number", bounds), "", "RecordNumber", "Record Number", 6);
+        byte[] report = WithParameter(ReportDocument.CreateBlank(), "", "PAGE NUMBER");
+        AssertNativePlacement(Place(report, "", "Details", "Page Number", bounds), "", "PageNumber", "Page Number", 7);
+        report = ReportDocument.Open(ReportDocument.CreateBlank()).SetScript(new("", "Total Page Count", "Crystal", "Number", "7"));
+        AssertNativePlacement(Place(report, "", "Details", "Total Page Count", bounds), "", "TotalPageCount", "Total Page Count", 9);
+        report = WithParameter(Sample("CustomerStatement.rpt"), "/1", "Record Number");
+        AssertNativePlacement(Place(report, "/1", "Details", "Record Number", bounds), "Subdocument 1", "RecordNumber", "Record Number", 6);
     }
 
     [Fact]
@@ -160,6 +139,161 @@ public sealed class SpecialFieldPlacementTests
         string text = PrintedReport.ReadPage((await PrintedReport.RenderAsync(report, rows.RootElement)).Pdf, 1).Text;
         Assert.Contains("10/31/2025", text);
         Assert.DoesNotContain("typed answer", text);
+    }
+
+    private static readonly string[] Printed = ["Page Number", "Total Page Count", "Page N of M", "Report Title", "Report Comments", "Record Number", "Print Date"];
+
+    private static System.Text.Json.Nodes.JsonArray ChildRows(params int[] ids) => new(ids.Select(id => (System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+    {
+        ["invoice.customer_id"] = 417, ["payment_status.code"] = "OPEN",
+        ["invoice.invoice_id"] = id, ["invoice.invoice_date"] = "2025-10-10", ["invoice.due_date"] = "2025-11-20",
+        ["invoice.currency_code"] = "EUR", ["payment_status.name"] = "Open", ["invoice.amount_gross"] = id + 0.5
+    }).ToArray());
+
+    private static System.Text.Json.Nodes.JsonNode Statement(int rows)
+    {
+        var data = System.Text.Json.Nodes.JsonNode.Parse(Sample("StatementFields.json"))!;
+        var first = data["rows"]![0]!;
+        data["rows"] = new System.Text.Json.Nodes.JsonArray(Enumerable.Range(0, rows).Select(_ => first.DeepClone()).ToArray());
+        data["subreports"] = new System.Text.Json.Nodes.JsonObject { ["/1"] = ChildRows(rows == 0 ? [] : [71, 72, 73]) };
+        return data;
+    }
+
+    private static async Task<UglyToad.PdfPig.Content.Page[]> Pages(byte[] report, System.Text.Json.Nodes.JsonNode data)
+    {
+        using var input = JsonDocument.Parse(data.ToJsonString());
+        var print = await PrintedReport.RenderAsync(report, input.RootElement);
+        Assert.Empty(print.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+        return pdf.GetPages().ToArray();
+    }
+
+    private static string Letters(UglyToad.PdfPig.Content.Page page) => string.Join("\n", page.Letters.Select(l =>
+        FormattableString.Invariant($"{l.Value} {l.StartBaseLine.X:0.##} {l.StartBaseLine.Y:0.##} {l.FontName} {l.PointSize:0.#}")));
+
+    // One report with every special field in every section, and in a subreport.
+    private static byte[] WithEverySpecialField()
+    {
+        byte[] report = WithComments(Sample("CustomerStatement.rpt"), "Own \"comments\"");
+        foreach (string section in ReportDocument.Open(report).Layout.Sections.Select(s => s.Name).Distinct().ToArray())
+            for (int i = 0; i < Printed.Length; i++)
+                if (Printed[i] != "Record Number" || section == "Details" || section.StartsWith("Group header ", StringComparison.Ordinal))
+                    report = Place(report, "", section, Printed[i], new(1500 * i, 30, 1400, 240), $"{section} {i}");
+        report = Place(report, "/1", "Details", "Record Number", new(0, 30, 900, 240), "ChildRecord");
+        return Place(report, "/1", "Details", "Page Number", new(1000, 30, 900, 240), "ChildPage");
+    }
+
+    [Theory]
+    [InlineData("parameter", 130)]
+    [InlineData("parameter", 0)]
+    [InlineData("formula", 130)]
+    [InlineData("formula", 0)]
+    [InlineData("running total", 130)]
+    public async Task SpecialFieldsPrintTheSameWhenOtherFieldsTakeTheirNamesLater(string kind, int count)
+    {
+        byte[] placed = WithEverySpecialField(), report = placed;
+        var data = Statement(count);
+        var expected = await Pages(placed, data);
+        foreach (string name in Printed)
+        {
+            foreach (string scope in kind == "running total" ? [""] : new[] { "", "/1" })
+                report = kind switch
+                {
+                    "parameter" => WithParameter(report, scope, name),
+                    "formula" => ReportDocument.Open(report).SetScript(new(scope, name, "Crystal", "String", "\"other value\"")),
+                    _ => ReportDocument.Open(report).InsertRunningTotal(new("", name, "invoice.amount_gross", "Sum"))
+                };
+            if (kind == "parameter") data["parameters"]![name] = "other value";
+        }
+        Assert.Equal(expected.Select(Letters), (await Pages(report, data)).Select(Letters));
+    }
+
+    [Fact]
+    public async Task PageFieldsPrintTheirFinalValuesInEverySection()
+    {
+        var before = await Pages(Sample("CustomerStatement.rpt"), Statement(130));
+        foreach (string source in new[] { "Page Number", "Total Page Count", "Page N of M" })
+        {
+            byte[] report = Sample("CustomerStatement.rpt");
+            // Each section has its own column of 75 points, inside a left margin of 36 points and 10 more.
+            var sections = ReportDocument.Open(report).Layout.Sections.Select(s => s.Name).Distinct().ToArray();
+            for (int i = 0; i < sections.Length; i++) report = Place(report, "", sections[i], source, new(200 + 1500 * i, 0, 1400, 240), "Special" + i);
+            var pages = await Pages(report, Statement(130));
+            Assert.True(pages.Length > 2);
+            var counts = new int[sections.Length];
+            foreach (var page in pages)
+            {
+                string value = source == "Page Number" ? $"{page.Number}" : source == "Total Page Count" ? $"{pages.Length}" : $"Page {page.Number} of {pages.Length}";
+                var known = pages.Length == before.Length ? before[page.Number - 1].Letters.Select(l => (l.Value, l.StartBaseLine)).ToHashSet() : [];
+                foreach (var column in page.Letters.Where(l => !known.Contains((l.Value, l.StartBaseLine)))
+                    .GroupBy(l => (Column: (int)((l.StartBaseLine.X - 45) / 75), l.StartBaseLine.Y)))
+                    if (column.Key.Column < sections.Length)
+                    {
+                        Assert.Equal((sections[column.Key.Column], value), (sections[column.Key.Column], string.Concat(column.Select(l => l.Value))));
+                        counts[column.Key.Column]++;
+                    }
+            }
+            Assert.Equal((source, 130), (source, counts[Array.IndexOf(sections, "Details")]));
+        }
+    }
+
+    // The report has one text object with two occurrences of customer.account_code. Name the special fields there instead.
+    private static byte[] TextWith(params string[] names)
+    {
+        byte[] file = Sample("MixedTextFields.rpt");
+        return ReplaceContents(file, "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            var fields = TslvReader.ReadAll(payload).Where(r => r.Tag == 196).ToArray();
+            Assert.Equal(names.Length, fields.Length);
+            return ContentsCodec.Encode(NativeFieldPool.Splice(payload, fields.Select((r, i) =>
+            {
+                var text = TextRecord.AtString(payload, r, 0, "")!;
+                Assert.Equal("customer.account_code", text.Text);
+                using var output = new MemoryStream();
+                text.Write(output, payload, names[i]);
+                return (text.Offset, text.End, output.ToArray());
+            })), contents);
+        });
+    }
+
+    [Theory]
+    [InlineData("Page Number", "Total Page Count")]
+    [InlineData("Total Page Count", "Print Date")]
+    [InlineData("Page N of M", "Record Number")]
+    [InlineData("Modification Date", "Print Time")]
+    public async Task SpecialFieldsInTextKeepTheirValuesBesideFieldsWithTheirNames(string first, string second)
+    {
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"reportDate":"2025-10-31","reportTime":"23:04:05","rows":[],"parameters":{},"subreports":{"/1":[]}}""")!;
+        // The report's own record selection keeps the first 11 customers.
+        for (int i = 0; i < 20; i++)
+            data["rows"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "AL-1", ["customer.name"] = "Marker" });
+        byte[] report = TextWith(first, second);
+        var expected = await Pages(report, data);
+        Assert.True(expected.Length > 1);
+        string Value(string name, int page, int row) => name switch
+        {
+            "Page Number" => $"{page}", "Total Page Count" => $"{expected.Length}", "Page N of M" => $"Page {page} of {expected.Length}",
+            "Record Number" => $"{row}", "Print Date" => "10/31/2025", "Print Time" => "23:04:05",
+            _ => DateOnly.Parse(PrintDateAndTime.From(Clock(report)).Date!, System.Globalization.CultureInfo.InvariantCulture).ToString("d")
+        };
+        int row = 0;
+        foreach (var page in expected)
+            foreach (var line in page.GetWords().GroupBy(w => Math.Round(w.BoundingBox.Bottom)).OrderByDescending(g => g.Key).Select(g => string.Join(" ", g.Select(w => w.Text))))
+                if (line.Contains("LEFT", StringComparison.OrdinalIgnoreCase))
+                {
+                    row++;
+                    Assert.Contains(Value(first, page.Number, row), line);
+                    Assert.Contains(Value(second, page.Number, row), line);
+                }
+        Assert.Equal(11, row);
+
+        foreach (string name in new[] { first, second })
+        {
+            report = WithParameter(report, "", name);
+            data["parameters"]![name] = "other value";
+        }
+        Assert.Equal(expected.Select(Letters), (await Pages(report, data)).Select(Letters));
     }
 
     [Fact]
@@ -251,15 +385,7 @@ public sealed class SpecialFieldPlacementTests
         current = Place(current, "/1", "Details", "Record Number", new(0, 260, 900, 240), "ChildRecord");
 
         var data = System.Text.Json.Nodes.JsonNode.Parse(Sample("StatementFields.json"))!;
-        var childRows = new System.Text.Json.Nodes.JsonArray();
-        foreach (int id in new[] { 71, 72, 73 })
-            childRows.Add(new System.Text.Json.Nodes.JsonObject
-            {
-                ["invoice.customer_id"] = 417, ["payment_status.code"] = "OPEN",
-                ["invoice.invoice_id"] = id, ["invoice.invoice_date"] = "2025-10-10", ["invoice.due_date"] = "2025-11-20",
-                ["invoice.currency_code"] = "EUR", ["payment_status.name"] = "Open", ["invoice.amount_gross"] = id + 0.5
-            });
-        data["subreports"] = new System.Text.Json.Nodes.JsonObject { ["/1"] = childRows };
+        data["subreports"] = new System.Text.Json.Nodes.JsonObject { ["/1"] = ChildRows(71, 72, 73) };
         using var rows = JsonDocument.Parse(data.ToJsonString());
         var print = await PrintedReport.RenderAsync(current, rows.RootElement);
 

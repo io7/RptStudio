@@ -1,0 +1,148 @@
+using System.Runtime.CompilerServices;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Converter;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// The converter looks a placed name up among the report's parameters, formulas, running totals and
+// columns before the special fields. A field with the name of a special field would print in its
+// place, and would move the page footer it stands in into the table. So such a placement gets a name
+// of its own during the conversion. The expression that the converter writes for the special field
+// then replaces that name, which leaves the same report as without the other field. The converter
+// also leaves out a special field in a row of Details cells, where only the report's own fields
+// become a column. The same name gives it one.
+internal sealed class PrintSpecialFields : IDisposable
+{
+    private sealed record Alias(string Name, string Expression, bool CountsRecords);
+
+    private const int LongestName = 17; // Modification Date
+    private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
+    private readonly List<Alias> aliases = [];
+    private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
+    private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
+
+    internal static bool IsName(string source) => Expression(null, source, null, null) != null;
+
+    internal void Mark(ReportDefinition report, ReportLayout layout)
+    {
+        var taken = report.Fields.SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
+            .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var shared = taken.Where(IsName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var band in layout.Sections)
+        {
+            if (band.FileIndex < 0 || band.FileIndex >= report.Sections.Count) continue;
+            var section = report.Sections[band.FileIndex];
+            foreach (var item in band.Objects)
+                if (item.PlacedSpecial is (var source, var index) &&
+                    (shared.Contains(source) || section.Type == SectionType.Details && IsName(source) && item.RecordNumberIndex == null) &&
+                    section.Objects.ElementAtOrDefault(index) is FieldObject field && field.Bounds == item.Bounds &&
+                    field.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase))
+                    Replace(section, index, new FieldObject
+                    {
+                        Name = field.Name, Bounds = field.Bounds, Format = field.Format,
+                        FieldName = "@" + Add(report, source, IsDate(source) && field.Format.FormatString != null ? "Globals!ExecutionTime" : null),
+                        SuppressOverride = field.SuppressOverride, SuppressFormula = field.SuppressFormula
+                    });
+        }
+
+        bool Renamed(string source) => shared.Contains(source) || SavedAt(source, layout, null) != null;
+        // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.
+        foreach (var section in report.Sections)
+            for (int i = 0; i < section.Objects.Count; i++)
+            {
+                if (section.Objects[i] is not TextObject text || !text.Text.Contains('{')) continue;
+                var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var renamed = PrintRunningTotalNames.RenameFields(text, LongestName, source =>
+                {
+                    if (!Renamed(source)) return null;
+                    if (names.TryGetValue(source, out string? known)) return known;
+                    string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
+                    return names[source] = "@" + Add(report, source, SavedAt(source, layout, format) ??
+                        (format == null ? null : Formatted("Globals!ExecutionTime", format)));
+                });
+                if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
+            }
+    }
+
+    // The converter prints the current date for the date of the last save. A placed field has its own
+    // evaluation (see PlacedReportClocks), and a field in text takes the stored value here.
+    internal static string? SavedAt(string source, ReportLayout layout, string? format)
+    {
+        if (source.ToLowerInvariant() is not ("modification date" or "modification time") ||
+            layout.Inputs?.Modification is not { } clock || PrintDateAndTime.From(clock) is not { Date: { } date, Time: { } time }) return null;
+        return Formatted($"CDate(\"{date} {time}\")", format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
+    }
+
+    private static string Formatted(string value, string format) => $"Format({value}, \"{format.Replace("\"", "\"\"")}\")";
+
+    private static bool IsDate(string source) => source.ToLowerInvariant() is
+        "print date" or "data date" or "modification date" or "print time" or "data time" or "modification time";
+
+    private void Replace(Section band, int index, ReportObject replacement)
+    {
+        objects.Add((band, index, band.Objects[index]));
+        band.Objects[index] = replacement;
+    }
+
+    private string Add(ReportDefinition report, string source, string? expression)
+    {
+        string name = prefix + aliases.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        expression ??= Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
+        bool counts = expression.Contains("RowNumber(", StringComparison.Ordinal);
+        // The converter keeps a formula that reads no data in its page band and moves one that counts
+        // records into the table, as it does with the special fields themselves.
+        var field = new FormulaField { Name = name, FormulaText = counts ? "Record Number" : "\"" + name + "\"" };
+        report.Fields.Add(field);
+        fields.Add((report, field));
+        aliases.Add(new(name, expression, counts));
+        return name;
+    }
+
+    internal void Rewrite(ref string main, Dictionary<string, string> children)
+    {
+        if (aliases.Count == 0) return;
+        main = Rewrite(main);
+        foreach (string name in children.Keys.ToArray()) children[name] = Rewrite(children[name]);
+    }
+
+    private string Rewrite(string rdl)
+    {
+        if (!rdl.Contains(prefix, StringComparison.Ordinal)) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        var ns = doc.Root!.Name.Namespace;
+        doc.Descendants(ns + "Field").Where(f => ((string?)f.Attribute("Name"))?.StartsWith(prefix, StringComparison.Ordinal) == true).Remove();
+        var counters = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var text in doc.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains(prefix, StringComparison.Ordinal)).ToArray())
+            foreach (var alias in aliases)
+            {
+                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Name + "\")";
+                // Beside other text the converter guards a field against null. A special field always has a value.
+                foreach (string part in new[] { field, literal })
+                    text.Value = text.Value.Replace($"IIf(IsNothing({part}), \"\", {part})", part, StringComparison.Ordinal);
+                if (!text.Value.Contains(field, StringComparison.Ordinal) && !text.Value.Contains(literal, StringComparison.Ordinal)) continue;
+                if (alias.CountsRecords && text.Parent!.Ancestors(ns + "Textbox").FirstOrDefault()?.Attribute("Name") is { } box) counters.Add(box.Value + "_NoRows");
+                text.Value = text.Value == "=" + field || text.Value == "=" + literal ? "=" + alias.Expression
+                    : text.Value.Replace(field, alias.Expression, StringComparison.Ordinal).Replace(literal, alias.Expression, StringComparison.Ordinal);
+            }
+        // The copy of a row for an empty result has no record to count. The converter leaves its number out.
+        foreach (var box in doc.Descendants(ns + "Textbox").Where(b => (string?)b.Attribute("Name") is { } name && counters.Contains(name)))
+            box.SetElementValue(ns + "Value", "");
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    public void Dispose()
+    {
+        foreach (var (band, index, original) in objects) band.Objects[index] = original;
+        foreach (var (report, field) in fields) report.Fields.Remove(field);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SpecialFieldExpression")]
+    private static extern string? Expression(RdlConverter? _, string source, string? comments, string? title);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]
+    private static extern Func<string, string?> EmbeddedFormats(RdlConverter? _, TextObject text, ReportDefinition report);
+}

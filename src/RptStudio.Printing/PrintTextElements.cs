@@ -193,7 +193,11 @@ internal sealed class PrintTextElements
                             fields.Add(reference, column);
                         // Text beside the reference selects the converter's joined date/number
                         // display and HTML escaping for the actual field or parameter value.
-                        string field = FieldValue(null, run.Text + "</span>", fields, groups, report.ReportComments, report.ReportTitle, parameters, format, e => HtmlValue(null, e));
+                        // A bare name is the special field, also when a parameter or a column shares it.
+                        bool special = PrintSpecialFields.IsName(reference);
+                        string field = FieldValue(null, run.Text + "</span>", special ? [] : fields, groups, report.ReportComments, report.ReportTitle,
+                            special ? [] : parameters, format, e => HtmlValue(null, e));
+                        if (PrintSpecialFields.SavedAt(reference, layout, format(reference)) is { } savedAt) field = $"={HtmlValue(null, savedAt)} & \"</span>\"";
                         // The converter has already removed row-dependent fields from the no-record copy.
                         // Keep that decision for other embedded fields and supply this named field at print time.
                         string? blank = null;

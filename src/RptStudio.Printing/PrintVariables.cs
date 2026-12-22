@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -13,7 +14,7 @@ namespace RptStudio.Printing;
 
 // Collect the placements that survived pagination, including each linked subreport instance.
 // Shared variables span the print job. Globals belong to one main report or linked child invocation.
-internal sealed class PrintVariables
+internal sealed partial class PrintVariables
 {
     private sealed record Scope(string Stem, ReportDefinition Definition, ReportLayout Layout);
     private sealed record Formula(Scope Scope, string Name, ReportFormula Source, FormulaEngine.Check Check,
@@ -132,6 +133,14 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, (ReadTimeFormulas Plan, int ScriptOffset)> readingScopes = [];
     private IReadOnlyDictionary<string, object?>? rangeParameters;
     private string? pageLabel;
+    // The number format and language of each total page count that stands alone.
+    private readonly List<(string? Format, string? Language)> pageCounts = [];
+    // Stand for the page number and the page count until the pages are complete.
+    private const char PageMark = '\uE0F1', CountMark = '\uE0F2', EndMark = '\uE0F3';
+
+    // A page number or count that is the whole value or one part of a joined text.
+    [GeneratedRegex(@"(?<=^=?|& |Replace\(CStr\()Globals!(?:TotalPages|PageNumber)(?=\)| &|$)")]
+    private static partial Regex JoinedPages();
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
@@ -142,19 +151,33 @@ internal sealed class PrintVariables
         var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters);
         // The engine evaluates body text while laying out rows. TotalPages is
         // still 1 there, even in a report footer. Page bands already have the
-        // final count. Mark only the converter's native Page N of M expression.
+        // final count. Mark the special fields that print it, alone or joined with other text.
         if (!main.Contains("Globals!TotalPages", StringComparison.Ordinal)) return plan;
         var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         var ns = doc.Root!.Name.Namespace;
         var body = doc.Root.Element(ns + "Body");
         if (body == null) return plan;
-        const string native = "=\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages";
-        var labels = body.Descendants(ns + "Textbox").Where(t =>
-            t.Element(ns + "Value")?.Value == native && t.Element(ns + "Bookmark") == null).ToArray();
+        var labels = body.Descendants(ns + "Textbox").Where(t => t.Element(ns + "Value")?.Value is ['=', ..] value &&
+            value.Contains("Globals!TotalPages", StringComparison.Ordinal) &&
+            !JoinedPages().Replace(value, "").Contains("Globals!TotalPages", StringComparison.Ordinal) &&
+            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
         if (labels.Length == 0) return plan;
         plan ??= new PrintVariables();
         plan.pageLabel = "RptStudioPageLabel" + Guid.NewGuid().ToString("N");
-        foreach (var label in labels) label.SetElementValue(ns + "Bookmark", plan.pageLabel);
+        foreach (var label in labels)
+        {
+            string value = label.Element(ns + "Value")!.Value;
+            // The marks for a decorated text are read after this one.
+            string rest = label.Element(ns + "Bookmark") is { } mark ? $"({mark.Value[1..]})" : "\"\"";
+            if (value == "=Globals!TotalPages")
+            {
+                label.SetElementValue(ns + "Bookmark", FormattableString.Invariant($"=\"{plan.pageLabel}{plan.pageCounts.Count}|{CountMark}{EndMark}\" & {rest}"));
+                var style = label.Element(ns + "Style");
+                plan.pageCounts.Add((style?.Element(ns + "Format")?.Value, style?.Element(ns + "Language")?.Value));
+            }
+            else label.SetElementValue(ns + "Bookmark", $"=\"{plan.pageLabel}|\" & " + JoinedPages().Replace(value[1..],
+                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {rest}");
+        }
         main = doc.ToString(SaveOptions.DisableFormatting);
         return plan;
     }
@@ -1141,11 +1164,15 @@ internal sealed class PrintVariables
             for (int n = 0; n < pages.Count; n++)
             {
                 var label = pageNumbers[n];
-                foreach (var text in pages[n].OfType<PageText>().Where(t => t.Bookmark == pageLabel))
+                foreach (var text in pages[n].OfType<PageText>().Where(t => t.Bookmark?.StartsWith(pageLabel, StringComparison.Ordinal) == true))
                 {
-                    text.Bookmark = null!;
-                    if (!string.IsNullOrEmpty(text.Text))
-                        text.Text = $"Page {label.Number} of {label.Count}";
+                    int start = text.Bookmark.IndexOf('|', pageLabel.Length), end = text.Bookmark.IndexOf(EndMark);
+                    string index = text.Bookmark[pageLabel.Length..start], printed = text.Bookmark[(start + 1)..end];
+                    text.Bookmark = end + 1 < text.Bookmark.Length ? text.Bookmark[(end + 1)..] : null!;
+                    if (string.IsNullOrEmpty(text.Text)) continue;
+                    var (format, language) = index.Length == 0 ? default : pageCounts[int.Parse(index, CultureInfo.InvariantCulture)];
+                    text.Text = printed.Replace(PageMark.ToString(), label.Number.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                        .Replace(CountMark.ToString(), Format(JsonSerializer.SerializeToElement(label.Count), format, language), StringComparison.Ordinal);
                 }
             }
             if (scripts.Count == 0) return;

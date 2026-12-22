@@ -17,7 +17,6 @@ internal sealed class NativeReportFields
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
     private readonly Dictionary<int, (string Source, byte Operation, int Parameter, bool Numeric)> summarySources = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
-    private ReportField[] declared = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
     internal string? SummarySource(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Source : null;
     // Summaries the converter cannot compute, which printing replaces: the population statistics and, for a number
@@ -42,16 +41,6 @@ internal sealed class NativeReportFields
         };
     }
 
-    // Printing looks a placement's name up among the report's own fields before the special fields,
-    // so such a field would print in the special field's place. Printing gives the date and time
-    // fields names of their own first, so they have no such namesake.
-    internal string? Namesake(string special) => special is "Print Date" or "Print Time" or "Modification Date" or "Modification Time"
-        ? null
-        : declared.Where(f => special.Equals(f is DatabaseField column ? column.ColumnName : f.Name, StringComparison.OrdinalIgnoreCase))
-            .Select(f => f switch { ParameterField => "parameter", FormulaField => "formula",
-                RunningTotalField => "running total", DatabaseField => "database field", _ => "field" })
-            .FirstOrDefault();
-
     public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
         .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     // A name alone is ambiguous. Require both copies of the placement's slot
@@ -71,7 +60,7 @@ internal sealed class NativeReportFields
 
     public static NativeReportFields Read(ReportDefinitionPart part, ReportDefinition report)
     {
-        var result = new NativeReportFields { declared = report.Fields.ToArray() };
+        var result = new NativeReportFields();
         var records = part.Records;
         int start = records.FindIndex(r => r.Tag == 111);
         if (start < 0 || records.Count(r => r.Tag == 111) != 1 || records.Count(r => r.Tag == 112) != 1) return result;

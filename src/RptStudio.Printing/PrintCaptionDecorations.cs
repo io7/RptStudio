@@ -10,7 +10,9 @@ namespace RptStudio.Printing;
 
 internal sealed class PrintCaptionDecorations
 {
-    private readonly string prefix = "RptStudioStrike" + Guid.NewGuid().ToString("N");
+    private const string Tag = "RptStudioStrike";
+    internal const string MarkStart = "=\"" + Tag;
+    private readonly string prefix = Tag + Guid.NewGuid().ToString("N");
     internal bool HasCaptions { get; private set; }
 
     internal string Mark(ReportLayout? layout, string rdl)
