@@ -264,7 +264,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
                 printRdl = await runningTotals.RewriteAsync(printRdl, warnings);
             }
-            printRdl = PrintChartPalette.Apply(printModel, printRdl, rows);
+            var charted = PrintChartPalette.NeedsSelection(printModel, layout)
+                ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
+            printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);
         }
 
         if (pagination.Patterns.NeedsRewrite)

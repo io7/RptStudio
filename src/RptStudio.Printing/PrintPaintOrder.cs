@@ -153,9 +153,12 @@ internal sealed partial class PrintPaintOrder
                    string.Equals(style?.Element(ns + "BackgroundColor")?.Value, "#000000", StringComparison.OrdinalIgnoreCase);
         }
 
+        // A drawn chart's columns and frames are not the report's boxes: they keep
+        // their own order, over the chart's gridlines.
         bool IsLeafBox(XElement rect) =>
             rect.Name == ns + "Rectangle" && rect.Element(ns + "ReportItems") == null &&
-            !IsGeneratedBackdrop(rect) && !IsGeneratedShadow(rect);
+            !IsGeneratedBackdrop(rect) && !IsGeneratedShadow(rect) &&
+            ((string?)rect.Attribute("Name"))?.StartsWith(PrintChartShapes.NamePrefix, StringComparison.Ordinal) != true;
 
         foreach (var rect in doc.Descendants(ns + "Rectangle").ToArray())
         {
