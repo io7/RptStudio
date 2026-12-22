@@ -25,9 +25,8 @@ internal sealed partial class TemplateView
         newGroupTool.Click += (_, _) =>
         {
             selectTool.IsChecked = true;
-            newGroupInterval.ItemsSource = current.GroupDateIntervals;
-            newGroupInterval.SelectedIndex = 0;
             newGroupField.ItemsSource = current.GroupFields;
+            newGroupField.SelectedIndex = -1;
             newGroupField.SelectedIndex = 0;
             newGroupOrder.SelectedIndex = 0;
             newGroupSum.ItemsSource = new[] { "None" }.Concat(current.GroupSumFields ?? Array.Empty<string>()).ToArray();
@@ -40,9 +39,14 @@ internal sealed partial class TemplateView
         AddChoice("_Group by", newGroupField, "RptStudioNewGroupField");
         var calendar = AddChoice("Inter_val", newGroupInterval, "RptStudioNewGroupInterval");
         calendar.Visibility = Visibility.Collapsed;
-        newGroupField.SelectionChanged += (_, _) => calendar.Visibility =
-            newGroupField.SelectedItem is string field && current.GroupDateFields?.Contains(field) == true
-                ? Visibility.Visible : Visibility.Collapsed;
+        newGroupField.SelectionChanged += (_, _) =>
+        {
+            var choices = newGroupField.SelectedItem is string field && current.GroupFieldIntervals?.TryGetValue(field, out var found) == true
+                ? found : null;
+            newGroupInterval.ItemsSource = choices;
+            newGroupInterval.SelectedIndex = choices == null ? -1 : 0;
+            calendar.Visibility = choices == null ? Visibility.Collapsed : Visibility.Visible;
+        };
         AddChoice("_Order", newGroupOrder, "RptStudioNewGroupOrder");
         AddChoice("_Sum", newGroupSum, "RptStudioNewGroupSum");
 

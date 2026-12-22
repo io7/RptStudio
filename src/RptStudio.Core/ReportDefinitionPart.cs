@@ -23,6 +23,8 @@ internal sealed class ReportDefinitionPart
     public NativeGroupInsertion? GroupInsertion { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
+    /// <summary>The layout section that receives a total over the whole report, when one can.</summary>
+    public int? ReportSummaryFooter { get; set; }
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<string, int> GroupIntervals { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];
@@ -273,7 +275,7 @@ internal sealed class ReportDefinitionPart
         var drawingStyles = Controls.Where(c => edits.DrawingStyles.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.DrawingStyles[c.Id]);
         var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
         var intervals = GroupIntervals.Where(p => edits.GroupIntervals.ContainsKey(p.Key)).ToDictionary(p => p.Value,
-            p => checked((byte)NativeGroupRecords.CalendarIntervals.IndexOf(edits.GroupIntervals[p.Key])));
+            p => checked((byte)NativeGroupRecords.IntervalOrdinal(edits.GroupIntervals[p.Key])));
         var recordSortOrders = RecordSortOrders.Where(p => edits.RecordSortOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value,
             p => (byte)(edits.RecordSortOrders[p.Key] == "Descending" ? 1 : 0));
         var conditions = Conditions.Where(p => edits.SuppressFormulas.ContainsKey(p.Key.Id))

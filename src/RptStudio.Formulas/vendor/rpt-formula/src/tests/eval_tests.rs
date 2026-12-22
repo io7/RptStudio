@@ -1358,3 +1358,100 @@ fn a_unary_range_bound_compares_dates() {
         Ok(Value::Bool(false))
     );
 }
+
+#[test]
+fn equality_with_an_array_on_the_right_is_membership() {
+    // A multiple-value parameter binds to an array of values, ranges or both, and record selection
+    // compares a field with it by `=` as often as by `In`.
+    assert!(boolean(r#""Eva" = ["Ada", "Bea" To "Cia", "Eva"]"#));
+    assert!(boolean(r#""Bia" = ["Ada", "Bea" To "Cia"]"#));
+    assert!(!boolean(r#""Dag" = ["Ada", "Bea" To "Cia"]"#));
+    assert!(boolean(r#"Not ("Dag" = ["Ada", "Bea" To "Cia"])"#));
+    assert!(boolean(r#"Not ("Dag" In ["Ada", "Bea" To "Cia"])"#));
+    assert!(boolean("3 = [1, 3]"));
+    assert!(run(r#"3 = ["Ada"]"#).is_err());
+}
+
+#[test]
+fn inequality_with_an_array_on_the_right_is_refused() {
+    for src in [
+        r#""Dag" <> ["Ada", "Eva"]"#,
+        r#""Dag" <> ["Ada" To "Bea"]"#,
+        r#""Dag" <> ["Ada" To "Bea", "Eva"]"#,
+        "3 <> [1, 3]",
+    ] {
+        assert_eq!(
+            run(src),
+            Err(EvalError::Formula(
+                "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                    .into()
+            )),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_list_stays_a_type_mismatch_outside_a_direct_equality() {
+    // Case tests and the elements of an outer array compare one value with one value.
+    for src in [
+        r#"Select "Ada" Case ["Ada", "Eva"] : 1 Default : 2"#,
+        r#"Select "Ada" Case Is = ["Ada", "Eva"] : 1 Default : 2"#,
+        r#"Select "Ada" Case Is <> ["Ada", "Eva"] : 1 Default : 2"#,
+        r#""Ada" In [["Ada"], "Eva"]"#,
+    ] {
+        assert!(
+            matches!(run(src), Err(EvalError::TypeMismatch { .. })),
+            "{src}: {:?}",
+            run(src)
+        );
+    }
+}
+
+#[test]
+fn a_date_compares_with_a_datetime_as_its_midnight() {
+    let day = "Date(2024, 1, 4)";
+    let midnight = "DateTime(2024, 1, 4, 0, 0, 0)";
+    let morning = "DateTime(2024, 1, 4, 9, 0, 0)";
+    assert!(boolean(&format!("{day} = {midnight}")));
+    assert!(boolean(&format!("{midnight} = [{day}]")));
+    assert!(boolean(&format!("{day} In [{midnight}, {morning}]")));
+    assert!(boolean(&format!("{day} In [{midnight} To {morning}]")));
+    assert!(boolean(&format!("{day} < {morning}")));
+    assert!(!boolean(&format!("{morning} = {day}")));
+}
+
+#[test]
+fn inequality_with_a_list_is_refused_where_a_null_reaches_it() {
+    let row = MapContext::default().with_field(RefKind::Field, "t.name", Value::Null);
+    assert_eq!(
+        run_ctx(r#"{t.name} <> ["Ada", "Eva"]"#, &row),
+        Err(EvalError::Formula(
+            "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                .into()
+        )),
+    );
+}
+
+#[test]
+fn a_list_can_be_written_first() {
+    assert!(boolean(r#"["Ada", "Bea" To "Cia"] = "Bia""#));
+    assert!(!boolean(r#"["Ada", "Bea" To "Cia"] = "Dag""#));
+    assert!(boolean("[1, 3] = 3"));
+    assert_eq!(
+        run(r#"["Ada", "Eva"] <> "Dag""#),
+        Err(EvalError::Formula(
+            "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                .into()
+        )),
+    );
+    // Two lists are compared as before: they are not one value and a list.
+    assert!(matches!(
+        run(r#"["Ada"] = ["Ada"]"#),
+        Err(EvalError::TypeMismatch { .. })
+    ));
+    assert!(matches!(
+        run(r#"["Ada"] <> ["Eva"]"#),
+        Err(EvalError::TypeMismatch { .. })
+    ));
+}

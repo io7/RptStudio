@@ -5,13 +5,16 @@ using static RptStudio.Core.NativeControlWriter;
 namespace RptStudio.Core;
 
 // A group condition and the dependency in its generated order formula must name the same field and native pool.
-internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int NameWidth, int NameBytes, bool IsDate = false)
+internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int NameWidth, int NameBytes)
 {
+    // The intervals a Date, Time or DateTime field can break on; empty for a field that breaks on each value.
+    internal IReadOnlyList<string> Intervals { get; init; } = [];
+
     internal static NativeGroupField Database(NativeDatabaseFields.Field field)
     {
         var type = field.NativeType!;
-        return new(field.Source, 0, field.Slot, type.Type == 11 ? type.Width : 64, type.Type == 11 ? type.ByteLength : 128,
-            type.Type is 9 or 15);
+        return new(field.Source, 0, field.Slot, type.Type == 11 ? type.Width : 64, type.Type == 11 ? type.ByteLength : 128)
+            { Intervals = NativeGroupRecords.IntervalsFor(type.Type) };
     }
 }
 
@@ -19,9 +22,21 @@ internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int 
 // its pool and slot. The group's generated display value is a separate field (pool 4).
 internal static class NativeGroupRecords
 {
-    // Ordinals in the schema-7 group condition. Date and DateTime share the eight calendar intervals.
+    // Ordinals in the schema-7 group condition: eight calendar intervals, then four by time of day.
+    // They are the runtime's date condition and the names of the parser's GroupCondition. A Date
+    // breaks on the first eight, a Time on the last four and a DateTime on any of them.
     internal static readonly ImmutableArray<string> CalendarIntervals =
         ["Daily", "Weekly", "Biweekly", "Semimonthly", "Monthly", "Quarterly", "Semiannually", "Annually"];
+    private static readonly string[] AllIntervals = [.. CalendarIntervals, "BySecond", "ByMinute", "ByHour", "ByAmPm"];
+    // One instance per type: LayoutGroup is a record and compares this list by reference.
+    private static readonly IReadOnlyList<string> DateIntervals = Array.AsReadOnly(AllIntervals[..8]),
+        TimeIntervals = Array.AsReadOnly(AllIntervals[8..]), DateTimeIntervals = Array.AsReadOnly(AllIntervals);
+    internal static IReadOnlyList<string> IntervalsFor(byte? storageType) => storageType switch
+    {
+        9 => DateIntervals, 10 => TimeIntervals, 15 => DateTimeIntervals, _ => []
+    };
+    internal static int IntervalOrdinal(string interval) => Array.IndexOf(AllIntervals, interval);
+    internal static string? IntervalName(int ordinal) => (uint)ordinal < AllIntervals.Length ? AllIntervals[ordinal] : null;
     internal static string GroupName(int level) => FormattableString.Invariant($"Group #{level + 1} Name");
     internal static string OrderName(int level) => FormattableString.Invariant($"Group #{level + 1} Order");
     private static readonly byte[] NoField = Reference("", 0, ushort.MaxValue);
@@ -48,11 +63,12 @@ internal static class NativeGroupRecords
         return Frame(121, [..Value("", 11, field.NameWidth, field.NameBytes), kind, ..UInt16(level), 0, 0, 0, 1, 0]);
     }
 
-    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function)
+    // The trailing word names the summary's group, 1 the outermost. Level -1 stores 0, the whole report.
+    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0)
     {
         // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
         NativeDatabaseFields.StorageType resultType = function.Operation is 6 or 9 ? new(4, 4, 4) : new(6, 8, 8);
-        var definition = new NativeSummaryDefinition("", function.Operation, 0,
+        var definition = new NativeSummaryDefinition("", function.Operation, parameter,
             NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)).Encode(resultType);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }

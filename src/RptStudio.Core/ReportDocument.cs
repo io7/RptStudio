@@ -214,6 +214,16 @@ public sealed partial class ReportDocument
             var field = part.DatabaseFields.ResolvePicture(request.Binding);
             return WriteContents(part, storage => section.InsertDatabasePicture(part, request, field, NativeDatabasePicture.UnusedCache(part, storage)));
         }
+        // Printing numbers records only beside the rows: in Details and the main report's group headers.
+        string band = layout.Sections[request.Section].Name;
+        // The field lookup ignores case, so check the field it found and not the requested spelling.
+        string? special = request.BindingKind == "Special"
+            ? part.ReportFields.Resolve(request.BindingKind, request.Binding).Field.Source : null;
+        if (special == "Record Number" && band != "Details" &&
+            !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
+            throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
+        if (special != null && part.ReportFields.Namesake(special) is { } namesake)
+            throw new ArgumentException($"This report has a {namesake} named {special}, which would print in place of the special field.");
         return WriteContents(part, section.Insert(part, request));
     }
 
@@ -228,10 +238,12 @@ public sealed partial class ReportDocument
     public byte[] InsertGroupSummary(NewGroupSummary request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (string.IsNullOrEmpty(request.GroupId) || !groups.TryGetValue(request.GroupId, out var group) || !group.CanAddSummary)
+        if (string.IsNullOrEmpty(request.GroupId) || !groups.TryGetValue(request.GroupId, out var group) || !request.WholeReport && !group.CanAddSummary)
             throw new ArgumentException("Choose a group with a writable footer and a native summary field pool.");
         var (part, layout) = WritableScope(request.GroupId[..request.GroupId.LastIndexOf(':')]);
-        return WriteContents(part, part.SummaryPool!.Insert(part, layout, part.SummaryTargets[group.Id], request));
+        var target = !request.WholeReport ? part.SummaryTargets[group.Id] : part.ReportSummaryFooter is int footer ? (Level: -1, FooterSection: footer) :
+            throw new ArgumentException("This report has no writable report footer for a total.");
+        return WriteContents(part, part.SummaryPool!.Insert(part, layout, target, request));
     }
 
     /// <summary>Delete one native object from a writable section and return a new report revision.</summary>
@@ -321,17 +333,18 @@ public sealed partial class ReportDocument
         // original target by its stable placement index in the current in-memory copy.
         var current = this;
         byte[] bytes = original;
-        var edited = new HashSet<(string Id, string Parameter)>();
-        var selections = new Dictionary<(string Child, string Parameter), string?>();
+        // Crystal parameter names ignore case, so the keys hold them in one case.
+        var edited = new HashSet<(string Id, string? Parameter)>();
+        var selections = new Dictionary<(string Child, string? Parameter), string?>();
         foreach (var change in changes)
         {
             if (change == null || string.IsNullOrEmpty(change.Id) ||
                 !controls.TryGetValue(change.Id, out var originalControl) || originalControl.SubreportId == null ||
-                originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter)))
+                originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter?.ToUpperInvariant())))
                 throw new ArgumentException("Choose each subreport link once on its original placement.");
             if (change.SelectData is bool enabled)
             {
-                var key = (originalControl.SubreportId, change.Parameter);
+                var key = (originalControl.SubreportId, change.Parameter?.ToUpperInvariant());
                 string? field = enabled ? change.SelectionField : null;
                 if (selections.TryGetValue(key, out var earlier) && !string.Equals(earlier, field, StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException("Choose one selection field for each parameter in a shared subreport.");
@@ -339,29 +352,37 @@ public sealed partial class ReportDocument
             }
             string scope = change.Id[..change.Id.LastIndexOf(':')];
             var (part, _) = current.WritableScope(scope);
-            bytes = current.SetSubreportLink(change with { Id = part.Controls[index].Id });
+            bytes = current.ApplySubreportLink(change with { Id = part.Controls[index].Id });
             if (edited.Count < changes.Count) current = Open(bytes);
         }
-        return changes.Count == 0 ? (byte[])original.Clone() : bytes;
+        if (changes.Count == 0) return (byte[])original.Clone();
+        return SettleSharedSelections(changes, bytes);
     }
 
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
+        return SettleSharedSelections([change], ApplySubreportLink(change));
+    }
+
+    private byte[] ApplySubreportLink(SubreportLinkChange change)
+    {
         if (change.SelectData.HasValue) return SetLinkSelection(change);
         if (change.SelectionField != null) throw new ArgumentException("Choose whether to select data using the child field.");
         if (string.IsNullOrEmpty(change.Id) || !controls.TryGetValue(change.Id, out var obj) || obj.LinkTable is not { } table)
             throw new ArgumentException("Choose a placement with editable subreport links.");
         var (part, layout) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
         var field = layout.SubreportLinkFields?.SingleOrDefault(f => string.Equals(f.Source, change.Source, StringComparison.OrdinalIgnoreCase));
+        if (change.Action == "Create") return LinkNewParameter(change, obj, part, table, field);
         if (change.Action == "Add")
         {
-            var target = table.Available.SingleOrDefault(p => p.Parameter == change.Parameter);
+            var target = table.Available.SingleOrDefault(p => p.Parameter.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase));
             if (target == null || field?.ParameterType != target.Type)
-                throw new ArgumentException("Choose an unlinked child parameter and a compatible parent source.");
+                throw new ArgumentException("Choose an unlinked child parameter and a compatible parent source. " +
+                    "A link feeds one discrete value, so a parameter that takes a range or several values cannot be linked.");
             return WriteContents(part, NativeSubreportLink.Add(part, table, target, field));
         }
-        var link = table.Existing.SingleOrDefault(l => l.Parameter == change.Parameter)
+        var link = table.Existing.SingleOrDefault(l => l.Parameter.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException("Choose an existing editable subreport link on this placement.");
         if (change.Action == "Remove" && change.Source == null && link.CanRemove)
         {
@@ -369,14 +390,16 @@ public sealed partial class ReportDocument
                 o.SubreportId == obj.SubreportId && o.SubreportLinks?.Any(l => l.Parameter == link.Parameter && l.SelectData == true) == true))
             {
                 var cleared = SetLinkSelection(change with { Action = "Change", Source = link.Source, SelectData = false });
-                return Open(cleared).SetSubreportLink(change);
+                return Open(cleared).ApplySubreportLink(change);
             }
             return WriteContents(part, NativeSubreportLink.Remove(part, table, link));
         }
         if (change.Action != "Change") throw new ArgumentException("Choose an available action for this subreport link.");
+        // Keeping the source needs no lookup: a stored link can have one that no new link takes.
+        if (string.Equals(change.Source, link.Source, StringComparison.OrdinalIgnoreCase)) return (byte[])original.Clone();
         if (field?.Type != link.Type)
             throw new ArgumentException("Choose a declared parent source of the same type as the current source.");
-        return field.Source == link.Source ? (byte[])original.Clone() : WriteContents(part, NativeSubreportLink.Replace(part, link, field));
+        return WriteContents(part, NativeSubreportLink.Replace(part, link, field));
     }
 
     public byte[] SetDrawingDestination(DrawingDestination destination)
@@ -542,8 +565,8 @@ public sealed partial class ReportDocument
         foreach (var (id, interval) in changes.GroupIntervals)
         {
             if (!groups.TryGetValue(id, out var group) || !group.CanEditInterval)
-                throw new ArgumentException("Choose a date or date-time group with an editable calendar interval.");
-            if (!NativeGroupRecords.CalendarIntervals.Contains(interval)) throw new ArgumentException("Choose a supported calendar interval.");
+                throw new ArgumentException("Choose a date, time or date-time group with an editable interval.");
+            if (group.Intervals?.Contains(interval) != true) throw new ArgumentException("Choose an interval that this group's field supports.");
             if (interval != group.Interval) edits.GroupIntervals.Add(id, interval);
         }
         foreach (var (id, direction) in changes.RecordSortOrders)

@@ -337,6 +337,23 @@ public sealed class CrossTabRecordSelectionTests
         Assert.Equal(print.Message, grid.Message);
     }
 
+    // A row can answer a parameter for itself. A list entry without a bound would hold every value.
+    [Theory]
+    [InlineData("?Ids", """[{"lower":null,"upper":null}]""", "A range for 'Ids' needs a lower or upper bound.")]
+    [InlineData("?ids", """{"lower":null,"upper":null}""", "A range for 'Ids' needs a lower or upper bound.")]
+    [InlineData("?Ids", """[102,{"lower":null}]""", "A range for 'Ids' needs a lower or upper bound.")]
+    [InlineData("?Ids", "[102,null]", "'Ids' cannot take null as an entry in its list.")]
+    public void ARowCannotAnswerAListWithAnEntryThatHasNoBound(string name, string answer, string message)
+    {
+        var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Ids", Type = "Number", AllowMultipleValues = true, ValueKind = "DiscreteAndRange" }));
+        var doc = ReportDocument.Open(WithRecordSelection(template, "{invoice.invoice_id} In {?Ids}"));
+        var rows = SampleInvoices();
+        rows[4][name] = JsonSerializer.Deserialize<JsonElement>(answer);
+        var error = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, Payload(rows, new { Ids = new[] { 102 } }), null));
+        Assert.StartsWith(message, error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void CommentsAloneDoNotFilterTheGrid()
     {

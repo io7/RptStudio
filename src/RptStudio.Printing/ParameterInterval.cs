@@ -192,4 +192,10 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
     }
 }
 
-public sealed record RangePrompt(string Name, string Prompt, string Type, IReadOnlyList<ParameterInterval> Values);
+public sealed record RangePrompt(string Name, string Prompt, string Type, IReadOnlyList<ParameterInterval> Values)
+{
+    // The prompt panels add and remove entries of a multiple-value parameter.
+    public bool Multiple { get; init; }
+    // A parameter can also take single values, stored here as a range from the value to itself.
+    public bool Discrete { get; init; }
+}

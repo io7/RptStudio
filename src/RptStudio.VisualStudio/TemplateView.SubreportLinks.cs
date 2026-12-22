@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -12,16 +13,25 @@ internal sealed partial class TemplateView
     private readonly Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks;
     private readonly Button openLinks = new() { Content = "Change subreport links…", HorizontalAlignment = HorizontalAlignment.Left };
 
-    private sealed class DraftLink(TemplateSubreportFieldLink link, bool fixedLink)
+    private sealed class DraftLink(TemplateSubreportFieldLink link, bool fixedLink, bool isNew = false)
     {
         public TemplateSubreportFieldLink Link { get; } = link;
         public bool Fixed { get; } = fixedLink;
+        // The blank row becomes "Pm-<source>" when a source is added to it.
+        public bool IsNew { get; } = isNew;
         public string Parameter => Link.Parameter;
+        public string Label => !IsNew ? Parameter : Value == null ? "New parameter" : Parameter + " (new)";
         public string? Value { get; set; } = link.Source;
         public bool Filtered { get; set; } = link.SelectData == true;
         public string? Field { get; set; } = link.SelectionField;
         public bool ChangedFilter => Value != null && (Filtered != (Link.SelectData == true) || Field != Link.SelectionField);
     }
+
+    // Only Number and String values can create their own link parameter.
+    private static bool CreatesParameter(TemplateLinkField field) => field.ParameterType is 6 or 11;
+
+    private static DraftLink NewLinkRow(bool canSetSelection) =>
+        new(new TemplateSubreportFieldLink { CanSetSelection = canSetSelection }, false, true);
 
     private void OpenSubreportLinks()
     {
@@ -31,10 +41,15 @@ internal sealed partial class TemplateView
         var revision = RootLayout.Revision;
         var viewOnly = SelectionReadOnly;
         var placements = current.Sections.SelectMany(s => s.Objects).Where(o => o.SubreportId != null).ToArray();
-        var drafts = placements.ToDictionary(o => o, o =>
-            (o.SubreportLinks ?? []).Concat(o.SubreportLinkParameters ?? []).Select(l => new DraftLink(l, false))
-            .Concat((o.OtherSubreportLinks ?? []).Select(l => new DraftLink(l, true))).ToArray());
         var sources = current.SubreportLinkFields ?? [];
+        var drafts = placements.ToDictionary(o => o, o =>
+        {
+            var list = (o.SubreportLinks ?? []).Concat(o.SubreportLinkParameters ?? []).Select(l => new DraftLink(l, false))
+                .Concat((o.OtherSubreportLinks ?? []).Select(l => new DraftLink(l, true))).ToList();
+            if (!viewOnly && o.CanLinkNewParameter && sources.Any(CreatesParameter))
+                list.Add(NewLinkRow(current.Subreports.Any(s => s.Id == o.SubreportId && s.Layout.SubreportSelectionFields != null)));
+            return list;
+        });
         var tables = sources.Select(f => LinkSourceTable(f.Source)).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
         string? soleTable = tables.Length == 1 ? tables[0] : null;
         var childFields = current.Subreports.ToDictionary(s => s.Id, s => s.Layout.SubreportSelectionFields ?? []);
@@ -82,7 +97,7 @@ internal sealed partial class TemplateView
         Grid.SetColumn(actions, 1); lists.Children.Add(actions);
         Grid.SetColumn(linkedBox, 2); lists.Children.Add(linkedBox);
         body.Children.Add(lists);
-        var parameter = new ComboBox { DisplayMemberPath = nameof(DraftLink.Parameter) };
+        var parameter = new ComboBox { DisplayMemberPath = nameof(DraftLink.Label) };
         body.Children.Add(LinkField("Subreport parameter field to use", parameter, "RptStudioLinkParameter"));
         var filter = new CheckBox { Content = "Select data in subreport based on field", Margin = new Thickness(0, 10, 0, 0) };
         AutomationProperties.SetAutomationId(filter, "RptStudioLinkFilter");
@@ -91,18 +106,20 @@ internal sealed partial class TemplateView
         var fieldPanel = LinkField("Subreport field", field, "RptStudioLinkSelectionField");
         body.Children.Add(fieldPanel);
 
-        DraftLink[] rows = [];
+        List<DraftLink> rows = [];
         bool updating = false;
         DraftLink[] SharedRows(DraftLink row)
         {
             var obj = (TemplateObject)((ComboBoxItem)placement.SelectedItem).Tag;
             return drafts.Where(g => g.Key.SubreportId == obj.SubreportId).SelectMany(g => g.Value)
-                .Where(r => r.Parameter == row.Parameter && r.Value != null).ToArray();
+                .Where(r => r.Parameter.Equals(row.Parameter, StringComparison.OrdinalIgnoreCase) && r.Value != null).ToArray();
         }
         void ShowFilter(DraftLink? row)
         {
             var obj = (TemplateObject)((ComboBoxItem)placement.SelectedItem).Tag;
-            var type = sources.FirstOrDefault(f => f.Source == row?.Value)?.ParameterType;
+            // A stored source that no new link can take is not listed, so its link gives the value type.
+            byte? storedType = row?.Value != null && row.Value == row.Link.Source ? (row.Link.Type == 4 ? (byte)6 : row.Link.Type) : null;
+            var type = sources.FirstOrDefault(f => f.Source == row?.Value)?.ParameterType ?? storedType;
             var choices = childFields[obj.SubreportId!].Where(f => f.ParameterType == type).ToArray();
             var tables = choices.Select(f => LinkSourceTable(f.Source)).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
             field.Items.Clear();
@@ -135,26 +152,32 @@ internal sealed partial class TemplateView
         {
             updating = true;
             var row = parameter.SelectedItem as DraftLink;
-            available.ItemsSource = sources.Where(f => row == null || row.Fixed ||
-                (row.Link.Source == null ? f.ParameterType : f.Type) == row.Link.Type).Select(f => LinkSourceItem(f.Source, f.Source, soleTable)).ToArray();
+            available.ItemsSource = sources.Where(f => row == null || row.Fixed || (row.IsNew ? CreatesParameter(f) :
+                (row.Link.Source == null ? f.ParameterType : f.Type) == row.Link.Type)).Select(f => LinkSourceItem(f.Source, f.Source, soleTable)).ToArray();
             available.SelectedValue = row?.Value;
             linked.ItemsSource = rows.Where(r => r.Value != null).Select(r => LinkSourceItem(r.Value!, r, soleTable)).ToArray();
             linked.SelectedValue = row?.Value == null ? null : row;
             ShowFilter(row);
-            status.Text = rows.Length == 0 ? "This subreport has no linkable parameter fields." : row?.Fixed == true ? "This stored link is read-only." :
+            status.Text = rows.Count == 0 ? "This subreport has no linkable parameter fields." : row?.Fixed == true ? "This stored link is read-only." :
                 row?.Filtered == true && SharedRows(row).Length > 1 ? "This field filters each placement that uses this subreport parameter." : "";
             UpdateActions();
             updating = false;
         }
+        void Refresh(DraftLink? row)
+        {
+            updating = true;
+            // A new row changes its label, so the list is bound again.
+            parameter.ItemsSource = rows.ToArray();
+            parameter.SelectedItem = row;
+            if (parameter.SelectedIndex < 0 && rows.Count > 0) parameter.SelectedIndex = 0;
+            parameter.IsEnabled = rows.Count > 0;
+            ShowParameter();
+        }
         placement.SelectionChanged += (_, _) =>
         {
             if (placement.SelectedItem is not ComboBoxItem { Tag: TemplateObject obj }) return;
-            updating = true;
             rows = drafts[obj];
-            parameter.ItemsSource = rows;
-            parameter.SelectedIndex = rows.Length == 0 ? -1 : 0;
-            parameter.IsEnabled = rows.Length > 0;
-            ShowParameter();
+            Refresh(null);
         };
         parameter.SelectionChanged += (_, _) => { if (!updating) ShowParameter(); };
         linked.SelectionChanged += (_, _) => { if (!updating && linked.SelectedValue is DraftLink row) parameter.SelectedItem = row; };
@@ -175,23 +198,70 @@ internal sealed partial class TemplateView
         void Assign()
         {
             if (!assign.IsEnabled || parameter.SelectedItem is not DraftLink row || available.SelectedValue is not string source) return;
-            if (row.Value == null && SharedRows(row).FirstOrDefault(r => r.Filtered) is { } sibling)
+            if (row.IsNew)
             {
-                row.Filtered = true;
+                bool blank = row.Value == null;
+                var target = NameNewRow(row, source);
+                string? refused = target == row ? null :
+                    target.Value != null || target.Fixed ? "This placement already links " + target.Parameter + "." :
+                    target.Link.Type != sources.First(f => f.Source == source).ParameterType ?
+                        "The subreport parameter " + target.Parameter + " takes another value type." : null;
+                if (refused != null)
+                {
+                    Refresh(target);
+                    status.Text = refused;
+                    return;
+                }
+                if (target != row)
+                {
+                    if (!blank) rows.Remove(row);
+                    row = target;
+                }
+                else if (blank && rows[rows.Count - 1] == row) rows.Add(NewLinkRow(row.Link.CanSetSelection));
+            }
+            // The placements of one subreport share its data selection. A row that takes a parameter shows what another one has.
+            if ((row.Value == null || row.IsNew) && SharedRows(row).FirstOrDefault(r => r != row && !r.Fixed) is { } sibling)
+            {
+                row.Filtered = sibling.Filtered;
                 row.Field = sibling.Field;
             }
             row.Value = source;
-            ShowParameter();
+            Refresh(row);
+        }
+        // SP40's name for a link parameter is "Pm-" and the source. Its data selection starts on the child's column of the same name.
+        DraftLink NameNewRow(DraftLink row, string source)
+        {
+            string name = "Pm-" + source;
+            var existing = rows.FirstOrDefault(r => r != row && r.Parameter.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (existing != null) return existing;
+            row.Link.Parameter = name;
+            var obj = (TemplateObject)((ComboBoxItem)placement.SelectedItem).Tag;
+            var type = sources.First(f => f.Source == source).ParameterType;
+            var fields = childFields[obj.SubreportId!].Where(f => f.ParameterType == type).ToArray();
+            var matches = fields.Where(f => f.Source == source).ToArray();
+            if (matches.Length == 0 && LinkSourceTable(source).Length > 0)
+                matches = fields.Where(f => LinkSourceColumn(f.Source).Equals(LinkSourceColumn(source), StringComparison.OrdinalIgnoreCase)).ToArray();
+            row.Filtered = row.Link.CanSetSelection && matches.Length == 1;
+            row.Field = row.Filtered ? matches[0].Source : null;
+            return row;
         }
         assign.Click += (_, _) => Assign();
         available.MouseDoubleClick += (_, _) => Assign();
-        remove.Click += (_, _) => { if (remove.IsEnabled && parameter.SelectedItem is DraftLink row) { row.Value = null; ShowParameter(); } };
+        remove.Click += (_, _) =>
+        {
+            if (!remove.IsEnabled || parameter.SelectedItem is not DraftLink row) return;
+            row.Value = null;
+            if (!row.IsNew) { Refresh(row); return; }
+            // A new parameter that loses its link is not created.
+            rows.Remove(row);
+            Refresh(rows.LastOrDefault());
+        };
         ok.Click += (_, _) =>
         {
             if (revision != RootLayout.Revision) { status.Text = "The report changed. Reopen Subreport Links."; return; }
             var changes = drafts.SelectMany(group => group.Value.Where(row => row.Value != row.Link.Source || row.ChangedFilter).Select(row =>
                 new TemplateSubreportLinkChange { Id = group.Key.Id, Parameter = row.Parameter, Source = row.Value,
-                    Action = row.Value == null ? "Remove" : row.Link.Source == null ? "Add" : "Change",
+                    Action = row.Value == null ? "Remove" : row.IsNew ? "Create" : row.Link.Source == null ? "Add" : "Change",
                     SelectData = row.ChangedFilter ? row.Filtered : null, SelectionField = row.ChangedFilter ? row.Field : null })).ToArray();
             if (changes.Length == 0 || setSubreportLinks(changes, original.FormatIndex)) window.DialogResult = true;
             else status.Text = "The report could not apply these links.";
@@ -210,6 +280,8 @@ internal sealed partial class TemplateView
         int dot = source.LastIndexOf('.');
         return dot > 0 && "@?#".IndexOf(source[0]) < 0 ? source.Substring(0, dot) : "";
     }
+
+    private static string LinkSourceColumn(string source) => source.Substring(source.LastIndexOf('.') + 1);
 
     private static string LinkSourceDisplay(string source, string? soleTable)
     {

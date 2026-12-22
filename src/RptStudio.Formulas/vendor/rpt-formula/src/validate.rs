@@ -334,7 +334,7 @@ fn check_binary(code: u8, left: &Node, right: &Node) -> Option<String> {
                 || (l == StringF && r == StringF)
                 || (l == Temporal && r == Temporal)
         }
-        op::EQ | op::NE => l == r,
+        op::EQ | op::NE | op::CASE_EQ | op::CASE_NE => l == r,
         op::AND | op::OR | op::XOR | op::EQV | op::IMP => {
             matches!(l, Boolean | Numeric) && matches!(r, Boolean | Numeric)
         }

@@ -59,6 +59,28 @@ public sealed class GroupSummaryTests
     }
 
     [Fact]
+    public async Task RankedSummariesReadTheColumnOfTheirOwnTable()
+    {
+        byte[] saved = Sample("ProductCatalog.rpt");
+        var layout = ReportDocument.Open(saved).Layout;
+        var group = layout.Groups.Single(g => g.Field == "cat_class.name");
+        int details = layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        // Place each unused column once to register it, then remove the temporary controls.
+        foreach (var table in new[] { "cat_class", "cat_group" })
+        {
+            saved = ReportDocument.Open(saved).InsertControl(new("", details, "Field", table + "Id", new(0, 500, 1400, 240)) { Binding = table + ".parent_id" });
+            var reopened = ReportDocument.Open(saved);
+            saved = reopened.DeleteControl(reopened.Layout.Sections[details].Objects.Single(o => o.Name == table + "Id").Id);
+        }
+        foreach (var source in new[] { "cat_class.parent_id", "cat_group.parent_id" })
+            saved = ReportDocument.Open(saved).InsertGroupSummary(new(group.Id, source, "Median"));
+        using var data = JsonDocument.Parse(Sample("LinkedProducts.json"));
+        var result = await PrintedReport.RenderAsync(saved, data.RootElement);
+        // The same rows give the averages 30 and 25 in NumericSummariesKeepTheSourceTableAndAggregateAfterReopening.
+        Assert.Matches(@"30\.00\s+25\.00", PrintedReport.ReadPage(result.Pdf, 1).Text);
+    }
+
+    [Fact]
     public async Task SampleVarianceUsesTheNumericSourceAndResetsBetweenGroups()
     {
         var original = Sample("GroupDrawings.rpt");

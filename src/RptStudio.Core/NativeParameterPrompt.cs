@@ -15,6 +15,33 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
             throw new ArgumentException($"'{Name}' accepts one {TypeName} value.");
     }
 
+    // Checks an answer as it was given. A value saved in the report is taken as the file has it.
+    internal void CheckAnswer(JsonElement input)
+    {
+        CheckSingleShape(input);
+        CheckListEntries(input);
+    }
+
+    // An entry of a list without a bound would be a range that holds every value.
+    internal void CheckListEntries(JsonElement input)
+    {
+        if (!Multiple || input.ValueKind == JsonValueKind.Null) return;
+        foreach (var item in input.ValueKind == JsonValueKind.Array ? input.EnumerateArray().ToArray() : [input])
+        {
+            if (item.ValueKind == JsonValueKind.Null)
+                throw new ArgumentException($"'{Name}' cannot take null as an entry in its list." + (Optional ? " Use null alone for No Value." : ""));
+            if (Range && item.ValueKind == JsonValueKind.Object && OpenAtBothEnds(item))
+                throw new ArgumentException($"A range for '{Name}' needs a lower or upper bound. Remove the range if it is not needed.");
+        }
+
+        static bool OpenAtBothEnds(JsonElement range)
+        {
+            var bounds = range.EnumerateObject().Where(p => p.Name.Equals("lower", StringComparison.OrdinalIgnoreCase) ||
+                p.Name.Equals("upper", StringComparison.OrdinalIgnoreCase)).ToArray();
+            return bounds.Length > 0 && bounds.All(p => p.Value.ValueKind == JsonValueKind.Null);
+        }
+    }
+
     internal JsonElement BindTemporal(JsonElement input)
     {
         if (input.ValueKind == JsonValueKind.Object && input.EnumerateObject().Count() == 1 && input.TryGetProperty("date", out var tagged))

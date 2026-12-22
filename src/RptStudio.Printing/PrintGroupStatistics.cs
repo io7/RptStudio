@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
@@ -11,14 +12,18 @@ using RptStudio.Core;
 namespace RptStudio.Printing;
 
 // The renderer loses small differences in a group of large amounts, and the upstream
-// converter does not recognize Crystal's population variance or deviation summaries.
-// Keep its record selection and grouping, and use the same calculation as a cross-tab.
+// converter does not recognize Crystal's population variance or deviation summaries,
+// median, percentile, mode or ranked values. Keep its record selection and grouping,
+// and use the same calculation as a cross-tab.
 internal static class PrintGroupStatistics
 {
     private const string RdlType = "RptStudio.Printing.PrintGroupStatistics";
     private static readonly Regex Statistic = new(@"\A=(StDev|Var)\((Fields![A-Za-z0-9_]+\.Value)\)\z", RegexOptions.CultureInvariant);
 
     static PrintGroupStatistics() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintGroupStatistics));
+
+    // The median, percentile, mode and ranked summaries of one print, by the style token that marks each placement.
+    private static readonly ConditionalWeakTable<PrintConditionalFormats.Plan, Dictionary<string, (byte Operation, int Parameter)>> Ranked = new();
 
     // When a column appears only as a population summary, the upstream parser leaves
     // the summary prefix attached to DatabaseField.TableName. Restore the real table name.
@@ -41,13 +46,14 @@ internal static class PrintGroupStatistics
             if (!SupportsPopulationSection(section.Type)) continue;
             foreach (var obj in band.Objects)
             {
-                if (obj.SummaryOperation is not (7 or 8) || obj.PlacedSummary is not (string source, _)) continue;
+                if (obj.SummaryOperation is not byte operation || obj.PlacedSummary is not (string source, _)) continue;
                 int dot = source.IndexOf('.');
                 if (dot <= 0 || dot >= source.Length - 1) continue;
                 string table = source[..dot], column = source[(dot + 1)..];
-                string prefix = obj.SummaryOperation == 8 ? "PopStdDev of " : "PopVar of ";
+                // The stored caption without its field: "PopVar of ", "Nth largest (N = 2) of ".
+                string prefix = CrossTabCalculation.Find(operation)!.Caption("", obj.SummaryParameter).TrimEnd() + " ";
                 foreach (var db in report.Fields.OfType<DatabaseField>())
-                    if (string.Equals(db.ColumnName, column, StringComparison.OrdinalIgnoreCase) &&
+                    if (string.Equals(db.ColumnName.TrimEnd(), column, StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(db.TableName, prefix + table, StringComparison.OrdinalIgnoreCase))
                         db.TableName = table;
             }
@@ -68,15 +74,18 @@ internal static class PrintGroupStatistics
                     continue;
                 foreach (var obj in band.Objects)
                 {
-                    if (obj.SummaryOperation is not (byte op and (7 or 8)) ||
+                    if (obj.SummaryOperation is not byte op ||
                         obj.PlacedSummary is not (_, int modelIndex) ||
                         modelIndex < 0 || modelIndex >= section.Objects.Count ||
                         section.Objects[modelIndex] is not FieldObject { SummaryFunction: null } original) continue;
-                    (formats ??= new()).Target(original).PopulationStatistic = true;
+                    var target = (formats ??= new()).Target(original);
+                    if (op is 7 or 8) target.PopulationStatistic = true;
+                    else Ranked.GetOrCreateValue(formats)[original.Format.ForeColor!] = (op, obj.SummaryParameter);
                     section.Objects[modelIndex] = new FieldObject
                     {
                         Name = original.Name,
-                        FieldName = original.FieldName,
+                        // The stored Nth largest caption ends with a space.
+                        FieldName = original.FieldName.TrimEnd(),
                         SummaryFunction = op == 8 ? AggregateFunction.StandardDeviation : AggregateFunction.Variance,
                         PercentageOfGroupLevel = original.PercentageOfGroupLevel,
                         Bounds = original.Bounds,
@@ -107,6 +116,7 @@ internal static class PrintGroupStatistics
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
+        var ranked = formats != null && Ranked.TryGetValue(formats, out var found) ? found : null;
         bool changed = false;
         foreach (var value in doc.Descendants(ns + "Textbox").Elements(ns + "Value"))
         {
@@ -114,10 +124,16 @@ internal static class PrintGroupStatistics
                 value.Ancestors(ns + "Matrix").Any()) continue;
             string flag = match.Groups[1].Value == "StDev" ? "True" : "False";
             var style = value.Parent?.Element(ns + "Style");
-            bool population = formats?.IsPopulationStatistic(style?.Element(ns + "Color")?.Value) == true;
+            string? color = style?.Element(ns + "Color")?.Value;
+            bool population = formats?.IsPopulationStatistic(color) == true;
             string method = population ? nameof(CalculatePopulation) : nameof(Calculate);
+            var statistic = color == null ? null : ranked?.Where(p => color.Contains(p.Key, StringComparison.Ordinal))
+                .Select(p => ((byte Operation, int Parameter)?)p.Value).FirstOrDefault();
             string oldExpr = match.Value[1..];
-            string newExpr = $"{RdlType}.{method}({flag}, Aggregate({match.Groups[2].Value}))";
+            string call = statistic is var (operation, parameter)
+                ? FormattableString.Invariant($"{nameof(CalculateRanked)}({operation}, {parameter}, ")
+                : $"{method}({flag}, ";
+            string newExpr = $"{RdlType}.{call}Aggregate({match.Groups[2].Value}))";
             value.Value = "=" + newExpr;
             if (style != null)
             {
@@ -138,6 +154,23 @@ internal static class PrintGroupStatistics
     public static object? Calculate(bool deviation, object? values) => Evaluate(deviation, population: false, values);
 
     public static object? CalculatePopulation(bool deviation, object? values) => Evaluate(deviation, population: true, values);
+
+    /// <summary>A median, percentile, mode or ranked value by its stored operation and N or P.</summary>
+    public static object? CalculateRanked(int operation, int parameter, object? values)
+    {
+        if (values is not IList cells) throw new InvalidDataException("Cannot read the summary rows.");
+        var calculation = CrossTabCalculation.Find((byte)operation)!;
+        var statistics = new CrossTabStatistics(new("", calculation.Function)
+        {
+            Parameter = calculation.UsesRank || calculation.UsesPercentile ? parameter : null
+        });
+        foreach (object? cell in cells)
+        {
+            if (cell is null or DBNull or double.NaN or float.NaN) continue;
+            statistics.Add(Convert.ToDecimal(cell, CultureInfo.InvariantCulture));
+        }
+        return statistics.Result();
+    }
 
     private static object? Evaluate(bool deviation, bool population, object? values)
     {

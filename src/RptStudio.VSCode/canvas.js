@@ -89,8 +89,10 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   const {field, interval, order, sum} = form.elements;
   let layout, scope;
   function showInterval() {
-    interval.disabled = !layout.groupDateFields?.includes(field.value);
+    const choices = layout.groupFieldIntervals?.[field.value] ?? [];
+    interval.disabled = !choices.length;
     interval.parentElement.hidden = interval.disabled;
+    interval.replaceChildren(...choices.map(name => new Option(name, name)));
   }
   field.onchange = showInterval;
   function close(restoreFocus) {
@@ -102,7 +104,6 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   open.onclick = () => {
     openForm();
     field.replaceChildren(...layout.groupFields.map(name => new Option(name, name)));
-    interval.replaceChildren(...(layout.groupDateIntervals ?? []).map(name => new Option(name, name)));
     showInterval();
     sum.replaceChildren(new Option('None', ''), ...(layout.groupSumFields ?? []).map(name => new Option(name, name)));
     order.value = 'Ascending';

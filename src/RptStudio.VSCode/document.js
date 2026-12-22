@@ -116,7 +116,7 @@ class Report {
       }
       for (const group of doc.groups ?? []) {
         if (group.canEditOrder) editableGroups.add(group.id);
-        if (group.canEditInterval) calendarGroups.set(group.id, doc.groupDateIntervals);
+        if (group.canEditInterval) calendarGroups.set(group.id, group.intervals);
       }
       for (const key of doc.recordSorts?.keys ?? []) {
         if (key.canEditDirection && key.id) editableRecordSorts.add(key.id);

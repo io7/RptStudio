@@ -13,7 +13,7 @@ internal static class TablePrintInput
     internal const long MaxCells = PrintData.MaxCells;
     internal const int MaxJsonBytes = PrintData.MaxJsonBytes;
 
-    private static readonly DateOnly TimeOnlyBaseDate = new(1899, 12, 30);
+    internal static readonly DateOnly TimeOnlyBaseDate = new(1899, 12, 30);
 
     internal static JsonDocument FromTable(DataTable rows)
     {

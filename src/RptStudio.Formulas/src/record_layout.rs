@@ -112,8 +112,8 @@ pub(super) fn analyze(
                 let operator = match *op {
                     op::AND => "And",
                     op::OR => "Or",
-                    op::EQ => "=",
-                    op::NE => "<>",
+                    op::EQ | op::CASE_EQ => "=",
+                    op::NE | op::CASE_NE => "<>",
                     op::LT => "<",
                     op::LE => "<=",
                     op::GT => ">",

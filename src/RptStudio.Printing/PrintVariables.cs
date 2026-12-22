@@ -603,7 +603,7 @@ internal sealed class PrintVariables
                     if (bindings.ContainsKey(group.Input)) continue;
                     var table = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1")
                         ?? throw new NotSupportedException($"GroupName needs a report grouped on {{{group.Name}}}.");
-                    bindings.Add(group.Input, new(group.Input, PrintGroupNames.Expression(group, formula.Scope.Definition.Groups, table), "String", "0:"));
+                    bindings.Add(group.Input, new(group.Input, PrintGroupNames.Expression(group, formula.Scope.Definition, table), "String", "0:"));
                 }
                 var groupFields = formula.Check.Groups.ToLookup(g => g.Name, StringComparer.OrdinalIgnoreCase);
                 var adjacent = formula.Check.Adjacent.ToLookup(a => a.Name, StringComparer.OrdinalIgnoreCase);

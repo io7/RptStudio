@@ -11,15 +11,22 @@ public sealed record ReportFieldChoice(string Kind, string Source);
 // A placement names the field and carries that slot twice. It adds no definition.
 internal sealed class NativeReportFields
 {
-    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType);
+    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType, bool Range);
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
-    private readonly Dictionary<int, (string Source, byte Operation)> summarySources = [];
+    private readonly Dictionary<int, (string Source, byte Operation, int Parameter, bool Numeric)> summarySources = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
+    private ReportField[] declared = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
     internal string? SummarySource(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Source : null;
-    internal byte? SummaryOperation(int slot) => summarySources.TryGetValue(slot, out var entry) ? entry.Operation : null;
+    // Summaries the converter cannot compute, which printing replaces: the population statistics and, for a number
+    // with a usable rank or percentile, the median, percentile, mode and ranked values.
+    internal (byte Operation, int Parameter)? PrintedStatistic(int slot) =>
+        summarySources.TryGetValue(slot, out var entry) && (entry.Operation is 7 or 8 ||
+            entry.Numeric && CrossTabCalculation.Find(entry.Operation) is { Code: >= 13 } calculation &&
+            CrossTabStatistics.Supports(new("", calculation.Function) { Parameter = entry.Parameter }))
+            ? (entry.Operation, entry.Parameter) : null;
     internal NativeCrossTabSummary? GridSummary((byte Pool, int Slot)? field) =>
         field is { Pool: 2 } key ? gridSummaries.GetValueOrDefault(key.Slot, NativeCrossTabSummary.Missing) : null;
     internal byte? GridType((byte Pool, int Slot)? field) =>
@@ -35,6 +42,16 @@ internal sealed class NativeReportFields
         };
     }
 
+    // Printing looks a placement's name up among the report's own fields before the special fields,
+    // so such a field would print in the special field's place. Printing gives the date and time
+    // fields names of their own first, so they have no such namesake.
+    internal string? Namesake(string special) => special is "Print Date" or "Print Time" or "Modification Date" or "Modification Time"
+        ? null
+        : declared.Where(f => special.Equals(f is DatabaseField column ? column.ColumnName : f.Name, StringComparison.OrdinalIgnoreCase))
+            .Select(f => f switch { ParameterField => "parameter", FormulaField => "formula",
+                RunningTotalField => "running total", DatabaseField => "database field", _ => "field" })
+            .FirstOrDefault();
+
     public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
         .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     // A name alone is ambiguous. Require both copies of the placement's slot
@@ -43,7 +60,7 @@ internal sealed class NativeReportFields
         fields.TryGetValue(source, out var field) && field.Pool == 9 && field.Slot == slot;
 
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
-        .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot });
+        .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot, Range = f.Range });
 
     public (NativeDatabaseFields.Field Field, byte Pool) Resolve(string kind, string? source)
     {
@@ -54,7 +71,7 @@ internal sealed class NativeReportFields
 
     public static NativeReportFields Read(ReportDefinitionPart part, ReportDefinition report)
     {
-        var result = new NativeReportFields();
+        var result = new NativeReportFields { declared = report.Fields.ToArray() };
         var records = part.Records;
         int start = records.FindIndex(r => r.Tag == 111);
         if (start < 0 || records.Count(r => r.Tag == 111) != 1 || records.Count(r => r.Tag == 112) != 1) return result;
@@ -81,7 +98,7 @@ internal sealed class NativeReportFields
                 if (!NativeDatabaseFields.Nested(summaries[slot].Data, 126, out var body) ||
                     NativeSummaryDefinition.Read(body) is not { Summarized.Pool: 0 } summary ||
                     part.DatabaseFields.FindDeclared(summary.Summarized.Name) is not { } field || field.Slot != summary.Summarized.Slot) continue;
-                result.summarySources.Add(slot, (field.Source, summary.Operation));
+                result.summarySources.Add(slot, (field.Source, summary.Operation, summary.Parameter, field.NativeType?.Type <= 7));
             }
         }
         if (part.Controls.Any(c => c.GridField.HasValue))
@@ -90,7 +107,7 @@ internal sealed class NativeReportFields
             ReadGridTypes(121, 10, 4, null); // Row or column group name
         }
         ReadPool(119, 4, 1, "Formula", r => Named(r, 118, formulas, "@"));
-        ReadPool(120, 6, 3, "Special", Special);
+        ReadPool(120, 6, 3, "Special", r => Special(r, part.Scope.Length == 0));
         ReadPool(121, 10, 4, "Group name", r => GroupName(r, levels));
         ReadPool(122, 12, 5, "Parameter", r => Named(r, null, parameters, "?"));
         ReadPool(128, 14, 9, "Running total", r => Named(r, 126, totals, "#"));
@@ -122,8 +139,10 @@ internal sealed class NativeReportFields
                 if (supported && part.Payload[record.StreamOffset] == 0xf8 &&
                     sourceOf(record) is { Length: > 0 } source && TextRecord.IsSupported(source))
                 {
-                    byte? type = part.Children.Count == 0 && part.Scope.Length == 0 ? null : tag switch { 119 => FormulaType(record), 122 => NativeLinkParameter.Read(record)?.ScalarType, _ => null };
-                    candidates.Add(new(new(kind, source), pool, i, type));
+                    bool links = part.Children.Count > 0 || part.Scope.Length > 0;
+                    var parameter = links && tag == 122 ? NativeLinkParameter.Read(record) : null;
+                    byte? type = !links ? null : tag == 119 ? FormulaType(record) : parameter?.StoredType;
+                    candidates.Add(new(new(kind, source), pool, i, type, parameter is { StoredType: not null, ScalarType: null }));
                 }
             }
         }
@@ -150,12 +169,17 @@ internal sealed class NativeReportFields
         return name != null && known.Contains(name) ? prefix + name : null;
     }
 
-    private static string? Special(TslvRecord record)
+    private static string? Special(TslvRecord record, bool mainReport)
     {
         if (!NativeDatabaseFields.Nested(record.Data, 113, out var definition) || record.Data.Length != definition.Length + 9) return null;
         // These identifiers are stored separately from the slot. For example, Page
         // Number is identifier 7 at slot 17 in the public reports.
-        return record.Data[^1] switch { 0 => "Print Date", 1 => "Print Time", 2 => "Modification Date", 3 => "Modification Time", 7 => "Page Number", 10 => "Report Title", 17 => "Page N of M", _ => null };
+        // A placement stores the name too, so offer only names seen in reports that Crystal saved.
+        // Total Page Count and Report Comments stay in the main report. A subreport has no summary
+        // information of its own, and printing would give it the whole document's page count.
+        return record.Data[^1] switch { 0 => "Print Date", 1 => "Print Time", 2 => "Modification Date", 3 => "Modification Time",
+            6 => "Record Number", 7 => "Page Number", 9 when mainReport => "Total Page Count", 10 => "Report Title",
+            11 when mainReport => "Report Comments", 17 => "Page N of M", _ => null };
     }
 
     private static string? GroupName(TslvRecord record, HashSet<int> levels)

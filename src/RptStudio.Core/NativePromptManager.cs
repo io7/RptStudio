@@ -269,7 +269,8 @@ internal sealed class NativePromptManager
         "<Value xsi:type=\"DiscreteValue\" id=\"0\"><IsNull>false</IsNull><Description/>" +
         XmlSpans.Element("Value", DefaultText(d.Type, d.DefaultValue)) + "</Value>";
 
-    private static string ParameterMeta(ParameterDefinition d, string id, string group) =>
+    // A link parameter has no default values element, a hidden group, no limits and a nullable value.
+    private static string ParameterMeta(ParameterDefinition d, string id, string group, bool link = false) =>
         "<MetaObject xsi:type=\"CRMetaObject\" id=\"0\">" + XmlSpans.Element("ID", id) + XmlSpans.Element("Desc", d.Name) +
         "<Type>Parameter</Type><Properties>" +
         "<Property><Name>Boolean_MutuallyExclusiveGroup</Name><Value VariantType=\"Boolean\">-1</Value></Property>" +
@@ -277,15 +278,17 @@ internal sealed class NativePromptManager
         "<Property><Name>Int_ShowOnViewerPanel</Name><Value VariantType=\"Integer\">" + PanelValue(d.ShowOnPanel) + "</Value></Property>" +
         "<Property><Name>Int_ShowValueOrDescription</Name><Value VariantType=\"Integer\">0</Value></Property></Properties>" +
         "<Object xsi:type=\"Parameter\" id=\"0\">" + XmlSpans.Element("Name", d.Name) + XmlSpans.Element("ValueType", d.Type) +
-        XmlSpans.Element("PromptGroupRef", group) + "<DefaultValues xsi:type=\"Values\" id=\"0\">" + Defaults(d) +
-        "</DefaultValues></Object></MetaObject>";
+        XmlSpans.Element("PromptGroupRef", group) +
+        (link ? "" : "<DefaultValues xsi:type=\"Values\" id=\"0\">" + Defaults(d) + "</DefaultValues>") +
+        "</Object></MetaObject>";
 
-    private static string GroupMeta(ParameterDefinition d, string group, bool withList)
+    private static string GroupMeta(ParameterDefinition d, string group, bool withList, bool link = false)
     {
-        var values = PromptValues(d);
+        var values = PromptValues(d, link ? "true" : "false");
         var prompt = new StringBuilder("<Prompt xsi:type=\"Prompt\" id=\"0\">");
         foreach (string field in PromptFields)
         {
+            if (link && field is "Min" or "Max") continue;
             if (field == "IsPassword" && withList)
                 prompt.Append("<PickList xsi:type=\"PromptPickList\" id=\"0\"><SortingIndex>0</SortingIndex><SortingType>NoSort</SortingType>" +
                     "<Columns><Column xsi:type=\"PromptPickListColumn\" id=\"0\"><Name>Value</Name>" + XmlSpans.Element("ValueType", d.Type) +
@@ -297,7 +300,8 @@ internal sealed class NativePromptManager
         prompt.Append("</Prompt>");
         string name = d.Name + " Prompt Group";
         return "<MetaObject xsi:type=\"CRMetaObject\" id=\"0\">" + XmlSpans.Element("ID", group) + XmlSpans.Element("Desc", name) +
-            "<Type>PromptGroup</Type><Properties><Property><Name>Hidden</Name><Value VariantType=\"Boolean\">0</Value></Property></Properties>" +
+            "<Type>PromptGroup</Type><Properties><Property><Name>Hidden</Name><Value VariantType=\"Boolean\">" + (link ? "-1" : "0") +
+            "</Value></Property></Properties>" +
             "<Object xsi:type=\"PromptGroup\" id=\"0\">" + XmlSpans.Element("Name", name) + "<Prompts xsi:type=\"Prompts\" id=\"0\">" +
             prompt + "</Prompts></Object></MetaObject>";
     }
@@ -311,11 +315,11 @@ internal sealed class NativePromptManager
         document.Replace(document.Text[..at] + meta + document.Text[at..]);
     }
 
-    internal void Add(ParameterDefinition d, string id, string group)
+    internal void Add(ParameterDefinition d, string id, string group, bool link = false)
     {
-        Append(ParameterSlot, ParameterMeta(d, id, group));
-        Append(GroupSlot, GroupMeta(d, group, true));
-        Append(PromptSlot, GroupMeta(d, group, false));
+        Append(ParameterSlot, ParameterMeta(d, id, group, link));
+        Append(GroupSlot, GroupMeta(d, group, true, link));
+        Append(PromptSlot, GroupMeta(d, group, false, link));
     }
 
     internal void Remove(string id, string group)
