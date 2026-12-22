@@ -395,9 +395,11 @@ public sealed partial class ReportDocument
             return WriteContents(part, NativeSubreportLink.Remove(part, table, link));
         }
         if (change.Action != "Change") throw new ArgumentException("Choose an available action for this subreport link.");
+        // Keeping the source needs no lookup: a stored link can have one that no new link takes.
+        if (string.Equals(change.Source, link.Source, StringComparison.OrdinalIgnoreCase)) return (byte[])original.Clone();
         if (field?.Type != link.Type)
             throw new ArgumentException("Choose a declared parent source of the same type as the current source.");
-        return field.Source == link.Source ? (byte[])original.Clone() : WriteContents(part, NativeSubreportLink.Replace(part, link, field));
+        return WriteContents(part, NativeSubreportLink.Replace(part, link, field));
     }
 
     public byte[] SetDrawingDestination(DrawingDestination destination)

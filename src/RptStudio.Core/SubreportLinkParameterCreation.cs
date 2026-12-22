@@ -11,7 +11,7 @@ public sealed partial class ReportDocument
     {
         // The layout lists the sources that a link can use as they are. Look further so that the refusal can name the reason.
         field ??= NativeSubreportLink.Sources(part).GetValueOrDefault(change.Source ?? "");
-        if (field == null) throw new ArgumentException("Choose a parent database field, formula or single-value parameter.");
+        if (field == null || field.Range) throw new ArgumentException("Choose a parent database field, formula or single-value parameter.");
         string name = NativeSubreportLink.NewParameterName(field.Source);
         if (!name.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"A new link parameter for this source takes the name '{name}'.");

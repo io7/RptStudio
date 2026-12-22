@@ -74,7 +74,9 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
       .flatMap(g => g.rows).filter(r => r.link.parameter.toLowerCase() === row.link.parameter.toLowerCase() && r.value);
   }
   function updateFilter(row) {
-    const linkedType = sources.find(f => f.source === row?.value)?.parameterType;
+    // A stored source that no new link can take is not listed, so its link gives the value type.
+    const storedType = row?.value && row.value === row.link.source ? (row.link.type === 4 ? 6 : row.link.type) : undefined;
+    const linkedType = sources.find(f => f.source === row?.value)?.parameterType ?? storedType;
     const choices = group().fields.filter(f => f.parameterType === linkedType);
     const childTables = new Set(choices.map(f => tableOf(f.source)).filter(Boolean));
     field.replaceChildren();

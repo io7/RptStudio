@@ -117,7 +117,9 @@ internal sealed partial class TemplateView
         void ShowFilter(DraftLink? row)
         {
             var obj = (TemplateObject)((ComboBoxItem)placement.SelectedItem).Tag;
-            var type = sources.FirstOrDefault(f => f.Source == row?.Value)?.ParameterType;
+            // A stored source that no new link can take is not listed, so its link gives the value type.
+            byte? storedType = row?.Value != null && row.Value == row.Link.Source ? (row.Link.Type == 4 ? (byte)6 : row.Link.Type) : null;
+            var type = sources.FirstOrDefault(f => f.Source == row?.Value)?.ParameterType ?? storedType;
             var choices = childFields[obj.SubreportId!].Where(f => f.ParameterType == type).ToArray();
             var tables = choices.Select(f => LinkSourceTable(f.Source)).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
             field.Items.Clear();

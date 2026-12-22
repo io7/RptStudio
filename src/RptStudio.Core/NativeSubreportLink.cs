@@ -14,6 +14,8 @@ public sealed record SubreportLinkField(string Source, byte Type)
     public byte ParameterType => NativeSubreportLink.ParameterType(Type);
     internal byte Pool { get; init; }
     internal int Slot { get; init; }
+    // A parameter that takes a range. Stored links keep it as a source, and no new link takes it.
+    internal bool Range { get; init; }
 }
 public sealed record SubreportLinkParameter(string Parameter, byte Type)
 {
@@ -65,9 +67,10 @@ internal static class NativeSubreportLink
         var parameters = child.Records.Where(r => r.Tag == 122).Select(NativeLinkParameter.Read).OfType<NativeLinkParameter>().ToArray();
         var byId = parameters.ToLookup(p => p.Id);
         var scalarNames = child.ReportFields.Choices.Where(f => f.Kind == "Parameter").Select(f => f.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var targets = parameters.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
-            .Select(g => g.First()).Where(p => (p.ScalarType ?? p.PmType).HasValue && uniqueIds.Contains(p.Id) && scalarNames.Contains("?" + p.Name))
+        var named = parameters.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
+            .Select(g => g.First()).Where(p => uniqueIds.Contains(p.Id) && scalarNames.Contains("?" + p.Name))
             .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var targets = named.Values.Where(p => (p.ScalarType ?? p.PmType).HasValue).ToArray();
         var selection = NativeSubreportSelection.Formula(child);
         var found = new List<SubreportFieldLink>();
         for (int i = start + 1; i < end; i++)
@@ -98,12 +101,12 @@ internal static class NativeSubreportLink
             found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField,
                 CanSetSelection = canSelect,
                 // Removing a link would strand its Pm- parameter, which Field Explorer cannot delete.
-                CanRemove = (direct || canSelect) && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == field.ParameterType });
+                CanRemove = (direct || canSelect) && named.TryGetValue(matches[0].Name, out var target) && target.StoredType == field.ParameterType });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).ToArray();
-        var fieldTypes = sources.Values.Select(f => f.ParameterType).ToHashSet();
-        var available = targets.Values.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains((p.ScalarType ?? p.PmType)!.Value))
+        var fieldTypes = sources.Values.Where(f => !f.Range).Select(f => f.ParameterType).ToHashSet();
+        var available = targets.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains((p.ScalarType ?? p.PmType)!.Value))
             .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .Select(p => new SubreportLinkParameter(p.Name, (p.ScalarType ?? p.PmType)!.Value) { EngineId = p.Id, CanSetSelection = selection != null }).ToArray();
         // An empty table still takes a link to a new parameter.

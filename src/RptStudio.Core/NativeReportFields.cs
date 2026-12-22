@@ -11,7 +11,7 @@ public sealed record ReportFieldChoice(string Kind, string Source);
 // A placement names the field and carries that slot twice. It adds no definition.
 internal sealed class NativeReportFields
 {
-    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType);
+    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType, bool Range);
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
@@ -60,7 +60,7 @@ internal sealed class NativeReportFields
         fields.TryGetValue(source, out var field) && field.Pool == 9 && field.Slot == slot;
 
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
-        .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot });
+        .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot, Range = f.Range });
 
     public (NativeDatabaseFields.Field Field, byte Pool) Resolve(string kind, string? source)
     {
@@ -139,8 +139,10 @@ internal sealed class NativeReportFields
                 if (supported && part.Payload[record.StreamOffset] == 0xf8 &&
                     sourceOf(record) is { Length: > 0 } source && TextRecord.IsSupported(source))
                 {
-                    byte? type = part.Children.Count == 0 && part.Scope.Length == 0 ? null : tag switch { 119 => FormulaType(record), 122 => NativeLinkParameter.Read(record)?.ScalarType, _ => null };
-                    candidates.Add(new(new(kind, source), pool, i, type));
+                    bool links = part.Children.Count > 0 || part.Scope.Length > 0;
+                    var parameter = links && tag == 122 ? NativeLinkParameter.Read(record) : null;
+                    byte? type = !links ? null : tag == 119 ? FormulaType(record) : parameter?.StoredType;
+                    candidates.Add(new(new(kind, source), pool, i, type, parameter is { StoredType: not null, ScalarType: null }));
                 }
             }
         }
