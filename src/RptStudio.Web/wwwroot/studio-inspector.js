@@ -269,22 +269,49 @@ export function createInspector({
       option.value = fn.name;
       functionSelect.append(option);
     }
+    const argumentLabel = element("label"), argumentCaption = document.createTextNode(""), argument = element("input");
+    argument.type = "number";
+    argument.step = "1";
+    argument.required = true;
+    argumentLabel.append(argumentCaption, argument);
+    const selected = () => layout.summaryFunctions[functionSelect.selectedIndex];
     const refreshFields = () => {
       const previous = field.value;
       field.replaceChildren();
-      const fn = layout.summaryFunctions[functionSelect.selectedIndex];
+      const fn = selected();
       for (const source of sources.filter(s => s.numeric || !fn.numericOnly))
         field.append(element("option", source.source));
       if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
+      const kind = fn.argument;
+      argumentLabel.hidden = argument.disabled = !kind;
+      argumentCaption.textContent = kind === "Rank" ? "Rank" : "Percentile (0–100)";
+      if (kind && argument.dataset.kind !== kind) {
+        argument.dataset.kind = kind;
+        argument.min = kind === "Rank" ? "1" : "0";
+        argument.max = kind === "Rank" ? "65535" : "100";
+        argument.value = kind === "Rank" ? "2" : "50";
+      }
     };
     functionSelect.onchange = refreshFields;
     refreshFields();
     operationLabel.append(functionSelect);
     fieldLabel.append(field);
-    const add = element("button", "Add summary");
-    add.type = "button";
-    add.onclick = () => operation(() => editorHost.insertSummary({groupId:group.id, field:field.value, function:functionSelect.value}));
-    panel.append(operationLabel, fieldLabel, add);
+    const addButton = (text, wholeReport) => {
+      const button = element("button", text);
+      button.type = "button";
+      button.onclick = () => {
+        const fn = selected();
+        if (fn.argument && !argument.reportValidity()) return;
+        const summary = {groupId:group.id, field:field.value, function:fn.name};
+        if (fn.argument) summary.parameter = Number(argument.value);
+        if (wholeReport) summary.wholeReport = true;
+        operation(() => editorHost.insertSummary(summary));
+      };
+      return button;
+    };
+    panel.append(operationLabel, fieldLabel, argumentLabel);
+    if (group.canAddSummary) panel.append(addButton("Add summary", false));
+    if (layout.canSummarizeReport) panel.append(addButton("Add report total", true));
     properties.append(panel);
   }
 
@@ -327,7 +354,8 @@ export function createInspector({
       }
       properties.append(panel);
     }
-    if (group.canAddSummary && editorHost?.insertSummary && !state.preview) addGroupSummary(properties, group);
+    if ((group.canAddSummary || layout.canSummarizeReport && layout.summaryFunctions.length) && editorHost?.insertSummary && !state.preview)
+      addGroupSummary(properties, group);
     const header = group.headerSection >= 0 ? layout.sections[group.headerSection] : undefined;
     for (const rule of header?.formatRules ?? []) addFormatRuleInspector(rule, properties, group);
   }

@@ -135,6 +135,7 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 #properties .group-order label { display: flex; gap: .5rem; align-items: center; margin: .5rem 0; }
 #properties .group-order input { width: auto; }
 #properties .drawing-settings label { display: grid; gap: 4px; margin: 0; }
+#properties .drawing-settings label[hidden] { display: none; }
 #properties .font-settings label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: space-between; margin: 0; }
 #properties .font-settings input:not([type=checkbox]) { flex: 1 1 6.5rem; width: auto; max-width: 100%; }
 #properties input:is([type=checkbox], [type=radio]) { width: auto; padding: 0; }

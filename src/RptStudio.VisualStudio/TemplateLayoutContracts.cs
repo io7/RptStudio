@@ -53,6 +53,7 @@ internal sealed class TemplateLayout
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
+    [DataMember] public bool CanSummarizeReport { get; set; }
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     // Null when the design defines no record or summary sort.
     [DataMember] public TemplateRecordSortList? RecordSorts { get; set; }
@@ -95,6 +96,8 @@ internal sealed class TemplateGroupSummary
     [DataMember] public string GroupId { get; set; } = "";
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Function { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public int? Parameter { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool WholeReport { get; set; }
 }
 
 [DataContract]
