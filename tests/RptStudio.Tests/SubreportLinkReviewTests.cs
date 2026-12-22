@@ -107,14 +107,14 @@ public sealed partial class ControlTests
         Assert.DoesNotContain("{", appended.Remove(found.RemoveAt, found.RemoveLength));
     }
 
-    // Selections written before the parentheses were added can have one comparison behind an Or. A further link puts them
-    // in parentheses, and the earlier comparison stays findable.
+    // Selections written before the parentheses were added can have one comparison behind an Or. A further link puts the
+    // user's own part in parentheses, and both comparisons stay at the end.
     [Fact]
-    public void AnEarlierComparisonStaysFindableInsideTheAddedParentheses()
+    public void AnEarlierLinkComparisonLeavesTheParenthesesWhenAnotherIsAdded()
     {
         const string earlier = "{T.a} = 1 Or {T.a} = 2\r\nand\r\n{Orders.Id}={?first}";
-        string appended = NativeSubreportSelection.Append(earlier, "Orders.Line", "second");
-        Assert.Equal("(" + earlier + ")\r\nand\r\n{Orders.Line}={?second}", appended);
+        string appended = NativeSubreportSelection.Change(earlier, [("Orders.Id", "first")], "second", "Orders.Line");
+        Assert.Equal("({T.a} = 1 Or {T.a} = 2)\r\nand\r\n{Orders.Id}={?first}\r\nand\r\n{Orders.Line}={?second}", appended);
         var found = Assert.IsType<NativeSubreportSelection.Clause>(NativeSubreportSelection.Find(appended, "Orders.Id", "first"));
         Assert.Equal("({T.a} = 1 Or {T.a} = 2)\r\nand\r\n{Orders.Line}={?second}", appended.Remove(found.RemoveAt, found.RemoveLength));
     }

@@ -26,25 +26,116 @@ internal static class NativeSubreportSelection
     private static readonly HashSet<string> LooserThanAnd = new(StringComparer.OrdinalIgnoreCase)
         { "or", "xor", "eqv", "imp", "if", "select", "for", "while", "do" };
 
-    /// <summary>Add the link comparison to a selection so that it narrows the whole of it.</summary>
-    internal static string Append(string source, string field, string parameter)
+    /// <summary>
+    /// Set one parameter's link comparison to a field, or remove it. <paramref name="links"/> are the comparisons that the
+    /// stored links have now. The result is the user's own selection and then each comparison, joined with And.
+    /// </summary>
+    internal static string Change(string source, IReadOnlyList<(string Field, string Parameter)> links, string parameter, string? field)
+    {
+        var comparisons = links.ToList();
+        int at = comparisons.FindIndex(c => c.Parameter.Equals(parameter, StringComparison.OrdinalIgnoreCase));
+        if (at >= 0)
+        {
+            var clause = Find(source, comparisons[at].Field, parameter)
+                ?? throw new ArgumentException("The linked comparison was edited in the record-selection formula.");
+            if (field == null)
+            {
+                source = Remove(source, clause);
+                comparisons.RemoveAt(at);
+            }
+            else if (!field.Equals(comparisons[at].Field, StringComparison.OrdinalIgnoreCase))
+            {
+                source = source.Remove(clause.FieldAt, clause.FieldLength).Insert(clause.FieldAt, "{" + field + "}");
+                comparisons[at] = (field, comparisons[at].Parameter);
+            }
+        }
+        else if (field != null)
+        {
+            source = Join(source, field, parameter);
+            comparisons.Add((field, parameter));
+        }
+        if (comparisons.All(c => Filters(source, c.Field, c.Parameter))) return source;
+
+        // A looser operator takes a comparison out of the And chain. Take them all out, wrap what the user wrote, and
+        // add them again in their order.
+        var moved = new List<(string Field, string Parameter)>();
+        foreach (var comparison in comparisons.OrderBy(c => Find(source, c.Field, c.Parameter)?.FieldAt).ToArray())
+            if (Find(source, comparison.Field, comparison.Parameter) is { } clause)
+            {
+                source = Remove(source, clause);
+                moved.Add(comparison);
+            }
+        source = Wrap(source);
+        foreach (var comparison in moved) source = Join(source, comparison.Field, comparison.Parameter);
+        return source;
+    }
+
+    /// <summary>Add a link comparison to a selection that has none yet, so that it narrows the whole of it.</summary>
+    internal static string Append(string source, string field, string parameter) => Change(source, [], parameter, field);
+
+    // Put a comparison at the end.
+    private static string Join(string source, string field, string parameter)
     {
         string first = $" (  {{{field}}} = {{?{parameter}}}  )  ";
         if (string.IsNullOrWhiteSpace(source)) return first;
         var tokens = Scan(source);
-        int last = tokens.Count - 1;
-        while (last >= 0 && tokens[last].Is(source, ";")) last--;
+        int last = LastToken(source, tokens);
         if (last < 0) return source + "\r\n" + first;
-
-        // The value of a formula is its last statement. Only that one takes the comparison.
-        int start = last;
-        while (start > 0 && !(tokens[start - 1].Is(source, ";") && tokens[start - 1].Depth == 0)) start--;
         var head = new StringBuilder(source);
         // A semicolon ends the formula, so nothing can follow it.
         for (int i = tokens.Count - 1; i > last; i--) head.Remove(tokens[i].At, tokens[i].Length);
-        if (tokens.Skip(start).Take(last - start + 1).Any(t => t.Depth == 0 && LooserThanAnd.Contains(source.Substring(t.At, t.Length))))
-            head.Insert(tokens[last].End, ')').Insert(tokens[start].At, '(');
         return head.Append(And).Append('{').Append(field).Append("}={?").Append(parameter).Append('}').ToString();
+    }
+
+    // Parenthesize the last statement, which is the value of a formula, where an added And would not cover all of it.
+    // The closing parenthesis goes directly after the last token, so never behind a comment.
+    private static string Wrap(string source)
+    {
+        var tokens = Scan(source);
+        int last = LastToken(source, tokens);
+        if (last < 0) return source;
+        int start = last;
+        while (start > 0 && !(tokens[start - 1].Is(source, ";") && tokens[start - 1].Depth == 0)) start--;
+        if (!tokens.Skip(start).Take(last - start + 1).Any(t => t.Depth == 0 && t.IsLoose(source))) return source;
+        return source.Insert(tokens[last].End, ")").Insert(tokens[start].At, "(");
+    }
+
+    private static int LastToken(string source, List<Token> tokens)
+    {
+        int last = tokens.Count - 1;
+        while (last >= 0 && tokens[last].Is(source, ";")) last--;
+        return last;
+    }
+
+    // Whether a comparison narrows the whole selection: it is in the last statement, and neither it nor a group around it
+    // stands beside a looser operator. A comparison that is not there as written is left to the user.
+    private static bool Filters(string source, string field, string parameter)
+    {
+        if (Find(source, field, parameter) is not { } clause) return true;
+        var tokens = Scan(source);
+        int at = tokens.FindIndex(t => t.At == clause.FieldAt);
+        for (int depth = tokens[at].Depth; depth >= 0; depth--)
+        {
+            bool Inside(int i) => tokens[i].Depth > depth || tokens[i].Depth == depth && !tokens[i].Is(source, ";");
+            int from = at, to = at;
+            while (from > 0 && Inside(from - 1)) from--;
+            while (to < tokens.Count - 1 && Inside(to + 1)) to++;
+            for (int i = from; i <= to; i++)
+                if (tokens[i].Depth == depth && tokens[i].IsLoose(source)) return false;
+            for (int i = to + 1; i < tokens.Count && tokens[i].Depth >= depth; i++)
+                if (!tokens[i].Is(source, ";")) return false;
+        }
+        return true;
+    }
+
+    // Removing a term must not move what follows it onto the line of a comment.
+    private static string Remove(string source, Clause clause)
+    {
+        string before = source[..clause.RemoveAt], after = source[(clause.RemoveAt + clause.RemoveLength)..];
+        // A mark after the text is swallowed when that text ends inside a comment.
+        if (after.Length > 0 && after[0] is not ('\r' or '\n') && !Scan(before + "~").Any(t => t.End > before.Length))
+            before += "\r\n";
+        return before + after;
     }
 
     // SP40 emits the first rule in parentheses and appends later rules with an AND on
@@ -92,6 +183,7 @@ internal static class NativeSubreportSelection
     {
         internal int End => At + Length;
         internal bool Is(string source, string text) => source.AsSpan(At, Length).Equals(text, StringComparison.OrdinalIgnoreCase);
+        internal bool IsLoose(string source) => LooserThanAnd.Contains(source.Substring(At, Length));
     }
 
     // Words, strings, field references and single marks. The formula parser does not read every Crystal
@@ -161,17 +253,14 @@ public sealed partial class ReportDocument
         if (enabled && (target == null || links.Any(l => NativeSubreportLink.ParameterType(l.Type) != target.ParameterType)))
             throw new ArgumentException("Choose a child field with the same value type as the linked parameter.");
         string? next = enabled ? target!.Source : null, previous = active.FirstOrDefault();
-        string source = formula.Text;
-        if (previous != next)
+        // The comparisons of every filtered link stay together after the user's own selection.
+        var comparisons = placements.SelectMany(o => o.SubreportLinks ?? []).Where(l => l.SelectData == true && l.SelectionField != null)
+            .GroupBy(l => l.Parameter, StringComparer.OrdinalIgnoreCase).Select(g => (g.First().SelectionField!, g.Key)).ToArray();
+        // An edit that neither has nor gets a comparison for this parameter leaves the formula alone.
+        string source = previous == null && next == null ? formula.Text
+            : NativeSubreportSelection.Change(formula.Text, comparisons, name, next);
+        if (source != formula.Text)
         {
-            if (previous == null) source = NativeSubreportSelection.Append(source, next!, name);
-            else
-            {
-                var clause = NativeSubreportSelection.Find(source, previous, name)
-                    ?? throw new ArgumentException("The linked comparison was edited in the record-selection formula.");
-                source = next == null ? source.Remove(clause.RemoveAt, clause.RemoveLength)
-                    : source.Remove(clause.FieldAt, clause.FieldLength).Insert(clause.FieldAt, "{" + next + "}");
-            }
             var script = new ScriptChange(child.Scope, formula.Name, "Crystal", "Boolean", source) { Ordinal = formula.Ordinal, Kind = "Record selection" };
             document = Open(document.SetScript(script));
             (parent, _) = document.WritableScope(parentScope);

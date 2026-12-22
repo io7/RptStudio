@@ -98,6 +98,133 @@ public sealed partial class ControlTests
         { "", true }
     };
 
+    [Theory]
+    [MemberData(nameof(OwnSelections))]
+    public void EveryOrderOfLinkEditsKeepsTheRowsOfEachParent(string selection, bool all)
+    {
+        Func<int, bool> own = id => all || id < 3;
+        var start = LinkPlayground(selection);
+        foreach (var order in Orders)
+        {
+            var doc = start;
+            var fields = new Dictionary<string, string>();
+            var linked = new HashSet<string>();
+            void Do(string action, string parameter, string? field)
+            {
+                doc = Link(doc, parameter, field, action);
+                if (field == null) fields.Remove(parameter); else fields[parameter] = field;
+                if (action == "Remove") linked.Remove(parameter); else linked.Add(parameter);
+                string formula = SharedRule(doc);
+                if (formula.Trim().Length > 0 && !formula.Trim().StartsWith("// nothing", StringComparison.Ordinal) || fields.Count > 0)
+                    AssertKeeps(formula, fields, own);
+                var links = Assert.Single(Subreports(doc)).SubreportLinks ?? [];
+                Assert.Equal(linked.Order(), links.Select(l => l.Parameter).Order());
+                foreach (var link in links)
+                {
+                    Assert.True(link.CanSetSelection, "Not editable after reopening: " + link.Parameter + " in\n" + formula);
+                    Assert.Equal(fields.GetValueOrDefault(link.Parameter), link.SelectionField);
+                }
+            }
+            string a = order[0], b = order[1], c = order[2];
+            Do("Add", a, LinkParents[a]);
+            Do("Add", b, LinkParents[b]);
+            Do("Add", c, LinkParents[c]);
+            Do("Change", a, LinkParents[b]);
+            Do("Change", b, null);
+            Do("Remove", a, null);
+            Do("Change", b, LinkParents[c]);
+            Do("Remove", c, null);
+            Do("Add", a, LinkParents[a]);
+            Do("Change", a, null);
+            Do("Remove", b, null);
+        }
+    }
+
+    // Formulas that earlier writers left, where a looser operator takes the comparison out of the And chain.
+    public static TheoryData<string> DefeatedSelections => new()
+    {
+        EitherId + "\r\nand\r\n{" + CitySource + "}={?P1}",
+        EitherId + " // keep\r\nand\r\n{" + CitySource + "}={?P1}",
+        "True; " + EitherId + "\r\nand\r\n{" + CitySource + "}={?P1}",
+        "If {" + IdField + "} = 1 Then True Else {" + IdField + "} = 2\r\nand\r\n{" + CitySource + "}={?P1}",
+        "(" + EitherId + " // keep\r\nand\r\n{" + CitySource + "}={?P1})",
+        "{" + CitySource + "}={?P1}\r\nand\r\n" + EitherId
+    };
+
+    [Theory]
+    [MemberData(nameof(DefeatedSelections))]
+    public void AnEditOfADefeatedComparisonWritesTheSelectionThatFilters(string defeated)
+    {
+        Func<int, bool> own = id => id < 3;
+        var older = Rewritten(Link(LinkPlayground(""), "P1", CitySource, "Add"), defeated);
+        Assert.True(Assert.Single(Assert.Single(Subreports(older)).SubreportLinks!).CanSetSelection);
+
+        var moved = Link(older, "P1", NameSource, "Change");
+        AssertKeeps(SharedRule(moved), new Dictionary<string, string> { ["P1"] = NameSource }, own);
+
+        var second = Link(older, "P2", NameSource, "Add");
+        AssertKeeps(SharedRule(second), new Dictionary<string, string> { ["P1"] = CitySource, ["P2"] = NameSource }, own);
+        // Both stay editable after reopening, in either order.
+        var onlySecond = Link(second, "P1", null, "Change");
+        AssertKeeps(SharedRule(onlySecond), new Dictionary<string, string> { ["P2"] = NameSource }, own);
+        AssertKeeps(SharedRule(Link(onlySecond, "P2", null, "Remove")), new Dictionary<string, string>(), own);
+        var onlyFirst = Link(second, "P2", null, "Remove");
+        AssertKeeps(SharedRule(Link(onlyFirst, "P1", CountrySource, "Change")), new Dictionary<string, string> { ["P1"] = CountrySource }, own);
+
+        AssertKeeps(SharedRule(Link(older, "P1", null, "Change")), new Dictionary<string, string>(), own);
+        AssertKeeps(SharedRule(Link(older, "P1", null, "Remove")), new Dictionary<string, string>(), own);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void SeveralOlderComparisonsBehindAnOrAreAllPutRight(int count)
+    {
+        var doc = LinkPlayground("");
+        var fields = new Dictionary<string, string>();
+        foreach (string parameter in LinkParents.Keys.Take(count))
+        {
+            doc = Link(doc, parameter, LinkParents[parameter], "Add");
+            fields[parameter] = LinkParents[parameter];
+        }
+        var older = Rewritten(doc, EitherId + string.Concat(fields.Select(f => "\r\nand\r\n{" + f.Value + "}={?" + f.Key + "}")));
+        foreach (string edited in fields.Keys)
+        {
+            var cleared = fields.Where(f => f.Key != edited).ToDictionary();
+            AssertKeeps(SharedRule(Link(older, edited, null, "Change")), cleared, id => id < 3);
+            AssertKeeps(SharedRule(Link(older, edited, null, "Remove")), cleared, id => id < 3);
+            var moved = new Dictionary<string, string>(fields) { [edited] = CountrySource == fields[edited] ? CitySource : CountrySource };
+            AssertKeeps(SharedRule(Link(older, edited, moved[edited], "Change")), moved, id => id < 3);
+        }
+    }
+
+    [Fact]
+    public void AnEditThatLeavesTheSelectionAloneDoesNotRewriteIt()
+    {
+        string defeated = EitherId + "\r\nand\r\n{" + CitySource + "}={?P1}";
+        var older = Rewritten(Link(LinkPlayground(""), "P1", CitySource, "Add"), defeated);
+        var placement = Subreports(older)[0];
+        var source = ReportDocument.Open(older.SetSubreportLink(new(placement.Id, "P1", NameSource)));
+        Assert.Equal(defeated, SharedRule(source));
+        var unfiltered = ReportDocument.Open(older.SetSubreportLink(new(placement.Id, "P2", NameSource, "Add")));
+        Assert.Equal(defeated, SharedRule(unfiltered));
+    }
+
+    // A comment before a parenthesis would swallow it, however the terms after it are edited.
+    [Theory]
+    [InlineData("(" + EitherId + " // keep\r\n)")]
+    [InlineData(EitherId + " // keep")]
+    [InlineData("{" + IdField + "} < 3 // keep")]
+    public void NoLinkEditJoinsTextToALineComment(string own)
+    {
+        var doc = Link(Link(LinkPlayground(own), "P1", CitySource, "Add"), "P2", NameSource, "Add");
+        doc = Link(doc, "P1", null, "Change");
+        AssertKeeps(SharedRule(doc), new Dictionary<string, string> { ["P2"] = NameSource }, id => id < 3);
+        Assert.Contains("// keep\r\n", SharedRule(doc));
+        doc = Link(doc, "P2", null, "Change");
+        AssertKeeps(SharedRule(doc), new Dictionary<string, string>(), id => id < 3);
+    }
+
     // What earlier versions wrote for a link to a child parameter that takes a range: an ordinary direct link record.
     private static ReportDocument LinkAsEarlier(ReportDocument doc, string placement, string parameter, string source)
     {
