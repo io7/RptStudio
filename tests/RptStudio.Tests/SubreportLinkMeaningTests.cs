@@ -376,4 +376,12 @@ public sealed partial class ControlTests
         var link = Assert.Single(Placement(added, "ByName").SubreportLinks!);
         Assert.Equal(((bool?)true, "?Other", true), (link.SelectData, link.SelectionField, link.CanSetSelection));
     }
+
+    // Saving normalizes line breaks, so a lone carriage return ends a comment in what is written.
+    [Fact]
+    public void ALoneCarriageReturnEndsACommentAsItWillWhenSaved()
+    {
+        string written = NativeSubreportSelection.Append("{T.a}=1 // note\rOr {T.a}=2", "T.city", "p");
+        Assert.Equal("({T.a}=1 // note\r\nOr {T.a}=2)\r\nand\r\n{T.city}={?p}", written);
+    }
 }

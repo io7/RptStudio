@@ -32,6 +32,8 @@ internal static class NativeSubreportSelection
     /// </summary>
     internal static string Change(string source, IReadOnlyList<(string Field, string Parameter)> links, string parameter, string? field)
     {
+        // Saving normalizes line breaks, so read the text as it will be written: a lone carriage return ends a comment there.
+        source = NativeFormula.NormalizeLineBreaks(source);
         var comparisons = links.ToList();
         int at = comparisons.FindIndex(c => c.Parameter.Equals(parameter, StringComparison.OrdinalIgnoreCase));
         if (at >= 0)
