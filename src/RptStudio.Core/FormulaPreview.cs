@@ -182,9 +182,7 @@ internal static partial class FormulaEngine
             row = wrapped;
         }
         else clock = PrintClock.Read(stored: layout.FixedPrintClock);
-        // A preview row can also name a parameter's answer directly, as {?name}.
-        foreach (var field in row.EnumerateObject())
-            if (field.Name.StartsWith('?')) layout.Inputs?.Prompts.GetValueOrDefault(field.Name[1..])?.CheckListEntries(field.Value);
+        layout.Inputs?.CheckRowAnswers(row);
         if (saved?.Count > 0 || supplied.ValueKind != JsonValueKind.Undefined)
         {
             var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
