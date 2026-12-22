@@ -181,7 +181,9 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   assert.equal(await currencySymbolFormula().getByRole('textbox', {name: 'Currency symbol formula'}).inputValue(), currencySymbolSource);
   await action(currencySymbolFormula(), 'Cancel'); await action(custom(), 'Cancel'); await action(format(), 'Cancel');
 
-  const rows = [{'customer.name': 'Aster', 'customer.credit_limit': 124.3489}, {'customer.name': 'Birch', 'customer.credit_limit': -243.3218}];
+  // An earlier test saves groups by tier and account code in this workspace file.
+  const groups = {'customer.tier': null, 'customer.account_code': null};
+  const rows = [{'customer.name': 'Aster', 'customer.credit_limit': 124.3489, ...groups}, {'customer.name': 'Birch', 'customer.credit_limit': -243.3218, ...groups}];
   await view.getByRole('button', {name: 'Print preview', exact: true}).click();
   const print = view.getByRole('dialog', {name: 'Print preview'});
   await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'customer numeric print preview');

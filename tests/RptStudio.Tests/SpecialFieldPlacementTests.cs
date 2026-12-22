@@ -297,6 +297,81 @@ public sealed class SpecialFieldPlacementTests
     }
 
     [Fact]
+    public async Task OnlyThePrintDateTakesTheReportsClock()
+    {
+        // The data was read today, and the text around the fields can hold anything.
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"reportDate":"2025-10-31","rows":[{"customer.customer_id":1,"customer.name":"Marker"}],"subreports":{"/1":[]}}""")!;
+        byte[] report = TextWith("Data Date", "Print Date");
+        report = ReportDocument.Open(report).InsertControl(new("", 0, "Text", "Literal", new(0, 0, 5000, 240), "Globals!ExecutionTime"));
+        string before = DateTime.Today.ToString("d");
+        string text = string.Join(" ", (await Pages(report, data)).SelectMany(p => p.GetWords()).Select(w => w.Text));
+        Assert.Contains("Globals!ExecutionTime", text);
+        Assert.Contains("10/31/2025", text);
+        Assert.True(text.Contains(before) || text.Contains(DateTime.Today.ToString("d")), text);
+    }
+
+    [Fact]
+    public async Task ATextThatCanGrowPrintsTheFinalPageCount()
+    {
+        var document = ReportDocument.Open(TextWith("Page Number", "Total Page Count"));
+        var text = document.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.TextElements?.Any(e => e.IsField) == true);
+        byte[] report = document.SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true")]));
+        // Text in two styles prints as HTML, which the engine lays out when it measures the height. The
+        // report's conditional fonts would lay it out again, so leave them out.
+        for (int i = 0; i < text.TextElements!.Count; i++)
+        {
+            var element = new FormatTarget("", text.FormatIndex!.Value) { TextElement = i };
+            var edits = ReportDocument.Open(report).InspectFormat(element).Properties.Where(p => !string.IsNullOrEmpty(p.Formula))
+                .Select(p => new PropertyEdit(p.Key, Formula: "")).ToList();
+            if (i == 0) edits.Add(new("FontStyle", "1"));
+            if (edits.Count > 0) report = ReportDocument.Open(report).SetObjectFormat(new(element, edits));
+        }
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"rows":[],"subreports":{"/1":[]}}""")!;
+        for (int i = 0; i < 20; i++)
+            data["rows"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "AL-1", ["customer.name"] = "Marker" });
+        var pages = await Pages(report, data);
+        Assert.True(pages.Length > 1);
+        var lines = pages.SelectMany(p => p.GetWords().GroupBy(w => Math.Round(w.BoundingBox.Bottom)).Select(g => (Page: p.Number, Text: string.Join(" ", g.Select(w => w.Text)))))
+            .Where(l => l.Text.Contains("LEFT", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.Equal(11, lines.Length);
+        Assert.All(lines, l => Assert.Matches($@"RIGHT {pages.Length}\b", l.Text));
+    }
+
+    [Theory]
+    [InlineData("Page Number", "Record Number")]
+    [InlineData("Record Number", "Print Date")]
+    public async Task TextPrintsTheSameWithoutRowsBesideFieldsWithTheirNames(string first, string second)
+    {
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"reportDate":"2025-10-31","rows":[],"parameters":{},"subreports":{"/1":[]}}""")!;
+        byte[] report = TextWith(first, second);
+        var expected = await Pages(report, data);
+        foreach (string name in new[] { first, second })
+        {
+            report = WithParameter(report, "", name);
+            data["parameters"]![name] = "other value";
+        }
+        Assert.Equal(expected.Select(Letters), (await Pages(report, data)).Select(Letters));
+    }
+
+    [Fact]
+    public async Task ASubreportInThePageFooterKeepsItsOwnPageNumber()
+    {
+        byte[] child = Place(Sample("BasicSyntax.rpt"), "", "Report header", "Page N of M", new(4000, 0, 2400, 240));
+        async Task<UglyToad.PdfPig.Content.Page[]> Print(byte[] embedded)
+        {
+            var parent = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+            byte[] report = parent.InsertControl(new("", Section(parent.Layout, "Page footer"), "Subreport", "Foot", new(0, 0, 10000, 580)) { Report = embedded, ReportName = "Foot.rpt" });
+            var rows = Enumerable.Range(1, 130).Select(i => new { name = "Row" + i, tier = "Key", account_code = "A", credit_limit = i });
+            var pages = await Pages(report, JsonSerializer.SerializeToNode(new { rows, subreports = new { Foot = new[] { new { name = "Child", tier = "Key", account_code = "A", credit_limit = 1 } } } })!);
+            Assert.True(pages.Length > 1);
+            return pages;
+        }
+        var expected = await Print(child);
+        Assert.All(expected, page => Assert.Contains("Page1of1", string.Concat(page.Letters.Select(l => l.Value)).Replace(" ", "")));
+        Assert.Equal(expected.Select(Letters), (await Print(WithParameter(child, "", "Page N of M"))).Select(Letters));
+    }
+
+    [Fact]
     public async Task EditorsPlaceMoveAndReopenTheAddedFields()
     {
         static async Task<byte[]> Run(string command, byte[] file, byte[]? request = null)

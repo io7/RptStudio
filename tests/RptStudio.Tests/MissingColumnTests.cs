@@ -1,6 +1,9 @@
 using System.Data;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
 using Xunit;
@@ -106,6 +109,86 @@ public sealed class MissingColumnTests
         var printed = await PrintedReport.RenderAsync(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt")),
             JsonDocument.Parse("""[{"name":"Alder","account_code":"A1","credit_limit":10}]""").RootElement);
         Assert.Contains("customer.tier", Assert.Single(printed.Warnings));
+    }
+
+    [Fact]
+    public void ARunningTotalNamesBothFieldsThatItReads()
+    {
+        // The field on the page is the weighted average alone.
+        byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ledger", "Ledger.rpt"));
+        using var input = new MemoryStream(file);
+        var report = RptParser.Parse(input).Report!;
+        var layout = ReportDocument.Open(file).Layout with { Sections = [], RunningTotals = [new("Weighted", "WeightedAverage", "Entry.Price", "EveryRecord", "Never") { SecondaryField = "Entry.Units" }] };
+        var field = new LayoutObject("Weighted", "Field", "", false, new(0, 0, 1200, 200), null, null, false, false, false, null, null, "Left") { Binding = "#Weighted" };
+        var rows = PrintData.Read(JsonDocument.Parse("""[{"Entry.Branch":"Oslo","Entry.Amount":10}]""").RootElement, report);
+        string[] Warnings(ReportLayout design) => PrintMissingColumns.Warnings(report, design, rows, declared: false, savedSelection: false).ToArray();
+        Assert.Empty(Warnings(layout));
+        string warning = Assert.Single(Warnings(layout with { Sections = [new("Details", 240, false, [field])] }));
+        Assert.Contains("no column for Entry.Price, Entry.Units.", warning);
+    }
+
+    [Fact]
+    public void AFormulaValueInOneRowDoesNotSupplyTheOthers()
+    {
+        byte[] report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt"));
+        Assert.Contains("due_date", Assert.Single(Warnings(report,
+            """[{"@AgingBucket":"Current","name":"East","amount_gross":10,"invoice_id":1},{"name":"East","amount_gross":10,"invoice_id":2}]""")));
+    }
+
+    [Fact]
+    public void AGridNamesItsColumnWithoutATable()
+    {
+        byte[] report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt"));
+        Assert.Contains("invoice.amount_gross", Assert.Single(Warnings(report, """[{"@AgingBucket":"Current","name":"East","invoice_id":1}]""")));
+    }
+
+    private static string[] Warnings(byte[] file, string json)
+    {
+        using var input = new MemoryStream(file);
+        var report = RptParser.Parse(input).Report!;
+        return PrintMissingColumns.Warnings(report, ReportDocument.Open(file).Layout, PrintData.Read(JsonDocument.Parse(json).RootElement, report),
+            declared: false, savedSelection: false).ToArray();
+    }
+
+    [Fact]
+    public void SavedSelectionsAndRankedGroupsNameTheirColumns()
+    {
+        byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt"));
+        using var input = new MemoryStream(file);
+        var report = RptParser.Parse(input).Report!;
+        var layout = ReportDocument.Open(file).Layout;
+        // Leave out the report's own total of the credit limit, which would name it too.
+        var plain = layout with { Sections = layout.Sections.Where(s => s.Name != "Group footer 0").ToArray() };
+        var rows = PrintData.Read(JsonDocument.Parse("""[{"name":"Alder","tier":"Key"}]""").RootElement, report);
+        string[] Warnings(ReportLayout design, bool saved = false) => PrintMissingColumns.Warnings(report, design, rows, declared: false, saved).ToArray();
+        Assert.Empty(Warnings(plain));
+
+        var selected = plain with { Scripts = [.. plain.Scripts, new(-1, "Saved", "Saved data selection", "Crystal", "Boolean", "{customer.credit_limit} > 0")] };
+        Assert.Empty(Warnings(selected));
+        Assert.Contains("customer.credit_limit", Assert.Single(Warnings(selected, saved: true)));
+
+        report.Groups[0] = new GroupDefinition
+        {
+            Level = 0, TableName = report.Groups[0].TableName, FieldName = report.Groups[0].FieldName,
+            TopN = new GroupTopN { Count = 5, TableName = "customer", FieldName = "credit_limit" }
+        };
+        Assert.Contains("customer.credit_limit", Assert.Single(Warnings(plain)));
+    }
+
+    [Fact]
+    public async Task AColumnUsedOnlyInAHiddenSectionGivesNoWarning()
+    {
+        var report = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        report = ReportDocument.Open(report.DeleteControl(report.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetAccount").Id));
+        var rows = new DataTable();
+        foreach (string name in new[] { "name", "tier" }) rows.Columns.Add(name, typeof(string));
+        rows.Columns.Add("credit_limit", typeof(int));
+        rows.Rows.Add("Alder", "Key", 10);
+        int header = report.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+        byte[] file = report.InsertControl(new("", header, "Field", "Hidden", new(0, 0, 1200, 200)) { Binding = "customer.account_code" });
+        Assert.Contains("customer.account_code", Assert.Single((await DataTableReport.RenderAsync(file, rows)).Warnings));
+        file = ReportDocument.Open(file).SetObjectFormat(new(new FormatTarget("", Section: header), [new PropertyEdit("SectionSuppress", "true")]));
+        Assert.Empty((await DataTableReport.RenderAsync(file, rows)).Warnings);
     }
 
     private static JsonObject Invoice() => JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "InvoiceHandoff.json")))!.AsObject();

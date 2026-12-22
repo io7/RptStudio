@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -13,7 +14,7 @@ namespace RptStudio.Printing;
 // A DataTable declares its columns, so each one that the report reads and the table lacks is named. JSON
 // rows can leave out a null value, and a field without a value prints blank as it should. There only the
 // columns that choose the lines or make a total are named.
-internal static class PrintMissingColumns
+internal static partial class PrintMissingColumns
 {
     private const string Property = "RptStudioMissingColumns";
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
@@ -25,22 +26,42 @@ internal static class PrintMissingColumns
 
     internal static void Note(DataTable joined, HashSet<string> missing) => joined.ExtendedProperties[Property] = missing;
 
-    internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, bool declared)
+    internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, bool declared, bool savedSelection)
     {
-        var placements = PrintData.ScopedSubreports(report).ToLookup(p => p.Placement.Report);
-        foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
+        var visited = new HashSet<(ReportDefinition, DataTable)>();
+        return Visit(report, layout, "", "", data.Data);
+
+        // One design can have several placements, each with its own rows. A subreport that is always hidden prints nothing.
+        IEnumerable<string> Visit(ReportDefinition definition, ReportLayout scope, string path, string owner, DataTable? rows)
         {
-            var tables = scope.Tables.Where(t => t.Rows.Count > 0).ToArray();
-            var missing = tables.SelectMany(t => Missing(definition, t)).ToHashSet(Names);
-            if (missing.Count == 0) continue;
-            missing.IntersectWith(new Reader(definition, scope.Layout, tables).Fields(declared));
-            if (missing.Count == 0) continue;
-            string owner = placements[definition].FirstOrDefault() is { Placement: { } sub } place
-                ? $"Subreport {(sub.SubreportName.Length > 0 ? sub.SubreportName : sub.ReportName)} ({place.Scope}): " : "";
-            yield return $"{owner}The rows have no column for {string.Join(", ", missing.Order(Names))}. " +
-                "Lines, totals or fields can be missing from this print. Add the column, with null where a row has no value.";
+            if (rows is { Rows.Count: > 0 } && visited.Add((definition, rows)) && Missing(definition, rows).ToHashSet(Names) is { Count: > 0 } missing)
+            {
+                missing.IntersectWith(new Reader(definition, scope, rows).Fields(declared, savedSelection));
+                if (missing.Count > 0)
+                    yield return $"{owner}The rows have no column for {string.Join(", ", missing.Order(Names))}. " +
+                        "Lines, totals or fields can be missing from this print. Add the column, with null where a row has no value.";
+            }
+            foreach (var sub in Printed(definition).OfType<SubreportObject>())
+            {
+                string childPath = PrintData.ChildScope(path, sub);
+                if (sub.Report == null || scope.Subreports.FirstOrDefault(s => s.Id == childPath) is not { } child) continue;
+                string? key = data.SubreportData.Keys.FirstOrDefault(k => PrintData.Matches(sub, childPath, k));
+                foreach (string warning in Visit(sub.Report, child.Layout, childPath,
+                    $"Subreport {(sub.SubreportName.Length > 0 ? sub.SubreportName : sub.ReportName)} ({childPath}): ", key == null ? null : data.SubreportData[key]))
+                    yield return warning;
+            }
         }
     }
+
+    private static IEnumerable<ReportObject> Printed(ReportDefinition report) =>
+        report.Sections.Where(s => !Hidden(s)).SelectMany(s => s.Objects).Where(o => !Hidden(o));
+
+    private static bool Hidden(Section section) => section.Suppress && string.IsNullOrWhiteSpace(section.SuppressFormula);
+    private static bool Hidden(ReportObject item) => item.SuppressOverride == true && string.IsNullOrWhiteSpace(item.SuppressFormula);
+
+    // A hidden formula can still set a variable that a printed one shows.
+    [GeneratedRegex(@":=|\b(?:shared|global)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Assignment();
 
     private static string Source(DatabaseField field) => field.TableName + "." + field.ColumnName;
 
@@ -57,19 +78,28 @@ internal static class PrintMissingColumns
 
     // Follows the report from what it prints and selects by to the database fields behind that.
     // A formula that nothing uses reads nothing.
-    private sealed class Reader(ReportDefinition report, ReportLayout layout, DataTable[] rows)
+    private sealed class Reader(ReportDefinition report, ReportLayout layout, DataTable rows)
     {
         // Fields that choose lines or make totals, and fields that are only printed.
         private readonly HashSet<string> deciding = new(Names), printed = new(Names);
+        private readonly ILookup<string, string> columns = Columns(report).ToLookup(f => f.ColumnName, Source, Names);
         private List<(ReportFormula Formula, bool Decides)> pending = [];
 
-        internal IReadOnlySet<string> Fields(bool all)
+        internal IReadOnlySet<string> Fields(bool all, bool savedSelection)
         {
             var totals = report.Fields.OfType<RunningTotalField>().ToLookup(f => "#" + f.Name.TrimStart('#'), Names);
+            // The general parser drops the table of a total's field, and the second field of a weighted average.
+            var inputs = layout.RunningTotals.ToLookup(t => "#" + t.Name, Names);
             foreach (string? selection in new[] { layout.Selections.Record, layout.Selections.Group }) Formula(new(selection ?? ""), true);
-            foreach (var group in report.Groups) Field(Qualified(group.TableName, group.FieldName), true);
+            if (savedSelection)
+                foreach (var script in layout.Scripts.Where(s => s.Kind == "Saved data selection")) Formula(new(script.Text), true);
+            foreach (var group in report.Groups)
+            {
+                Field(Qualified(group.TableName, group.FieldName), true);
+                if (group.TopN is { FieldName.Length: > 0 } ranking) Field(Qualified(ranking.TableName, ranking.FieldName), true);
+            }
             foreach (var sort in report.SortFields) Field(Qualified(sort.TableName, sort.FieldName), false);
-            foreach (var item in report.Sections.SelectMany(s => s.Objects))
+            foreach (var item in Printed(report))
             {
                 IEnumerable<string> names = item switch
                 {
@@ -82,13 +112,21 @@ internal static class PrintMissingColumns
             }
             foreach (var section in layout.Sections)
             {
-                foreach (var rule in section.StoredFormatRules ?? []) Formula(rule.Expression, rule.Property == "SectionSuppress");
+                bool hidden = section.Suppressed && string.IsNullOrWhiteSpace(section.SuppressFormula);
+                foreach (var rule in hidden ? [] : section.StoredFormatRules ?? []) Formula(rule.Expression, rule.Property == "SectionSuppress");
                 foreach (var item in section.Objects)
                 {
+                    if (hidden || item.Suppressed && string.IsNullOrWhiteSpace(item.SuppressFormula))
+                    {
+                        if (item.Binding is ['@', .. var name] && layout.Formulas.TryGetValue(name, out var assigns) && Assignment().IsMatch(assigns.Text))
+                            Field(item.Binding, false);
+                        continue;
+                    }
                     // A placement keeps the table name that the converted model drops.
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
                     else if (item.Kind == "Field") Field(item.Binding, false);
                     foreach (var rule in item.AppliedFormatRules) Formula(rule.Expression, false);
+                    if (item.StoredSuppression is { } suppression) Formula(suppression, false);
                     foreach (var element in item.TextElements ?? [])
                     {
                         if (element.IsField) Formula(new(element.Text), false);
@@ -118,12 +156,18 @@ internal static class PrintMissingColumns
                 if (of >= 0) name = name[(of + 4)..];
                 if (of >= 0 || name[0] == '#') decides = true;
                 if (!(decides ? deciding : printed).Add(name)) return;
-                // Rows can supply the value of a formula, which then reads no column.
-                if (rows.All(r => r.Columns.Contains(name))) return;
+                // Charts and cross-tabs name a column without its table.
+                if (!name.Contains('.')) foreach (string source in columns[name]) (decides ? deciding : printed).Add(source);
+                // Rows can supply the value of a formula, which then reads no column. A row without it evaluates the formula.
+                if (rows.Columns.Contains(name) && !rows.Rows.Cast<DataRow>().Any(r => r.IsNull(name))) return;
                 if (name[0] == '@' && layout.Formulas.TryGetValue(name[1..], out var formula)) Formula(formula, decides);
+                foreach (var input in inputs[name])
+                {
+                    Field(input.Field, true);
+                    Field(input.SecondaryField, true);
+                }
                 foreach (var total in totals[name])
                 {
-                    Field(total.SummarizedFieldName, true);
                     foreach (string? condition in new[] { total.EvaluateCondition, total.ResetCondition })
                         if (condition?.Contains('{') == true) Formula(new(condition), true);
                         else Field(condition, true);

@@ -33,6 +33,7 @@ namespace RptStudio.Printing;
 // In nested groups the row is the footer of the next group inside it that has one, or a
 // detail. SAP was not measured for nested groups, or for a last row that can grow. There too
 // the drawings end at the row's printed bottom, or keep their local size in a row of cells.
+// They also keep it where a condition can hide the last row.
 //
 // A group that runs over a page break prints one piece of each drawing per page, as SAP
 // Crystal Reports SP40 does: from the shape to the bottom of the body on the page where the
@@ -371,7 +372,7 @@ internal sealed partial class GroupDrawingPrint
         foreach (var level in levels)
         {
             if (level.Index >= keys.Count) continue;
-            string key = level.ChildFooter >= 0 ? "\"\"" : string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
+            string key = level.ChildFooter >= 0 ? "\"\"" : GroupValues(keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
             var repeated = repeatBands[level.Index];
             // Split: a nonrepeating header of several sections, one table row for each.
@@ -389,7 +390,7 @@ internal sealed partial class GroupDrawingPrint
             bool wrap = false;
             var endRows = level.EndLevel < tableGroups.Count ? tableGroups[level.EndLevel].Element(ns + "Footer") : details;
             // A hidden footer can share its end with a group inside it, which is then marked twice.
-            var shared = EndMark(endRows, ns);
+            var shared = level.ChildFooter >= 0 ? null : EndMark(endRows, ns);
             var endBand = level.ChildFooter >= 0 ? ChildFooterBand(tableGroup, ns, level.ChildFooter, endHeight)
                 : shared ?? EndpointBand(endRows, ns, endHeight, formatted, out wrap, growing: true);
             if (endBand == null || (shared == null && (endBand.Element(ns + "ToolTip") != null || endBand.Element(ns + "ZIndex") != null)) ||
@@ -508,7 +509,7 @@ internal sealed partial class GroupDrawingPrint
             int innermost = marked.Max(id => scopes[id].Level);
             for (int g = 0; g < innermost && g < keys.Count; g++)
                 foreach (var band in repeatBands[g] ?? [])
-                    Tag(band, "R" + g.ToString(CultureInfo.InvariantCulture), marked[0], rowParam, string.Join(" & \"|\" & ", keys.Take(g + 1)));
+                    Tag(band, "R" + g.ToString(CultureInfo.InvariantCulture), marked[0], rowParam, GroupValues(keys.Take(g + 1)));
             // A subreport's table repeats its header rows at the top of each page its placement
             // continues on; the pieces start below them rather than across them.
             if (rowParam is not null && tableGroups[0].Parent?.Parent is { } table && table.Element(ns + "Header") is { } header
@@ -834,6 +835,9 @@ internal sealed partial class GroupDrawingPrint
     private readonly record struct GroupKey(int ScopeId, int ParentRow, string Key);
     // Separates the marks of two groups whose drawings end at the same item.
     private const char NextMark = '\uE0F4';
+    // Separates the values of nested groups. The values A|B and C differ from A and B|C.
+    private const char NextValue = '\uE0F5';
+    private static string GroupValues(IEnumerable<string> keys) => string.Join($" & \"{NextValue}\" & ", keys);
     private const int FooterAnchor = -1, FirstRowAnchor = -2;
     private sealed record Anchor(Page Page, int PageIndex, PageItem Item, int Shape);
     // A repeated header printed on a page: its group level, or -1 for a header row of a
@@ -1007,7 +1011,7 @@ internal sealed partial class GroupDrawingPrint
                 {
                     foreach (var band in bands)
                     {
-                        if (band.Level < scope.Level && (band.Level < 0 || groupKey.Key.StartsWith(band.Key + "|", StringComparison.Ordinal)))
+                        if (band.Level < scope.Level && (band.Level < 0 || groupKey.Key.StartsWith(band.Key + NextValue, StringComparison.Ordinal)))
                             lowest = Math.Max(lowest, band.Bottom);
                     }
                 }

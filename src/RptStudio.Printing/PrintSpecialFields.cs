@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -20,6 +21,7 @@ internal sealed class PrintSpecialFields : IDisposable
     private sealed record Alias(string Name, string Expression, bool CountsRecords);
 
     private const int LongestName = 17; // Modification Date
+    private bool ownPages;
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
@@ -27,8 +29,10 @@ internal sealed class PrintSpecialFields : IDisposable
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
 
-    internal void Mark(ReportDefinition report, ReportLayout layout)
+    // The page numbers of a subreport in a page footer are its own, and it prints one page there.
+    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed, bool inPageFooter)
     {
+        ownPages = inPageFooter;
         var taken = report.Fields.SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shared = taken.Where(IsName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -50,7 +54,7 @@ internal sealed class PrintSpecialFields : IDisposable
                     });
         }
 
-        bool Renamed(string source) => shared.Contains(source) || SavedAt(source, layout, null) != null;
+        bool Renamed(string source) => shared.Contains(source) || Moment(source, layout, printed, null) != null;
         // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.
         foreach (var section in report.Sections)
             for (int i = 0; i < section.Objects.Count; i++)
@@ -62,20 +66,26 @@ internal sealed class PrintSpecialFields : IDisposable
                     if (!Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
                     string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
-                    return names[source] = "@" + Add(report, source, SavedAt(source, layout, format) ??
+                    return names[source] = "@" + Add(report, source, Moment(source, layout, printed, format) ??
                         (format == null ? null : Formatted("Globals!ExecutionTime", format)));
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
     }
 
-    // The converter prints the current date for the date of the last save. A placed field has its own
-    // evaluation (see PlacedReportClocks), and a field in text takes the stored value here.
-    internal static string? SavedAt(string source, ReportLayout layout, string? format)
+    // The converter prints the engine's clock for the date of the print and of the last save. A placed
+    // field has its own evaluation (see PlacedReportClocks), and a field in text takes its value here.
+    // The data is read during the print, so its date and time stay the engine's.
+    internal static string? Moment(string source, ReportLayout layout, DateTime printed, string? format)
     {
-        if (source.ToLowerInvariant() is not ("modification date" or "modification time") ||
-            layout.Inputs?.Modification is not { } clock || PrintDateAndTime.From(clock) is not { Date: { } date, Time: { } time }) return null;
-        return Formatted($"CDate(\"{date} {time}\")", format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
+        string? moment = source.ToLowerInvariant() switch
+        {
+            "print date" or "print time" => printed.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+            "modification date" or "modification time" when layout.Inputs?.Modification is { } clock &&
+                PrintDateAndTime.From(clock) is { Date: { } date, Time: { } time } => date + " " + time,
+            _ => null
+        };
+        return moment == null ? null : Formatted($"CDate(\"{moment}\")", format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
     }
 
     private static string Formatted(string value, string format) => $"Format({value}, \"{format.Replace("\"", "\"\"")}\")";
@@ -91,8 +101,10 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private string Add(ReportDefinition report, string source, string? expression)
     {
-        string name = prefix + aliases.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string name = prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
         expression ??= Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
+        if (ownPages && source.ToLowerInvariant() is "page number" or "total page count" or "page n of m")
+            expression = expression.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
         bool counts = expression.Contains("RowNumber(", StringComparison.Ordinal);
         // The converter keeps a formula that reads no data in its page band and moves one that counts
         // records into the table, as it does with the special fields themselves.

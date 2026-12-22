@@ -54,6 +54,20 @@ public sealed class NestedGroupDrawingTests
         CheckEveryPageBreak(innerFooter, outerFooter, embedded: true);
 
     [Fact]
+    public async Task GroupsWhoseValuesReadTheSameTogetherKeepTheirOwnDrawings()
+    {
+        byte[] report = Report("GroupDrawingsNested.rpt", "Hidden", "Hidden");
+        async Task<string[]> Print(params (string Tier, string Code)[] groups)
+        {
+            var rows = Rows(groups.Select(g => (g.Tier, g.Code, 40)).ToArray(), embedded: false);
+            using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows)).Pdf);
+            Assert.Equal(2, pdf.NumberOfPages);
+            return pdf.GetPages().Select(p => string.Join(" ", Outer.Concat(Inner).SelectMany(d => Uprights(p, d.Rgb)))).ToArray();
+        }
+        Assert.Equal(await Print(("A", "B"), ("C", "D")), await Print(("A", "B|C"), ("A|B", "C")));
+    }
+
+    [Fact]
     public async Task ADrawingThatExtendsToTheBottomOfAGrowingFooterEndsAtItsPrintedBottom()
     {
         using var input = new MemoryStream(Report("GroupDrawingsNested.rpt", "Fixed", "Growing"));
