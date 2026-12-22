@@ -126,11 +126,19 @@ internal static class LegacyConverter
         // 2. Build field manager, selection formulas, sorts, variables, and PromptManager.
         // An unsupported cross-tab has no plan; its section reports the omission.
         var (crossTab, crossTabProblem) = LegacyCrossTabPlan.Read(model);
+        var fields = new LegacyPrintFields(model, qe, crossTab);
+        if (crossTab != null && fields.GridProblem(crossTab.Rows.Field, crossTab.Columns.Field, crossTab.Measure) is { } problem)
+        {
+            crossTabProblem = problem;
+            crossTab = null;
+            // The omitted grid no longer contributes fields to the dataset.
+            fields = new LegacyPrintFields(model, qe, null);
+        }
         var fm = LegacyFieldManagerWriter.Build(model, qe, blank.ContentsPayload, blank.Records, sourceSha256, mode, notices, losses,
-            crossTab);
+            crossTab, fields.Referenced);
 
         // 3. Build areas, sections, and placed objects.
-        var charts = LegacyChartWriter.Plan(model, fm, templates);
+        var charts = LegacyChartWriter.Plan(model, fm, templates, fields);
         byte[] bands = LegacyRecords.BuildBands(model, fm, charts, mode, placeholders, notices, losses, crossTab, crossTabProblem);
 
         if (model.Guides.Count > 0)

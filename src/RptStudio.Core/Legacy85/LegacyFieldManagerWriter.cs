@@ -65,16 +65,11 @@ internal sealed class LegacyFieldManagerWriter
         LegacyConvertMode mode,
         List<LegacyConversionNotice> notices,
         List<LegacyConversionLoss> losses,
-        LegacyCrossTabPlan? crossTab = null)
+        LegacyCrossTabPlan? crossTab,
+        IReadOnlySet<int> referencedIds)
     {
-        if (model.FieldPools.Length != 6)
-            throw new InvalidDataException("Expected six field pools in the Crystal 8.5 field manager.");
-
         var byId = new Dictionary<int, FieldRef>();
         var groupNameIds = model.Groups.Values.ToDictionary(g => g.NameField, g => g);
-        var referencedIds = CollectReferencedFieldIds(model);
-        if (crossTab != null)
-            referencedIds.UnionWith([crossTab.Rows.Field, crossTab.Columns.Field, crossTab.Measure]);
 
         // 1. Register Pool 0 (Database fields, tag 115), pruning unreferenced declarations as SP40 does.
         var dbEntries = new List<(int LegacyId, LegacyField Field, int QeFieldId, LegacyColumn Column)>();
@@ -380,8 +375,10 @@ internal sealed class LegacyFieldManagerWriter
         };
     }
 
-    private static HashSet<int> CollectReferencedFieldIds(LegacyModel model)
+    internal static HashSet<int> CollectReferencedFieldIds(LegacyModel model)
     {
+        if (model.FieldPools.Length != 6)
+            throw new InvalidDataException("Expected six field pools in the Crystal 8.5 field manager.");
         var used = new HashSet<int>();
         foreach (var obj in model.Objects)
         {

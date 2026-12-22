@@ -1,5 +1,4 @@
 using System.Xml;
-using Majorsilence.Crystal.Converter;
 using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core.Legacy85;
@@ -29,16 +28,10 @@ internal static class LegacyChartWriter
     internal static Dictionary<int, LegacyChartPlan> Plan(
         LegacyModel model,
         LegacyFieldManagerWriter fm,
-        IReadOnlyDictionary<int, byte[]> templates)
+        IReadOnlyDictionary<int, byte[]> templates,
+        LegacyPrintFields fields)
     {
         var sections = model.Sections.ToDictionary(s => s.Id);
-        // The print reader drops the table qualifier from chart bindings.
-        // Compare the dataset names of the columns kept in this copy.
-        var ambiguous = fm.FieldsByLegacyId.Values.Where(f => f.Pool == 0)
-            .GroupBy(f => RdlConverter.SubreportRdlName("", f.Name[(f.Name.IndexOf('.') + 1)..]),
-                StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Skip(1).Any())
-            .SelectMany(g => g.Select(f => f.LegacyId)).ToHashSet();
         int nextTemplate = 1;
         return model.Objects.Where(o => o.Kind == 7).ToDictionary(o => o.Id, PlanOne);
 
@@ -63,8 +56,7 @@ internal static class LegacyChartWriter
             if (!IsSource(group.Field) || !IsSource(target) ||
                 !fm.FieldsByLegacyId.TryGetValue(definition.Summary, out var series))
                 return new("Its category or value field is not a database field or formula.");
-            if (ambiguous.Contains(group.Field) || ambiguous.Contains(target))
-                return new("The chart's category or value field matches columns in more than one table.");
+            if (fields.ChartProblem(group.Field, target) is { } problem) return new(problem);
             // The print reader scans tag 287 for a printable ASCII summary reference.
             // Captions are stored separately and can still contain accented letters.
             if (series.Name.Any(c => c is < ' ' or > '~'))

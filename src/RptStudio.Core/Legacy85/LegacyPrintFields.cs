@@ -1,0 +1,56 @@
+using Majorsilence.Crystal.Converter;
+
+namespace RptStudio.Core.Legacy85;
+
+// The printer binds chart and grid expressions by dataset name. A column's
+// table can still be ambiguous after pruning unused field declarations,
+// because the print reader resolves names against the entire query schema.
+internal sealed class LegacyPrintFields
+{
+    internal IReadOnlySet<int> Referenced { get; }
+    private readonly HashSet<int> shared = [];
+    private readonly HashSet<int> unresolved = [];
+    private readonly bool formulaClash;
+
+    internal LegacyPrintFields(LegacyModel model, QuerySessionWriter query, LegacyCrossTabPlan? grid)
+    {
+        var referenced = LegacyFieldManagerWriter.CollectReferencedFieldIds(model);
+        Referenced = referenced;
+        if (grid != null)
+            referenced.UnionWith([grid.Rows.Field, grid.Columns.Field, grid.Measure]);
+        else if (!model.Objects.Any(o => o.Kind == 7)) return;
+
+        var schema = query.Fields.Keys.ToLookup(f => PrintName(f.Column), StringComparer.OrdinalIgnoreCase);
+        var columns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (int id in model.FieldPools[0].Where(referenced.Contains))
+        {
+            string source = model.Fields[id].Source ??
+                throw new InvalidDataException("Database field is missing its table.column source.");
+            string name = PrintName(source[(source.IndexOf('.') + 1)..]);
+            if (!columns.TryAdd(name, id))
+            {
+                shared.Add(columns[name]);
+                shared.Add(id);
+            }
+            if (schema[name].Skip(1).Any()) unresolved.Add(id);
+        }
+
+        // RdlConverter.ShadowedColumns disables formula/column disambiguation
+        // throughout a report containing a chart or cross-tab, even outside it.
+        formulaClash = model.FieldPools[1].Any(id => columns.ContainsKey(PrintName(model.Fields[id].Name)));
+    }
+
+    private static string PrintName(string name) => RdlConverter.SubreportRdlName("", name);
+
+    // Grids retain their qualified bindings. The parser discards the table
+    // name for a chart series, so a second possible owner is enough to stop it.
+    internal string? ChartProblem(int category, int value) => Problem(unresolved, category, value);
+    internal string? GridProblem(int row, int column, int measure) => Problem(shared, row, column, measure);
+
+    private string? Problem(HashSet<int> conflicts, params int[] fields)
+    {
+        if (formulaClash) return "The print engine cannot distinguish a formula and a column with the same name.";
+        if (fields.Any(conflicts.Contains)) return "A field used here matches columns in more than one table.";
+        return null;
+    }
+}

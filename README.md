@@ -321,7 +321,7 @@ Pre-Unicode MFC archives open for read-only inspection. Both editors list the de
 
 The copy can keep a vertical bar chart for one group summary or a cross-tab with one row field, one column field and one summary. You can change the chart title or the grid settings and save the copy. Charts use a default palette and lettering. Review the appearance before printing.
 
-Chart titles and captions can contain accented characters. The print engine requires printable ASCII in the series reference. It also needs to distinguish the category and value fields by column name alone. If the reference contains other characters or the column name is ambiguous across tables, the upgrade lists the chart as a loss and asks for approval before creating a copy without it.
+Chart titles and captions can contain accented characters. The print engine requires printable ASCII in the series reference. Charts and cross-tabs also need distinct field names. The upgrade lists an object as a loss if the printer could confuse columns across tables or a formula with a column. Review these warnings before approving a copy without the affected objects.
 
 Check the copy’s layout, formulas and printed totals with your own test data. Some archives can be inspected but cannot be converted. Keep the original for comparison.
 

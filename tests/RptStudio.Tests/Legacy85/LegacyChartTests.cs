@@ -200,6 +200,17 @@ public sealed class LegacyChartTests
 
     [Theory]
     [InlineData("Amount")]
+    [InlineData("placed")]
+    public void AFormulaAndAColumnWithTheSamePrintNameRequireALossReview(string formulaName)
+    {
+        var archive = new ChartArchive { PlotFormula = true, FormulaName = formulaName }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Contains("formula and a column", Assert.Single(result.Losses, l => l.Kind == "Chart").Message);
+        Assert.Empty(Charts(Parse(result.Bytes)));
+    }
+
+    [Theory]
+    [InlineData("Amount")]
     [InlineData("Placed")]
     public void AChartCannotSilentlyUseAnotherTablesField(string shared)
     {
@@ -209,6 +220,17 @@ public sealed class LegacyChartTests
         Assert.Contains("more than one table", loss.Message);
         Assert.Single(result.Placeholders);
         Assert.Empty(Charts(Parse(result.Bytes)));
+    }
+
+    [Fact]
+    public void DroppingAnUnusedDeclarationDoesNotResolveThePrintedSeriesTable()
+    {
+        var archive = new ChartArchive { JoinedColumn = "Amount", ConstantFormula = true }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        var report = Parse(result.Bytes);
+        Assert.Single(report.Fields.OfType<DatabaseField>(), f => f.ColumnName == "Amount");
+        Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Chart").Message);
+        Assert.Empty(Charts(report));
     }
 
     [Fact]
@@ -330,6 +352,7 @@ public sealed class LegacyChartTests
         internal string Amount { get; init; } = "Amount";
         internal string FormulaName { get; init; } = "Gross";
         internal string? JoinedColumn { get; init; }
+        internal bool ConstantFormula { get; init; }
         internal bool ReportSummary { get; init; }
         internal bool InGroupFooter { get; init; }
         internal bool AlsoInHeader { get; init; }
@@ -448,7 +471,8 @@ public sealed class LegacyChartTests
             if (JoinedColumn == "Placed") Column("Placed", 9, 4, "Details");
             if (JoinedColumn == "Customer") Column("Customer", 4, 4, "Details");
             Int(2);
-            Formula("gross", FormulaName, "{Orders." + Amount + "} * 2", 0, Amount);
+            if (ConstantFormula) Formula("gross", FormulaName, "5", 0);
+            else Formula("gross", FormulaName, "{Orders." + Amount + "} * 2", 0, Amount);
             Formula("order", "Group #1 Order", "if IsNull ({Orders." + Group + "}) then 2 else 2", 5, Group);
             Int(0); // special fields
             Int(1);

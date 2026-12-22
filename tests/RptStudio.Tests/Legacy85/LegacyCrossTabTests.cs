@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser;
 using OpenMcdf;
 using RptStudio.Core;
@@ -169,6 +170,38 @@ public sealed class LegacyCrossTabTests
     }
 
     [Fact]
+    public void AGridBindsToItsOwnTableWhenAnotherTableOnlyDeclaresTheColumns()
+    {
+        var result = Upgrade(new() { JoinedField = "Amount" });
+        Assert.Empty(result.Losses);
+        using var input = new MemoryStream(result.Bytes);
+        var report = RptParser.Parse(input).Report!;
+        PrintScripts.Configure(report, ReportDocument.Open(result.Bytes).Layout, savedRows: false);
+        foreach (var name in new[] { "Region", "Ordered", "Amount" })
+            Assert.Equal("Orders", Assert.Single(report.Fields.OfType<DatabaseField>(), f => f.ColumnName == name).TableName);
+    }
+
+    [Fact]
+    public void AFormulaWhoseNameClashesWithAColumnPreventsAnUnsafeGrid()
+    {
+        var result = Upgrade(new() { FormulaName = "Amount" });
+        Assert.Contains("formula and a column", Assert.Single(result.Losses, l => l.Kind == "Cross-tab").Message);
+        Assert.DoesNotContain(ReportDocument.Open(result.Bytes).Layout.Sections.SelectMany(s => s.Objects), o => o.CrossTab != null);
+    }
+
+    [Theory]
+    [InlineData("Region")]
+    [InlineData("Amount")]
+    public void AJoinedDetailFieldCannotReplaceAnAxisOrMeasure(string field)
+    {
+        var result = Upgrade(new() { JoinedField = field, DetailField = true });
+        Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Cross-tab").Message);
+        var objects = ReportDocument.Open(result.Bytes).Layout.Sections.SelectMany(s => s.Objects).ToArray();
+        Assert.DoesNotContain(objects, o => o.CrossTab != null);
+        Assert.Contains(objects, o => o.Kind == "Field");
+    }
+
+    [Fact]
     public void ConversionLeavesTheOriginalBytesAlone()
     {
         var original = new CrossTabArchive().Report();
@@ -187,6 +220,8 @@ public sealed class LegacyCrossTabTests
         internal int Operation { get; init; }
         internal int TotalWidth { get; init; } = 1300;
         internal bool DetailField { get; init; }
+        internal string? JoinedField { get; init; }
+        internal string FormulaName { get; init; } = "Half";
         internal int LevelColor { get; init; } = -1;
         internal byte SortOption { get; init; }
         internal int Style { get; init; }
@@ -293,10 +328,10 @@ public sealed class LegacyCrossTabTests
         {
             Begin("RDFieldManager", "fields");
             Version(); Ref("report");
-            void Column(string id, string name, int type, int width)
+            void Column(string id, string name, int type, int width, string table = "Orders")
             {
                 Definition("Database", id, name, type, width);
-                string column = "Orders." + name;
+                string column = table + "." + name;
                 Version(); Word(0x1008); Word(column.Length + 1);
                 writer.Write(Encoding.ASCII.GetBytes(column));
                 Byte(0);
@@ -311,12 +346,14 @@ public sealed class LegacyCrossTabTests
                 Version();
             }
 
-            Int(3);
+            Int(JoinedField == null ? 3 : 4);
+            if (JoinedField == "Region") Column("joined", "Region", 11, 11, "Details");
+            if (JoinedField == "Amount") Column("joined", "Amount", 6, 8, "Details");
             Column("ordered", "Ordered", 9, 4);
             Column("region", "Region", 11, 11);
             Column("amount", "Amount", 6, 8);
             Int(1);
-            Formula("half", "Half", "{Orders.Amount} / 2", 0);
+            Formula("half", FormulaName, "{Orders.Amount} / 2", 0);
             Int(0); // special fields
             Int(1);
             Definition("Summary", "total", "", 6, 8);
@@ -460,7 +497,7 @@ public sealed class LegacyCrossTabTests
                     Int(1);
                     Object("RDFieldObject", "detail region", 120, 20, 1800, 230, text: false,
                         section: () => Ref("DetailSection"));
-                    Ref("region");
+                    Ref(JoinedField == null ? "region" : "joined");
                     Font();
                     Format();
                 });
@@ -541,7 +578,7 @@ public sealed class LegacyCrossTabTests
             Text("  "); Zero(38);
         }
 
-        private static byte[] Database()
+        private byte[] Database()
         {
             using var stream = new MemoryStream();
             using var db = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
@@ -561,18 +598,29 @@ public sealed class LegacyCrossTabTests
                 Words(0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 1);
             }
             Tag(0x44, [5, 0, 0, 0, (byte)'b']); Tag(0, [0, 0, 1, 0, 0, 0, (byte)'T']);
-            Tag(0x23, new byte[12]); Words(3, 1, 0);
-            Name(6, "pdsodbc.dll"); Name(4, "sample.Orders"); Tag(5, [0]); Name(0x11, "Orders");
-            Words(0x12, 1, 23, 0, 1, 0, 1);
-            Words(0x39, 0);
-            Name(0x19, "ODBC - Store"); Name(0x1a, "Store"); Name(0x1b, "Sample");
-            Name(0x1c, "Reader"); Tag(0x21, [0]); Name(0x22, "Orders"); Words(7, 3);
-            Column("Ordered", 9, 4, 0);
-            Column("Region", 11, 11, 4);
-            Column("Amount", 6, 8, 15);
-            Words(0x2a, 0); Words(10, 0);
-            Words(0x2f, 0);
-            Words(13, 0);
+            void Table(string name)
+            {
+                Name(6, "pdsodbc.dll"); Name(4, "sample." + name); Tag(5, [0]); Name(0x11, name);
+                Words(0x12, 1, 23, 0, 1, 0, 1);
+                Words(0x39, 0);
+                Name(0x19, "ODBC - Store"); Name(0x1a, "Store"); Name(0x1b, "Sample");
+                Name(0x1c, "Reader"); Tag(0x21, [0]); Name(0x22, name); Words(7, 3);
+                Column("Ordered", 9, 4, 0);
+                Column("Region", 11, 11, 4);
+                Column("Amount", 6, 8, 15);
+                Words(0x2a, 0); Words(10, 0);
+                Words(0x2f, 0);
+            }
+            Tag(0x23, new byte[12]); Words(3, JoinedField == null ? (ushort)1 : (ushort)2, 0);
+            if (JoinedField != null) Table("Details");
+            Table("Orders");
+            if (JoinedField == null) Words(13, 0);
+            else
+            {
+                Words(13, 1);
+                Name(14, "Orders"); Words(0x13, 1); Name(15, "Ordered"); Name(14, "Details");
+                Words(0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0);
+            }
             Tag(0x36, new byte[90]);
             return stream.ToArray();
         }
