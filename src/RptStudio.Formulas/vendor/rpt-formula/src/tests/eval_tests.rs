@@ -1420,3 +1420,15 @@ fn a_date_compares_with_a_datetime_as_its_midnight() {
     assert!(boolean(&format!("{day} < {morning}")));
     assert!(!boolean(&format!("{morning} = {day}")));
 }
+
+#[test]
+fn inequality_with_a_list_is_refused_where_a_null_reaches_it() {
+    let row = MapContext::default().with_field(RefKind::Field, "t.name", Value::Null);
+    assert_eq!(
+        run_ctx(r#"{t.name} <> ["Ada", "Eva"]"#, &row),
+        Err(EvalError::Formula(
+            "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                .into()
+        )),
+    );
+}

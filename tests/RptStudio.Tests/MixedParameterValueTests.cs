@@ -157,6 +157,28 @@ public sealed class MixedParameterValueTests
         Assert.Equal("Missing parameter values. Supply 'Names'.", error.Message);
     }
 
+    // The refusal comes when the comparison runs. A branch that no row reaches never runs it.
+    [Theory]
+    [InlineData("Record selection")]
+    [InlineData("Group selection")]
+    public async Task InequalityInABranchThatIsNotReachedDoesNotStopThePrint(string where)
+    {
+        var doc = ReportDocument.Open(Report(kind: "Discrete").SetParameter(new("", "Create")
+        {
+            Definition = new() { Name = "UseList", Type = "Boolean" }
+        }));
+        doc = Filter(doc, where, "If {?UseList} Then {customer.name} <> {?Names} Else True");
+        var data = new JsonObject
+        {
+            ["rows"] = new JsonArray(People.Select(name => (JsonNode)new JsonObject
+                { ["customer.name"] = name, ["customer.tier"] = "Tier", ["customer.credit_limit"] = 1 }).ToArray()),
+            ["parameters"] = new JsonObject { ["Names"] = new JsonArray("Ada", "Eva"), ["UseList"] = false }
+        };
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+        string page = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.All(People, name => Assert.Contains(name + " Tier", page, StringComparison.Ordinal));
+    }
+
     // A group on a DateTime field gives the selection midnight as well as any other time.
     [Theory]
     [InlineData(true, "Discrete", "=", """["2024-01-04T00:00:00","2024-01-05T00:00:00"]""")]
