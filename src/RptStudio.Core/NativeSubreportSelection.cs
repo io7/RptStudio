@@ -146,10 +146,13 @@ public sealed partial class ReportDocument
         string parentScope = change.Id[..change.Id.LastIndexOf(':')];
         var (parent, parentLayout) = document.WritableScope(parentScope);
         var placements = parentLayout.Sections.SelectMany(s => s.Objects).Where(o => o.SubreportId == obj.SubreportId).ToArray();
-        var links = placements.SelectMany(o => o.SubreportLinks ?? []).Where(l => l.Parameter == change.Parameter).ToArray();
+        var links = placements.SelectMany(o => Links(o, change.Parameter)).ToArray();
         if (links.Length == 0 || links.Any(l => !l.CanSetSelection) ||
             placements.Any(o => o.OtherSubreportLinks?.Any(l => l.Parameter.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase)) == true))
             throw new ArgumentException("The child parameter has a stored link that cannot change its data selection.");
+
+        // Crystal parameter names ignore case. The formula takes the stored spelling.
+        string name = links[0].Parameter;
 
         // Repeated placements of one embedded report share its record-selection formula.
         var active = links.Where(l => l.SelectData == true).Select(l => l.SelectionField).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -161,10 +164,10 @@ public sealed partial class ReportDocument
         string source = formula.Text;
         if (previous != next)
         {
-            if (previous == null) source = NativeSubreportSelection.Append(source, next!, change.Parameter);
+            if (previous == null) source = NativeSubreportSelection.Append(source, next!, name);
             else
             {
-                var clause = NativeSubreportSelection.Find(source, previous, change.Parameter)
+                var clause = NativeSubreportSelection.Find(source, previous, name)
                     ?? throw new ArgumentException("The linked comparison was edited in the record-selection formula.");
                 source = next == null ? source.Remove(clause.RemoveAt, clause.RemoveLength)
                     : source.Remove(clause.FieldAt, clause.FieldLength).Insert(clause.FieldAt, "{" + next + "}");

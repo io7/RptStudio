@@ -333,17 +333,18 @@ public sealed partial class ReportDocument
         // original target by its stable placement index in the current in-memory copy.
         var current = this;
         byte[] bytes = original;
-        var edited = new HashSet<(string Id, string Parameter)>();
-        var selections = new Dictionary<(string Child, string Parameter), string?>();
+        // Crystal parameter names ignore case, so the keys hold them in one case.
+        var edited = new HashSet<(string Id, string? Parameter)>();
+        var selections = new Dictionary<(string Child, string? Parameter), string?>();
         foreach (var change in changes)
         {
             if (change == null || string.IsNullOrEmpty(change.Id) ||
                 !controls.TryGetValue(change.Id, out var originalControl) || originalControl.SubreportId == null ||
-                originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter)))
+                originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter?.ToUpperInvariant())))
                 throw new ArgumentException("Choose each subreport link once on its original placement.");
             if (change.SelectData is bool enabled)
             {
-                var key = (originalControl.SubreportId, change.Parameter);
+                var key = (originalControl.SubreportId, change.Parameter?.ToUpperInvariant());
                 string? field = enabled ? change.SelectionField : null;
                 if (selections.TryGetValue(key, out var earlier) && !string.Equals(earlier, field, StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException("Choose one selection field for each parameter in a shared subreport.");
@@ -375,13 +376,13 @@ public sealed partial class ReportDocument
         if (change.Action == "Create") return LinkNewParameter(change, obj, part, table, field);
         if (change.Action == "Add")
         {
-            var target = table.Available.SingleOrDefault(p => p.Parameter == change.Parameter);
+            var target = table.Available.SingleOrDefault(p => p.Parameter.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase));
             if (target == null || field?.ParameterType != target.Type)
                 throw new ArgumentException("Choose an unlinked child parameter and a compatible parent source. " +
                     "A link feeds one discrete value, so a parameter that takes a range or several values cannot be linked.");
             return WriteContents(part, NativeSubreportLink.Add(part, table, target, field));
         }
-        var link = table.Existing.SingleOrDefault(l => l.Parameter == change.Parameter)
+        var link = table.Existing.SingleOrDefault(l => l.Parameter.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException("Choose an existing editable subreport link on this placement.");
         if (change.Action == "Remove" && change.Source == null && link.CanRemove)
         {

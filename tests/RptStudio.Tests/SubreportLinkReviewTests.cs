@@ -237,4 +237,34 @@ public sealed partial class ControlTests
         var error = Assert.Throws<ArgumentException>(() => declared.SetSubreportLink(NewLink(Placement(declared, "ByName").Id, "?Cities")));
         Assert.Contains("single-value parameter", error.Message);
     }
+
+    // Crystal parameter names ignore case, and a link to a new parameter already accepts any casing.
+    [Fact]
+    public void AParameterNameInAnotherCaseSelectsDataLikeTheStoredOne()
+    {
+        var doc = ParentWithSelection("");
+        var placement = Assert.Single(Subreports(doc));
+        string stored = "Pm-" + CitySource;
+        var created = ReportDocument.Open(doc.SetSubreportLink(
+            NewLink(placement.Id, CitySource, CitySource) with { Parameter = stored.ToLowerInvariant() }));
+        Assert.Contains("{?" + stored + "}", SharedRule(created));
+
+        var changed = ReportDocument.Open(created.SetSubreportLink(new(Subreports(created)[0].Id, stored.ToUpperInvariant(), CitySource)
+            { SelectData = true, SelectionField = NameSource }));
+        Assert.Contains("{" + NameSource + "}={?" + stored + "}", SharedRule(changed).Replace(" ", ""));
+        var moved = ReportDocument.Open(changed.SetSubreportLink(new(Subreports(changed)[0].Id, stored.ToUpperInvariant(), NameSource)));
+        var removed = ReportDocument.Open(moved.SetSubreportLink(
+            new(Subreports(moved)[0].Id, stored.ToLowerInvariant(), NameSource) { SelectData = false }));
+        var added = Assert.Single(Assert.Single(Subreports(removed)).SubreportLinks!);
+        Assert.Equal((stored, NameSource, (bool?)false), (added.Parameter, added.Source, added.SelectData));
+    }
+
+    [Fact]
+    public void ALinkIsNamedOnceInOneEditWhateverItsCase()
+    {
+        var doc = ParentWithSelection("");
+        var link = NewLink(Assert.Single(Subreports(doc)).Id, CitySource);
+        var error = Assert.Throws<ArgumentException>(() => doc.SetSubreportLinks([link, link with { Parameter = link.Parameter.ToUpperInvariant() }]));
+        Assert.Contains("once", error.Message);
+    }
 }
