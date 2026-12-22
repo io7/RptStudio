@@ -13,6 +13,7 @@ using Host = RptStudio.VisualStudio;
 
 namespace RptStudio.Tests;
 
+[InvariantCulture]
 public sealed class SpecialFieldPlacementTests
 {
     private static byte[] Sample(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
