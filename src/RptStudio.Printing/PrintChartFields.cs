@@ -6,8 +6,8 @@ namespace RptStudio.Printing;
 
 // The chart's captions can still name the previous database field after a formula is
 // chosen in Crystal. Use the saved detail-grid source for the chart's actual data.
-// A definition with a two-byte style or subtype also needs its title, legend and
-// lettering from the reader that follows those widths.
+// A definition with a two-byte style or subtype also needs its captions and
+// appearance from the reader that follows those widths.
 internal static class PrintChartFields
 {
     internal static void Apply(ReportDefinition report, ReportLayout layout)
@@ -26,7 +26,7 @@ internal static class PrintChartFields
                     ? sources.CategoryFields.Select(field => field.StartsWith('@') ? field[1..] : field[(field.IndexOf('.') + 1)..]).ToList()
                     : chart.CategoryFields;
                 bool wide = sources.WideStyle;
-                var lettering = wide ? sources.Lettering : null;
+                var appearance = wide ? sources.Appearance : null;
                 // The sizes were already read from the drawing template.
                 static ChartFont Face(ChartFont size, ReportFont? face) => face == null ? size
                     : new() { Name = face.Family, SizePt = size.SizePt, Bold = face.Bold, Italic = face.Italic };
@@ -38,20 +38,22 @@ internal static class PrintChartFields
                     SeriesField = sources.FormulaSeries?[1..] ?? chart.SeriesField, SeriesFunction = chart.SeriesFunction,
                     CategoryAxisTitle = wide ? sources.CategoryAxis : chart.CategoryAxisTitle,
                     ValueAxisTitle = wide ? sources.ValueAxis : chart.ValueAxisTitle,
-                    ShowLegend = lettering?.ShowLegend ?? chart.ShowLegend,
-                    LegendPosition = lettering?.LegendPosition switch
+                    ShowLegend = appearance?.ShowLegend ?? chart.ShowLegend,
+                    LegendPosition = appearance?.LegendPosition switch
                     {
                         null => chart.LegendPosition,
                         1 => ChartLegendPosition.Left,
                         2 => ChartLegendPosition.Bottom,
                         _ => ChartLegendPosition.Right
                     },
-                    ValueAxisGridLines = chart.ValueAxisGridLines, CategoryAxisGridLines = chart.CategoryAxisGridLines,
-                    TitleFont = Face(chart.TitleFont, lettering?.Title),
-                    CategoryAxisTitleFont = chart.CategoryAxisTitleFont, ValueAxisTitleFont = chart.ValueAxisTitleFont,
-                    LegendFont = Face(chart.LegendFont, lettering?.Legend),
-                    CategoryLabelFont = Face(chart.CategoryLabelFont, lettering?.Labels),
-                    ValueLabelFont = Face(chart.ValueLabelFont, lettering?.Labels),
+                    ValueAxisGridLines = appearance?.ValueGrid ?? chart.ValueAxisGridLines,
+                    CategoryAxisGridLines = appearance?.CategoryGrid ?? chart.CategoryAxisGridLines,
+                    TitleFont = Face(chart.TitleFont, appearance?.Title),
+                    CategoryAxisTitleFont = Face(chart.CategoryAxisTitleFont, appearance?.CategoryTitle),
+                    ValueAxisTitleFont = Face(chart.ValueAxisTitleFont, appearance?.ValueTitle),
+                    LegendFont = Face(chart.LegendFont, appearance?.Legend),
+                    CategoryLabelFont = Face(chart.CategoryLabelFont, appearance?.Labels),
+                    ValueLabelFont = Face(chart.ValueLabelFont, appearance?.Labels),
                     Palette = chart.Palette, ColorByCategory = chart.ColorByCategory, ChartIndex = chart.ChartIndex
                 };
             }

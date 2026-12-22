@@ -250,7 +250,11 @@ internal sealed class LegacyFieldManagerWriter
                 else notices.Add(new("Summary", msg));
             }
             var target = byId[targetId];
-            var resultType = StorageTypeForField(field);
+            // The grid editor stores counts as Int32 even when the old report
+            // used a floating point or currency result for the summary.
+            var resultType = groupLevel < 0 && CrossTabCalculation.Find((byte)field.Operation) is { Counts: true }
+                ? new NativeDatabaseFields.StorageType(4, 4, 4)
+                : StorageTypeForField(field);
             var def = new NativeSummaryDefinition("", checked((byte)field.Operation), 0,
                 new NativeSummaryDefinition.Reference(target.Name, target.Pool, target.Slot),
                 new NativeSummaryDefinition.Reference("", 0, ushort.MaxValue));

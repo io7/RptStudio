@@ -65,7 +65,8 @@ internal static class PrintUserColumnChart
         for (int i = 0; i <= divisions; i++)
         {
             double y = bottom - (bottom - top) * i / divisions;
-            shapes.Draw("Line", left, y, right - left, 0, shapes.Stroke(i == 0 ? rule * 2 : rule));
+            if (i == 0 || chart.ValueAxisGridLines)
+                shapes.Draw("Line", left, y, right - left, 0, shapes.Stroke(i == 0 ? rule * 2 : rule));
             Text(ticks[i], chart.ValueLabelFont, value, 0, y + value * 0.36, left - width * 0.0095, "Right");
         }
         shapes.Items = foreground;

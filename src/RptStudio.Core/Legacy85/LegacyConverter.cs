@@ -185,7 +185,7 @@ internal static class LegacyConverter
                 WriteStream(storage, "PromptManager", fm.PromptManagerStream);
             // A chart template has no header of its own. It is read with the key
             // and IV of the Contents stream beside it.
-            foreach (string name in charts.Values.Where(c => c.Retained).Select(c => c.StreamName).Distinct())
+            foreach (string name in charts.Values.Where(c => c.Retained).Select(c => c.StreamName))
                 WriteStream(storage, name, ContentsCodec.Mint(LegacyChartTemplate.BuildVerticalBar(),
                     blank.ContentsEnvelope, contentsIv)[ContentsCodec.HeaderSize..]);
             if (summaryInfo != null)

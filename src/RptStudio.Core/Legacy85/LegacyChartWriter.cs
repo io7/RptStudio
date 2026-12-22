@@ -31,6 +31,7 @@ internal static class LegacyChartWriter
         IReadOnlyDictionary<int, byte[]> templates)
     {
         var sections = model.Sections.ToDictionary(s => s.Id);
+        int nextTemplate = 1;
         return model.Objects.Where(o => o.Kind == 7).ToDictionary(o => o.Id, PlanOne);
 
         LegacyChartPlan PlanOne(LegacyObject obj)
@@ -54,12 +55,19 @@ internal static class LegacyChartWriter
             if (!IsSource(group.Field) || !IsSource(target) ||
                 !fm.FieldsByLegacyId.TryGetValue(definition.Summary, out var series))
                 return new("Its category or value field is not a database field or formula.");
+            // The print reader scans tag 287 for a printable ASCII summary reference.
+            // Captions are stored separately and can still contain accented letters.
+            if (series.Name.Any(c => c is < ' ' or > '~'))
+                return new("The print engine cannot read the characters in the chart series name.");
             if (!IsText(definition.Title) || !chart.Captions.All(IsText))
                 return new("Its captions contain unsupported characters.");
             if (!templates.TryGetValue(definition.Template, out var template) ||
                 !LegacyChartTemplate.IsVerticalBar(template))
                 return new("Only vertical bar charts are supported.");
-            return new(null, chart, series.Encode());
+            // The print reader pairs charts and drawing streams by position. Even
+            // charts that shared a template need one stream each in the new file.
+            var copy = chart with { Definition = definition with { Template = nextTemplate++ } };
+            return new(null, copy, series.Encode());
         }
 
         bool IsSource(int id) => fm.FieldsByLegacyId.TryGetValue(id, out var field) && field.Pool is 0 or 1;

@@ -87,6 +87,8 @@ public sealed class LegacyChartTests
 
     [Theory]
     [InlineData(1, AggregateFunction.Average)]
+    [InlineData(2, AggregateFunction.Variance)]
+    [InlineData(3, AggregateFunction.StandardDeviation)]
     [InlineData(4, AggregateFunction.Maximum)]
     [InlineData(5, AggregateFunction.Minimum)]
     [InlineData(6, AggregateFunction.Count)]
@@ -140,6 +142,29 @@ public sealed class LegacyChartTests
     }
 
     [Fact]
+    public void AChartDrawnByTheEngineKeepsItsGridlinesAndAxisFonts()
+    {
+        var archive = new ChartArchive { Operation = 1, Captions = ["", "", "", "", "Day", "Total", ""] }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        var chart = Assert.Single(Charts(Parse(result.Bytes)));
+        Assert.True(chart.ValueAxisGridLines);
+        Assert.False(chart.CategoryAxisGridLines);
+        Assert.Equal(("Arial", true), (chart.CategoryAxisTitleFont.Name, chart.CategoryAxisTitleFont.Bold));
+        Assert.Equal(("Arial", true), (chart.ValueAxisTitleFont.Name, chart.ValueAxisTitleFont.Bold));
+    }
+
+    [Fact]
+    public void TwoChartsUsingOneLegacyTemplateBothGetAPalette()
+    {
+        var archive = new ChartArchive { AlsoInHeader = true }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Empty(result.Losses);
+        var charts = Charts(Parse(result.Bytes)).ToArray();
+        Assert.Equal(2, charts.Length);
+        Assert.All(charts, chart => Assert.Equal(17, chart.Palette.Count));
+    }
+
+    [Fact]
     public async Task AnEmptyDataSetStillOpensAndPrints()
     {
         var bytes = LegacyConverter.Convert(new ChartArchive().Report(), LegacyConvertMode.Upgrade, Stamp).Bytes;
@@ -155,6 +180,19 @@ public sealed class LegacyChartTests
         var chart = Assert.Single(Charts(Parse(result.Bytes)));
         Assert.Contains("Gross", chart.SeriesField);
         Assert.Equal(AggregateFunction.Sum, chart.SeriesFunction);
+    }
+
+    [Theory]
+    [InlineData("Beløb", "Gross", false)]
+    [InlineData("Amount", "Totalt beløb", true)]
+    public void ASeriesThePrinterCannotReadRequiresLossApproval(string amount, string formula, bool plotFormula)
+    {
+        var archive = new ChartArchive { Amount = amount, FormulaName = formula, PlotFormula = plotFormula }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Empty(Charts(Parse(result.Bytes)));
+        var loss = Assert.Single(result.Losses, l => l.Kind == "Chart");
+        Assert.Contains("series", loss.Message);
+        Assert.Single(result.Placeholders);
     }
 
     [Theory]
@@ -249,8 +287,11 @@ public sealed class LegacyChartTests
         internal int Interval { get; init; }
         internal int Operation { get; init; }
         internal bool PlotFormula { get; init; }
+        internal string Amount { get; init; } = "Amount";
+        internal string FormulaName { get; init; } = "Gross";
         internal bool ReportSummary { get; init; }
         internal bool InGroupFooter { get; init; }
+        internal bool AlsoInHeader { get; init; }
         internal string Title { get; init; } = "Orders by group";
         internal string[] Captions { get; init; } = ["", "", "", "", "", "", ""];
         internal byte OptionByte { get; init; } = 1;
@@ -345,7 +386,7 @@ public sealed class LegacyChartTests
                 Definition("Database", name, name, type, width);
                 string column = "Orders." + name;
                 Version(); Word(0x1008); Word(column.Length + 1);
-                writer.Write(Encoding.ASCII.GetBytes(column));
+                writer.Write(Encoding.Latin1.GetBytes(column));
                 writer.Write((byte)0);
             }
             void Formula(string id, string name, string expression, int use, params string[] dependencies)
@@ -361,15 +402,15 @@ public sealed class LegacyChartTests
             Column("Customer", 4, 4);
             Column("Placed", 9, 4);
             Column("Seller", 11, 11);
-            Column("Amount", 6, 8);
+            Column(Amount, 6, 8);
             Int(2);
-            Formula("gross", "Gross", "{Orders.Amount} * 2", 0, "Amount");
+            Formula("gross", FormulaName, "{Orders." + Amount + "} * 2", 0, Amount);
             Formula("order", "Group #1 Order", "if IsNull ({Orders." + Group + "}) then 2 else 2", 5, Group);
             Int(0); // special fields
             Int(1);
             Definition("Summary", "summary", "", Operation is 6 or 9 ? 7 : 6, 8);
             if (ReportSummary) Pair("Report", 2); else Pair("Group", 3);
-            Word(0); Ref(PlotFormula ? "gross" : "Amount"); Word(Operation); Zero(2);
+            Word(0); Ref(PlotFormula ? "gross" : Amount); Word(Operation); Zero(2);
             Int(1);
             if (ids.ContainsKey("groupName")) Ref("groupName"); else GroupName();
             Int(0); // parameters
@@ -423,7 +464,7 @@ public sealed class LegacyChartTests
             Ref(label);
             Version(); Word(kind); Word(0);
             Version(); Word(header ? 1 : 0); Version(); Word(0);
-            bool chart = band == (InGroupFooter ? "GroupFooter" : "ReportFooter");
+            bool chart = band == (InGroupFooter ? "GroupFooter" : "ReportFooter") || AlsoInHeader && band == "ReportHeader";
             Int(chart ? 5600 : 0);
             Word(0); Version(); BandFormat(kind, header, true);
             if (chart)
@@ -438,18 +479,18 @@ public sealed class LegacyChartTests
 
         private void Chart(string section)
         {
-            Begin("RDChartObject", "chart");
-            Begin("RDSectionContainerRef", "bounds");
+            Begin("RDChartObject");
+            Begin("RDSectionContainerRef");
             Ref(section); Int(Left); Int(40); Int(0); Int(0); Int(10800); Int(5400); Zero(16);
-            Begin("RDReportObjectFormat", "format");
+            Begin("RDReportObjectFormat");
             Version(); Word(1); Word(0); Word(6); Word(1); Word(0); Word(0); Version(); Zero(12);
-            Begin("RDAdornmentType", "border");
+            Begin("RDAdornmentType");
             Zero(18); Int(-1); Int(20); Word(1); Word(1); Word(0); Version(); Zero(22);
             Version();
             Version();
             Zero(16); Int(7500); Int(3750); // size in thousandths of an inch
             Version();
-            Begin("RDChartDefinition", "definition");
+            Begin("RDChartDefinition");
             Word(Number);
             Zero(4); Word(0xffff); Word(500); writer.Write(OptionByte); Zero(17);
             Ref("summary");
@@ -484,7 +525,7 @@ public sealed class LegacyChartTests
             return DamagedTemplate ? packed.Take(20).ToArray() : packed.ToArray();
         }
 
-        private static byte[] Database()
+        private byte[] Database()
         {
             using var stream = new MemoryStream();
             using var db = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
@@ -497,9 +538,9 @@ public sealed class LegacyChartTests
                 db.Write((ushort)(0x2000 + tag)); db.Write((ushort)(2 * words.Length));
                 foreach (var word in words) db.Write(word);
             }
-            void Name(int tag, string value) => Tag(tag, Encoding.ASCII.GetBytes(value + '\0'));
+            void Name(int tag, string value) => Tag(tag, Encoding.Latin1.GetBytes(value + '\0'));
             (string Name, ushort Type, ushort Size)[] columns =
-                [("Customer", 4, 4), ("Placed", 9, 4), ("Seller", 11, 11), ("Amount", 6, 8)];
+                [("Customer", 4, 4), ("Placed", 9, 4), ("Seller", 11, 11), (Amount, 6, 8)];
             Tag(0x44, [5, 0, 0, 0, (byte)'b']); Tag(0, [0, 0, 1, 0, 0, 0, (byte)'T']);
             Tag(0x23, new byte[12]); Words(3, 1, 0);
             Name(6, "pdsodbc.dll"); Name(4, "sample.Orders"); Tag(5, [0]); Name(0x11, "Orders");

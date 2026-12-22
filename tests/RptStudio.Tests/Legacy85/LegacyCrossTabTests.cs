@@ -110,11 +110,15 @@ public sealed class LegacyCrossTabTests
         Assert.Equal(10, await RightEdge(1500) - await RightEdge(1300), 1);
     }
 
-    [Fact]
-    public void UpgradedGridCanBeEditedSavedAndReopened()
+    [Theory]
+    [InlineData(0, "Sum")]
+    [InlineData(6, "Count")]
+    [InlineData(9, "DistinctCount")]
+    public void UpgradedGridCanBeEditedSavedAndReopened(int operation, string original)
     {
-        var doc = ReportDocument.Open(Upgrade(new()).Bytes);
+        var doc = ReportDocument.Open(Upgrade(new() { Operation = operation }).Bytes);
         Assert.Equal("Orders.Region", Property(doc, "ColumnFields").Value);
+        Assert.Equal(original, Property(doc, "SummaryOperation0").Value);
 
         var saved = doc.SetObjectFormat(new(Target(doc),
             [new("SummaryOperation0", "Average"), new("ShowGrid", "false")]));

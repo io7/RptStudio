@@ -30,13 +30,15 @@ public sealed class UserDefinedChartPrintTests
         Assert.True(definition.UserDefined);
         Assert.True(definition.WideStyle);
         Assert.Equal("Tickets à la carte", definition.Title);
-        var lettering = Assert.IsType<ChartLettering>(definition.Lettering);
-        Assert.True(lettering.ShowLegend);
-        Assert.Equal(0, lettering.LegendPosition);
-        Assert.Equal(("Arial", true), (lettering.Title.Family, lettering.Title.Bold));
-        Assert.Equal(("Arial", false), (lettering.Legend.Family, lettering.Legend.Bold));
-        Assert.Equal(("Arial", false), (lettering.Labels.Family, lettering.Labels.Bold));
-        Assert.False(Definition("Hidden key", showLegend: false).Lettering!.ShowLegend);
+        var appearance = Assert.IsType<ChartAppearance>(definition.Appearance);
+        Assert.True(appearance.ShowLegend);
+        Assert.Equal(0, appearance.LegendPosition);
+        Assert.True(appearance.ValueGrid);
+        Assert.False(appearance.CategoryGrid);
+        Assert.Equal(("Arial", true), (appearance.Title.Family, appearance.Title.Bold));
+        Assert.Equal(("Arial", false), (appearance.Legend.Family, appearance.Legend.Bold));
+        Assert.Equal(("Arial", false), (appearance.Labels.Family, appearance.Labels.Bold));
+        Assert.False(Definition("Hidden key", showLegend: false).Appearance!.ShowLegend);
     }
 
     [Fact]
@@ -275,7 +277,9 @@ public sealed class UserDefinedChartPrintTests
         foreach (var value in new[] { title, "", "", "", "", "", "", "" }) Text(value);
         for (int i = 0; i < 8; i++) Text("Arial");
         Bytes(0, showLegend ? (byte)1 : (byte)0, 0); // legend flags and place
-        Zeros(2 + 7 + 48 + 9 + 12 + 3 + 26); // orientation, settings and axis ranges
+        Zeros(2 + 3); // orientation and marker settings
+        Bytes(0, 0, 2, 0); // major gridlines on the value axis
+        Zeros(48 + 9 + 12 + 3 + 26); // ranges, formats and data labels
         Text("Arial");
         Text("Arial");
         Zeros(26); // font flags and sizing

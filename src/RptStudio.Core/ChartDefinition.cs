@@ -2,9 +2,9 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
-// A chart's legend and the faces of its title, legend and category labels. Legend position
-// 0 is at the right. Text sizes are in the drawing template.
-internal sealed record ChartLettering(bool ShowLegend, int LegendPosition, ReportFont Title, ReportFont Legend, ReportFont Labels);
+// Legend position 0 is at the right. Text sizes are in the drawing template.
+internal sealed record ChartAppearance(bool ShowLegend, int LegendPosition, bool CategoryGrid, bool ValueGrid,
+    ReportFont Title, ReportFont CategoryTitle, ReportFont ValueTitle, ReportFont Legend, ReportFont Labels);
 
 public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, string Title,
     string Subtitle, string CategoryAxis, string ValueAxis)
@@ -42,7 +42,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     internal bool WideStyle => StyleCode >= 128 || Subtype >= 128;
     // The user-defined style keeps what it draws in the chart's drawing template.
     internal bool UserDefined => StyleCode == 50 && Subtype == 1000;
-    internal ChartLettering? Lettering { get; private init; }
+    internal ChartAppearance? Appearance { get; private init; }
     private static readonly ReportFont DefaultSubtitle = new("Arial", 10, false, false, false, false);
     private static readonly ReportFont DefaultFootnote = new("Arial", 8, true, true, false, false);
 
@@ -83,15 +83,15 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
             at += length + 4;
         }
         title = first;
-        var (subtitleFont, footnoteFont, lettering) = Fonts(record, at, style);
+        var (subtitleFont, footnoteFont, appearance) = Fonts(record, at, style);
         return new(style, subtype, style < Families.Length ? Families[style] : $"Chart style {style}",
             strings[0], strings[1], strings[5], strings[6]) { Footnote = strings[2], WritableText = writable,
-                SubtitleFont = subtitleFont, FootnoteFont = footnoteFont, Lettering = lettering };
+                SubtitleFont = subtitleFont, FootnoteFont = footnoteFont, Appearance = appearance };
     }
 
     // Tag 289 stores eight font faces following its captions. The weight and slant
     // follow the axes, two more faces, ten font flags and the six-byte sizing block.
-    private static (ReportFont Subtitle, ReportFont Footnote, ChartLettering? Lettering) Fonts(TslvRecord record, int at, int style)
+    private static (ReportFont Subtitle, ReportFont Footnote, ChartAppearance? Appearance) Fonts(TslvRecord record, int at, int style)
     {
         var subtitle = DefaultSubtitle;
         var footnote = DefaultFootnote;
@@ -125,7 +125,11 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         int legendPosition = record.ReadOrdinal(ref at);
         if (legendPosition < 0) return (subtitle, footnote, null);
         at += 2; // bar orientation
-        if (!Ordinals(style is 3 or 4 ? 9 : 7)) return (subtitle, footnote, null); // bar/marker sizes, gridlines, pie settings
+        if (!Ordinals(style is 3 or 4 ? 5 : 3)) return (subtitle, footnote, null); // bar and marker sizes, pie settings
+        int categoryGrid = record.ReadOrdinal(ref at);
+        if (categoryGrid < 0 || !Ordinals(1)) return (subtitle, footnote, null);
+        int valueGrid = record.ReadOrdinal(ref at);
+        if (valueGrid < 0 || !Ordinals(1)) return (subtitle, footnote, null);
         at += 48; // three axis ranges
         if (!Ordinals(9)) return (subtitle, footnote, null); // formats, automatic ranges and division methods
         at += 12; // division counts
@@ -134,20 +138,21 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         if (!Face(out _) || !Face(out _)) return (subtitle, footnote, null);
         at += 26;
         if (record.Data.Length - at < 15) return (subtitle, footnote, null);
-        ReportFont ReadStyle(ReportFont font, int offset)
+        ReportFont ReadStyle(ReportFont font, int offset, int italicOffset = 2)
         {
             int start = at + offset;
-            if (record.Data.Length - start < 3) return font;
+            if (record.Data.Length - start <= italicOffset) return font;
             int weight = record.ReadInt16BE(start);
-            byte italic = record.Data[start + 2];
+            byte italic = record.Data[start + italicOffset];
             return weight is >= 100 and <= 900 && weight % 100 == 0 && italic <= 1
                 ? font with { Bold = weight >= 600, Italic = italic == 1 } : font;
         }
         // The group title's entry is a byte longer than the others, so later offsets shift.
-        ReportFont Lettered(int face, int offset) =>
-            ReadStyle(new(faces[face] ?? "Arial", 0, false, false, false, false), offset);
-        var lettering = new ChartLettering(showLegend, legendPosition, Lettered(0, 0), Lettered(6, 31), Lettered(7, 36));
-        return (ReadStyle(subtitle, 5), ReadStyle(footnote, 10), lettering);
+        ReportFont Lettered(int face, int offset, int italicOffset = 2) =>
+            ReadStyle(new(faces[face] ?? "Arial", 0, false, false, false, false), offset, italicOffset);
+        var appearance = new ChartAppearance(showLegend, legendPosition, categoryGrid is 2 or 3, valueGrid is 2 or 3,
+            Lettered(0, 0), Lettered(3, 15, 3), Lettered(4, 21), Lettered(6, 31), Lettered(7, 36));
+        return (ReadStyle(subtitle, 5), ReadStyle(footnote, 10), appearance);
     }
 
     internal static byte[] WriteText(ReportDefinitionPart part, ControlRecord control, IReadOnlyDictionary<string, string> edits)
