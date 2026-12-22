@@ -15,7 +15,10 @@ public sealed class ApplicationPrintTests
     private sealed record Customer(int Id, string Code, string Name, string City, (int Id, decimal Amount)[] Invoices)
     {
         public decimal Total => Invoices.Sum(i => i.Amount);
-        public IEnumerable<string> Marks => Invoices.Select(i => $"INV-{i.Id:000000}").Concat([Name, City, Code, Money(Total)]);
+        public IEnumerable<string> Marks => Invoices.SelectMany(i => new[] { $"INV-{i.Id:000000}", Money(i.Amount) })
+            .Concat([Name, City, Code, Money(Total)]);
+        // The same customer with other amounts, so that every request has its own rows.
+        public Customer Raised(int step) => this with { Invoices = Invoices.Select(i => (i.Id, i.Amount + step * 1.01m)).ToArray() };
     }
 
     private static readonly Customer Alder = new(501, "ALD", "Alder Workshop", "Alta", [(701, 120.10m), (702, 29.90m)]);
@@ -24,9 +27,9 @@ public sealed class ApplicationPrintTests
     private static byte[] Template => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt"));
     private static string Money(decimal value) => value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
 
-    private static JsonObject Request(Customer customer)
+    private static JsonObject Request(Customer customer, int step = 0)
     {
-        Customer[] all = [Alder, Birch];
+        Customer[] all = [Alder.Raised(step), Birch.Raised(step)];
         static JsonArray Rows<T>(IEnumerable<T> rows) => JsonSerializer.SerializeToNode(rows)!.AsArray();
         JsonArray Invoices() => Rows(all.SelectMany(c => c.Invoices.Select(i => new
         {
@@ -75,7 +78,7 @@ public sealed class ApplicationPrintTests
         Assert.Equal(3, pages.Length);
         string text = string.Join("\n", pages);
         Assert.All(customer.Marks, mark => Assert.Contains(mark, text));
-        Assert.All((customer == Alder ? Birch : Alder).Marks, mark => Assert.DoesNotContain(mark, text));
+        Assert.All((customer.Id == Alder.Id ? Birch : Alder).Marks, mark => Assert.DoesNotContain(mark, text));
         // The child report lists every amount again below the statement.
         Assert.All(customer.Invoices, i => Assert.Contains(Money(i.Amount), pages[1]));
         Assert.Contains("$" + Money(customer.Total), pages[2]);
@@ -93,29 +96,33 @@ public sealed class ApplicationPrintTests
     [Fact]
     public async Task SimultaneousCustomersNeverShareRows()
     {
-        var customers = Enumerable.Range(0, 8).Select(i => i % 2 == 0 ? Alder : Birch).ToArray();
-        var printed = await Task.WhenAll(customers.Select(c => Task.Run(() => PrintAsync(Request(c)))));
-        var pages = customers.Zip(printed, (customer, report) => CheckInvoice(report, customer)).ToArray();
-        for (int i = 2; i < pages.Length; i++) Assert.Equal(pages[i % 2], pages[i]);
+        // Eight requests with different amounts. Each must print as it does on its own.
+        JsonObject Numbered(int i) => Request(i % 2 == 0 ? Alder : Birch, i);
+        var alone = new List<string[]>();
+        for (int i = 0; i < 8; i++) alone.Add(CheckInvoice(await PrintAsync(Numbered(i)), (i % 2 == 0 ? Alder : Birch).Raised(i)));
+        Assert.Equal(8, alone.Select(pages => string.Join("\n", pages)).Distinct().Count());
+        var together = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => PrintAsync(Numbered(i)))));
+        for (int i = 0; i < 8; i++) Assert.Equal(alone[i], Pages(together[i].Pdf));
     }
 
     [Fact]
     public async Task AFailedPrintLeavesNothingBehindForTheNextCustomer()
     {
-        var expected = CheckInvoice(await PrintAsync(Request(Birch)), Birch);
+        // After each failure, print another customer than the last one that succeeded. A replay of
+        // the last good PDF would then show the wrong customer.
+        var birch = CheckInvoice(await PrintAsync(Request(Birch)), Birch);
+        var alder = CheckInvoice(await PrintAsync(Request(Alder)), Alder);
 
         var unanswered = Request(Alder);
         unanswered["parameters"]!.AsObject().Remove("Customer");
         Assert.Contains("Supply 'Customer'", (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(unanswered))).Message);
-        Assert.Equal(expected, CheckInvoice(await PrintAsync(Request(Birch)), Birch));
+        Assert.Equal(birch, CheckInvoice(await PrintAsync(Request(Birch)), Birch));
 
+        // A valid retry of the failed request prints the first customer.
         var unreadable = Request(Alder);
         unreadable["tables"]!["invoice"]![0]!["amount_gross"] = "not an amount";
         Assert.Contains("amount_gross", (await Assert.ThrowsAnyAsync<Exception>(() => PrintAsync(unreadable))).Message);
-        Assert.Equal(expected, CheckInvoice(await PrintAsync(Request(Birch)), Birch));
-
-        // A valid retry of the failed request prints the first customer.
-        CheckInvoice(await PrintAsync(Request(Alder)), Alder);
+        Assert.Equal(alder, CheckInvoice(await PrintAsync(Request(Alder)), Alder));
     }
 
     [Theory]

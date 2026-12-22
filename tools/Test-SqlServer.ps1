@@ -6,6 +6,10 @@ function Connect-SqlFixture([string]$server) {
     $hostBox.SetValue($server)
     $dbBox.SetValue('tempdb')
     InvokeFormat 'RptStudioSqlServerOK'
+    Wait-SqlCatalog
+}
+# The dialog closes when the catalog has loaded. Otherwise report the ODBC code that it shows.
+function Wait-SqlCatalog {
     $result = Wait-For {
         if (!(FindFormatControl 'RptStudioSqlServerServer')) { return 'Loaded' }
         $status = FindFormatControl 'RptStudioSqlServerStatus'

@@ -32,13 +32,20 @@ async function rows(count, label, hold) {
     '-Count', String(count), '-Label', label, ...(hold ? ['-Hold'] : [])], {stdio: ['pipe', 'pipe', 'inherit']});
   const exit = new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
   if (!hold) return assert.equal(await exit, 0);
+  exit.catch(() => {}); // read() reports a child that did not start.
   const lines = readline.createInterface({input: child.stdout})[Symbol.asyncIterator]();
-  const ask = async text => { child.stdin.write(text + '\n'); return (await lines.next()).value; };
-  assert.equal((await lines.next()).value, 'held');
+  const read = async () => {
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('SqlRefreshRows.ps1 did not answer')), 30000); });
+    try { return (await Promise.race([lines.next(), late])).value; } finally { clearTimeout(timer); }
+  };
+  const ask = text => { child.stdin.write(text + '\n'); return read(); };
+  const stop = () => child.kill();
+  try { assert.equal(await read(), 'held'); } catch (error) { stop(); throw error; }
   return {
     waiting: () => ask('waiting'),
     commit: async () => { assert.equal(await ask('commit'), 'committed'); assert.equal(await exit, 0); },
-    stop: () => child.kill()
+    stop
   };
 }
 
@@ -64,7 +71,10 @@ async function refresh(file, output) {
         await input.press('Enter');
       }
       if (!order) return;
-      await picker.getByText('dbo.' + TABLE, {exact: true}).click({timeout: 45000});
+      // The widget keeps the rows of its last list. Wait for each new title before choosing a row.
+      await picker.getByText('SQL Server · Choose a table or view', {exact: true}).waitFor({timeout: 45000});
+      await picker.getByText('dbo.' + TABLE, {exact: true}).click();
+      await picker.getByText('Refresh dbo.' + TABLE + ' · Order rows by', {exact: true}).waitFor();
       await picker.getByText(order, {exact: true}).click();
     }
     let exports = 0;
@@ -89,7 +99,10 @@ async function refresh(file, output) {
       }
       assert.deepEqual(pages.join('\n').match(/(?:First|Later) \d{3}/g) ?? [], expected.map(row => row.Label));
       const pdf = await save();
-      for (let number = 1; number <= total; number++) assert.equal((await run('print-page', pdf, number)).text, pages[number - 1]);
+      for (let number = 1; number <= total; number++) {
+        const exported = await run('print-page', pdf, number);
+        assert.deepEqual([exported.count, exported.text], [total, pages[number - 1]]);
+      }
       return {pdf, pages, total};
     }
     async function blocked(error, {pages, total}) {
@@ -102,17 +115,20 @@ async function refresh(file, output) {
       }
     }
 
-    await rows(0, 'First');
-    await start('RowNo');
-    await refreshed(0, 'First');
-    await rows(1, 'First');
-    await start('RowNo');
-    await refreshed(1, 'First');
     await rows(120, 'First');
     await start('RowNo');
     const byNumber = await refreshed(120, 'First');
+    // The server has one new row, but the first connection fails.
+    await rows(1, 'Later');
     await start(undefined, 'RptStudioMissing');
     await blocked(/^Refresh failed\.[^]*Cannot connect to SQL Server\..* ODBC [A-Z0-9]{5} \(/, byNumber);
+    // Fewer rows, and then none, replace the 120 rows on every page.
+    await start('RowNo');
+    await refreshed(1, 'Later');
+    await rows(0, 'First');
+    await start('RowNo');
+    await refreshed(0, 'First');
+    await rows(120, 'First');
     await start('Label');
     const complete = await refreshed(120, 'First', true);
 
@@ -120,10 +136,13 @@ async function refresh(file, output) {
     try {
       await start('RowNo');
       await until(async () => await other.waiting() === '1', 'The refresh did not wait for the other transaction', 15000);
+      const waitingSince = Date.now();
       assert.equal(await button('Save PDF…').isDisabled(), true, 'Export was available during a refresh');
       await button('Cancel refresh').click();
       await until(async () => await message.textContent() === 'Refresh cancelled.', 'The refresh did not cancel');
-      await until(async () => await other.waiting() === '0', 'The cancelled query stayed on the server', 30000);
+      await until(async () => await other.waiting() === '0', 'The cancelled query stayed on the server', 10000);
+      // The query would time out by itself after 20 seconds.
+      assert.ok(Date.now() - waitingSince < 17000, 'The query ended too late to show that Cancel stopped it');
       assert.equal(await position.textContent(), 'Page ' + complete.total + ' of ' + complete.total);
       assert.equal(await text.textContent(), complete.pages.at(-1));
       assert.deepEqual(await save(), complete.pdf, 'Cancel changed the exported PDF');

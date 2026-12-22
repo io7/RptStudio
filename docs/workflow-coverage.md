@@ -18,7 +18,7 @@ Start with the invoice handoff. It checks whether an edit in one editor survives
 
 An object name identifies an object only within its own report. [The shared name test](../tools/Test-SharedNameHandoff.ps1) puts a label called `SharedNote` in the invoice and in its child report. Visual Studio sets the parent label to Arial 14 and adds a field. VS Code changes the caption of the child label and adds a field there. Visual Studio opens the result.
 
-Each step checks both labels, their positions, fonts and captions. Each editor also undoes and repeats an insert, saves without edits and tries to save over a file it cannot write. The last valid file must remain. Both editors print the invoice with no rows, two rows and 120 rows. The test keeps its reports and PDFs so that another reader can check them.
+Each saved file is checked for the position, font and caption of both labels. Each editor also undoes and repeats an insert, saves without edits and tries to save over a file it cannot write. The last valid file must remain. Both editors print the invoice with no rows, two rows and 120 rows. The test keeps its reports and PDFs so that another reader can check them.
 
 ## Coverage by task
 

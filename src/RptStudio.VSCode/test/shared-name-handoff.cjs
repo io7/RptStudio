@@ -167,11 +167,17 @@ async function edit(folder, input, output) {
         await until(async () => await position.textContent() === 'Page ' + number + ' of ' + count, 'Page ' + number + ' did not open');
         pages.push(await text.textContent());
       }
-      assert.ok(pages[0].includes(CAPTION) && !pages[0].includes(CHILD_CAPTION), name + ' lost the parent caption');
-      assert.ok(pages.some(p => p.includes(CHILD_CAPTION)), name + ' lost the child caption');
+      // The parent label prints once on page 1. The child label prints once on a later page.
+      const times = (page, caption) => page.split(caption).length - 1;
+      const rest = pages.slice(1).join('\n');
+      assert.deepEqual([times(pages[0], CAPTION), times(pages[0], CHILD_CAPTION)], [1, 0], name + ' has the wrong parent caption');
+      assert.deepEqual([times(rest, CAPTION), times(rest, CHILD_CAPTION)], [0, 1], name + ' has the wrong child caption');
       assert.ok(pages.at(-1).includes(total));
       const pdf = await exportPdf(preview, picker, path.join(path.dirname(report), name + '.pdf'));
-      for (let number = 1; number <= count; number++) assert.equal((await run('print-page', pdf, number)).text, pages[number - 1]);
+      for (let number = 1; number <= count; number++) {
+        const exported = await run('print-page', pdf, number);
+        assert.deepEqual([exported.count, exported.text], [count, pages[number - 1]]);
+      }
       await fs.writeFile(path.join(folder, 'VS Code ' + name + '.pdf'), pdf);
     }
     await preview.getByRole('button', {name: 'Return to design'}).press('Enter');

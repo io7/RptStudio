@@ -32,6 +32,14 @@ function Test-SqlRefresh([string]$folder) {
         Wait-For { (FormatControl 'RptStudioSqlServerOrderOK').Current.IsEnabled } 'chosen row order' | Out-Null
         InvokeFormat 'RptStudioSqlServerOrderOK'
     }
+    function Open-MissingDatabase {
+        Invoke-EditorButton 'RptStudioPrintSqlServer'
+        $value = [Windows.Automation.ValuePattern]::Pattern
+        (FormatControl 'RptStudioSqlServerServer').GetCurrentPattern($value).SetValue($server)
+        (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern($value).SetValue('RptStudioMissing')
+        InvokeFormat 'RptStudioSqlServerOK'
+        Wait-For { (FormatControl 'RptStudioSqlServerStatus').Current.Name -cmatch '^Cannot connect to SQL Server\..* ODBC [A-Z0-9]{5} \(' } 'refused connection' 45 | Out-Null
+    }
     # Checks every value of the refreshed data, the labels on every page and the exported PDF.
     function Assert-Refreshed([int]$count, [string]$label, [switch]$byLabel) {
         $noun = if ($count -eq 1) { 'row' } else { 'rows' }
@@ -57,7 +65,7 @@ function Test-SqlRefresh([string]$folder) {
         $printed = @(foreach ($number in 1..$total) { [regex]::Matches($pages[$number], '(?:First|Later) \d{3}') | ForEach-Object Value })
         if (($printed -join ',') -cne ($expected -join ',')) { throw "The printed labels differ from the $count refreshed rows." }
         if (Test-Path -LiteralPath $pdf) { Remove-Item -LiteralPath $pdf -Force }
-        Assert-ExportedPages $pdf $pages
+        Assert-ExportedPages $pdf $pages { param($page) if ($page.Count -ne $total) { throw "The exported PDF has $($page.Count) pages instead of $total." } }
         return $total
     }
 
@@ -76,24 +84,35 @@ function Test-SqlRefresh([string]$folder) {
         Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq 'Page 1 of 1' } 'preview without rows' | Out-Null
         Show-PrintPanels
 
+        Set-RefreshRows $db $null 120 'First'
+        Start-Refresh 0
+        $total = Assert-Refreshed 120 'First'
+
+        # The server has one new row, but the first connection fails. Cancel must not present the
+        # earlier rows as refreshed. The next dialog accepts the corrected database.
+        Set-RefreshRows $db $null 1 'Later'
+        $earlier = Get-EditorValue 'RptStudioPrintInput'
+        Open-MissingDatabase
+        InvokeFormat 'RptStudioSqlServerCancel'
+        Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name -ceq 'Refresh cancelled.' } 'dismissed connection' | Out-Null
+        if ((Get-EditorValue 'RptStudioPrintInput') -cne $earlier -or (Editor-Control 'RptStudioPrintPosition').Current.Name -cne "Page $total of $total") {
+            throw 'A refused connection changed the earlier preview.'
+        }
+        Open-MissingDatabase
+        Wait-For {
+            (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('tempdb')
+            return $true
+        } 'corrected database' | Out-Null
+        InvokeFormat 'RptStudioSqlServerOK'
+        Wait-SqlCatalog
+        Confirm-Order 0
+
+        # Fewer rows, and then none, replace the 120 rows on every page.
+        $null = Assert-Refreshed 1 'Later'
+        Set-RefreshRows $db $null 0 'First'
         Start-Refresh 0
         $null = Assert-Refreshed 0 'First'
-        Set-RefreshRows $db $null 1 'First'
-        Start-Refresh 0
-        $null = Assert-Refreshed 1 'First'
         Set-RefreshRows $db $null 120 'First'
-
-        # The first connection fails. The same dialog accepts the corrected database.
-        Invoke-EditorButton 'RptStudioPrintSqlServer'
-        $value = [Windows.Automation.ValuePattern]::Pattern
-        (FormatControl 'RptStudioSqlServerServer').GetCurrentPattern($value).SetValue($server)
-        (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern($value).SetValue('RptStudioMissing')
-        InvokeFormat 'RptStudioSqlServerOK'
-        Wait-For { (FormatControl 'RptStudioSqlServerStatus').Current.Name -cmatch '^Cannot connect to SQL Server\..* ODBC [A-Z0-9]{5} \(' } 'refused connection' 45 | Out-Null
-        Wait-For { (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern($value).SetValue('tempdb'); $true } 'corrected database' | Out-Null
-        InvokeFormat 'RptStudioSqlServerOK'
-        Confirm-Order 0
-        $total = Assert-Refreshed 120 'First'
         Start-Refresh 1
         if ((Assert-Refreshed 120 'First' -ByLabel) -ne $total) { throw 'Another row order changed the number of pages.' }
         $lastPage = Get-EditorValue 'RptStudioPrintText'
@@ -104,10 +123,13 @@ function Test-SqlRefresh([string]$folder) {
         Set-RefreshRows $db $transaction 119 'Later'
         Start-Refresh 0
         Wait-For { (Get-WaitingRefreshes $db $transaction) -eq 1 } 'refresh that waits for the other transaction' 15 | Out-Null
+        $waiting = [Diagnostics.Stopwatch]::StartNew()
         if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled) { throw 'Export was available during a refresh.' }
         Invoke-EditorButton 'RptStudioPrintCancel'
         Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name -ceq 'Refresh cancelled.' } 'cancelled refresh' | Out-Null
-        Wait-For { (Get-WaitingRefreshes $db $transaction) -eq 0 } 'end of the cancelled query on the server' 30 | Out-Null
+        Wait-For { (Get-WaitingRefreshes $db $transaction) -eq 0 } 'end of the cancelled query on the server' 10 | Out-Null
+        # The query would time out by itself after 20 seconds.
+        if ($waiting.Elapsed.TotalSeconds -gt 17) { throw 'The query ended too late to show that Cancel stopped it.' }
         if ((Editor-Control 'RptStudioPrintPosition').Current.Name -cne "Page $total of $total" -or (Get-EditorValue 'RptStudioPrintText') -cne $lastPage) {
             throw 'Cancel changed the displayed page.'
         }

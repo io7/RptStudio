@@ -805,9 +805,12 @@ EndGlobal
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) {
         $process.Refresh()
-        Write-Host "Window title: $($process.MainWindowTitle). Responding: $($process.Responding)."
-        # A dialog that never opened and one that UI Automation cannot read need different fixes.
-        foreach ($line in [RptStudioTestAutomation]::DescribeWindows($process)) { Write-Host "Window: $line" }
+        if ($process.HasExited) { Write-Host "Visual Studio exited with code $($process.ExitCode)." }
+        else {
+            Write-Host "Window title: $($process.MainWindowTitle). Responding: $($process.Responding)."
+            # A dialog that never opened and one that UI Automation cannot read need different fixes.
+            foreach ($line in [RptStudioTestAutomation]::DescribeWindows($process)) { Write-Host "Window: $line" }
+        }
     }
     if ($condition) {
         $field = Find-Label

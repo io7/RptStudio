@@ -34,6 +34,14 @@ function Test-SharedNameHandoff([string]$folder) {
             throw "SharedNote in the $where is '$($note.Text)' in $($note.Font.Family) $($note.Font.Size)."
         }
     }
+    # UI Automation queues the click. The rebuilt canvas shows that the change was applied.
+    function Invoke-Apply([string]$button) {
+        $frame = 'RptStudioCanvas' + $parentNote.Id
+        $before = Editor-Control $frame
+        Invoke-EditorButton $button
+        Wait-For { ![Windows.Automation.Automation]::Compare($before, (Editor-Control $frame)) } "canvas after $button" | Out-Null
+    }
+    function Get-Occurrences([string]$text, [string]$value) { [regex]::Matches($text, [regex]::Escape($value)).Count }
     function Assert-SameBounds($first, $second) {
         foreach ($side in 'Left', 'Top', 'Width', 'Height') {
             if ($first.Bounds.$side -ne $second.Bounds.$side) { throw "$($first.Name) moved: $side is $($second.Bounds.$side)." }
@@ -62,8 +70,12 @@ function Test-SharedNameHandoff([string]$folder) {
             $message = (Editor-Control 'RptStudioPrintMessage').Current.Name
             if ($message) { throw "The $name invoice printed with a warning: $message" }
             $pages = Read-PrintedPages $count
-            if (!$pages[1].Contains($caption)) { throw "The $name invoice lost the parent caption." }
-            if (!@($pages.Values | Where-Object { $_.Contains($expectedChild) }).Count) { throw "The $name invoice lost the child caption." }
+            # The parent label prints once on page 1. The child label prints once on a later page.
+            $rest = @(foreach ($number in 2..$count) { $pages[$number] }) -join "`n"
+            if ((Get-Occurrences $pages[1] $caption) -ne 1 -or $pages[1].Contains($childCaption)) { throw "The $name invoice has the wrong parent caption." }
+            if ((Get-Occurrences $rest $expectedChild) -ne 1 -or ($expectedChild -cne $caption -and $rest.Contains($caption))) {
+                throw "The $name invoice has the wrong child caption."
+            }
             if (!$pages[$count].Contains($total)) { throw "The $name invoice does not end with $total." }
             if (Test-Path -LiteralPath $pdf) { Remove-Item -LiteralPath $pdf -Force }
             Assert-ExportedPages $pdf $pages { param($page) if ($page.Count -ne $count) { throw "Expected $count pages, got $($page.Count)." } }
@@ -91,13 +103,13 @@ function Test-SharedNameHandoff([string]$folder) {
     foreach ($bound in @(@('Left', '3000'), @('Top', '700'), @('Width', '2400'), @('Height', '240'))) {
         Set-EditorValue ('RptStudioPosition' + $bound[0]) $bound[1]
     }
-    Invoke-EditorButton 'RptStudioApplyBounds'
     $parentNote = Get-Named $initial 'SharedNote'
+    Invoke-Apply 'RptStudioApplyBounds'
     Select-ReportObject $parentNote
     Wait-For { Find-Label $caption } 'parent caption' | Out-Null
     Set-EditorValue 'RptStudioFontFamily' 'Arial'
     Set-EditorValue 'RptStudioFontPoints' '14'
-    Invoke-EditorButton 'RptStudioApplyFont'
+    Invoke-Apply 'RptStudioApplyFont'
 
     # Another program holds the file. Save fails, the last valid report stays on disk and the edits stay open.
     $selection = Editor-Control 'RptStudioSelection'
@@ -121,8 +133,9 @@ function Test-SharedNameHandoff([string]$folder) {
     Assert-SameBounds $parentNote (Get-Named $first 'SharedNote')
     Assert-SameBounds (Get-Named $initial.Subreports[0].Layout 'SharedNote') (Get-Named $first.Subreports[0].Layout 'SharedNote')
     $account = Get-Named $first 'Field1'
-    if ($account.Binding -cne 'customer.account_code' -or $account.Bounds.Left -ne 3000 -or $account.Bounds.Top -ne 700) {
-        throw "Field1 is bound to $($account.Binding) at $($account.Bounds.Left), $($account.Bounds.Top)."
+    $place = $account.Bounds
+    if ($account.Binding -cne 'customer.account_code' -or "$($place.Left) $($place.Top) $($place.Width) $($place.Height)" -cne '3000 700 2400 240') {
+        throw "Field1 is bound to $($account.Binding) at $($place | ConvertTo-Json -Compress)."
     }
     if (@($first.Subreports[0].Layout.Sections.Objects | Where-Object Name -ceq 'Field1').Count) { throw 'The parent field reached the child report.' }
     Open-Report $fromVisualStudio -Designer
@@ -139,6 +152,11 @@ function Test-SharedNameHandoff([string]$folder) {
     $second = Read-Report $fromCode
     Assert-Note $second $caption 14 'parent report'
     Assert-Note $second.Subreports[0].Layout $childCaption 10 'child report'
+    Assert-SameBounds $parentNote (Get-Named $second 'SharedNote')
+    Assert-SameBounds $account (Get-Named $second 'Field1')
+    Assert-SameBounds (Get-Named $initial.Subreports[0].Layout 'SharedNote') (Get-Named $second.Subreports[0].Layout 'SharedNote')
+    if ((Get-Named $second 'Field1').Binding -cne 'customer.account_code' -or
+        (Get-Named $second.Subreports[0].Layout 'Field1').Binding -cne 'payment_status.code') { throw 'The two Field1 bindings were mixed up.' }
     Open-Report $fromCode -Designer
     Select-ReportObject (Get-Named $second 'SharedNote')
     Wait-For { (Find-Label $caption) -and (Get-EditorValue 'RptStudioFontPoints') -eq '14' } 'parent label after VS Code' | Out-Null
