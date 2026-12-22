@@ -6,7 +6,8 @@ internal static class NativeSubreportSelection
 {
     private const string And = "\r\nand\r\n";
 
-    internal sealed record Clause(int FieldAt, int FieldLength, int RemoveAt, int RemoveLength);
+    // RemoveAt takes the term with its separator; TermAt is the term alone, with its comments.
+    internal sealed record Clause(int FieldAt, int FieldLength, int RemoveAt, int RemoveLength, int TermAt, int TermLength);
 
     internal static NativeFormula? Formula(ReportDefinitionPart child) =>
         child.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 1 && !f.Basic).Take(2).ToArray() is [var formula] ? formula : null;
@@ -59,34 +60,38 @@ internal static class NativeSubreportSelection
         if (comparisons.All(c => Filters(source, c.Field, c.Parameter))) return source;
 
         // A looser operator takes a comparison out of the And chain. Take them all out, wrap what the user wrote, and
-        // add them again in their order.
-        var moved = new List<(string Field, string Parameter)>();
+        // add them again in their order, each with the comments of its term.
+        var moved = new List<string>();
         foreach (var comparison in comparisons.OrderBy(c => Find(source, c.Field, c.Parameter)?.FieldAt).ToArray())
             if (Find(source, comparison.Field, comparison.Parameter) is { } clause)
             {
+                moved.Add(source.Substring(clause.TermAt, clause.TermLength).TrimEnd());
                 source = Remove(source, clause);
-                moved.Add(comparison);
             }
         source = Wrap(source);
-        foreach (var comparison in moved) source = Join(source, comparison.Field, comparison.Parameter);
+        foreach (string term in moved) source = Join(source, term);
         return source;
     }
 
     /// <summary>Add a link comparison to a selection that has none yet, so that it narrows the whole of it.</summary>
     internal static string Append(string source, string field, string parameter) => Change(source, [], parameter, field);
 
-    // Put a comparison at the end.
-    private static string Join(string source, string field, string parameter)
+    // Put a new comparison at the end. The first one of an empty selection is written in parentheses, as SP40 does.
+    private static string Join(string source, string field, string parameter) => LastToken(source, Scan(source)) < 0
+        ? Join(source, $" (  {{{field}}} = {{?{parameter}}}  )  ")
+        : Join(source, $"{{{field}}}={{?{parameter}}}");
+
+    // Put a term at the end. It starts its own line, so a comment before it cannot take it.
+    private static string Join(string source, string term)
     {
-        string first = $" (  {{{field}}} = {{?{parameter}}}  )  ";
-        if (string.IsNullOrWhiteSpace(source)) return first;
+        if (string.IsNullOrWhiteSpace(source)) return term;
         var tokens = Scan(source);
         int last = LastToken(source, tokens);
-        if (last < 0) return source + "\r\n" + first;
+        if (last < 0) return source + "\r\n" + term;
         var head = new StringBuilder(source);
         // A semicolon ends the formula, so nothing can follow it.
         for (int i = tokens.Count - 1; i > last; i--) head.Remove(tokens[i].At, tokens[i].Length);
-        return head.Append(And).Append('{').Append(field).Append("}={?").Append(parameter).Append('}').ToString();
+        return head.Append(And).Append(term).ToString();
     }
 
     // Parenthesize the last statement, which is the value of a formula, where an added And would not cover all of it.
@@ -166,7 +171,8 @@ internal static class NativeSubreportSelection
                 // The first term takes the separator after it. Comments before that term stay.
                 int removeAt = i > 0 ? separators[i - 1] : source.AsSpan(start, term[0].At - start).Trim().IsEmpty ? start : term[0].At;
                 int removeEnd = i == 0 && separators.Count > 0 ? end + And.Length : end;
-                return new(term[open].At, left.Length, removeAt, removeEnd - removeAt);
+                int termAt = i > 0 ? start : removeAt;
+                return new(term[open].At, left.Length, removeAt, removeEnd - removeAt, termAt, end - termAt);
             }
             if (open > 0 && Find(source, tokens, term[open - 1].End, term[close + 1].At, left, right) is { } nested) return nested;
         }

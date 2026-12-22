@@ -384,4 +384,23 @@ public sealed partial class ControlTests
         string written = NativeSubreportSelection.Append("{T.a}=1 // note\rOr {T.a}=2", "T.city", "p");
         Assert.Equal("({T.a}=1 // note\r\nOr {T.a}=2)\r\nand\r\n{T.city}={?p}", written);
     }
+
+    [Fact]
+    public void AComparisonThatMovesKeepsItsComment()
+    {
+        string first = "{" + CitySource + "}={?P1} // keep this explanation";
+        var older = Rewritten(Link(LinkPlayground(""), "P1", CitySource, "Add"), EitherId + "\r\nand\r\n" + first);
+        var doc = Link(older, "P2", NameSource, "Add");
+        Assert.Equal("(" + EitherId + ")\r\nand\r\n" + first + "\r\nand\r\n{" + NameSource + "}={?P2}", SharedRule(doc));
+        AssertKeeps(SharedRule(doc), new Dictionary<string, string> { ["P1"] = CitySource, ["P2"] = NameSource }, id => id < 3);
+
+        // Comments above and below a comparison move with it, and nothing lands inside them.
+        const string commented = "// about city\r\n{Orders.City}={?first} // trailing";
+        string moved = NativeSubreportSelection.Change("{T.a}=1 Or {T.a}=2\r\nand\r\n" + commented + "\r\nand\r\n{Orders.Line}={?second} // line",
+            [("Orders.City", "first"), ("Orders.Line", "second")], "third", "Orders.Id");
+        Assert.Equal("({T.a}=1 Or {T.a}=2)\r\nand\r\n" + commented + "\r\nand\r\n{Orders.Line}={?second} // line\r\nand\r\n{Orders.Id}={?third}", moved);
+        // A comparison that stood first moves behind the user's selection. A comment above it stays at the top.
+        Assert.Equal("// about city\r\n({T.a}=1 Or {T.a}=2)\r\nand\r\n{Orders.City}={?first} // trailing",
+            NativeSubreportSelection.Change(commented + "\r\nand\r\n{T.a}=1 Or {T.a}=2", [("Orders.City", "first")], "first", "Orders.City"));
+    }
 }
