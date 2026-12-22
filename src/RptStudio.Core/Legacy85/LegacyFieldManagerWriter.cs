@@ -28,6 +28,10 @@ internal sealed class LegacyFieldManagerWriter
     internal IReadOnlyDictionary<int, FieldRef> FieldsByLegacyId { get; }
     internal int SortCount { get; }
 
+    // The grid's generated group names and order formulas, and its summary.
+    internal sealed record GridFields(FieldRef RowName, FieldRef ColumnName, FieldRef RowOrder, FieldRef ColumnOrder, FieldRef Summary);
+    internal GridFields? CrossTabFields { get; private init; }
+
     private LegacyFieldManagerWriter(
         byte[] fieldManagerBlock,
         byte[] recordSelectionRecord,
@@ -60,7 +64,8 @@ internal sealed class LegacyFieldManagerWriter
         ReadOnlySpan<byte> sourceSha256,
         LegacyConvertMode mode,
         List<LegacyConversionNotice> notices,
-        List<LegacyConversionLoss> losses)
+        List<LegacyConversionLoss> losses,
+        LegacyCrossTabPlan? crossTab = null)
     {
         if (model.FieldPools.Length != 6)
             throw new InvalidDataException("Expected six field pools in the Crystal 8.5 field manager.");
@@ -68,6 +73,8 @@ internal sealed class LegacyFieldManagerWriter
         var byId = new Dictionary<int, FieldRef>();
         var groupNameIds = model.Groups.Values.ToDictionary(g => g.NameField, g => g);
         var referencedIds = CollectReferencedFieldIds(model);
+        if (crossTab != null)
+            referencedIds.UnionWith([crossTab.Rows.Field, crossTab.Columns.Field, crossTab.Measure]);
 
         // 1. Register Pool 0 (Database fields, tag 115), pruning unreferenced declarations as SP40 does.
         var dbEntries = new List<(int LegacyId, LegacyField Field, int QeFieldId, LegacyColumn Column)>();
@@ -121,8 +128,27 @@ internal sealed class LegacyFieldManagerWriter
             if (slotByCode.TryAdd(code, specialCodes.Count)) specialCodes.Add(code);
         }
 
+        // A converted grid has one generated order formula for its row field and
+        // one for its column field, after the stored formulas.
+        var gridOrders = new List<(NativeGroupField Field, FieldRef Order)>();
+        var gridNames = new List<(NativeGroupField Field, FieldRef Name, byte Axis)>();
+        if (crossTab != null)
+        {
+            foreach (var (axis, label, code) in new[] {
+                (crossTab.Rows, "Row", LegacyCrossTabPlan.RowAxis), (crossTab.Columns, "Column", LegacyCrossTabPlan.ColumnAxis) })
+            {
+                var source = byId[axis.Field];
+                var type = DatabaseStorageType(dbEntries[source.Slot].Column);
+                var field = new NativeGroupField(source.Name, 0, source.Slot,
+                    type.Type == 11 ? type.Width : 64, type.Type == 11 ? type.ByteLength : 128);
+                string order = FormattableString.Invariant($"{label} #{LegacyCrossTabPlan.GroupLevel + 1} Order");
+                gridOrders.Add((field, new("@" + order, 1, formulaEntries.Count + gridOrders.Count, 0, model.Fields[axis.Field])));
+                gridNames.Add((field, new($"{label} #1 Name", 4, 0, axis.GroupName, model.Fields[axis.GroupName]), (byte)code));
+            }
+        }
+
         // 4. Register Pool 3 (Summaries, tag 127 — pool byte is 2!)
-        // Exclude cross-tab summaries (References[1] != 0) because cross-tabs are placeholders.
+        // A cross-tab summary (References[1] != 0) is kept only with its converted grid.
         var summaryEntries = new List<(int LegacyId, LegacyField Field, int GroupLevel, int TargetId)>();
         foreach (int id in model.FieldPools[3])
         {
@@ -132,8 +158,8 @@ internal sealed class LegacyFieldManagerWriter
             int pairId = field.References[0];
             int gridId = field.References[1];
             int targetId = field.References[2];
-            if (gridId != 0) continue; // cross-tab summary
-            int groupLevel = model.Groups.TryGetValue(pairId, out var group) ? group.Index + 1 : 0;
+            if (gridId != 0 && id != crossTab?.Summary) continue;
+            int groupLevel = gridId != 0 ? -1 : model.Groups.TryGetValue(pairId, out var group) ? group.Index + 1 : 0;
             int slot = summaryEntries.Count;
             summaryEntries.Add((id, field, groupLevel, targetId));
             // Reference name depends on target; defer until Pool 4 & 5 are registered too.
@@ -156,6 +182,12 @@ internal sealed class LegacyFieldManagerWriter
                 throw new InvalidDataException("Crystal 8.5 group name slots must match contiguous group indexes.");
             byId[id] = new(NativeGroupRecords.GroupName(group.Index), 4, slot, id, field);
         }
+        // Grid group names follow the report group names, row first.
+        for (int i = 0; i < gridNames.Count; i++)
+        {
+            var (field, name, axis) = gridNames[i];
+            gridNames[i] = (field, name with { Slot = groupNameEntries.Count + i }, axis);
+        }
 
         // 6. Register Pool 5 (Parameters, tag 122 — pool byte is 5)
         var paramEntries = new List<(int LegacyId, LegacyField Field)>();
@@ -173,7 +205,10 @@ internal sealed class LegacyFieldManagerWriter
             var entry = summaryEntries[i];
             if (!byId.TryGetValue(entry.TargetId, out var target))
                 throw new InvalidDataException("Summary field references an unknown field.");
-            string name = SummaryPrefix(entry.Field.Operation) + target.Name;
+            // A grid cell uses the grid's own caption, which its measure editor reads.
+            string name = entry.GroupLevel < 0
+                ? CrossTabCalculation.Find(checked((byte)entry.Field.Operation))!.Caption(target.Name, 0)
+                : SummaryPrefix(entry.Field.Operation) + target.Name;
             byId[entry.LegacyId] = new(name, 2, i, entry.LegacyId, entry.Field);
         }
 
@@ -181,10 +216,10 @@ internal sealed class LegacyFieldManagerWriter
         using var fm = new MemoryStream();
         fm.Write(NativeFieldPool.BuildHead(
             database: dbEntries.Count,
-            formula: formulaEntries.Count,
+            formula: formulaEntries.Count + gridOrders.Count,
             special: specialCodes.Count,
             summary: summaryEntries.Count,
-            groupName: groupNameEntries.Count,
+            groupName: groupNameEntries.Count + gridNames.Count,
             parameter: paramEntries.Count));
 
         // Pool 0: Database (115)
@@ -198,6 +233,8 @@ internal sealed class LegacyFieldManagerWriter
         // Pool 1: Formulas (119)
         foreach (var (_, field) in formulaEntries)
             fm.Write(EncodeFormula(field, byId));
+        foreach (var (field, order) in gridOrders)
+            fm.Write(NativeGroupRecords.OrderFormula(field, order.Name[1..]));
 
         // Pool 2: Special fields (120)
         foreach (byte code in specialCodes)
@@ -217,7 +254,9 @@ internal sealed class LegacyFieldManagerWriter
             var def = new NativeSummaryDefinition("", checked((byte)field.Operation), 0,
                 new NativeSummaryDefinition.Reference(target.Name, target.Pool, target.Slot),
                 new NativeSummaryDefinition.Reference("", 0, ushort.MaxValue));
-            fm.Write(Frame(127, [.. def.Encode(resultType), .. UInt16(1), .. UInt16(groupLevel)]));
+            // A group summary names its level; a grid summary names its grid.
+            fm.Write(Frame(127, [.. def.Encode(resultType), .. UInt16(groupLevel < 0 ? 0 : 1),
+                .. UInt16(groupLevel < 0 ? LegacyCrossTabPlan.GridNumber : groupLevel)]));
         }
 
         // Pool 4: GroupNames (121)
@@ -228,6 +267,8 @@ internal sealed class LegacyFieldManagerWriter
             var header = Frame(113, [.. String(""), 11, .. UInt16(nameWidth), .. String(""), .. Int32(nameBytes)]);
             fm.Write(Frame(121, [.. header, 0, .. UInt16(group.Index), 0, 0, 0, 1, 0]));
         }
+        foreach (var (field, _, axis) in gridNames)
+            fm.Write(NativeGroupRecords.NameField(field, LegacyCrossTabPlan.GroupLevel, axis));
 
         // Pool 5: Parameters (122) + PromptManager
         var promptManager = NativePromptManager.Read(blankPayload, blankRecords, null, out string? pmProblem)
@@ -328,7 +369,11 @@ internal sealed class LegacyFieldManagerWriter
             table365,
             promptStream,
             byId,
-            sortCount);
+            sortCount)
+        {
+            CrossTabFields = crossTab == null ? null : new(gridNames[0].Name, gridNames[1].Name,
+                gridOrders[0].Order, gridOrders[1].Order, byId[crossTab.Summary])
+        };
     }
 
     private static HashSet<int> CollectReferencedFieldIds(LegacyModel model)

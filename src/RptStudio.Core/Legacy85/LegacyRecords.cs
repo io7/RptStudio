@@ -9,7 +9,7 @@ namespace RptStudio.Core.Legacy85;
 
 // Emits Schema-7 report header, area/section bands, object records, formatting blocks,
 // and tail records from a decoded Crystal 8.5 model.
-internal static class LegacyRecords
+internal static partial class LegacyRecords
 {
     private const int JulianDayOffset = 1_721_425;
     private static readonly byte[] Xml = Frame(337, []);
@@ -147,10 +147,13 @@ internal static class LegacyRecords
     internal static byte[] BuildBands(
         LegacyModel model,
         LegacyFieldManagerWriter fm,
+        Dictionary<int, LegacyChartPlan> charts,
         LegacyConvertMode mode,
         List<LegacyPlaceholder> placeholders,
         List<LegacyConversionNotice> notices,
-        List<LegacyConversionLoss> losses)
+        List<LegacyConversionLoss> losses,
+        LegacyCrossTabPlan? crossTab = null,
+        string? crossTabProblem = null)
     {
         var areasById = model.Areas.ToDictionary(a => a.Id);
         var sectionsById = model.Sections.ToDictionary(s => s.Id);
@@ -183,7 +186,7 @@ internal static class LegacyRecords
         var groupByIndex = groupsOrdered.ToDictionary(g => g.Index);
 
         // Assign SAP-compatible object names in SectionOrder traversal order.
-        var objectNames = AssignObjectNames(model, sectionsById, objectsById, fm, groupByIndex);
+        var objectNames = AssignObjectNames(model, sectionsById, objectsById, fm, groupByIndex, charts);
 
         // Build section names for every section.
         var sectionNames = AssignSectionNames(model, areasById, sectionsById, groupCount);
@@ -262,13 +265,19 @@ internal static class LegacyRecords
                 foreach (int objId in section.Objects)
                 {
                     var obj = objectsById[objId];
-                    if (obj.Kind is 7 or 8)
+                    var chart = obj.Kind == 7 ? charts[objId] : null;
+                    if (chart is { Retained: true })
+                        notices.Add(new("ChartAppearance", $"The chart in {secName} keeps its data, title, position and size. " +
+                            "It gets the default bar chart colours, fonts, legend and gridlines. Check its appearance."));
+                    else if (obj.Kind == 7 || obj.Kind == 8 && obj.Id != crossTab?.Grid.Id)
                     {
                         string kindName = obj.Kind == 7 ? "Chart" : "Cross-tab";
                         var bounds = new ObjectBounds(obj.Placement.Left, obj.Placement.Top, obj.Placement.Width, obj.Placement.Height);
                         placeholders.Add(new(secIdx, secName, kindName, obj.ChartTitle, bounds));
                         string msg = $"The converted report omits the {kindName.ToLowerInvariant()} in {secName}. " +
                             $"Original position and size in twips (left {bounds.Left}, top {bounds.Top}, width {bounds.Width}, height {bounds.Height}).";
+                        string? problem = obj.Kind == 7 ? chart?.Problem : crossTabProblem;
+                        if (problem != null) msg += " " + problem;
                         if (mode == LegacyConvertMode.Upgrade) losses.Add(new(kindName, msg));
                         else notices.Add(new(kindName, msg));
                         continue;
@@ -285,7 +294,11 @@ internal static class LegacyRecords
                 s.Write(BuildBandFormat255(section.Kind, section.Header, section: true, section.Format));
                 foreach (var obj in emitted)
                 {
-                    WriteObject(s, obj, objectNames[obj.Id], secIdx, sectionIndexById, fm, mode, notices, losses);
+                    if (obj.Kind == 8)
+                        WriteCrossTab(s, crossTab!, fm, secIdx, sectionIndexById, mode, notices, losses);
+                    else
+                        WriteObject(s, obj, objectNames[obj.Id], secIdx, sectionIndexById, fm, mode, notices, losses,
+                            chart: obj.Kind == 7 ? charts[obj.Id] : null);
                 }
                 s.Write(Frame(sectionTag + 1, []));
             }
@@ -351,7 +364,12 @@ internal static class LegacyRecords
         LegacyFieldManagerWriter fm,
         LegacyConvertMode mode,
         List<LegacyConversionNotice> notices,
-        List<LegacyConversionLoss> losses)
+        List<LegacyConversionLoss> losses,
+        LegacyChartPlan? chart = null,
+        // A grid cell is wrapped in its own record pair, and a row or column
+        // heading binds to the grid's group name instead of its database field.
+        bool cell = false,
+        LegacyFieldManagerWriter.FieldRef? binding = null)
     {
         var p = obj.Placement;
         int endSec = obj.EndSection != 0 && sectionIndexById.TryGetValue(obj.EndSection, out int idx)
@@ -369,31 +387,34 @@ internal static class LegacyRecords
 
         switch (obj.Kind)
         {
-            case 1: // Field (159 .. 160)
+            case 1: // Field (159 .. 160, or 161 .. 162 in a grid)
             {
-                if (!fm.FieldsByLegacyId.TryGetValue(obj.Field, out var fieldRef))
+                var fieldRef = binding;
+                if (fieldRef == null && !fm.FieldsByLegacyId.TryGetValue(obj.Field, out fieldRef))
                     throw new InvalidDataException("Placed field references an unknown field definition.");
                 byte[] slot = UInt16(fieldRef.Slot);
-                output.Write(Frame(159, [
+                byte[] placed = Frame(159, [
                     .. header158, .. String(fieldRef.Name), fieldRef.Pool, .. slot,
                     0, 0, 0, 0, 0, 0, .. slot, fieldRef.Pool
-                ]));
+                ]);
+                output.Write(cell ? Frame(161, placed) : placed);
                 output.Write(pos190);
                 output.Write(fmt253);
                 output.Write(border237);
                 WriteFontTriple(output, obj.Font!, scaleForText: false, name, mode, notices, losses);
                 WriteFieldFormatBlock(output, obj.FieldFormat, fm, mode, notices, losses);
-                output.Write(Frame(160, []));
+                output.Write(Frame(cell ? 162 : 160, []));
                 break;
             }
-            case 2: // Text (165 .. 166)
+            case 2: // Text (165 .. 166, or 167 .. 168 in a grid)
             {
-                output.Write(Frame(165, [
+                byte[] text = Frame(165, [
                     .. header158,
                     .. Int32(0), .. Int32(0),
                     .. UInt16(obj.Paragraphs.Length),
                     .. Int32(0), .. UInt16(0)
-                ]));
+                ]);
+                output.Write(cell ? Frame(167, text) : text);
                 output.Write(pos190);
                 output.Write(fmt253);
                 output.Write(border237);
@@ -430,7 +451,7 @@ internal static class LegacyRecords
                     }
                     output.Write(Frame(193, []));
                 }
-                output.Write(Frame(166, []));
+                output.Write(Frame(cell ? 168 : 166, []));
                 break;
             }
             case 3: // Line (170 .. 171)
@@ -453,6 +474,9 @@ internal static class LegacyRecords
                 output.Write(Frame(tag + 1, []));
                 break;
             }
+            case 7: // Chart (180 .. 181)
+                LegacyChartWriter.Write(output, chart!, header158, pos190, fmt253, border237);
+                break;
             default:
                 throw new InvalidDataException($"Unsupported Crystal 8.5 object kind {obj.Kind}.");
         }
@@ -541,7 +565,7 @@ internal static class LegacyRecords
         }
 
         int thickness = b.Thickness > 0 ? b.Thickness : 20;
-        byte fieldFlag = (byte)(obj.Kind == 1 ? 1 : 0);
+        byte fieldFlag = (byte)(obj.Kind is 1 or 8 ? 1 : 0);
         byte shapeFlag = (byte)(isBox ? 1 : isLine ? 2 : 0);
 
         byte[] data236 = [
@@ -806,7 +830,8 @@ internal static class LegacyRecords
         Dictionary<int, LegacySection> sectionsById,
         Dictionary<int, LegacyObject> objectsById,
         LegacyFieldManagerWriter fm,
-        Dictionary<int, LegacyGroup> groupByIndex)
+        Dictionary<int, LegacyGroup> groupByIndex,
+        Dictionary<int, LegacyChartPlan> charts)
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var names = new Dictionary<int, string>();
@@ -816,7 +841,7 @@ internal static class LegacyRecords
             foreach (int objId in section.Objects)
             {
                 var obj = objectsById[objId];
-                if (obj.Kind is 7 or 8) continue;
+                if (obj.Kind == 8 || obj.Kind == 7 && !charts[objId].Retained) continue;
                 string stem = ObjectStem(obj, fm, groupByIndex);
                 int n = counts.GetValueOrDefault(stem) + 1;
                 counts[stem] = n;
@@ -836,6 +861,7 @@ internal static class LegacyRecords
             case 2: return "Text";
             case 3: return "Line";
             case 4: return "Box";
+            case 7: return "Graph";
             case 1:
             {
                 var fref = fm.FieldsByLegacyId[obj.Field];

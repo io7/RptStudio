@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.EditorHost;
 using Xunit;
@@ -122,18 +123,85 @@ public sealed class UpgradeCopyTests : IDisposable
         Assert.False(File.Exists(Target));
     }
 
-    [Fact]
-    public async Task ReviewFlagsOmittedChartAndGridAndInferredLinks()
+    [Theory]
+    [InlineData("GR01", "Chart", 135, 0, 15960, 7800)]
+    [InlineData("GR02", "Chart", 135, 0, 15960, 7800)]
+    [InlineData("GR03", "Chart", 60, 40, 15780, 5480)]
+    [InlineData("NF04", "Cross-tab", 136, 120, 4214, 1285)]
+    public async Task UpgradedFooterObjectKeepsItsPositionAndCanBeEdited(string id, string kind,
+        int left, int top, int width, int height)
     {
-        foreach (var (id, expected) in new[] { ("GR01", "chart"), ("NF04", "cross-tab"), ("IN01", "column position") })
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "legacy85", id + ".rpt"));
+        File.WriteAllBytes(Source, original);
+        var review = await Review();
+        var created = await Run("upgrade-copy", new
         {
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "legacy85", id + ".rpt"), Source, overwrite: true);
-            var review = await Review();
-            Assert.True(review.GetProperty("hasLosses").GetBoolean());
-            var detail = review.GetProperty("detail").GetString()!;
-            Assert.Contains(expected, detail, StringComparison.OrdinalIgnoreCase);
-            if (id is "GR01" or "NF04") Assert.Contains("twips", detail);
+            Source, Target, Revision = review.GetProperty("revision").GetString(),
+            AcceptLosses = review.GetProperty("hasLosses").GetBoolean()
+        });
+        Assert.True(created.Exit == 0, created.Error);
+        LayoutObject FooterObject(ReportDocument report)
+        {
+            var footer = Assert.Single(report.Layout.Sections, s => s.Name == "Report footer");
+            var item = Assert.Single(footer.Objects, o => o.Kind == kind);
+            Assert.Equal((left, top, width, height), (item.Bounds.Left, item.Bounds.Top, item.Bounds.Width, item.Bounds.Height));
+            return item;
         }
+        var copy = ReportDocument.Open(File.ReadAllBytes(Target));
+        var item = FooterObject(copy);
+        if (kind == "Chart")
+        {
+            Assert.True(item.Editable);
+            Assert.False(string.IsNullOrWhiteSpace(item.Chart?.Title));
+            var edited = copy.SaveDesign(new() { Labels = { [item.Id] = "Updated sales" } });
+            Assert.Equal("Updated sales", FooterObject(ReportDocument.Open(edited)).Chart?.Title);
+        }
+        else
+        {
+            var grid = Assert.IsType<CrossTabDefinition>(item.CrossTab);
+            Assert.True(grid.CanEditOptions);
+            Assert.Equal("Sum", Assert.Single(grid.Measures).Function);
+            var options = grid.Options with { ShowGrid = !grid.Options.ShowGrid };
+            var edited = copy.SaveDesign(new() { Grids = { [item.Id] = options } });
+            var saved = Assert.IsType<CrossTabDefinition>(FooterObject(ReportDocument.Open(edited)).CrossTab);
+            Assert.Equal(options, saved.Options);
+            Assert.Equal(Assert.Single(grid.Rows), Assert.Single(saved.Rows));
+            Assert.Equal(Assert.Single(grid.Columns), Assert.Single(saved.Columns));
+            Assert.Equal(Assert.Single(grid.Measures), Assert.Single(saved.Measures));
+        }
+        Assert.Equal(original, File.ReadAllBytes(Source));
+    }
+
+    [Fact]
+    public async Task MissingChartTemplateRequiresApprovalToOmitTheChart()
+    {
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "legacy85", "GR01.rpt"), Source);
+        using (var stream = File.Open(Source, FileMode.Open, FileAccess.ReadWrite))
+        using (var root = RootStorage.Open(stream))
+        {
+            var template = Assert.Single(root.EnumerateEntries(), e => e.Name.StartsWith("CHART ", StringComparison.Ordinal));
+            root.Delete(template.Name);
+        }
+        var original = File.ReadAllBytes(Source);
+        var review = await Review();
+        Assert.True(review.GetProperty("hasLosses").GetBoolean());
+        var detail = review.GetProperty("detail").GetString()!;
+        Assert.Contains("omits the chart", detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("twips", detail);
+        var refused = await Run("upgrade-copy", new { Source, Target, Revision = review.GetProperty("revision").GetString() });
+        Assert.Equal(1, refused.Exit);
+        Assert.Contains("loss", refused.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(Target));
+        Assert.Equal(original, File.ReadAllBytes(Source));
+    }
+
+    [Fact]
+    public async Task ReviewFlagsInferredLinks()
+    {
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "legacy85", "IN01.rpt"), Source);
+        var review = await Review();
+        Assert.True(review.GetProperty("hasLosses").GetBoolean());
+        Assert.Contains("column position", review.GetProperty("detail").GetString(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

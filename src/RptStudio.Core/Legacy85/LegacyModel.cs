@@ -8,6 +8,9 @@ internal sealed class LegacyModel
     internal List<LegacySection> Sections { get; } = [];
     internal List<LegacyObject> Objects { get; } = [];
     internal List<LegacyObject> CellObjects { get; } = [];
+    internal Dictionary<int, LegacyCrossTab> CrossTabs { get; } = [];
+    internal Dictionary<int, LegacyCrossTabCell> CrossTabCells { get; } = [];
+    internal Dictionary<int, LegacyCrossTabLevel> CrossTabLevels { get; } = [];
     internal Dictionary<int, LegacyField> Fields { get; } = [];
     internal Dictionary<int, LegacyGroup> Groups { get; } = [];
     internal List<LegacySort> Sorts { get; } = [];
@@ -24,6 +27,11 @@ internal sealed class LegacyModel
 }
 
 internal sealed record LegacyRange(int Owner, int Offset, int Length);
+// Cross-tab parts. Byte arrays are stored little-endian values as read.
+internal sealed record LegacyCrossTab(int Id, byte[] Settings, int[] Cells, int[] Rows, int[] Columns);
+internal sealed record LegacyCrossTabCell(int Id, int Grid, byte[] Box, byte[] Flags, int Content);
+internal sealed record LegacyCrossTabLevel(int Id, int Grid, byte[] Area, int[] Cells, int Heading, int Field,
+    byte[] Options, string Others, byte[] OtherFlags, string OthersName, int GroupName, byte[] Closing, int TotalLabel);
 internal sealed record LegacyGuide(int Id, int Position, int[] Connections);
 internal sealed record LegacyConnection(int Id, int Edge, int Guide);
 internal sealed record LegacySort(int Field, int Order);
@@ -74,6 +82,8 @@ internal sealed record LegacyObject(int Id, int Kind, LegacyPlacement Placement,
     LegacyBorder Border, int Field, LegacyFont? Font, LegacyFieldFormat? FieldFormat,
     LegacyParagraph[] Paragraphs, string? ChartTitle, int EndSection = 0)
 {
+    internal LegacyChart? Chart { get; init; }
+
     // Crystal takes the alignment from the paragraph, even with a zero word on its
     // enclosing text object. Growth also depends on the following option in
     // the observed single-paragraph records. Preserve both stored values.

@@ -13,7 +13,6 @@ namespace RptStudio.Tests.Legacy85;
 public sealed class ConverterTests
 {
     private static readonly string DirectoryName = Path.Combine(AppContext.BaseDirectory, "legacy85");
-    private static readonly HashSet<string> PlaceholderReports = ["GR01", "GR02", "GR03", "NF04"];
     private static readonly DateTime FixedStamp = new(2026, 6, 15, 12, 30, 0, DateTimeKind.Utc);
 
     [Fact]
@@ -39,21 +38,10 @@ public sealed class ConverterTests
             if (display.Notices.Any(n => n.Kind == "UnresolvedFormat")) unresolved.Add(id);
             Assert.Equal(inferredKeys, display.Notices.Count(n => n.Kind == "InferredLink"));
             Assert.Equal(inferredKeys, upgrade.Losses.Count(l => l.Kind == "InferredLink"));
-            if (PlaceholderReports.Contains(id))
-            {
-                Assert.False(display.Lossless);
-                Assert.Single(display.Placeholders);
-                Assert.Equal(id == "NF04" ? "Cross-tab" : "Chart", display.Placeholders[0].Kind);
-                Assert.Equal("ReportFooterSection1", display.Placeholders[0].SectionName);
-                Assert.False(upgrade.Lossless);
-                Assert.NotEmpty(upgrade.Losses);
-            }
-            else
-            {
-                Assert.Empty(display.Placeholders);
-                Assert.Equal(inferredKeys == 0, upgrade.Lossless);
-                Assert.All(upgrade.Losses, l => Assert.Equal("InferredLink", l.Kind));
-            }
+            Assert.Empty(display.Placeholders);
+            Assert.Empty(upgrade.Placeholders);
+            Assert.Equal(inferredKeys == 0, upgrade.Lossless);
+            Assert.All(upgrade.Losses, l => Assert.Equal("InferredLink", l.Kind));
 
             // Open with ReportDocument and verify no-op SaveDesign is byte-identical.
             var doc = ReportDocument.Open(display.Bytes);
@@ -62,7 +50,10 @@ public sealed class ConverterTests
             Assert.Equal(display.Bytes, doc.SaveDesign(new()));
 
             // Strict editing capability validators (G5): NativeGroupInsertion, NativeGroupSummary, NativeParameterRecord.
-            Assert.NotEmpty(doc.Layout.GroupFields);
+            // A grid has its own grouping records. Inserting report groups is
+            // intentionally disabled when those records share the field pools.
+            if (id == "NF04") Assert.Empty(doc.Layout.GroupFields);
+            else Assert.NotEmpty(doc.Layout.GroupFields);
             if (doc.Layout.Groups.Count > 0)
                 Assert.NotEmpty(doc.Layout.SummarySources);
             foreach (var p in doc.Layout.ParameterDefinitions ?? [])
@@ -93,8 +84,9 @@ public sealed class ConverterTests
                     $"{id}: broken font triple at record {i}");
             }
 
-            // Zero chart (180) or cross-tab (167) records in converted bytes.
-            Assert.DoesNotContain(records, r => r.Tag is 167 or 180);
+            // Count native chart and grid wrappers independently of the layout reader.
+            Assert.Equal(id is "GR01" or "GR02" or "GR03" ? 1 : 0, records.Count(r => r.Tag == 180));
+            Assert.Equal(id == "NF04" ? 1 : 0, records.Count(r => r.Tag == 185));
 
             // Field pool census consistency across all pools.
             var pool = Assert.IsType<NativeFieldPool>(NativeFieldPool.Locate(payload, records));
