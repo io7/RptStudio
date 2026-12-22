@@ -294,6 +294,31 @@ public sealed partial class ControlTests
         Assert.False(Placement(off, "ByName").SubreportLinks!.Single().SelectData);
     }
 
+    [Fact]
+    public void ASourceChangeSettlesPlacementsThatAnEarlierVersionStoredDifferently()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var source = Assert.Single(Placement(doc, "ByName").SubreportLinks!).Source;
+        doc = ReportDocument.Open(doc.SetSubreportLink(
+            new(Placement(doc, "ByName").Id, ChildKey, source) { SelectData = true, SelectionField = CitySource }));
+        doc = ReportDocument.Open(doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove")));
+        // An earlier version added this link as direct, although the shared formula filters it.
+        var apply = typeof(ReportDocument).GetMethod("ApplySubreportLink", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var mixed = ReportDocument.Open((byte[])apply.Invoke(doc, [new SubreportLinkChange(Placement(doc, "ByName").Id, ChildKey, source, "Add")])!);
+        bool?[] States(ReportDocument report) => new[] { "ByName", "ByCity" }
+            .Select(name => Assert.Single(Placement(report, name).SubreportLinks!).SelectData).ToArray();
+        Assert.Equal(new bool?[] { false, true }, States(mixed));
+
+        var unchanged = mixed.SetSubreportLink(new(Placement(mixed, "ByName").Id, ChildKey, source));
+        Assert.Equal(mixed.SaveDesign(new()), unchanged);
+        foreach (string placement in new[] { "ByName", "ByCity" })
+        {
+            var changed = ReportDocument.Open(mixed.SetSubreportLink(new(Placement(mixed, placement).Id, ChildKey, CountrySource)));
+            Assert.Equal(new bool?[] { true, true }, States(changed));
+            Assert.Equal(CountrySource, Assert.Single(Placement(changed, placement).SubreportLinks!).Source);
+        }
+    }
+
     // The scanner has to split a formula where the engine's lexer does: each of these reads differently by letters and digits.
     [Theory]
     [InlineData("{T.a}=1Or {T.a}=2", true)]
