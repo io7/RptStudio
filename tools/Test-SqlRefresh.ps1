@@ -30,7 +30,18 @@ function Test-SqlRefresh([string]$folder) {
         $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
         Wait-For { (FormatControl 'RptStudioSqlServerOrderOK').Current.IsEnabled } 'chosen row order' | Out-Null
+        # The query starts after this moment, so its own timeout cannot come sooner than 20 seconds from here.
+        $script:refreshStarted = [Diagnostics.Stopwatch]::StartNew()
         InvokeFormat 'RptStudioSqlServerOrderOK'
+    }
+    # The preview still shows $page, and the export is byte for byte the PDF from before.
+    function Assert-SamePreview([int]$total, [string]$page, [byte[]]$complete) {
+        if ((Editor-Control 'RptStudioPrintPosition').Current.Name -cne "Page $total of $total" -or (Get-EditorValue 'RptStudioPrintText') -cne $page) {
+            throw 'The displayed page changed without a refresh.'
+        }
+        Remove-Item -LiteralPath $pdf -Force
+        Assert-ExportedPages $pdf @{ $total = $page }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($pdf)) -cne [Convert]::ToBase64String($complete)) { throw 'The exported PDF changed without a refresh.' }
     }
     function Open-MissingDatabase {
         Invoke-EditorButton 'RptStudioPrintSqlServer'
@@ -92,18 +103,24 @@ function Test-SqlRefresh([string]$folder) {
         # earlier rows as refreshed. The next dialog accepts the corrected database.
         Set-RefreshRows $db $null 1 'Later'
         $earlier = Get-EditorValue 'RptStudioPrintInput'
+        $lastPage = Get-EditorValue 'RptStudioPrintText'
+        $complete = [IO.File]::ReadAllBytes($pdf)
         Open-MissingDatabase
         InvokeFormat 'RptStudioSqlServerCancel'
         Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name -ceq 'Refresh cancelled.' } 'dismissed connection' | Out-Null
-        if ((Get-EditorValue 'RptStudioPrintInput') -cne $earlier -or (Editor-Control 'RptStudioPrintPosition').Current.Name -cne "Page $total of $total") {
-            throw 'A refused connection changed the earlier preview.'
-        }
+        if ((Get-EditorValue 'RptStudioPrintInput') -cne $earlier) { throw 'A refused connection changed the preview data.' }
+        Assert-SamePreview $total $lastPage $complete
         Open-MissingDatabase
         Wait-For {
             (FormatControl 'RptStudioSqlServerDatabase').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('tempdb')
             return $true
         } 'corrected database' | Out-Null
         InvokeFormat 'RptStudioSqlServerOK'
+        # The click is queued. Do not read the first error as the answer to the second attempt.
+        Wait-For {
+            $status = FindFormatControl 'RptStudioSqlServerStatus'
+            return !$status -or $status.Current.Name -cnotlike 'Cannot connect to SQL Server.*'
+        } 'second connection attempt' | Out-Null
         Wait-SqlCatalog
         Confirm-Order 0
 
@@ -123,19 +140,12 @@ function Test-SqlRefresh([string]$folder) {
         Set-RefreshRows $db $transaction 119 'Later'
         Start-Refresh 0
         Wait-For { (Get-WaitingRefreshes $db $transaction) -eq 1 } 'refresh that waits for the other transaction' 15 | Out-Null
-        $waiting = [Diagnostics.Stopwatch]::StartNew()
         if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled) { throw 'Export was available during a refresh.' }
         Invoke-EditorButton 'RptStudioPrintCancel'
         Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name -ceq 'Refresh cancelled.' } 'cancelled refresh' | Out-Null
         Wait-For { (Get-WaitingRefreshes $db $transaction) -eq 0 } 'end of the cancelled query on the server' 10 | Out-Null
-        # The query would time out by itself after 20 seconds.
-        if ($waiting.Elapsed.TotalSeconds -gt 17) { throw 'The query ended too late to show that Cancel stopped it.' }
-        if ((Editor-Control 'RptStudioPrintPosition').Current.Name -cne "Page $total of $total" -or (Get-EditorValue 'RptStudioPrintText') -cne $lastPage) {
-            throw 'Cancel changed the displayed page.'
-        }
-        Remove-Item -LiteralPath $pdf -Force
-        Assert-ExportedPages $pdf @{ $total = $lastPage }
-        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($pdf)) -cne [Convert]::ToBase64String($complete)) { throw 'Cancel changed the exported PDF.' }
+        if ($script:refreshStarted.Elapsed.TotalSeconds -gt 18) { throw 'The query ended too late to show that Cancel stopped it.' }
+        Assert-SamePreview $total $lastPage $complete
 
         # The next refresh times out. The earlier pages stay readable, but they cannot be exported.
         Start-Refresh 0

@@ -71,14 +71,16 @@ public sealed class ApplicationPrintTests
         return Enumerable.Range(1, first.Count).Select(n => n == 1 ? first.Text : PrintedReport.ReadPage(pdf, n).Text).ToArray();
     }
 
-    private static string[] CheckInvoice(PrintedReport printed, Customer customer)
+    private static string[] CheckInvoice(PrintedReport printed, Customer customer, int step = 0)
     {
+        var other = (customer.Id == Alder.Id ? Birch : Alder).Raised(step);
+        customer = customer.Raised(step);
         Assert.Empty(printed.Warnings);
         var pages = Pages(printed.Pdf);
         Assert.Equal(3, pages.Length);
         string text = string.Join("\n", pages);
         Assert.All(customer.Marks, mark => Assert.Contains(mark, text));
-        Assert.All((customer.Id == Alder.Id ? Birch : Alder).Marks, mark => Assert.DoesNotContain(mark, text));
+        Assert.All(other.Marks, mark => Assert.DoesNotContain(mark, text));
         // The child report lists every amount again below the statement.
         Assert.All(customer.Invoices, i => Assert.Contains(Money(i.Amount), pages[1]));
         Assert.Contains("$" + Money(customer.Total), pages[2]);
@@ -97,32 +99,37 @@ public sealed class ApplicationPrintTests
     public async Task SimultaneousCustomersNeverShareRows()
     {
         // Eight requests with different amounts. Each must print as it does on its own.
-        JsonObject Numbered(int i) => Request(i % 2 == 0 ? Alder : Birch, i);
+        static Customer Numbered(int i) => i % 2 == 0 ? Alder : Birch;
         var alone = new List<string[]>();
-        for (int i = 0; i < 8; i++) alone.Add(CheckInvoice(await PrintAsync(Numbered(i)), (i % 2 == 0 ? Alder : Birch).Raised(i)));
+        for (int i = 0; i < 8; i++) alone.Add(CheckInvoice(await PrintAsync(Request(Numbered(i), i)), Numbered(i), i));
         Assert.Equal(8, alone.Select(pages => string.Join("\n", pages)).Distinct().Count());
-        var together = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => PrintAsync(Numbered(i)))));
-        for (int i = 0; i < 8; i++) Assert.Equal(alone[i], Pages(together[i].Pdf));
+        var together = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => PrintAsync(Request(Numbered(i), i)))));
+        for (int i = 0; i < 8; i++) Assert.Equal(alone[i], CheckInvoice(together[i], Numbered(i), i));
     }
 
     [Fact]
     public async Task AFailedPrintLeavesNothingBehindForTheNextCustomer()
     {
-        // After each failure, print another customer than the last one that succeeded. A replay of
-        // the last good PDF would then show the wrong customer.
+        // The last good print and the failed one are both for Alder. Leftovers of either would
+        // show on Birch's invoice, which comes next. Then a valid retry prints Alder.
         var birch = CheckInvoice(await PrintAsync(Request(Birch)), Birch);
         var alder = CheckInvoice(await PrintAsync(Request(Alder)), Alder);
 
         var unanswered = Request(Alder);
         unanswered["parameters"]!.AsObject().Remove("Customer");
         Assert.Contains("Supply 'Customer'", (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(unanswered))).Message);
-        Assert.Equal(birch, CheckInvoice(await PrintAsync(Request(Birch)), Birch));
+        await PrintBoth();
 
-        // A valid retry of the failed request prints the first customer.
         var unreadable = Request(Alder);
         unreadable["tables"]!["invoice"]![0]!["amount_gross"] = "not an amount";
         Assert.Contains("amount_gross", (await Assert.ThrowsAnyAsync<Exception>(() => PrintAsync(unreadable))).Message);
-        Assert.Equal(alder, CheckInvoice(await PrintAsync(Request(Alder)), Alder));
+        await PrintBoth();
+
+        async Task PrintBoth()
+        {
+            Assert.Equal(birch, CheckInvoice(await PrintAsync(Request(Birch)), Birch));
+            Assert.Equal(alder, CheckInvoice(await PrintAsync(Request(Alder)), Alder));
+        }
     }
 
     [Theory]

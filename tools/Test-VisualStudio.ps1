@@ -803,24 +803,22 @@ EndGlobal
     Test-SavedRows $embeddedFixture -WithSubreport
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
-    if ($process) {
-        $process.Refresh()
-        if ($process.HasExited) { Write-Host "Visual Studio exited with code $($process.ExitCode)." }
-        else {
-            Write-Host "Window title: $($process.MainWindowTitle). Responding: $($process.Responding)."
-            # A dialog that never opened and one that UI Automation cannot read need different fixes.
-            foreach ($line in [RptStudioTestAutomation]::DescribeWindows($process)) { Write-Host "Window: $line" }
+    if ($process) { $process.Refresh() }
+    if ($process -and $process.HasExited) { Write-Host "Visual Studio exited with code $($process.ExitCode)." }
+    elseif ($process) {
+        Write-Host "Window title: $($process.MainWindowTitle). Responding: $($process.Responding)."
+        # A dialog that never opened and one that UI Automation cannot read need different fixes.
+        foreach ($line in [RptStudioTestAutomation]::DescribeWindows($process)) { Write-Host "Window: $line" }
+        if ($condition) {
+            $field = Find-Label
+            if ($field) { Write-Host "Visible label: $($field.Current.Value)" }
+            foreach ($id in 'RptStudioSelection','RptStudioReportTools') {
+                $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+                foreach ($e in Find-EditorControls $q) { Write-Host "$id '$($e.Current.Name)' at $($e.Current.BoundingRectangle)" }
+            }
         }
+        if ($ide) { Write-Host "Active document: $($ide.ActiveDocument.FullName). Active window: $($ide.ActiveWindow.Caption)." }
     }
-    if ($condition) {
-        $field = Find-Label
-        if ($field) { Write-Host "Visible label: $($field.Current.Value)" }
-        foreach ($id in 'RptStudioSelection','RptStudioReportTools') {
-            $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
-            foreach ($e in Find-EditorControls $q) { Write-Host "$id '$($e.Current.Name)' at $($e.Current.BoundingRectangle)" }
-        }
-    }
-    if ($ide) { Write-Host "Active document: $($ide.ActiveDocument.FullName). Active window: $($ide.ActiveWindow.Caption)." }
     if (Test-Path $activity) {
         ([xml](Get-Content $activity -Raw)).activity.entry | Where-Object type -eq 'Error' | Select-Object -Last 5 source,description | Format-List | Out-Host
     }

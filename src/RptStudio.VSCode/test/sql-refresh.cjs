@@ -26,25 +26,30 @@ async function create(target) {
   await report.save({fsPath: target}, true);
 }
 
+async function within(promise, description) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(description)), 60000); });
+  try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
+}
+
 // Starts tools/SqlRefreshRows.ps1. With hold, the rows stay uncommitted until commit().
 async function rows(count, label, hold) {
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.resolve(__dirname, '../../../tools/SqlRefreshRows.ps1'),
     '-Count', String(count), '-Label', label, ...(hold ? ['-Hold'] : [])], {stdio: ['pipe', 'pipe', 'inherit']});
   const exit = new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
-  if (!hold) return assert.equal(await exit, 0);
+  const stop = () => child.kill();
+  const finished = async () => assert.equal(await within(exit, 'SqlRefreshRows.ps1 did not finish'), 0);
+  if (!hold) {
+    try { return await finished(); } catch (error) { stop(); throw error; }
+  }
   exit.catch(() => {}); // read() reports a child that did not start.
   const lines = readline.createInterface({input: child.stdout})[Symbol.asyncIterator]();
-  const read = async () => {
-    let timer;
-    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('SqlRefreshRows.ps1 did not answer')), 30000); });
-    try { return (await Promise.race([lines.next(), late])).value; } finally { clearTimeout(timer); }
-  };
+  const read = async () => (await within(lines.next(), 'SqlRefreshRows.ps1 did not answer')).value;
   const ask = text => { child.stdin.write(text + '\n'); return read(); };
-  const stop = () => child.kill();
   try { assert.equal(await read(), 'held'); } catch (error) { stop(); throw error; }
   return {
     waiting: () => ask('waiting'),
-    commit: async () => { assert.equal(await ask('commit'), 'committed'); assert.equal(await exit, 0); },
+    commit: async () => { assert.equal(await ask('commit'), 'committed'); await finished(); },
     stop
   };
 }
@@ -63,6 +68,7 @@ async function refresh(file, output) {
     const text = dialog.locator('.print-text pre'), position = dialog.locator('.print-position'), message = dialog.locator('.print-message');
     await until(async () => await position.textContent() === 'Page 1 of 1', 'The preview without rows did not open');
 
+    let started;
     async function start(order, database = 'tempdb') {
       await button('Refresh from SQL Server…').click();
       for (const [label, value] of [['Server', server], ['Database', database]]) {
@@ -75,6 +81,8 @@ async function refresh(file, output) {
       await picker.getByText('SQL Server · Choose a table or view', {exact: true}).waitFor({timeout: 45000});
       await picker.getByText('dbo.' + TABLE, {exact: true}).click();
       await picker.getByText('Refresh dbo.' + TABLE + ' · Order rows by', {exact: true}).waitFor();
+      // The query starts after this moment, so its own timeout cannot come sooner than 20 seconds from here.
+      started = Date.now();
       await picker.getByText(order, {exact: true}).click();
     }
     let exports = 0;
@@ -136,13 +144,11 @@ async function refresh(file, output) {
     try {
       await start('RowNo');
       await until(async () => await other.waiting() === '1', 'The refresh did not wait for the other transaction', 15000);
-      const waitingSince = Date.now();
       assert.equal(await button('Save PDF…').isDisabled(), true, 'Export was available during a refresh');
       await button('Cancel refresh').click();
       await until(async () => await message.textContent() === 'Refresh cancelled.', 'The refresh did not cancel');
       await until(async () => await other.waiting() === '0', 'The cancelled query stayed on the server', 10000);
-      // The query would time out by itself after 20 seconds.
-      assert.ok(Date.now() - waitingSince < 17000, 'The query ended too late to show that Cancel stopped it');
+      assert.ok(Date.now() - started < 18000, 'The query ended too late to show that Cancel stopped it');
       assert.equal(await position.textContent(), 'Page ' + complete.total + ' of ' + complete.total);
       assert.equal(await text.textContent(), complete.pages.at(-1));
       assert.deepEqual(await save(), complete.pdf, 'Cancel changed the exported PDF');
