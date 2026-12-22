@@ -2,7 +2,7 @@
 
 Use `DataTableReport.RenderAsync(byte[] template, DataTable rows)` in `RptStudio.Printing` to render an existing native `.rpt` template from one flat in-memory `System.Data.DataTable`.
 
-The call produces the same PDF, warnings and on-demand subreport links as an equivalent flat JSON preview passed to `PrintedReport.RenderAsync`, without creating a database connection or writing a temporary JSON file.
+The call produces the same PDF and on-demand subreport links as an equivalent flat JSON preview passed to `PrintedReport.RenderAsync`, without creating a database connection or writing a temporary JSON file. The warnings are the same too, with one addition: a `DataTable` declares its columns, so a warning names each column that the report reads and the table lacks. Check that `PrintedReport.Warnings` is empty before you deliver the PDF.
 
 ## Usage example
 

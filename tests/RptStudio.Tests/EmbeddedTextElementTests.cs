@@ -221,7 +221,8 @@ public sealed class EmbeddedTextElementTests
         var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt"));
         using var data = JsonDocument.Parse("{\"rows\":" + rows + ",\"subreports\":{\"/1\":[]}}");
         var print = await PrintedReport.RenderAsync(file, data.RootElement);
-        Assert.Empty(print.Warnings);
+        if (rows.Contains("NoKey", StringComparison.Ordinal)) Assert.Contains("no column for customer.customer_id.", Assert.Single(print.Warnings));
+        else Assert.Empty(print.Warnings);
         using var pdf = PdfDocument.Open(print.Pdf);
         var page = Assert.Single(pdf.GetPages());
         var words = page.GetWords().ToArray();

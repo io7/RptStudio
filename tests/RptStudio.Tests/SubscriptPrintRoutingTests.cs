@@ -189,7 +189,8 @@ public sealed class SubscriptPrintRoutingTests
         var report = doc.InsertControl(new("", details, "Field", "TokenField", new(7000, 0, 2100, 200))
             { BindingKind = "Formula", Binding = "@JoinedToken" });
         var data = JsonNode.Parse("""
-            {"tables":{"shipment":[{"shipment_id":101,"mode_id":1,"currency_code":"USD"},{"shipment_id":102,"mode_id":2,"currency_code":"USD"},
+            {"tables":{"shipment":[{"shipment_id":101,"mode_id":1,"currency_code":"USD","carrier_id":null,"freight_cost":null,"weight_kg":null},
+                                   {"shipment_id":102,"mode_id":2,"currency_code":"USD"},
                                    {"shipment_id":103,"mode_id":1,"currency_code":"EUR"},{"shipment_id":104,"mode_id":3,"currency_code":"USD"}],
                        "shipment_mode":[{"mode_id":1,"name":"Train","code":"Rail"},{"mode_id":2,"code":"Road"},{"mode_id":3,"name":"Air","code":"Air"}]}}
             """)!;
@@ -287,7 +288,7 @@ public sealed class SubscriptPrintRoutingTests
         // The report declares the column even when every input row omits it.
         using var empty = JsonDocument.Parse("""[{"tier":"A","account_code":"Missing"}]""");
         result = await PrintedReport.RenderAsync(report, empty.RootElement);
-        Assert.Empty(result.Warnings);
+        Assert.Contains("no column for customer.name.", Assert.Single(result.Warnings));
         Assert.DoesNotContain("Missing", PrintedReport.ReadPage(result.Pdf, 1).Text);
     }
 

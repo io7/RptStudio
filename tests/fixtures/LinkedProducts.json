@@ -1,7 +1,7 @@
 {
   "tables": {
     "product": [
-      {"product_id": 1, "name": "Fir Desk", "sku": "DESK-A", "supplier_id": 20, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "0", "currency_code": "USD", "unit_price": 180, "image": "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAHElEQVR4nGO8Ku/KQA3ARBVTRg0aNWjUoBFsEADgCQFZX2Y9nAAAAABJRU5ErkJggg=="},
+      {"product_id": 1, "name": "Fir Desk", "sku": "DESK-A", "supplier_id": 20, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "0", "currency_code": "USD", "unit_price": 180, "weight_kg": null, "image": "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAHElEQVR4nGO8Ku/KQA3ARBVTRg0aNWjUoBFsEADgCQFZX2Y9nAAAAABJRU5ErkJggg=="},
       {"product_id": 2, "name": "Linen Chair", "sku": "CHAIR-B", "supplier_id": 10, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "0", "currency_code": "USD", "unit_price": 95, "image": "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAHElEQVR4nGNkn1XMQA3ARBVTRg0aNWjUoBFsEAA2hwE0VRATiwAAAABJRU5ErkJggg=="},
       {"product_id": 3, "name": "Unmatched Stool", "sku": "STOOL-X", "supplier_id": 99, "category_id": 40, "uom_id": 7, "is_active": "1"}
     ],
