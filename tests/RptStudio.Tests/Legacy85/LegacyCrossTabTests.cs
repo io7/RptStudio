@@ -80,7 +80,7 @@ public sealed class LegacyCrossTabTests
 
         string Day(int day) => MachineFormats.Current.ShortDate(new DateTime(2026, 4, day));
         Assert.Equal(["North South Total", $"{Day(1)} {first}", $"{Day(2)} {second}", totals],
-            PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n'));
+            PrintedReport.ReadPage(print.Pdf, 1).Text.ReplaceLineEndings("\n").Split('\n'));
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public sealed class LegacyCrossTabTests
     {
         var data = JsonSerializer.SerializeToElement(Orders);
         var print = await PrintedReport.RenderAsync(Upgrade(new() { DetailField = true }).Bytes, data);
-        var lines = PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n');
+        var lines = PrintedReport.ReadPage(print.Pdf, 1).Text.ReplaceLineEndings("\n").Split('\n');
         Assert.Equal(["North", "South", "North", "North South Total"], lines.Take(4));
         Assert.Equal("Total 16.00 7.00 23.00", lines[^1]);
     }
