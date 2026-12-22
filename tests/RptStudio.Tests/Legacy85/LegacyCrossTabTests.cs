@@ -193,6 +193,8 @@ public sealed class LegacyCrossTabTests
     [InlineData(null, "5 // OtherDetails.Amount")]
     [InlineData("Amount", "5 // {Order Details.Amount Due}")]
     [InlineData("Amount", "{Orders.Amount} // {Details.Amount}")]
+    [InlineData("Amount", "{Orders.Amount} // {Details .Amount}")]
+    [InlineData("Amount", "{Orders.Amount} // {Details.Amount }")]
     public void AFormulaCommentCannotRedirectAStoredGridMeasure(string? joinedField, string expression)
     {
         var result = Upgrade(new() { JoinedField = joinedField, FormulaExpression = expression });

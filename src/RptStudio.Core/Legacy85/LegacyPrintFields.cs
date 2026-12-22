@@ -29,8 +29,13 @@ internal sealed class LegacyPrintFields
         foreach (var match in Braced.Matches(text).Concat(Bare.Matches(text)))
         {
             string table = match.Groups[1].Value, column = match.Groups[2].Value;
-            if (seen.Add(column) || (match.Value[0] == '{' && query.Fields.ContainsKey((table, column))))
-                yield return (table, column);
+            bool first = seen.Add(column);
+            if (first) yield return (table, column);
+            // Only the secondary schema lookup trims the names.
+            if (match.Value[0] != '{') continue;
+            var key = (table.Trim(), column.Trim());
+            if ((!first || key != (table, column)) && query.Fields.ContainsKey(key))
+                yield return key;
         }
     }
 
