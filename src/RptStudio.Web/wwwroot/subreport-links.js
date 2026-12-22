@@ -71,7 +71,7 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
   const current = () => group().rows[parameter.selectedIndex];
   function sharedRows(row) {
     return groups.filter(g => g.obj.subreportId === group().obj.subreportId)
-      .flatMap(g => g.rows).filter(r => r.link.parameter === row.link.parameter && r.value);
+      .flatMap(g => g.rows).filter(r => r.link.parameter.toLowerCase() === row.link.parameter.toLowerCase() && r.value);
   }
   function updateFilter(row) {
     const linkedType = sources.find(f => f.source === row?.value)?.parameterType;
@@ -176,9 +176,10 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
         row = target;
       } else if (blank && group().rows.at(-1) === row) group().rows.push(newRow(row.link.canSetSelection));
     }
-    if (!row.value) {
-      const sibling = sharedRows(row).find(r => r.filtered);
-      if (sibling) { row.filtered = true; row.field = sibling.field; }
+    // The placements of one subreport share its data selection. A row that takes a parameter shows what another one has.
+    if (!row.value || row.link.isNew) {
+      const sibling = sharedRows(row).find(r => r !== row && !r.link.fixed);
+      if (sibling) { row.filtered = sibling.filtered; row.field = sibling.field; }
     }
     row.value = available.value;
     refresh(row);

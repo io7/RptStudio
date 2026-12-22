@@ -112,7 +112,7 @@ internal sealed partial class TemplateView
         {
             var obj = (TemplateObject)((ComboBoxItem)placement.SelectedItem).Tag;
             return drafts.Where(g => g.Key.SubreportId == obj.SubreportId).SelectMany(g => g.Value)
-                .Where(r => r.Parameter == row.Parameter && r.Value != null).ToArray();
+                .Where(r => r.Parameter.Equals(row.Parameter, StringComparison.OrdinalIgnoreCase) && r.Value != null).ToArray();
         }
         void ShowFilter(DraftLink? row)
         {
@@ -217,9 +217,10 @@ internal sealed partial class TemplateView
                 }
                 else if (blank && rows[rows.Count - 1] == row) rows.Add(NewLinkRow(row.Link.CanSetSelection));
             }
-            if (row.Value == null && SharedRows(row).FirstOrDefault(r => r.Filtered) is { } sibling)
+            // The placements of one subreport share its data selection. A row that takes a parameter shows what another one has.
+            if ((row.Value == null || row.IsNew) && SharedRows(row).FirstOrDefault(r => r != row && !r.Fixed) is { } sibling)
             {
-                row.Filtered = true;
+                row.Filtered = sibling.Filtered;
                 row.Field = sibling.Field;
             }
             row.Value = source;

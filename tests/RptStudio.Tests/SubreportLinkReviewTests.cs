@@ -173,4 +173,40 @@ public sealed partial class ControlTests
         Assert.Throws<ArgumentException>(() => none.SetSubreportLink(
             new(Placement(none, "ByName").Id, ChildKey, source, "Add") { SelectData = true, SelectionField = CitySource }));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedPlacementsStoreOneLinkStateWhicheverOfThemAskedForIt(bool reverse)
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        // One dialog OK: Select data is set on one placement's new parameter and left clear on the other's.
+        SubreportLinkChange[] changes = [NewLink(Placement(doc, "ByName").Id, CitySource, reverse ? null : CitySource),
+            NewLink(Placement(doc, "ByCity").Id, CitySource, reverse ? CitySource : null)];
+        byte[] written = doc.SetSubreportLinks(changes);
+        var result = ReportDocument.Open(written);
+        foreach (string placement in new[] { "ByName", "ByCity" })
+        {
+            var link = Placement(result, placement).SubreportLinks!.Single(l => l.Parameter == "Pm-" + CitySource);
+            Assert.Equal(((bool?)true, CitySource), (link.SelectData, link.SelectionField));
+            Assert.True(link.CanSetSelection);
+        }
+        Assert.Equal(written, result.SaveDesign(new()));
+        var mismatch = Assert.Throws<ArgumentException>(() => doc.SetSubreportLinks(
+            [changes[0] with { SelectData = true, SelectionField = CitySource }, changes[1] with { SelectData = false, SelectionField = null }]));
+        Assert.Contains("one selection field", mismatch.Message);
+    }
+
+    [Fact]
+    public void ALinkAddedToAFilteredSharedParameterIsStoredFiltered()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var source = Assert.Single(Placement(doc, "ByName").SubreportLinks!).Source;
+        var filtered = ReportDocument.Open(doc.SetSubreportLink(
+            new(Placement(doc, "ByName").Id, ChildKey, source) { SelectData = true, SelectionField = CitySource }));
+        var removed = ReportDocument.Open(filtered.SetSubreportLink(new(Placement(filtered, "ByName").Id, ChildKey, null, "Remove")));
+        var added = ReportDocument.Open(removed.SetSubreportLink(new(Placement(removed, "ByName").Id, ChildKey, source, "Add")));
+        var link = Assert.Single(Placement(added, "ByName").SubreportLinks!);
+        Assert.Equal(((bool?)true, CitySource), (link.SelectData, link.SelectionField));
+    }
 }

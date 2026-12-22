@@ -183,21 +183,33 @@ public sealed partial class ReportDocument
     }
 
     // Placements of one embedded report share its record selection, so a comparison filters every one of them. An edit that
-    // turns one on, or moves it to another field, needs a link to that parameter on each placement.
-    private void CheckSharedSelections(IReadOnlyList<SubreportLinkChange> changes, byte[] bytes)
+    // turns one on, or moves it to another field, needs a link to that parameter on each placement. Each link records the
+    // selection too, so a link that joins a filtered parameter is stored like the others.
+    private byte[] SettleSharedSelections(IReadOnlyList<SubreportLinkChange> changes, byte[] bytes)
     {
         var result = Open(bytes);
         foreach (var change in changes)
         {
             string child = controls[change.Id].SubreportId!, scope = change.Id[..change.Id.LastIndexOf(':')];
             var placements = result.Placements(scope, child);
+            var links = placements.SelectMany(o => Links(o, change.Parameter)).ToArray();
             var before = SelectionFields(Placements(scope, child), change.Parameter);
             if (SelectionFields(placements, change.Parameter).Except(before, StringComparer.OrdinalIgnoreCase).Any() &&
                 placements.Any(o => !Links(o, change.Parameter).Any()))
                 throw new ArgumentException($"Another placement uses this subreport and has no link to '{change.Parameter}', " +
                     "so selecting data with it would filter that placement too. Link it on every placement of the subreport, " +
                     "or clear Select data in subreport based on field.");
+
+            var direct = links.Where(l => l.SelectData != true).ToArray();
+            var shared = links.Where(l => l.SelectData == true && l.CanSetSelection).Select(l => l.SelectionField!)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (change.Action is not ("Add" or "Create") || direct.Length == 0 || shared.Length != 1) continue;
+            var (part, _) = result.WritableScope(scope);
+            var field = NativeSubreportSelection.Fields(result.WritableScope(child).Part).Single(f => f.Source == shared[0]);
+            bytes = result.WriteContents(part, NativeSubreportLink.SetSelection(part, direct, field));
+            result = Open(bytes);
         }
+        return bytes;
     }
 
     private LayoutObject[] Placements(string scope, string child) =>

@@ -355,16 +355,13 @@ public sealed partial class ReportDocument
             if (edited.Count < changes.Count) current = Open(bytes);
         }
         if (changes.Count == 0) return (byte[])original.Clone();
-        CheckSharedSelections(changes, bytes);
-        return bytes;
+        return SettleSharedSelections(changes, bytes);
     }
 
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        byte[] bytes = ApplySubreportLink(change);
-        CheckSharedSelections([change], bytes);
-        return bytes;
+        return SettleSharedSelections([change], ApplySubreportLink(change));
     }
 
     private byte[] ApplySubreportLink(SubreportLinkChange change)
