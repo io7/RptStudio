@@ -50,25 +50,4 @@ public sealed partial class ReportDocument
             throw new ArgumentException("RptStudio cannot link a new parameter in this subreport.");
         return bytes;
     }
-
-    // Placements of one embedded report share its record selection. A comparison with a new parameter would filter every
-    // one of them, so each needs its own link to that parameter.
-    private void CheckNewParameterSelections(IReadOnlyList<SubreportLinkChange> changes, byte[] bytes)
-    {
-        var added = changes.Where(c => c.Action == "Create" && c.SelectData == true).ToArray();
-        if (added.Length == 0) return;
-        var result = Open(bytes);
-        foreach (var change in added)
-        {
-            var placement = controls[change.Id];
-            var (child, _) = WritableScope(placement.SubreportId!);
-            if (NativeParameterAuthoring.Read(child, new HashSet<int>(), true).Parameters
-                .Any(p => p.Name.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase))) continue;
-            var (_, parent) = result.WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
-            if (parent.Sections.SelectMany(s => s.Objects).Any(o => o.SubreportId == placement.SubreportId &&
-                    o.SubreportLinks?.Any(l => l.Parameter.Equals(change.Parameter, StringComparison.OrdinalIgnoreCase)) != true))
-                throw new ArgumentException("Another placement uses this subreport, and selecting data with a new parameter would filter it too. " +
-                    "Link an existing parameter on this placement, or clear Select data in subreport based on field.");
-        }
-    }
 }

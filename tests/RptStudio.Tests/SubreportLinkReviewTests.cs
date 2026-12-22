@@ -138,4 +138,39 @@ public sealed partial class ControlTests
         Assert.Contains("\"Pending\"", SharedRule(cleared));
         Assert.False(Assert.Single(Assert.Single(Subreports(cleared)).SubreportLinks!).SelectData);
     }
+
+    // Without data selection a link leaves the shared child alone. Turning selection on later filters every placement.
+    [Fact]
+    public void SelectionTurnedOnInASecondEditNeedsEveryPlacementLinked()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var one = ReportDocument.Open(doc.SetSubreportLink(NewLink(Placement(doc, "ByName").Id, CitySource)));
+        var link = Placement(one, "ByName").SubreportLinks!.Single(l => l.Parameter == "Pm-" + CitySource);
+        SubreportLinkChange Select(ReportDocument source, string placement) =>
+            new(Placement(source, placement).Id, link.Parameter, CitySource) { SelectData = true, SelectionField = CitySource };
+
+        var error = Assert.Throws<ArgumentException>(() => one.SetSubreportLink(Select(one, "ByName")));
+        Assert.Contains("Another placement uses this subreport", error.Message);
+        Assert.Throws<ArgumentException>(() => new NativeEdit(one.Layout.Revision!, SetSubreportLinks: [Select(one, "ByName")]).Apply(one));
+
+        // Linking the other placement in the same edit, or before, lets the selection on.
+        var add = new SubreportLinkChange(Placement(one, "ByCity").Id, link.Parameter, NameSource, "Add");
+        var together = ReportDocument.Open(one.SetSubreportLinks([add, Select(one, "ByName")]));
+        Assert.All(new[] { "ByName", "ByCity" }, name =>
+            Assert.True(Placement(together, name).SubreportLinks!.Single(l => l.Parameter == link.Parameter).SelectData));
+    }
+
+    [Fact]
+    public void AnOrdinaryParameterAlsoNeedsEveryPlacementBeforeItSelectsData()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var unlinked = ReportDocument.Open(doc.SetSubreportLink(new(Placement(doc, "ByCity").Id, ChildKey, null, "Remove")));
+        var source = Assert.Single(Placement(unlinked, "ByName").SubreportLinks!).Source;
+        Assert.Throws<ArgumentException>(() => unlinked.SetSubreportLink(
+            new(Placement(unlinked, "ByName").Id, ChildKey, source) { SelectData = true, SelectionField = CitySource }));
+
+        var none = ReportDocument.Open(unlinked.SetSubreportLink(new(Placement(unlinked, "ByName").Id, ChildKey, null, "Remove")));
+        Assert.Throws<ArgumentException>(() => none.SetSubreportLink(
+            new(Placement(none, "ByName").Id, ChildKey, source, "Add") { SelectData = true, SelectionField = CitySource }));
+    }
 }

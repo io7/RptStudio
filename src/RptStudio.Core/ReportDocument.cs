@@ -355,7 +355,7 @@ public sealed partial class ReportDocument
             if (edited.Count < changes.Count) current = Open(bytes);
         }
         if (changes.Count == 0) return (byte[])original.Clone();
-        CheckNewParameterSelections(changes, bytes);
+        CheckSharedSelections(changes, bytes);
         return bytes;
     }
 
@@ -363,7 +363,7 @@ public sealed partial class ReportDocument
     {
         ArgumentNullException.ThrowIfNull(change);
         byte[] bytes = ApplySubreportLink(change);
-        CheckNewParameterSelections([change], bytes);
+        CheckSharedSelections([change], bytes);
         return bytes;
     }
 

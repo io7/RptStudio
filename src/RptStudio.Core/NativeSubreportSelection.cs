@@ -181,4 +181,31 @@ public sealed partial class ReportDocument
         var field = next == null ? null : NativeSubreportSelection.Fields(child).Single(f => f.Source == next);
         return document.WriteContents(parent, NativeSubreportLink.SetSelection(parent, modified, field));
     }
+
+    // Placements of one embedded report share its record selection, so a comparison filters every one of them. An edit that
+    // turns one on, or moves it to another field, needs a link to that parameter on each placement.
+    private void CheckSharedSelections(IReadOnlyList<SubreportLinkChange> changes, byte[] bytes)
+    {
+        var result = Open(bytes);
+        foreach (var change in changes)
+        {
+            string child = controls[change.Id].SubreportId!, scope = change.Id[..change.Id.LastIndexOf(':')];
+            var placements = result.Placements(scope, child);
+            var before = SelectionFields(Placements(scope, child), change.Parameter);
+            if (SelectionFields(placements, change.Parameter).Except(before, StringComparer.OrdinalIgnoreCase).Any() &&
+                placements.Any(o => !Links(o, change.Parameter).Any()))
+                throw new ArgumentException($"Another placement uses this subreport and has no link to '{change.Parameter}', " +
+                    "so selecting data with it would filter that placement too. Link it on every placement of the subreport, " +
+                    "or clear Select data in subreport based on field.");
+        }
+    }
+
+    private LayoutObject[] Placements(string scope, string child) =>
+        WritableScope(scope).Layout.Sections.SelectMany(s => s.Objects).Where(o => o.SubreportId == child).ToArray();
+
+    private static IEnumerable<SubreportFieldLink> Links(LayoutObject placement, string parameter) =>
+        (placement.SubreportLinks ?? []).Where(l => l.Parameter.Equals(parameter, StringComparison.OrdinalIgnoreCase));
+
+    private static string?[] SelectionFields(IEnumerable<LayoutObject> placements, string parameter) =>
+        placements.SelectMany(o => Links(o, parameter)).Where(l => l.SelectData == true).Select(l => l.SelectionField).ToArray();
 }
