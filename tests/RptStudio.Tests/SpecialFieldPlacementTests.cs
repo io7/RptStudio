@@ -103,6 +103,18 @@ public sealed class SpecialFieldPlacementTests
     }
 
     [Fact]
+    public void RecordNumberKeepsItsPlacesWhenTheNameIsSpelledInAnotherCase()
+    {
+        var original = Sample("CustomerStatement.rpt");
+        var bounds = new ObjectBounds(0, 0, 900, 240);
+        Assert.Contains("Details", Assert.Throws<ArgumentException>(() =>
+            Place(original, "", "Page footer", "record number", bounds)).Message);
+        Assert.Contains("Details", Assert.Throws<ArgumentException>(() =>
+            Place(original, "/1", "Report header", "RECORD NUMBER", bounds)).Message);
+        AssertNativePlacement(Place(original, "", "Details", "record number", bounds, "Lower"), "", "Lower", "Record Number", 6);
+    }
+
+    [Fact]
     public async Task EditorsPlaceMoveAndReopenTheAddedFields()
     {
         static async Task<byte[]> Run(string command, byte[] file, byte[]? request = null)

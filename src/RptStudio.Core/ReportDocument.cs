@@ -216,7 +216,10 @@ public sealed partial class ReportDocument
         }
         // Printing numbers records only beside the rows: in Details and the main report's group headers.
         string band = layout.Sections[request.Section].Name;
-        if (request is { BindingKind: "Special", Binding: "Record Number" } && band != "Details" &&
+        // The field lookup ignores case, so check the field it found and not the requested spelling.
+        string? special = request.BindingKind == "Special"
+            ? part.ReportFields.Resolve(request.BindingKind, request.Binding).Field.Source : null;
+        if (special == "Record Number" && band != "Details" &&
             !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
             throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
         return WriteContents(part, section.Insert(part, request));
