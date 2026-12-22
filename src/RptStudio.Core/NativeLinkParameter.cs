@@ -33,7 +33,10 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
     {
         if (Header(record) is not { } header) return null;
         int at = record.Schema is 0x0700 or 0x0701 ? AcceptanceFlags(record, header.AfterId, header.Type) : -1;
-        bool single = at >= 0 && record.ReadInt16BE(at + 2) <= 1 && record.ReadInt16BE(at + 4) == 0;
+        // A link feeds one discrete value, so the parameter takes neither several values (the third flag word) nor a
+        // range (the fifth). Some stored parameters set neither kind word, so the fourth, discrete, is not required.
+        bool single = at >= 0 && record.Data.Length - at >= 10 && record.ReadInt16BE(at + 2) <= 1 && record.ReadInt16BE(at + 4) == 0 &&
+            record.ReadInt16BE(at + 8) == 0;
         bool pm = header.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase);
         bool linkable = single && record.ReadInt16BE(at) == 0 && !pm;
         // SP40 sets the word after the prompt text on a parameter that a link created, and makes it nullable.

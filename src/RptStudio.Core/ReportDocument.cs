@@ -377,7 +377,8 @@ public sealed partial class ReportDocument
         {
             var target = table.Available.SingleOrDefault(p => p.Parameter == change.Parameter);
             if (target == null || field?.ParameterType != target.Type)
-                throw new ArgumentException("Choose an unlinked child parameter and a compatible parent source.");
+                throw new ArgumentException("Choose an unlinked child parameter and a compatible parent source. " +
+                    "A link feeds one discrete value, so a parameter that takes a range or several values cannot be linked.");
             return WriteContents(part, NativeSubreportLink.Add(part, table, target, field));
         }
         var link = table.Existing.SingleOrDefault(l => l.Parameter == change.Parameter)

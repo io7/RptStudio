@@ -209,4 +209,32 @@ public sealed partial class ControlTests
         var link = Assert.Single(Placement(added, "ByName").SubreportLinks!);
         Assert.Equal(((bool?)true, CitySource), (link.SelectData, link.SelectionField));
     }
+
+    [Theory]
+    [InlineData("Pm-CReport_Models_Customer.CustomerCity")]
+    [InlineData("Chosen city")]
+    public void ARangeParameterIsNotALinkTarget(string name)
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var declared = ReportDocument.Open(doc.SetParameter(new("/7", "Create",
+            Definition: new ParameterDefinition { Name = name, Type = "String", ValueKind = "Range" })));
+        var placement = Placement(declared, "ByName");
+        Assert.DoesNotContain(placement.SubreportLinkParameters ?? [], p => p.Parameter == name);
+        var refused = Assert.Throws<ArgumentException>(() => declared.SetSubreportLink(new(placement.Id, name, CitySource, "Add")));
+        Assert.Contains("one discrete value", refused.Message);
+        if (!name.StartsWith("Pm-", StringComparison.Ordinal)) return;
+        var error = Assert.Throws<ArgumentException>(() => declared.SetSubreportLink(NewLink(placement.Id, CitySource)));
+        Assert.Contains("or a range", error.Message);
+    }
+
+    [Fact]
+    public void ARangeParameterOfTheParentIsNotALinkSource()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var declared = ReportDocument.Open(doc.SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Cities", Type = "String", ValueKind = "Range" })));
+        Assert.DoesNotContain(declared.Layout.SubreportLinkFields!, f => f.Source == "?Cities");
+        var error = Assert.Throws<ArgumentException>(() => declared.SetSubreportLink(NewLink(Placement(declared, "ByName").Id, "?Cities")));
+        Assert.Contains("single-value parameter", error.Message);
+    }
 }
