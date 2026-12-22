@@ -35,6 +35,8 @@ internal static class LegacyChartWriter
 
         LegacyChartPlan PlanOne(LegacyObject obj)
         {
+            if ((uint)obj.Placement.Left > short.MaxValue || (uint)obj.Placement.Top > short.MaxValue)
+                return new("The chart position is outside the native editor's range of 0 to 32,767 twips.");
             var chart = obj.Chart;
             if (chart == null) return new("The chart definition could not be read.");
             var definition = chart.Definition;

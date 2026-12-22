@@ -45,11 +45,12 @@ internal static class PrintChartPalette
                 chart.SeriesFunction != AggregateFunction.Sum || chart.CategoryFields is not [var field] ||
                 chart.Palette.Count == 0 || plots[group.Key].ToArray() is not [var plot]) continue;
 
-            if (columnCharts.Any(o => o.Name == chart.Name && o.Bounds == chart.Bounds))
+            if (section is (SectionType.ReportHeader or SectionType.ReportFooter) &&
+                columnCharts.Any(o => o.Name == chart.Name && o.Bounds == chart.Bounds) &&
+                ApplyUserDefined(report, plot, rows, selected, chart,
+                    RdlConverter.SubreportRdlName("", field), RdlConverter.SubreportRdlName("", chart.SeriesField)))
             {
-                if (section is SectionType.ReportHeader or SectionType.ReportFooter)
-                    changed |= ApplyUserDefined(report, plot, rows, selected, chart,
-                        RdlConverter.SubreportRdlName("", field), RdlConverter.SubreportRdlName("", chart.SeriesField));
+                changed = true;
                 continue;
             }
             if (section != SectionType.ReportHeader || chart.CategoryConditions is not [GroupCondition.Monthly] ||

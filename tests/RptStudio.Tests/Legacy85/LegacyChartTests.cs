@@ -99,11 +99,20 @@ public sealed class LegacyChartTests
         Assert.Equal(("Amount", function), (chart.SeriesField, chart.SeriesFunction));
     }
 
-    [Theory]
+    [Theory, Culture("en-US")]
     [InlineData("Placed", 0, "1/1/2026", "1/2/2026")]
     [InlineData("Placed", 4, "1/2026", "2/2026")]
     [InlineData("Seller", 0, "North", "South")]
-    public async Task TheCopyPrintsOneColumnPerGroupInItsOwnColor(string group, int interval, string first, string second)
+    public Task TheCopyPrintsOneColumnPerGroupInItsOwnColor(string group, int interval, string first, string second) =>
+        AssertColumns(group, interval, first, second);
+
+    [Theory, Culture("nb-NO")]
+    [InlineData(0, "01.01.2026", "02.01.2026")]
+    [InlineData(4, "2026-01", "2026-02")]
+    public Task DateGroupsUseTheLocalPrintedLabels(int interval, string first, string second) =>
+        AssertColumns("Placed", interval, first, second);
+
+    private static async Task AssertColumns(string group, int interval, string first, string second)
     {
         var archive = new ChartArchive { Group = group, Interval = interval }.Report();
         var bytes = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp).Bytes;
@@ -146,6 +155,19 @@ public sealed class LegacyChartTests
         var chart = Assert.Single(Charts(Parse(result.Bytes)));
         Assert.Contains("Gross", chart.SeriesField);
         Assert.Equal(AggregateFunction.Sum, chart.SeriesFunction);
+    }
+
+    [Theory]
+    [InlineData(-20)]
+    [InlineData(32768)]
+    public void AnUnrepresentablePositionOmitsOnlyTheChart(int left)
+    {
+        var archive = new ChartArchive { Left = left }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        var loss = Assert.Single(result.Losses, l => l.Kind == "Chart");
+        Assert.Contains("position", loss.Message);
+        Assert.Equal(left, Assert.Single(result.Placeholders).Bounds.Left);
+        Assert.Empty(Charts(Parse(result.Bytes)));
     }
 
     [Theory]
@@ -223,6 +245,7 @@ public sealed class LegacyChartTests
     private sealed class ChartArchive
     {
         internal string Group { get; init; } = "Placed";
+        internal int Left { get; init; } = 60;
         internal int Interval { get; init; }
         internal int Operation { get; init; }
         internal bool PlotFormula { get; init; }
@@ -417,7 +440,7 @@ public sealed class LegacyChartTests
         {
             Begin("RDChartObject", "chart");
             Begin("RDSectionContainerRef", "bounds");
-            Ref(section); Int(60); Int(40); Int(0); Int(0); Int(10800); Int(5400); Zero(16);
+            Ref(section); Int(Left); Int(40); Int(0); Int(0); Int(10800); Int(5400); Zero(16);
             Begin("RDReportObjectFormat", "format");
             Version(); Word(1); Word(0); Word(6); Word(1); Word(0); Word(0); Version(); Zero(12);
             Begin("RDAdornmentType", "border");

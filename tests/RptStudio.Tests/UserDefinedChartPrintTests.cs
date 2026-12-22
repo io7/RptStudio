@@ -137,6 +137,23 @@ public sealed class UserDefinedChartPrintTests
     }
 
     [Fact, Culture("en-US")]
+    public void MonthlyHeaderKeepsItsPaletteWhenVectorColumnsCannotShowTheValues()
+    {
+        var (report, layout) = Report("Ticket totals", "Ticket totals", "month");
+        report.Groups.Clear();
+        var chart = Assert.IsType<ChartObject>(Assert.Single(report.Sections[1].Objects));
+        chart.CategoryConditions.Add(GroupCondition.Monthly);
+        report.Sections[1] = new Section { Type = SectionType.ReportHeader, HeightTwips = 7200, Objects = [chart] };
+        var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true,
+            keyedDescriptions: true, rowSentinel: true));
+        var rows = Rows(("2031-01-10", "north", -2m), ("2031-02-20", "south", 3m));
+        var printed = XDocument.Parse(PrintChartPalette.Apply(report, rdl, rows, layout));
+        XNamespace ns = printed.Root!.Name.Namespace;
+        var series = printed.Descendants(ns + "ChartSeries").ToArray();
+        Assert.Equal(Palette.Take(2), series.Select(s => s.Descendants(ns + "BackgroundColor").Single().Value));
+    }
+
+    [Fact, Culture("en-US")]
     public void UnmeasuredShapesKeepTheEngineChart()
     {
         var (report, layout, rdl) = Converted("day");
