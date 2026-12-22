@@ -157,6 +157,38 @@ public sealed class MixedParameterValueTests
         Assert.Equal("Missing parameter values. Supply 'Names'.", error.Message);
     }
 
+    // A group on a DateTime field gives the selection midnight as well as any other time.
+    [Theory]
+    [InlineData(true, "Discrete", "=", """["2024-01-04T00:00:00","2024-01-05T00:00:00"]""")]
+    [InlineData(true, "Discrete", "In", """["2024-01-04T00:00:00","2024-01-05T00:00:00"]""")]
+    [InlineData(true, "Range", "=", """[{"lower":"2024-01-04T00:00:00","upper":"2024-01-04T00:00:00"},{"lower":"2024-01-04T12:00:00","upper":"2024-01-05T00:00:00"}]""")]
+    [InlineData(true, "DiscreteAndRange", "In", """["2024-01-05T00:00:00",{"lower":"2024-01-03T12:00:00","upper":"2024-01-04T08:00:00"}]""")]
+    [InlineData(false, "Discrete", "=", "\"2024-01-04T00:00:00\"")]
+    public async Task AGroupAtMidnightIsComparedAsADateTime(bool multiple, string kind, string op, string answers)
+    {
+        const string stamp = "customer.since_date";
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
+        doc = ReportDocument.Open(doc.SetParameter(new("", "Create")
+        {
+            Definition = new() { Name = "Names", Type = "DateTime", AllowMultipleValues = multiple, ValueKind = kind }
+        }));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", stamp, "Ascending") { Interval = "BySecond", SumField = "customer.customer_id" }));
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", slot.Name, "Crystal", "Boolean", "{" + stamp + "} " + op + " {?Names}")
+            { Kind = slot.Kind, Ordinal = slot.Ordinal }));
+        // Each customer number is a power of two, so a group's subtotal names its record.
+        (int Id, string Stamp)[] stamps = [(1, "2024-01-04T00:00:00"), (2, "2024-01-04T09:00:00"), (4, "2024-01-05T00:00:00"), (8, "2024-01-06T00:00:00")];
+        var data = new JsonObject
+        {
+            ["rows"] = new JsonArray(stamps.Select(s => (JsonNode)new JsonObject { ["customer.customer_id"] = s.Id, [stamp] = s.Stamp }).ToArray()),
+            ["parameters"] = new JsonObject { ["Names"] = JsonNode.Parse(answers) }
+        };
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+        var subtotals = PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries)
+            .Where(line => System.Text.RegularExpressions.Regex.IsMatch(line, @"^\d+([.,]00)?$")).Select(line => int.Parse(line.Split('.', ',')[0]));
+        Assert.Equal(multiple ? [1, 4] : [1], subtotals);
+    }
+
     // An entry without a bound would be a range that holds every value.
     [Theory]
     [InlineData("DiscreteAndRange", "[5,null]", NullEntry)]

@@ -1407,3 +1407,16 @@ fn a_list_stays_a_type_mismatch_outside_a_direct_equality() {
         );
     }
 }
+
+#[test]
+fn a_date_compares_with_a_datetime_as_its_midnight() {
+    let day = "Date(2024, 1, 4)";
+    let midnight = "DateTime(2024, 1, 4, 0, 0, 0)";
+    let morning = "DateTime(2024, 1, 4, 9, 0, 0)";
+    assert!(boolean(&format!("{day} = {midnight}")));
+    assert!(boolean(&format!("{midnight} = [{day}]")));
+    assert!(boolean(&format!("{day} In [{midnight}, {morning}]")));
+    assert!(boolean(&format!("{day} In [{midnight} To {morning}]")));
+    assert!(boolean(&format!("{day} < {morning}")));
+    assert!(!boolean(&format!("{morning} = {day}")));
+}

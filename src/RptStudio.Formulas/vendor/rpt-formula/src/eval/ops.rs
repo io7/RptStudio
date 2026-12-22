@@ -598,6 +598,9 @@ pub(crate) fn compare(l: &Value, r: &Value) -> Result<std::cmp::Ordering, EvalEr
         (Value::Date(a), Value::Date(b)) => Ok(a.cmp(b)),
         (Value::Time(a), Value::Time(b)) => Ok(a.cmp(b)),
         (Value::DateTime(ad, at), Value::DateTime(bd, bt)) => Ok((ad, at).cmp(&(bd, bt))),
+        // A date counts as its midnight. Group selection gets a DateTime at midnight as a date.
+        (Value::Date(a), Value::DateTime(bd, bt)) => Ok((a, &Time::from_seconds(0)).cmp(&(bd, bt))),
+        (Value::DateTime(ad, at), Value::Date(b)) => Ok((ad, at).cmp(&(b, &Time::from_seconds(0)))),
         (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(b)),
         _ => match (l.as_number(), r.as_number()) {
             (Some(a), Some(b)) => a
