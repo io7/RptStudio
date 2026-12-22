@@ -172,6 +172,8 @@ public sealed class LegacyCrossTabTests
     [Theory]
     [InlineData("{Orders.Amount} / 2")]
     [InlineData("5")]
+    [InlineData("5 // {Orders.Amount}")]
+    [InlineData("5 // Details.AmountTax")]
     public void AGridBindsToItsOwnTableWhenAnotherTableOnlyDeclaresTheColumns(string expression)
     {
         var result = Upgrade(new() { JoinedField = "Amount", FormulaExpression = expression });
@@ -181,6 +183,17 @@ public sealed class LegacyCrossTabTests
         PrintScripts.Configure(report, ReportDocument.Open(result.Bytes).Layout, savedRows: false);
         foreach (var name in new[] { "Region", "Ordered", "Amount" })
             Assert.Equal("Orders", Assert.Single(report.Fields.OfType<DatabaseField>(), f => f.ColumnName == name).TableName);
+    }
+
+    [Theory]
+    [InlineData("Amount", "5 // {Details.Amount}")]
+    [InlineData("Amount", "5 // OtherDetails.Amount")]
+    [InlineData(null, "5 // OtherDetails.Amount")]
+    public void AFormulaCommentCannotRedirectAStoredGridMeasure(string? joinedField, string expression)
+    {
+        var result = Upgrade(new() { JoinedField = joinedField, FormulaExpression = expression });
+        Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Cross-tab").Message);
+        Assert.DoesNotContain(ReportDocument.Open(result.Bytes).Layout.Sections.SelectMany(s => s.Objects), o => o.CrossTab != null);
     }
 
     [Fact]

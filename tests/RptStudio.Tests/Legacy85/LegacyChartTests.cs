@@ -225,12 +225,34 @@ public sealed class LegacyChartTests
     [Fact]
     public void DroppingAnUnusedDeclarationDoesNotResolveThePrintedSeriesTable()
     {
-        var archive = new ChartArchive { JoinedColumn = "Amount", ConstantFormula = true }.Report();
+        var archive = new ChartArchive { JoinedColumn = "Amount", ConstantFormula = "5" }.Report();
         var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
         var report = Parse(result.Bytes);
         Assert.Single(report.Fields.OfType<DatabaseField>(), f => f.ColumnName == "Amount");
         Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Chart").Message);
         Assert.Empty(Charts(report));
+    }
+
+    [Theory]
+    [InlineData("5 // {Details.Customer}")]
+    [InlineData("5 // details.customer")]
+    public void AFormulaCommentCannotRedirectAChartGroup(string expression)
+    {
+        var archive = new ChartArchive { JoinedColumn = "Customer", Group = "Customer", ConstantFormula = expression }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Chart").Message);
+        Assert.Empty(Charts(Parse(result.Bytes)));
+    }
+
+    [Theory]
+    [InlineData("5 // {OldOrders.Amount}")]
+    [InlineData("5 // {OldOrders.Placed}")]
+    public void AnObsoleteTableNameCannotTakeASingleTablesChartField(string expression)
+    {
+        var archive = new ChartArchive { ConstantFormula = expression }.Report();
+        var result = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Contains("more than one table", Assert.Single(result.Losses, l => l.Kind == "Chart").Message);
+        Assert.Empty(Charts(Parse(result.Bytes)));
     }
 
     [Theory]
@@ -356,7 +378,7 @@ public sealed class LegacyChartTests
         internal string Amount { get; init; } = "Amount";
         internal string FormulaName { get; init; } = "Gross";
         internal string? JoinedColumn { get; init; }
-        internal bool ConstantFormula { get; init; }
+        internal string? ConstantFormula { get; init; }
         internal bool ReportSummary { get; init; }
         internal bool InGroupFooter { get; init; }
         internal bool AlsoInHeader { get; init; }
@@ -475,7 +497,7 @@ public sealed class LegacyChartTests
             if (JoinedColumn == "Placed") Column("Placed", 9, 4, "Details");
             if (JoinedColumn == "Customer") Column("Customer", 4, 4, "Details");
             Int(2);
-            if (ConstantFormula) Formula("gross", FormulaName, "5", 0);
+            if (ConstantFormula != null) Formula("gross", FormulaName, ConstantFormula, 0);
             else Formula("gross", FormulaName, "{Orders." + Amount + "} * 2", 0, Amount);
             Formula("order", "Group #1 Order", "if IsNull ({Orders." + Group + "}) then 2 else 2", 5, Group);
             Int(0); // special fields

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Converter;
 
 namespace RptStudio.Core.Legacy85;
@@ -12,6 +13,13 @@ internal sealed class LegacyPrintFields
     private readonly HashSet<int> unresolved = [];
     private readonly bool formulaClash;
 
+    // Match the print reader's braced and bare references. It assigns table
+    // names from raw formula text, including comments and string literals
+    // that have no entry in the saved dependency list.
+    private static readonly Regex QualifiedColumn = new(
+        @"\{(?<table>[A-Za-z_][A-Za-z0-9_ ]*(?:;\d+)?)\.(?<column>[A-Za-z_][A-Za-z0-9_ ]*)\}" +
+        @"|(?<![{@#?.\w])(?<table>[A-Za-z_][A-Za-z0-9_]*)\.(?<column>[A-Za-z_][A-Za-z0-9_]*)(?!\w)");
+
     internal LegacyPrintFields(LegacyModel model, QuerySessionWriter query, LegacyCrossTabPlan? grid)
     {
         var referenced = LegacyFieldManagerWriter.CollectReferencedFieldIds(model);
@@ -21,17 +29,28 @@ internal sealed class LegacyPrintFields
         else if (!model.Objects.Any(o => o.Kind == 7)) return;
 
         var schema = query.Fields.Keys.ToLookup(f => PrintName(f.Column), StringComparer.OrdinalIgnoreCase);
+        var claims = model.FieldPools[1].Concat(model.SelectionFormulas)
+            .Select(id => model.Fields.GetValueOrDefault(id)?.Source ?? "")
+            .SelectMany(text => QualifiedColumn.Matches(text))
+            .ToLookup(m => m.Groups["column"].Value, m => m.Groups["table"].Value, StringComparer.OrdinalIgnoreCase);
         var columns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (int id in model.FieldPools[0].Where(referenced.Contains))
         {
             string source = model.Fields[id].Source ??
                 throw new InvalidDataException("Database field is missing its table.column source.");
-            string name = PrintName(source[(source.IndexOf('.') + 1)..]);
+            int dot = source.IndexOf('.');
+            if (dot <= 0 || dot >= source.Length - 1) throw new InvalidDataException($"Invalid database field source '{source}'.");
+            string column = source[(dot + 1)..];
+            string name = PrintName(column);
             if (!columns.TryAdd(name, id))
             {
                 shared.Add(columns[name]);
                 shared.Add(id);
             }
+            // Formula claims are applied before the query schema is consulted.
+            // Even the name of a table no longer in the report can take the field.
+            if (claims[column].Any(table => !table.Equals(source[..dot], StringComparison.OrdinalIgnoreCase)))
+                shared.Add(id);
             if (schema[name].Skip(1).Any()) unresolved.Add(id);
         }
 
@@ -45,7 +64,7 @@ internal sealed class LegacyPrintFields
     // Report groups and grids retain their qualified bindings. Only a chart
     // series loses its table name and needs a unique owner in the full schema.
     internal string? ChartProblem(int category, int value) =>
-        Problem(shared.Contains(category) || unresolved.Contains(value));
+        Problem(shared.Contains(category) || shared.Contains(value) || unresolved.Contains(value));
     internal string? GridProblem(int row, int column, int measure) =>
         Problem(shared.Contains(row) || shared.Contains(column) || shared.Contains(measure));
 
