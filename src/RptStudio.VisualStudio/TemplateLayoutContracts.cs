@@ -194,6 +194,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinks { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? OtherSubreportLinks { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinkParameters { get; set; }
+    [DataMember] public bool CanLinkNewParameter { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool CanSetDestination { get; set; }
     [DataMember] public bool CanDelete { get; set; }
