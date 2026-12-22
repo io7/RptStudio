@@ -59,7 +59,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 string name = parameter.Name.TrimStart('?');
                 if (!layout.Parameters.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException($"Unknown preview parameter '{name}'.");
-                layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckSingleShape(parameter.Value);
+                layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckAnswer(parameter.Value);
                 if (!explicitParameters.TryAdd("?" + name, parameter.Value))
                     throw new ArgumentException($"Duplicate preview parameter '{name}'.");
             }
@@ -74,6 +74,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
             throw new ArgumentException("Choose a JSON array of up to 5,000 rows.");
+        foreach (var row in data.EnumerateArray()) layout?.Inputs?.CheckRowAnswers(row);
 
         IEnumerable<JsonElement> inputRows = data.EnumerateArray();
         if (layout != null && !string.IsNullOrWhiteSpace(layout.Selections.Record))

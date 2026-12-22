@@ -82,6 +82,15 @@ internal sealed class FormulaInputs
         }
     }
 
+    // A preview row can answer a parameter for itself, as {?name}. Check it as given, before
+    // saved selections are added to it.
+    internal void CheckRowAnswers(JsonElement row)
+    {
+        if (row.ValueKind != JsonValueKind.Object) return;
+        foreach (var field in row.EnumerateObject())
+            if (field.Name.StartsWith('?')) Prompts.GetValueOrDefault(field.Name[1..])?.CheckListEntries(field.Value);
+    }
+
     internal JsonElement Bind(JsonElement record, JsonElement boundPrompts = default)
     {
         var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);

@@ -1156,12 +1156,12 @@ impl Parser {
             } else if self.eat_op(op::GE) {
                 op::GE
             } else if self.eat_op(op::NE) {
-                op::NE
+                op::CASE_NE
             } else if self.eat_op(op::EQ) {
-                op::EQ
+                op::CASE_EQ
             } else {
                 self.diag("expected a comparison after `Is`");
-                op::EQ
+                op::CASE_EQ
             };
             let rhs = self.parse_additive();
             return binary(code, subject.clone(), rhs);
@@ -1172,7 +1172,7 @@ impl Parser {
             let range = binary(op::RANGE_TO, lo, hi);
             binary(op::IN, subject.clone(), range)
         } else {
-            binary(op::EQ, subject.clone(), lo)
+            binary(op::CASE_EQ, subject.clone(), lo)
         }
     }
 

@@ -17,7 +17,9 @@ public sealed partial class ControlTests
         var byName = Placement(doc, "ByName");
         var oldLink = Assert.Single(byName.SubreportLinks!);
         Assert.Equal((ChildKey, CustomerTable + ".CustomerName", (byte)11), (oldLink.Parameter, oldLink.Source, oldLink.Type));
-        Assert.DoesNotContain(doc.Layout.SubreportLinkFields!, field => field.Source.EndsWith(".CustomerID"));
+        // A number can create its own link parameter, but it cannot feed the existing String parameter.
+        Assert.DoesNotContain(doc.Layout.SubreportLinkFields!, field => field.ParameterType == oldLink.Type && field.Source.EndsWith(".CustomerID"));
+        Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(new(byName.Id, ChildKey, CustomerTable + ".CustomerID")));
         var change = new SubreportLinkChange(byName.Id, ChildKey, CustomerTable + ".CustomerCity");
         Assert.Equal(original, doc.SetSubreportLink(change with { Source = oldLink.Source }));
         var heading = Placement(doc, "Text1");

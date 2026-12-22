@@ -25,13 +25,22 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     return option;
   }
   const placements = layout.sections.flatMap(section => section.objects).filter(o => o.subreportId);
-  const groups = placements.map(obj => ({
-    obj, fields:layout.subreports.find(child => child.id === obj.subreportId)?.layout.subreportSelectionFields ?? [], rows: [
+  // Only Number and String values can create their own link parameter.
+  const createsParameter = source => [6,11].includes(source.parameterType);
+  const toRow = link => ({link, value:link.source ?? null, filtered:link.selectData === true, field:link.selectionField ?? null});
+  // The blank row becomes "Pm-<source>" when a source is added to it.
+  const newRow = canSetSelection => toRow({parameter:"", isNew:true, canSetSelection});
+  const groups = placements.map(obj => {
+    const fields = layout.subreports.find(child => child.id === obj.subreportId)?.layout.subreportSelectionFields;
+    const rows = [
       ...(obj.subreportLinks ?? []),
       ...(obj.subreportLinkParameters ?? []),
       ...(obj.otherSubreportLinks ?? []).map(link => ({...link, fixed:true}))
-    ].map(link => ({link, value:link.source ?? null, filtered:link.selectData === true, field:link.selectionField ?? null}))
-  }));
+    ].map(toRow);
+    if (!readOnly && obj.canLinkNewParameter && sources.some(createsParameter)) rows.push(newRow(fields != null));
+    return {obj, fields:fields ?? [], rows};
+  });
+  const parameterName = row => !row.link.isNew ? row.link.parameter : row.value ? row.link.parameter + " (new)" : "New parameter";
   const dialog = make("dialog", null, "format-dialog subreport-links");
   dialog.setAttribute("aria-labelledby", "links-title");
   const header = make("header"), title = make("h2","Subreport Links");
@@ -62,10 +71,12 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
   const current = () => group().rows[parameter.selectedIndex];
   function sharedRows(row) {
     return groups.filter(g => g.obj.subreportId === group().obj.subreportId)
-      .flatMap(g => g.rows).filter(r => r.link.parameter === row.link.parameter && r.value);
+      .flatMap(g => g.rows).filter(r => r.link.parameter.toLowerCase() === row.link.parameter.toLowerCase() && r.value);
   }
   function updateFilter(row) {
-    const linkedType = sources.find(f => f.source === row?.value)?.parameterType;
+    // A stored source that no new link can take is not listed, so its link gives the value type.
+    const storedType = row?.value && row.value === row.link.source ? (row.link.type === 4 ? 6 : row.link.type) : undefined;
+    const linkedType = sources.find(f => f.source === row?.value)?.parameterType ?? storedType;
     const choices = group().fields.filter(f => f.parameterType === linkedType);
     const childTables = new Set(choices.map(f => tableOf(f.source)).filter(Boolean));
     field.replaceChildren();
@@ -102,7 +113,8 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     const row = current();
     available.replaceChildren();
     for (const source of sources) {
-      if (row && !row.link.fixed && (row.link.source ? source.type : source.parameterType) !== row.link.type) continue;
+      if (row?.link.isNew) { if (!createsParameter(source)) continue; }
+      else if (row && !row.link.fixed && (row.link.source ? source.type : source.parameterType) !== row.link.type) continue;
       available.add(sourceOption(source.source,source.source));
     }
     if (row?.value) available.value = row.value;
@@ -114,33 +126,76 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
       row?.filtered && sharedRows(row).length > 1 ? "This field filters each placement that uses this subreport parameter." : "";
     updateActions();
   }
-  function refresh() {
+  function refresh(selectedRow = current()) {
+    parameter.replaceChildren();
     linked.replaceChildren();
-    for (const row of group().rows) if (row.value) linked.add(sourceOption(row.value,row.link.parameter));
+    for (const row of group().rows) {
+      parameter.add(new Option(parameterName(row),row.link.parameter));
+      if (row.value) linked.add(sourceOption(row.value,row.link.parameter));
+    }
+    parameter.selectedIndex = Math.max(0,group().rows.indexOf(selectedRow));
+    parameter.disabled = !group().rows.length;
     showParameter();
   }
   function choosePlacement() {
-    parameter.replaceChildren();
-    for (const row of group().rows) parameter.add(new Option(row.link.parameter,row.link.parameter));
-    parameter.disabled = !group().rows.length;
-    refresh();
+    refresh(group().rows[0]);
   }
   placement.onchange = choosePlacement;
   parameter.onchange = showParameter;
   available.onchange = updateActions;
   linked.onchange = () => { if (linked.value) { parameter.value = linked.value; showParameter(); } };
+  // SP40's name for a link parameter is "Pm-" and the source. Its data selection starts on the child's column of the same name.
+  function nameNewRow(row, source) {
+    const name = "Pm-" + source;
+    const existing = group().rows.find(r => r !== row && r.link.parameter.toLowerCase() === name.toLowerCase());
+    if (existing) return existing;
+    row.link.parameter = name;
+    const type = sources.find(f => f.source === source).parameterType;
+    const column = value => value.slice(value.lastIndexOf(".") + 1).toLowerCase();
+    let matches = group().fields.filter(f => f.parameterType === type && f.source === source);
+    if (!matches.length && tableOf(source))
+      matches = group().fields.filter(f => f.parameterType === type && column(f.source) === column(source));
+    row.filtered = row.link.canSetSelection && matches.length === 1;
+    row.field = row.filtered ? matches[0].source : null;
+    return row;
+  }
   assign.onclick = () => {
     if (assign.disabled) return;
-    const row = current();
-    if (!row.value) {
-      const sibling = sharedRows(row).find(r => r.filtered);
-      if (sibling) { row.filtered = true; row.field = sibling.field; }
+    let row = current();
+    if (row.link.isNew) {
+      const blank = !row.value, target = nameNewRow(row,available.value);
+      const refused = target === row ? "" :
+        target.value || target.link.fixed ? "This placement already links " + target.link.parameter + "." :
+        target.link.type !== sources.find(f => f.source === available.value).parameterType ?
+          "The subreport parameter " + target.link.parameter + " takes another value type." : "";
+      if (refused) {
+        refresh(target);
+        status.textContent = refused;
+        return;
+      }
+      if (target !== row) {
+        if (row.value) group().rows.splice(group().rows.indexOf(row),1);
+        row = target;
+      } else if (blank && group().rows.at(-1) === row) group().rows.push(newRow(row.link.canSetSelection));
+    }
+    // The placements of one subreport share its data selection. A row that takes a parameter shows what another one has.
+    if (!row.value || row.link.isNew) {
+      const sibling = sharedRows(row).find(r => r !== row && !r.link.fixed);
+      if (sibling) { row.filtered = sibling.filtered; row.field = sibling.field; }
     }
     row.value = available.value;
-    refresh();
+    refresh(row);
   };
   available.ondblclick = assign.onclick;
-  remove.onclick = () => { if (!remove.disabled) { current().value = null; refresh(); } };
+  remove.onclick = () => {
+    if (remove.disabled) return;
+    const row = current();
+    row.value = null;
+    if (!row.link.isNew) return refresh(row);
+    // A new parameter that loses its link is not created.
+    group().rows.splice(group().rows.indexOf(row),1);
+    refresh(group().rows.at(-1));
+  };
   cancel.onclick = () => dialog.close();
   let saving = false;
   ok.onclick = async () => {
@@ -149,7 +204,8 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     for (const {obj,rows} of groups) for (const row of rows) {
       const changedFilter = row.value && (row.filtered !== (row.link.selectData === true) || row.field !== (row.link.selectionField ?? null));
       if (!changedFilter && row.value === (row.link.source ?? null)) continue;
-      const change = {id:obj.id,parameter:row.link.parameter,source:row.value,action:!row.value ? "Remove" : row.link.source ? "Change" : "Add"};
+      const change = {id:obj.id,parameter:row.link.parameter,source:row.value,
+        action:!row.value ? "Remove" : row.link.isNew ? "Create" : row.link.source ? "Change" : "Add"};
       if (changedFilter) { change.selectData = row.filtered; change.selectionField = row.field; }
       changes.push(change);
     }

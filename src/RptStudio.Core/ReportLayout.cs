@@ -51,6 +51,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? Binding { get; init; }
     internal (string Source, int ModelIndex)? PlacedSummary { get; init; }
     internal byte? SummaryOperation { get; init; }
+    internal int SummaryParameter { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
@@ -69,6 +70,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? OtherSubreportLinks { get; init; }
     internal NativeSubreportLink.Table? LinkTable { get; init; }
+    /// <summary>A link on this placement can create its child parameter.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanLinkNewParameter { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -143,10 +147,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<SubreportLinkField>? SubreportSelectionFields { get; init; }
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateFields { get; init; } = [];
-    public IReadOnlyList<string> GroupDateIntervals => GroupDateFields.Count > 0 || Groups.Any(g => g.CanEditInterval) ? NativeGroupRecords.CalendarIntervals : [];
+    // The intervals each of GroupDateFields offers: calendar ones, time-of-day ones or both.
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> GroupFieldIntervals { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>();
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
+    public bool CanSummarizeReport { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormulaComponentGroup>? FormulaVocabulary => Revision == null ? null : FormulaComponents.Vocabulary;
     public IReadOnlyList<FormulaComponentGroup> FormulaReferences => FormulaComponents.ForReport(this);
@@ -221,6 +228,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
         var linkParameterTypes = new HashSet<byte>();
+        bool canLinkNew = false;
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
 
@@ -342,11 +350,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 }
             }
             else if (obj is FieldObject { SummaryFunction: null } &&
-                control is { SummarySlot: int populationSlot, Reference: { } populationSummary } &&
-                part.ReportFields.SummaryOperation(populationSlot) is byte populationOperation and (7 or 8))
+                control is { SummarySlot: int statisticSlot, Reference: { } statisticSummary } &&
+                part.ReportFields.PrintedStatistic(statisticSlot) is { } statistic)
             {
-                display = display with { Detail = populationSummary, SummaryOperation = populationOperation };
-                if (part.ReportFields.SummarySource(populationSlot) is { } qualified)
+                display = display with { Detail = statisticSummary, SummaryOperation = statistic.Operation, SummaryParameter = statistic.Parameter };
+                if (part.ReportFields.SummarySource(statisticSlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
             }
             // The general parser splits a dotted reference at the first period and skips
@@ -414,11 +422,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
+                    bool canCreate = links != null && children[sub.SubdocumentIndex].Layout.CanCreateParameter;
+                    canLinkNew |= canCreate;
                     var editable = links?.Existing.Select(l => l.Parameter).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
                     var otherLinks = sub.Links.Where(l => !editable.Contains(l.Key)).Select(l => new SubreportFieldLink(l.Key, l.Value, 0)).ToArray();
                     display = display with { OtherSubreportLinks = otherLinks.Length > 0 ? otherLinks : null, SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
                         SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
-                        SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
+                        SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null, CanLinkNewParameter = canCreate };
                 }
                 else display = display with { Detail = "The embedded design is unavailable." };
             }
@@ -517,6 +527,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections, nativeTotals);
         part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
+        part.ReportSummaryFooter = sections.Select((section, i) => (section, i))
+            .Where(p => p.section.Type == SectionType.ReportFooter &&
+                part.WritableSections.TryGetValue(bands[p.i].FileIndex, out var written) && part.SummaryPool?.CanPlace(written) == true)
+            .Select(p => (int?)p.i).FirstOrDefault();
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -558,14 +572,18 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
                 NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
-            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : linkSources.Values
-                .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
+            // A range source is read for stored links, but no new link takes it.
+            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 && !canLinkNew ? null : linkSources.Values
+                .Where(f => !f.Range && (linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType) ||
+                    canLinkNew && NativeSubreportLink.NewParameterType(f.ParameterType) != null))
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
+            GroupFieldIntervals = part.GroupInsertion?.FieldIntervals ?? new(),
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],
+            CanSummarizeReport = part.ReportSummaryFooter != null,
             Functions = ReportScripts.Functions(part),
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),

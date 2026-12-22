@@ -14,6 +14,8 @@ public sealed record SubreportLinkField(string Source, byte Type)
     public byte ParameterType => NativeSubreportLink.ParameterType(Type);
     internal byte Pool { get; init; }
     internal int Slot { get; init; }
+    // A parameter that takes a range. Stored links keep it as a source, and no new link takes it.
+    internal bool Range { get; init; }
 }
 public sealed record SubreportLinkParameter(string Parameter, byte Type)
 {
@@ -27,11 +29,19 @@ public sealed record SubreportFieldLink(string Parameter, string Source, byte Ty
     public bool? SelectData { get; init; }
     public string? SelectionField { get; init; }
     internal int RecordIndex { get; init; }
+    // The child field handle that a filtered link stores. It can name a field that no new selection offers.
+    internal SubreportLinkField? Selection { get; init; }
 }
 
 internal static class NativeSubreportLink
 {
     internal sealed record Table(int Start, int End, IReadOnlyList<SubreportFieldLink> Existing, IReadOnlyList<SubreportLinkParameter> Available);
+
+    /// <summary>SP40's name for the parameter a link creates: <c>Pm-Table.Column</c>, <c>Pm-@Formula</c> or <c>Pm-?Parameter</c>.</summary>
+    internal static string NewParameterName(string source) => "Pm-" + source;
+
+    /// <summary>The type of the parameter a link can create for a source value, or null. Only these two have an SP40 example.</summary>
+    internal static string? NewParameterType(byte parameterType) => parameterType switch { 6 => "Number", 11 => "String", _ => null };
 
     // Crystal stores an Int32 source field feeding a Number child parameter in the Boyum reports.
     internal static byte ParameterType(byte fieldType) => fieldType == 4 ? (byte)6 : fieldType;
@@ -59,9 +69,10 @@ internal static class NativeSubreportLink
         var parameters = child.Records.Where(r => r.Tag == 122).Select(NativeLinkParameter.Read).OfType<NativeLinkParameter>().ToArray();
         var byId = parameters.ToLookup(p => p.Id);
         var scalarNames = child.ReportFields.Choices.Where(f => f.Kind == "Parameter").Select(f => f.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var targets = parameters.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
-            .Select(g => g.First()).Where(p => p.ScalarType.HasValue && uniqueIds.Contains(p.Id) && scalarNames.Contains("?" + p.Name))
+        var named = parameters.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
+            .Select(g => g.First()).Where(p => uniqueIds.Contains(p.Id) && scalarNames.Contains("?" + p.Name))
             .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var targets = named.Values.Where(p => (p.ScalarType ?? p.PmType).HasValue).ToArray();
         var selection = NativeSubreportSelection.Formula(child);
         var found = new List<SubreportFieldLink>();
         for (int i = start + 1; i < end; i++)
@@ -81,24 +92,29 @@ internal static class NativeSubreportLink
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
             string? selectionField = null;
+            SubreportLinkField? selected = null;
             if (filtered)
             {
                 int pool = tail[5], slot = BinaryPrimitives.ReadUInt16BigEndian(tail[6..]);
                 selectionField = pool == 0 ? child.DatabaseFields.Declared.FirstOrDefault(f => f.Slot == slot)?.Source
                     : child.ReportFields.LinkSources.FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
+                if (selectionField != null) selected = new(selectionField, field.Type) { Pool = (byte)pool, Slot = slot };
             }
             bool canSelect = selection != null && (direct || selectionField != null &&
                 NativeSubreportSelection.Find(selection.Text, selectionField, matches[0].Name) != null);
-            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField,
+            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField, Selection = selected,
                 CanSetSelection = canSelect,
-                CanRemove = (direct || canSelect) && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == field.ParameterType });
+                // Removing a link would strand its Pm- parameter, which Field Explorer cannot delete.
+                CanRemove = (direct || canSelect) && named.TryGetValue(matches[0].Name, out var target) && target.StoredType == field.ParameterType });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).ToArray();
-        var fieldTypes = sources.Values.Select(f => f.ParameterType).ToHashSet();
-        var available = targets.Values.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains(p.ScalarType!.Value))
-            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => new SubreportLinkParameter(p.Name, p.ScalarType!.Value) { EngineId = p.Id, CanSetSelection = selection != null }).ToArray();
-        return unique.Length == 0 && available.Length == 0 ? null : new(start, end, unique, available);
+        var fieldTypes = sources.Values.Where(f => !f.Range).Select(f => f.ParameterType).ToHashSet();
+        var available = targets.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains((p.ScalarType ?? p.PmType)!.Value))
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(p => new SubreportLinkParameter(p.Name, (p.ScalarType ?? p.PmType)!.Value) { EngineId = p.Id, CanSetSelection = selection != null }).ToArray();
+        // An empty table still takes a link to a new parameter.
+        return new(start, end, unique, available);
     }
 
     internal static byte[] Add(ReportDefinitionPart part, Table table, SubreportLinkParameter target, SubreportLinkField field)

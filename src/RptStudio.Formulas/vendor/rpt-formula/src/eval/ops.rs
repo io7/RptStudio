@@ -95,6 +95,14 @@ pub(super) fn apply_unary(code: u8, v: Value) -> Result<Value, EvalError> {
 /// Apply a binary operator to two already-evaluated values. `And`/`Or` reach it only when the left
 /// operand did not decide them ([`short_circuits`]). Shared by the tree-walker and the bytecode VM.
 pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalError> {
+    // `<>` against several values could mean "none of them" or "differs from any of them". Refuse
+    // it, also where the single value is null.
+    if code == op::NE && (single_against_array(&l, &r) || single_against_array(&r, &l)) {
+        return Err(EvalError::Formula(
+            "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                .into(),
+        ));
+    }
     // Ranges are built even from null bounds; everything else propagates Null.
     if !op::is_range(code) && (l.is_null() || r.is_null()) {
         // Comparisons against Null are false (the engine's null comparisons never hold).
@@ -102,6 +110,8 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
             code,
             op::EQ
                 | op::NE
+                | op::CASE_EQ
+                | op::CASE_NE
                 | op::LT
                 | op::GT
                 | op::GE
@@ -159,8 +169,12 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
             let (a, b) = (coerce_text(&l)?, coerce_text(&r)?);
             Ok(Value::Str(a + &b))
         }
-        op::EQ => Ok(Value::Bool(values_eq(&l, &r)?)),
-        op::NE => Ok(Value::Bool(!values_eq(&l, &r)?)),
+        // The designer writes `{Field} = {?Param}` for a multiple-value parameter too, so a single
+        // value against an array is membership. Its elements are values, ranges or both.
+        op::EQ if single_against_array(&l, &r) => value_in(&l, &r),
+        op::EQ if single_against_array(&r, &l) => value_in(&r, &l),
+        op::EQ | op::CASE_EQ => Ok(Value::Bool(values_eq(&l, &r)?)),
+        op::NE | op::CASE_NE => Ok(Value::Bool(!values_eq(&l, &r)?)),
         op::LT | op::GT | op::GE | op::LE => {
             let ord = compare(&l, &r)?;
             Ok(Value::Bool(match code {
@@ -556,6 +570,12 @@ fn sub(l: Value, r: Value) -> Result<Value, EvalError> {
     }
 }
 
+/// Whether a comparison sets one value, `l`, against a list of them, `r`. A `Case` test never does: it has its
+/// own codes and keeps plain equality.
+fn single_against_array(l: &Value, r: &Value) -> bool {
+    matches!(r, Value::Array(_)) && !matches!(l, Value::Array(_) | Value::Range { .. })
+}
+
 /// Equality across the scalar types (Number/Currency compare numerically; strings are
 /// case-sensitive, matching the formula language).
 ///
@@ -582,6 +602,9 @@ pub(crate) fn compare(l: &Value, r: &Value) -> Result<std::cmp::Ordering, EvalEr
         (Value::Date(a), Value::Date(b)) => Ok(a.cmp(b)),
         (Value::Time(a), Value::Time(b)) => Ok(a.cmp(b)),
         (Value::DateTime(ad, at), Value::DateTime(bd, bt)) => Ok((ad, at).cmp(&(bd, bt))),
+        // A date counts as its midnight. Group selection gets a DateTime at midnight as a date.
+        (Value::Date(a), Value::DateTime(bd, bt)) => Ok((a, &Time::from_seconds(0)).cmp(&(bd, bt))),
+        (Value::DateTime(ad, at), Value::Date(b)) => Ok((ad, at).cmp(&(b, &Time::from_seconds(0)))),
         (Value::Bool(a), Value::Bool(b)) => Ok(a.cmp(b)),
         _ => match (l.as_number(), r.as_number()) {
             (Some(a), Some(b)) => a

@@ -1690,10 +1690,9 @@ function syntheticReport() {
       ]
     }],
     groups: [
-      {id: ':g0', canEditOrder: true, canEditInterval: true},
+      {id: ':g0', canEditOrder: true, canEditInterval: true, intervals: ['Daily', 'Monthly', 'Quarterly']},
       {id: ':g1', canEditOrder: true, canEditInterval: false}
     ],
-    groupDateIntervals: ['Daily', 'Monthly', 'Quarterly'],
     subreports: [{
       id: '/1',
       layout: {

@@ -27,9 +27,10 @@ internal sealed class NativeGroupInsertion
 
     private Dictionary<string, NativeGroupField> Bindings { get; init; } = new(StringComparer.Ordinal);
     internal string[] Fields => Bindings.Values.OrderBy(f => f.Pool)
-        .ThenBy(f => f.IsDate)
+        .ThenBy(f => f.Intervals.Count > 0)
         .ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).Select(f => f.Source).ToArray();
-    internal string[] DateFields => Bindings.Values.Where(f => f.IsDate).Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    internal string[] DateFields => Bindings.Values.Where(f => f.Intervals.Count > 0).Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    internal Dictionary<string, IReadOnlyList<string>> FieldIntervals => DateFields.ToDictionary(f => f, f => Bindings[f].Intervals, StringComparer.Ordinal);
     internal required string[] SumFields { get; init; }
 
     internal static NativeGroupInsertion? Read(ReportDefinitionPart part, ReportDefinition report, Section[] display,
@@ -115,11 +116,13 @@ internal sealed class NativeGroupInsertion
             }
         }
 
-        var dates = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "DateTime" && !f.TimeOnly)
-            .Select(f => f.TableName + "." + f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The parser calls Date, Time and DateTime columns "DateTime"; the stored type says which.
+        var timeOnly = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "DateTime")
+            .ToLookup(f => f.TableName + "." + f.ColumnName, f => f.TimeOnly, StringComparer.OrdinalIgnoreCase);
         var known = part.DatabaseFields.Declared.Where(f => (f.NativeType is
             { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 } or { Type: 11, Width: > 0, ByteLength: > 0 } ||
-            f.NativeType is ({ Type: 9, Width: 4, ByteLength: 4 } or { Type: 15, Width: 8, ByteLength: 8 }) && dates.Contains(f.Source)) &&
+            f.NativeType is ({ Type: 9, Width: 4, ByteLength: 4 } or { Type: 15, Width: 8, ByteLength: 8 }) && timeOnly[f.Source].Contains(false) ||
+            f.NativeType is { Type: 10, Width: 4, ByteLength: 4 } && timeOnly[f.Source].Contains(true)) &&
             f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
         var bindings = known.Select(NativeGroupField.Database).Concat(FormulaGroups(part, report, formulaStart, formulas))
             .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
@@ -240,9 +243,11 @@ internal sealed class NativeGroupInsertion
         if (request.Field == null || !Bindings.TryGetValue(request.Field, out var field) ||
             request.SumField != null && !SumFields.Contains(request.SumField, StringComparer.Ordinal))
             throw new ArgumentException("Choose a group field and optional numeric sum from this report.");
-        int interval = request.Interval == null ? 0 : NativeGroupRecords.CalendarIntervals.IndexOf(request.Interval);
-        if (interval < 0 || request.Interval != null && !field.IsDate)
-            throw new ArgumentException("Choose a calendar interval for a date or date-time group.");
+        // Without a choice, a date or date-time breaks on each day and a time on each second.
+        string? chosen = request.Interval ?? (field.Intervals.Count > 0 ? field.Intervals[0] : null);
+        if (chosen != null && !field.Intervals.Contains(chosen))
+            throw new ArgumentException("Choose an interval that this date, time or date-time field supports.");
+        int interval = chosen == null ? 0 : NativeGroupRecords.IntervalOrdinal(chosen);
         var sum = request.SumField == null ? null : part.DatabaseFields.Resolve(request.SumField);
         var bytes = (byte[])part.Payload.Clone();
         // Once grouped, the field's record sort can only be changed through

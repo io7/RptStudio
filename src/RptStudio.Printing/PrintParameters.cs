@@ -94,7 +94,11 @@ internal static class PrintParameters
                     throw new ArgumentException($"Supply '{field.Name}' in preview data to apply this record selection.");
             }, recordText: new TextRangeSelection(report, overrides));
         return ranges.Select(pair => new RangePrompt(fields[pair.Key].Name, fields[pair.Key].PromptText,
-            ParameterInterval.Kind(fields[pair.Key]), pair.Value)).ToArray();
+            ParameterInterval.Kind(fields[pair.Key]), pair.Value)
+            {
+                Multiple = prompts?.GetValueOrDefault(pair.Key) is { Multiple: true, Range: true },
+                Discrete = prompts?.GetValueOrDefault(pair.Key)?.Discrete == true
+            }).ToArray();
 
         void Read(JsonElement values)
         {
@@ -106,7 +110,7 @@ internal static class PrintParameters
                 if (!seen.Add(field.Name)) throw new ArgumentException($"Duplicate print parameter '{field.Name}'.");
                 var v = property.Value;
                 var prompt = prompts?.GetValueOrDefault(field.Name);
-                prompt?.CheckSingleShape(v);
+                prompt?.CheckAnswer(v);
                 if (prompt is { Multiple: true })
                 {
                     if (v.ValueKind == JsonValueKind.Null)

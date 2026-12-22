@@ -182,6 +182,7 @@ internal static partial class FormulaEngine
             row = wrapped;
         }
         else clock = PrintClock.Read(stored: layout.FixedPrintClock);
+        layout.Inputs?.CheckRowAnswers(row);
         if (saved?.Count > 0 || supplied.ValueKind != JsonValueKind.Undefined)
         {
             var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
@@ -194,7 +195,7 @@ internal static partial class FormulaEngine
                 {
                     if (!layout.Parameters.Any(p => p.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase)))
                         throw new ArgumentException($"Unknown preview parameter '{parameter.Name}'.");
-                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckSingleShape(parameter.Value);
+                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckAnswer(parameter.Value);
                     if (!fields.TryAdd("?" + parameter.Name, parameter.Value)) throw new ArgumentException($"Duplicate preview parameter '{parameter.Name}'.");
                 }
             }

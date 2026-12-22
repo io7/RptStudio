@@ -564,6 +564,7 @@ internal static class PrintConditionalFormats
 
         var rules = new List<FormulaEngine.Rule>();
         var placedRules = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
+        var formatInputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var elementTargets = new List<PrintTextElements.ElementStyle>();
         var elementRules = new Dictionary<string, PrintTextElements.ElementStyle>();
         var displayFields = new Dictionary<ReportObject, PrintDisplayTarget>();
@@ -640,6 +641,10 @@ internal static class PrintConditionalFormats
                             style.PrintedName = name;
                             plan.AddPrintCondition(layout, modelObj, new(PrintTextElements.PrintedValue, layout.Formulas[name], check, "@" + name, fileIndex, modelObj) { TextElement = style });
                         }
+                        // The value itself needs the qualified column even when
+                        // the run's style is static or reads only the page number.
+                        if (style.Element.IsField && style.Element.Text.Length > 2)
+                            formatInputs.Add(style.Element.Text[1..^1]);
                         if (style.Element.FontRules.Count == 0) continue;
                         elementTargets.Add(style);
                         foreach (var rule in style.Element.FontRules)
@@ -743,7 +748,13 @@ internal static class PrintConditionalFormats
                 { TextElement = element, DisplayFormat = displayFormat, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticRules.Contains(key) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
+            if (check.Error != null) continue;
+            formatInputs.UnionWith(check.References.Select(reference => reference.Name));
+            if (script.Current != null && (rule.Property == "SuppressDuplicate" || check.Identifiers.Contains("currentfieldvalue")))
+                formatInputs.Add(script.Current);
         }
+        PlacedFieldBindings.RegisterFormatInputs(report, formatInputs, tables, reserve);
+
         void MarkStaticDetailsShadows()
         {
             foreach (var obj in staticDetailsShadows)

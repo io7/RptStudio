@@ -59,19 +59,22 @@ public sealed partial class ReportDocument
     }
 
     private byte[] WriteParameters(ReportDefinitionPart part, NativeParameterAuthoring.Result result) =>
-        WriteContents(part, storage =>
+        WriteContents(part, storage => ParameterContents(storage, part, result));
+
+    // Writes the design's PromptManager stream and returns its new Contents.
+    private static byte[] ParameterContents(Storage storage, ReportDefinitionPart part, NativeParameterAuthoring.Result result)
+    {
+        if (result.Prompts == null)
         {
-            if (result.Prompts == null)
-            {
-                if (storage.ContainsEntry("PromptManager")) storage.Delete("PromptManager");
-            }
-            else
-            {
-                using var stream = storage.TryOpenStream("PromptManager", out var existing) ? existing : storage.CreateStream("PromptManager");
-                stream.SetLength(result.Prompts.Length);
-                stream.Position = 0;
-                stream.Write(result.Prompts);
-            }
-            return ContentsCodec.Encode(result.Payload, part.Envelope);
-        });
+            if (storage.ContainsEntry("PromptManager")) storage.Delete("PromptManager");
+        }
+        else
+        {
+            using var stream = storage.TryOpenStream("PromptManager", out var existing) ? existing : storage.CreateStream("PromptManager");
+            stream.SetLength(result.Prompts.Length);
+            stream.Position = 0;
+            stream.Write(result.Prompts);
+        }
+        return ContentsCodec.Encode(result.Payload, part.Envelope);
+    }
 }

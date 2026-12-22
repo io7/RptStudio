@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
@@ -141,13 +142,22 @@ internal sealed class PrintTextElements
         XNamespace ns = doc.Root!.Name.Namespace;
         var textObjects = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().ToLookup(o => RdlConverter.SubreportRdlName("", o.Name));
         var fields = KnownFields(null, report);
+        // Resolve the same qualified names as the converter. The DataField in
+        // the XML can point to raw storage before Crystal's null conversion.
+        foreach (var (source, column) in GroupedColumns(null, report))
+            fields.TryAdd(source, column);
+        var shadowed = ShadowedColumns(null, report);
+        if (shadowed.Count > 0)
+            foreach (var field in report.Fields.OfType<DatabaseField>())
+                if (shadowed.TryGetValue(RdlConverter.SubreportRdlName("", field.ColumnName), out var column))
+                    fields.TryAdd(field.TableName + "." + field.ColumnName, column);
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
         foreach (var (name, elements) in names)
         {
             if (boxes[name].ToArray() is not [var box] || textObjects[name].ToArray() is not [var source] ||
-                box.Element(ns + "Style") is not { } style || box.Element(ns + "Value") is not { } value) continue;
+                box.Element(ns + "Value") is not { } value) continue;
             var format = EmbeddedFormats(null, source, report);
             var expression = new List<string>();
             var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
@@ -176,7 +186,11 @@ internal sealed class PrintTextElements
                     Add(element.Column == null ? span : "Fields!" + element.Column + ".Value", span);
                     if (run.IsField)
                     {
-                        if (element.PrintedName != null) element.ValueFormat = format(run.Text[1..^1]);
+                        string reference = run.Text[1..^1];
+                        if (element.PrintedName != null) element.ValueFormat = format(reference);
+                        if (!fields.ContainsKey(reference) && PlacedFieldBindings.PhysicalField(report, reference) is { } saved &&
+                            fields.TryGetValue(saved.TableName + "." + saved.ColumnName, out var column))
+                            fields.Add(reference, column);
                         // Text beside the reference selects the converter's joined date/number
                         // display and HTML escaping for the actual field or parameter value.
                         string field = FieldValue(null, run.Text + "</span>", fields, groups, report.ReportComments, report.ReportTitle, parameters, format, e => HtmlValue(null, e));
@@ -196,6 +210,9 @@ internal sealed class PrintTextElements
             }
             if (expression.Count == 0) continue;
             value.Value = "=" + string.Join(" & ", expression);
+            // The converter omits Style for a text box with only run-level formatting.
+            var style = box.Element(ns + "Style");
+            if (style == null) box.Add(style = new XElement(ns + "Style"));
             style.SetElementValue(ns + "Format", "html");
             if (emptyExpression != null)
             {
@@ -228,6 +245,10 @@ internal sealed class PrintTextElements
     private static extern ObjectFormat? HtmlBaseFormat(RdlConverter? _, TextObject source);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildKnownFieldsMap")]
     private static extern Dictionary<string, string> KnownFields(RdlConverter? _, ReportDefinition report);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupedColumns")]
+    private static extern Dictionary<string, string> GroupedColumns(RdlConverter? _, ReportDefinition report);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ShadowedColumns")]
+    private static extern Dictionary<string, string> ShadowedColumns(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildParameterMap")]
     private static extern Dictionary<string, string> ParameterNames(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]

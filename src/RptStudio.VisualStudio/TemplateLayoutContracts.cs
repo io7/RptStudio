@@ -49,10 +49,11 @@ internal sealed class TemplateLayout
     [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
     [DataMember] public string[] GroupFields { get; set; } = Array.Empty<string>();
     [DataMember] public string[] GroupDateFields { get; set; } = Array.Empty<string>();
-    [DataMember] public string[] GroupDateIntervals { get; set; } = Array.Empty<string>();
+    [DataMember] public Dictionary<string, string[]> GroupFieldIntervals { get; set; } = new();
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
+    [DataMember] public bool CanSummarizeReport { get; set; }
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     // Null when the design defines no record or summary sort.
     [DataMember] public TemplateRecordSortList? RecordSorts { get; set; }
@@ -83,6 +84,7 @@ internal sealed class TemplateGroup
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Order { get; set; } = "";
     [DataMember] public string? Interval { get; set; }
+    [DataMember] public string[]? Intervals { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
@@ -95,6 +97,8 @@ internal sealed class TemplateGroupSummary
     [DataMember] public string GroupId { get; set; } = "";
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Function { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public int? Parameter { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool WholeReport { get; set; }
 }
 
 [DataContract]
@@ -191,6 +195,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinks { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? OtherSubreportLinks { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinkParameters { get; set; }
+    [DataMember] public bool CanLinkNewParameter { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool CanSetDestination { get; set; }
     [DataMember] public bool CanDelete { get; set; }

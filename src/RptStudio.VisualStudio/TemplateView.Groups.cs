@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -12,8 +13,12 @@ internal sealed partial class TemplateView
     private enum GroupSetting { Order, Interval }
     private readonly WrapPanel groupOptions = new(), intervalOptions = new();
     private readonly ComboBox calendarInterval = new();
+    private readonly Label intervalLabel = new();
     private readonly WrapPanel summaryOptions = new();
     private readonly ComboBox summaryFunction = new(), summaryField = new();
+    private readonly Label summaryArgumentLabel = new();
+    private readonly TextBox summaryArgument = new() { MinWidth = 60, MaxLength = 5 };
+    private readonly Button addSummary = new() { Content = "Add summary" }, addReportTotal = new() { Content = "Add report total" };
     private readonly Action<TemplateGroupSummary> insertSummary;
     private readonly RadioButton ascending = new() { Content = "_Ascending", Margin = new Thickness(0, 4, 12, 4) };
     private readonly RadioButton descending = new() { Content = "_Descending", Margin = new Thickness(0, 4, 0, 4) };
@@ -29,7 +34,8 @@ internal sealed partial class TemplateView
         groupOptions.Children.Add(ascending);
         groupOptions.Children.Add(descending);
         inspector.Children.Add(groupOptions);
-        intervalOptions.Children.Add(new Label { Content = "Calendar interval", Target = calendarInterval });
+        intervalLabel.Target = calendarInterval;
+        intervalOptions.Children.Add(intervalLabel);
         AutomationProperties.SetAutomationId(calendarInterval, "RptStudioGroupInterval");
         calendarInterval.SelectionChanged += (_, _) =>
         {
@@ -40,15 +46,17 @@ internal sealed partial class TemplateView
         AddSummaryChoice("Summary function", summaryFunction, "RptStudioSummaryFunction");
         AddSummaryChoice("Summary field", summaryField, "RptStudioSummaryField");
         summaryFunction.SelectionChanged += (_, _) => UpdateSummaryFields();
-        var add = new Button { Content = "Add summary" };
-        AutomationProperties.SetAutomationId(add, "RptStudioAddSummary");
-        add.Click += (_, _) =>
-        {
-            if (selectedGroup is { CanAddSummary: true } group && !readOnly && !showingPreview &&
-                summaryFunction.SelectedItem is TemplateSummaryFunction function && summaryField.SelectedItem is string field)
-                insertSummary(new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function.Name });
-        };
-        summaryOptions.Children.Add(add);
+        summaryArgumentLabel.Target = summaryArgument;
+        AutomationProperties.SetLabeledBy(summaryArgument, summaryArgumentLabel);
+        AutomationProperties.SetAutomationId(summaryArgument, "RptStudioSummaryArgument");
+        summaryOptions.Children.Add(summaryArgumentLabel);
+        summaryOptions.Children.Add(summaryArgument);
+        AutomationProperties.SetAutomationId(addSummary, "RptStudioAddSummary");
+        AutomationProperties.SetAutomationId(addReportTotal, "RptStudioAddReportTotal");
+        addSummary.Click += (_, _) => AddSummary(wholeReport: false);
+        addReportTotal.Click += (_, _) => AddSummary(wholeReport: true);
+        summaryOptions.Children.Add(addSummary);
+        summaryOptions.Children.Add(addReportTotal);
         inspector.Children.Add(summaryOptions);
 
         void AddSummaryChoice(string text, ComboBox choice, string id)
@@ -62,9 +70,35 @@ internal sealed partial class TemplateView
         }
     }
 
+    private void AddSummary(bool wholeReport)
+    {
+        if (selectedGroup is not { } group || !(wholeReport ? current.CanSummarizeReport : group.CanAddSummary) || readOnly || showingPreview ||
+            summaryFunction.SelectedItem is not TemplateSummaryFunction function || summaryField.SelectedItem is not string field) return;
+        var summary = new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function.Name, WholeReport = wholeReport };
+        if (function.Argument != null)
+        {
+            var (minimum, maximum) = function.Argument == "Rank" ? (1, 65535) : (0, 100);
+            if (!int.TryParse(summaryArgument.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < minimum || n > maximum)
+            {
+                MessageBox.Show(FormattableString.Invariant($"Enter a whole number from {minimum} to {maximum}."), "RptStudio");
+                summaryArgument.Focus();
+                return;
+            }
+            summary.Parameter = n;
+        }
+        insertSummary(summary);
+    }
+
     private void UpdateSummaryFields()
     {
         if (summaryFunction.SelectedItem is not TemplateSummaryFunction function) return;
+        summaryArgumentLabel.Visibility = summaryArgument.Visibility = function.Argument == null ? Visibility.Collapsed : Visibility.Visible;
+        if (function.Argument != null && !Equals(summaryArgument.Tag, function.Argument))
+        {
+            summaryArgument.Tag = function.Argument;
+            summaryArgumentLabel.Content = function.Argument == "Rank" ? "Rank" : "Percentile (0–100)";
+            summaryArgument.Text = function.Argument == "Rank" ? "2" : "50";
+        }
         var previous = summaryField.SelectedItem as string;
         var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly).Select(f => f.Source).ToArray();
         summaryField.ItemsSource = fields;
@@ -74,9 +108,12 @@ internal sealed partial class TemplateView
     private void ShowGroup(TemplateGroup? group)
     {
         groupOptions.Visibility = group == null ? Visibility.Collapsed : Visibility.Visible;
-        summaryOptions.Visibility = group?.CanAddSummary == true ? Visibility.Visible : Visibility.Collapsed;
-        if (group?.CanAddSummary == true)
+        bool summaries = group != null && (group.CanAddSummary || current.CanSummarizeReport && current.SummaryFunctions.Length > 0);
+        summaryOptions.Visibility = summaries ? Visibility.Visible : Visibility.Collapsed;
+        if (summaries)
         {
+            addSummary.Visibility = group!.CanAddSummary ? Visibility.Visible : Visibility.Collapsed;
+            addReportTotal.Visibility = current.CanSummarizeReport ? Visibility.Visible : Visibility.Collapsed;
             summaryOptions.IsEnabled = !readOnly && !showingPreview;
             summaryFunction.ItemsSource = current.SummaryFunctions;
             summaryFunction.SelectedIndex = 0;
@@ -86,7 +123,8 @@ internal sealed partial class TemplateView
         description.Text = "Group by " + group.Field;
         if (group.CanEditInterval)
         {
-            calendarInterval.ItemsSource = current.GroupDateIntervals;
+            intervalLabel.Content = group.Intervals!.Contains("Daily") ? "Calendar interval" : "Time interval";
+            calendarInterval.ItemsSource = group.Intervals;
             calendarInterval.SelectedItem = GroupValue(group, GroupSetting.Interval);
             intervalOptions.IsEnabled = !readOnly && !showingPreview;
         }
