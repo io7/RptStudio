@@ -186,32 +186,52 @@ internal static class NativeSubreportSelection
         internal bool IsLoose(string source) => LooserThanAnd.Contains(source.Substring(At, Length));
     }
 
-    // Words, strings, field references and single marks. The formula parser does not read every Crystal
-    // statement, such as a variable declaration, so the writer does not depend on it.
+    // Split as the lexer of the formula engine does (vendor/rpt-formula/src/lexer.rs): a number ends before a letter,
+    // words are ASCII, and strings, dates and references hide their text. The formula parser of Core does not read every
+    // Crystal statement, so the writer does not depend on it. Block comments are comments to the print converter.
     private static List<Token> Scan(string source)
     {
         var tokens = new List<Token>();
         int depth = 0;
         for (int at = 0; at < source.Length;)
         {
-            char c = source[at];
-            if (char.IsWhiteSpace(c)) { at++; continue; }
-            if (c == '/' && at + 1 < source.Length && source[at + 1] is '/' or '*')
+            char c = source[at], next = at + 1 < source.Length ? source[at + 1] : '\0';
+            if (c is ' ' or '\t' or '\r' or '\n') { at++; continue; }
+            if (c == '/' && next is '/' or '*')
             {
-                bool line = source[at + 1] == '/';
-                int stop = line ? source.IndexOfAny(['\r', '\n'], at) : source.IndexOf("*/", at + 2, StringComparison.Ordinal);
-                at = stop < 0 ? source.Length : line ? stop : stop + 2;
+                int stop = next == '/' ? source.IndexOf('\n', at) : source.IndexOf("*/", at + 2, StringComparison.Ordinal);
+                at = stop < 0 ? source.Length : next == '/' ? stop : stop + 2;
                 continue;
             }
             int end = at + 1;
-            // A doubled quote reads as two adjacent strings, which hides the same text.
-            if (c is '"' or '\'' or '{')
+            if (c is '"' or '\'')
             {
-                int close = source.IndexOf(c == '{' ? '}' : c, end);
-                end = close < 0 ? source.Length : close + 1;
+                // A doubled quote is a quote inside the string.
+                for (; end < source.Length; end++)
+                {
+                    if (source[end] != c) continue;
+                    if (end + 1 < source.Length && source[end + 1] == c) { end++; continue; }
+                    end++;
+                    break;
+                }
             }
-            else if (char.IsLetterOrDigit(c) || c == '_')
-                while (end < source.Length && (char.IsLetterOrDigit(source[end]) || source[end] == '_')) end++;
+            else if (c is '{' or '#')
+            {
+                // A reference or a date ends on its own line. Otherwise the mark stands alone.
+                int close = source.IndexOfAny([c == '{' ? '}' : '#', '\n'], end);
+                if (close >= 0 && source[close] != '\n') end = close + 1;
+            }
+            else if (char.IsAsciiDigit(c) || c == '.' && char.IsAsciiDigit(next))
+            {
+                end = at;
+                while (end < source.Length && char.IsAsciiDigit(source[end])) end++;
+                if (end < source.Length && source[end] == '.')
+                    for (end++; end < source.Length && char.IsAsciiDigit(source[end]); end++) { }
+            }
+            else if (char.IsAsciiLetter(c) || c == '_')
+                while (end < source.Length && (char.IsAsciiLetterOrDigit(source[end]) || source[end] == '_')) end++;
+            else if (c == ':' && next == '=' || c == '<' && next is '>' or '=' || c == '>' && next == '=' || char.IsSurrogatePair(c, next))
+                end++;
             if (c is ')' or ']') depth--;
             tokens.Add(new(at, end - at, depth));
             if (c is '(' or '[') depth++;

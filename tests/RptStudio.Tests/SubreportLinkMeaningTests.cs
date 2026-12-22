@@ -93,6 +93,7 @@ public sealed partial class ControlTests
         { "True; " + EitherId, false },
         { "If {" + IdField + "} = 1 Then True Else {" + IdField + "} = 2", false },
         { "Local NumberVar n := 2;\r\n{" + IdField + "} = 1 Or {" + IdField + "} = n;", false },
+        { "{" + IdField + "}=1Or {" + IdField + "}=2", false },
         { "{" + IdField + "} < 3 // or\r\n// and", false },
         { "// nothing yet", true },
         { "", true }
@@ -291,5 +292,31 @@ public sealed partial class ControlTests
         Assert.True(Placement(on, "ByName").SubreportLinks!.Single().SelectData);
         var off = ReportDocument.Open(on.SetSubreportLink(new(Placement(on, "ByName").Id, ChildKey, "?Cities") { SelectData = false }));
         Assert.False(Placement(off, "ByName").SubreportLinks!.Single().SelectData);
+    }
+
+    // The scanner has to split a formula where the engine's lexer does: each of these reads differently by letters and digits.
+    [Theory]
+    [InlineData("{T.a}=1Or {T.a}=2", true)]
+    [InlineData("{T.a}=1.Or {T.a}=2", true)]
+    [InlineData("{T.a}=2Or {T.a}=.5", true)]
+    [InlineData("{T.a}=1 // and\n Or {T.a}=2", true)]
+    [InlineData("{T.s}=\"a\"\"b\"Or {T.a}=2", true)]
+    [InlineData("{T.a}>=1And{T.a}<=2", false)]
+    [InlineData("{T.s}='it''s or' And {T.a}=1", false)]
+    [InlineData("{T.s}=\"x\"\" or \" And {T.a}=1", false)]
+    [InlineData("{T.s} <> 'or' And {T.a}=1 // or", false)]
+    [InlineData("Date(2026,1,1) <> #2026-01-02# And {T.a}=1", false)]
+    public void TheSelectionIsSplitWhereTheEngineSplitsIt(string own, bool wraps)
+    {
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var number in new[] { 0.5, 1, 2, 3 })
+            foreach (string text in new[] { "it's or", "a\"b", "x\" or ", "z" })
+                foreach (string parent in new[] { "a", "b" })
+                    rows.Add(new() { ["T.a"] = number, ["T.s"] = text, ["T.city"] = "a", ["?p"] = parent });
+        string appended = NativeSubreportSelection.Append(own, "T.city", "p");
+        Assert.Equal(wraps, appended.StartsWith('('));
+        var expected = Selected(own, rows).Select((keep, i) => keep && (string)rows[i]["?p"] == "a").ToArray();
+        Assert.Contains(true, expected);
+        Assert.Equal(expected, Selected(appended, rows));
     }
 }
