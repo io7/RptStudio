@@ -52,7 +52,7 @@ internal static class SelectionProbe
         IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false)
     {
         int count = report.Groups.Count;
-        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groups: report.Groups, names: names,
+        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], grouped: report, names: names,
             detailSorts: includeSortsWithoutDetails ? report.SortFields : null);
         if (values == null || values.Count != count + 1 + names.Count)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
@@ -99,7 +99,7 @@ internal static class SelectionProbe
 
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
         string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups,
-        IReadOnlyList<GroupDefinition>? groups = null, IReadOnlyList<FormulaEngine.GroupField>? names = null,
+        ReportDefinition? grouped = null, IReadOnlyList<FormulaEngine.GroupField>? names = null,
         IReadOnlyList<SortField>? detailSorts = null)
     {
         var source = XDocument.Parse(rdl);
@@ -123,9 +123,9 @@ internal static class SelectionProbe
         XElement? probeGroups = null;
         XElement? tableFilters = null;
         XElement? detailSorting = null;
-        if (groups != null)
+        if (grouped != null)
         {
-            int count = groups.Count;
+            int count = grouped.Groups.Count;
             var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
             var tableGroups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
             if (tableGroups.Length != count || table == null && detailSorts is not { Count: > 0 }) return (null, null);
@@ -142,7 +142,7 @@ internal static class SelectionProbe
             expressions.Add((count, "=RowNumber(Nothing)"));
             if (names != null)
                 for (int i = 0; i < names.Count; ++i)
-                    expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], groups, table!)));
+                    expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], grouped, table!)));
             if (count == 0) probeGroups = null;
             detailSorting = table?.Element(ns + "Details")?.Element(ns + "Sorting");
             tableFilters = table?.Element(ns + "Filters");

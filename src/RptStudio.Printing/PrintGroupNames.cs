@@ -22,6 +22,7 @@ internal static class PrintGroupNames
     internal static string DateCaptions(ReportDefinition report, string rdl)
     {
         var captions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var times = new List<(string Dated, string Time)>();
         foreach (var group in report.Groups)
         {
             // On an invariant host the engine's "d" pads month and day. A date
@@ -36,11 +37,12 @@ internal static class PrintGroupNames
             else if (group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
                 GroupCondition.ByHour or GroupCondition.ByAmPm && TimeOnly(report, group))
             {
-                var caption = "=" + Caption(null, group);
+                var caption = Caption(null, group);
                 // Cut the date and the space after it: Format(start, "d") & " <rest>.
                 const string date = ", \"d\") & \" ";
                 int end = caption.IndexOf(date, StringComparison.Ordinal);
-                if (end > 0) captions[caption] = "=\"" + caption[(end + date.Length)..];
+                // A text object holds the name inside a longer expression.
+                if (end > 0) times.Add((caption, "\"" + caption[(end + date.Length)..]));
             }
             else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
             {
@@ -48,13 +50,15 @@ internal static class PrintGroupNames
                 captions[caption] = caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
             }
         }
-        if (captions.Count == 0) return rdl;
+        if (captions.Count == 0 && times.Count == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         bool changed = false;
         foreach (var value in document.Descendants(ns + "Textbox").Elements(ns + "Value"))
         {
-            if (!captions.TryGetValue(value.Value, out var replacement)) continue;
+            var replacement = captions.GetValueOrDefault(value.Value, value.Value);
+            foreach (var (dated, time) in times) replacement = replacement.Replace(dated, time, StringComparison.Ordinal);
+            if (replacement == value.Value) continue;
             value.Value = replacement;
             changed = true;
         }
@@ -67,8 +71,11 @@ internal static class PrintGroupNames
 
     // Read the same key the converted table groups on. For dates this is the start of the
     // interval, for a formula group it is the evaluated formula column of this report.
-    internal static string Expression(FormulaEngine.GroupField field, IReadOnlyList<GroupDefinition> definitions, XElement table)
+    internal static string Expression(FormulaEngine.GroupField field, ReportDefinition report, XElement table)
     {
+        var definitions = report.Groups;
+        // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval.
+        string period = field.Period.Replace(" ", "").Replace("/", "");
         XNamespace ns = table.Name.Namespace;
         var groups = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
         var matching = definitions.Select((group, index) => (group, index)).Where(pair =>
@@ -76,7 +83,7 @@ internal static class PrintGroupNames
             var g = pair.group;
             string qualified = g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName;
             return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(g.FieldName, StringComparison.OrdinalIgnoreCase)) &&
-                (field.Period.Length == 0 || g.Condition.ToString().Equals(field.Period, StringComparison.OrdinalIgnoreCase));
+                (period.Length == 0 || g.Condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
         }).ToArray();
         if (matching.Length != 1 || matching[0].index >= groups.Length)
             throw new NotSupportedException($"GroupName needs one report group matching {{{field.Name}}}" +
@@ -85,14 +92,15 @@ internal static class PrintGroupNames
         var expression = groups[level].Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');
         if (string.IsNullOrEmpty(expression)) throw new NotSupportedException($"Cannot read the group key for {{{field.Name}}}.");
+        string date = TimeOnly(report, definition) ? "" : "yyyy-MM-dd ";
         string value = definition.Condition switch
         {
             GroupCondition.Monthly => $"Format({expression}, \"MMMM - yyyy\")",
             GroupCondition.Quarterly or GroupCondition.Semiannually or GroupCondition.Daily or GroupCondition.Weekly or
                 GroupCondition.Biweekly or GroupCondition.Semimonthly => $"Format({expression}, \"yyyy-MM-dd\")",
             GroupCondition.Annually => $"Format({expression}, \"yyyy\")",
-            GroupCondition.ByHour or GroupCondition.ByMinute or GroupCondition.ByAmPm => $"Format({expression}, \"yyyy-MM-dd h:mmtt\")",
-            GroupCondition.BySecond => $"Format({expression}, \"yyyy-MM-dd h:mm:sstt\")",
+            GroupCondition.ByHour or GroupCondition.ByMinute or GroupCondition.ByAmPm => $"Format({expression}, \"{date}h:mmtt\")",
+            GroupCondition.BySecond => $"Format({expression}, \"{date}h:mm:sstt\")",
             _ => $"CStr({expression})"
         };
         value = $"IIf(IsNothing({expression}), \"\", {value})";

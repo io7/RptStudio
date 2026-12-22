@@ -329,6 +329,12 @@ internal static class PrintData
         var dates = Columns(report).Where(c => alias == null || c.Table.Equals(alias, StringComparison.OrdinalIgnoreCase)).SelectMany(c => new[] { (Name: c.Table + "." + c.Column, c.Type), (Name: c.Column, c.Type) })
             .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.All(c => c.Type == "DateTime"))
             .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A Time column has no date. Its value arrives with the date the source happened to give
+        // it, or with none (saved rows), and must group, sort and print as the time alone.
+        var times = report.Fields.OfType<DatabaseField>().Where(f => alias == null || f.TableName.Equals(alias, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(f => new[] { (Name: f.TableName + "." + f.ColumnName, f.TimeOnly), (Name: f.ColumnName, f.TimeOnly) })
+            .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.All(f => f.TimeOnly))
+            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var types = new Dictionary<string, Type?>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows.EnumerateArray())
@@ -370,7 +376,10 @@ internal static class PrintData
                     JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
                     JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                     JsonValueKind.String when types[cell.Name] != typeof(DateTime) => value.GetString()!,
-                    JsonValueKind.String when value.TryGetDateTime(out var date) => date,
+                    JsonValueKind.String when times.Contains(cell.Name) && TimeOnly.TryParseExact(value.GetString(), "HH:mm:ss.FFFFFFF",
+                        CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) => TablePrintInput.TimeOnlyBaseDate.ToDateTime(time),
+                    JsonValueKind.String when value.TryGetDateTime(out var date) =>
+                        times.Contains(cell.Name) ? TablePrintInput.TimeOnlyBaseDate.ToDateTime(TimeOnly.FromDateTime(date)) : date,
                     _ => throw new ArgumentException($"Invalid value for '{cell.Name}'. Use an ISO date or a supported decimal number.")
                 };
             }

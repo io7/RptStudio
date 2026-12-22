@@ -1,6 +1,11 @@
+using System.Data;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser.Chunks;
+using Microsoft.Data.Sqlite;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -143,12 +148,109 @@ public sealed class TimeGroupInsertionTests
         var rows = Stamps.Select(s => new Dictionary<string, object>
             { [Id] = s.Id, [Field] = baseDate.Length == 0 ? s.Stamp : baseDate + s.Stamp[10..] });
         var print = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows));
-        int pages = PrintedReport.ReadPage(print.Pdf, 1).Count;
-        var lines = Enumerable.Range(1, pages).SelectMany(n => PrintedReport.ReadPage(print.Pdf, n).Text
-            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        return Subtotals(print);
+    }
+
+    // A Time column has no date. A source may still send one, or none: JSON and DataTable rows carry
+    // whatever date the caller had, SQLite text gets today's date and saved rows send the time alone.
+    // Here the earlier hour has the later date, so a date left in the key would split and reorder.
+    private static readonly (int Id, string Stamp)[] Dated =
+    [
+        (1, "2024-01-03T09:05:00"), (2, "2024-01-04T09:15:00"), (4, "2024-02-01T08:30:00"), (8, "08:45:00")
+    ];
+
+    [Theory, Culture("en-US")]
+    [InlineData("Ascending", "8:00AM=12;9:00AM=3")]
+    [InlineData("Descending", "9:00AM=3;8:00AM=12")]
+    public async Task TimeColumnGroupsIgnoreAnyDateInTheRows(string order, string groups)
+    {
+        byte[] saved = ReportDocument.Open(Sample("TemporalTimes.rpt")).InsertGroup(Group("ByHour", order) with { SumField = Id });
+        var rows = Dated.Select(s => new Dictionary<string, object> { [Id] = s.Id, [Field] = s.Stamp });
+        var print = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows));
+        Assert.Equal(groups.Split(';'), Subtotals(print));
+    }
+
+    [Fact, Culture("en-US")]
+    public async Task DataTableAndSqliteTimesGroupByTheTimeOfDay()
+    {
+        byte[] saved = ReportDocument.Open(Sample("TemporalTimes.rpt")).InsertGroup(Group("ByHour") with { SumField = Id });
+        string[] expected = ["8:00AM=12", "9:00AM=3"];
+        using var table = new DataTable();
+        table.Columns.Add(Id, typeof(int));
+        table.Columns.Add(Field, typeof(DateTime));
+        table.Rows.Add(1, new DateTime(2024, 1, 3, 9, 5, 0));
+        table.Rows.Add(2, new DateTime(2024, 1, 4, 9, 15, 0));
+        table.Rows.Add(4, new DateTime(2024, 2, 1, 8, 30, 0));
+        table.Rows.Add(8, new DateTime(1899, 12, 30, 8, 45, 0));
+        Assert.Equal(expected, Subtotals(await DataTableReport.RenderAsync(saved, table)));
+
+        string folder = Directory.CreateTempSubdirectory("rptstudio-time-").FullName;
+        try
+        {
+            string path = Path.Combine(folder, "Times.sqlite");
+            using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+            {
+                db.Open();
+                using var create = db.CreateCommand();
+                create.CommandText = """
+                    CREATE TABLE customer (customer_id INTEGER, since_date TEXT);
+                    INSERT INTO customer VALUES (1, '09:05:00'), (2, '2024-01-04 09:15:00'), (4, '2024-02-01T08:30:00'), (8, '08:45:00');
+                    """;
+                create.ExecuteNonQuery();
+            }
+            Assert.Equal(expected, Subtotals(await PrintedReport.RenderAsync(saved, default, sqlitePath: path)));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory, Culture("en-US")]
+    [InlineData("ByHour", "GroupName({customer.since_date})", "Name 8:00AM;Name 9:00AM")]
+    [InlineData("ByHour", "GroupName({customer.since_date}, \"byhour\")", "Name 8:00AM;Name 9:00AM")]
+    [InlineData("ByHour", "GroupName({customer.since_date}, \"by hour\")", "Name 8:00AM;Name 9:00AM")]
+    [InlineData("ByAmPm", "GroupName({customer.since_date}, \"by AM/PM\")", "Name 12:00AM")]
+    public async Task GroupNameFormulaNamesATimeColumnGroupByTheTimeAlone(string interval, string call, string names)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Sample("TemporalTimes.rpt")).InsertGroup(Group(interval) with { SumField = Id }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "HourName", "Crystal", "String", "\"Name \" & " + call)));
+        int header = Assert.Single(doc.Layout.Groups).HeaderSection;
+        byte[] saved = doc.InsertControl(new("", header, "Field", "Hour name", new(4000, 0, 3000, 240))
+            { BindingKind = "Formula", Binding = "@HourName" });
+        var rows = Dated.Select(s => new Dictionary<string, object> { [Id] = s.Id, [Field] = s.Stamp });
+        var print = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(names.Split(';'),
+            Regex.Matches(Text(print), @"Name [^\r\n]*?[AP]M").Select(m => m.Value));
+    }
+
+    [Theory, Culture("en-US")]
+    [InlineData(true, "At 8:00AM;At 9:00AM")]
+    [InlineData(false, "At 1/3/2024 8:00AM;At 1/3/2024 9:00AM")]
+    public async Task GroupNameInATextObjectFollowsTheColumnType(bool timeOnly, string names)
+    {
+        var report = new ReportDefinition
+        {
+            DataSources = [new() { Tables = [new() { Name = "Calls", Columns = [new() { Name = "At", DataType = "DateTime" }] }] }],
+            Fields = [new DatabaseField { Name = "At", TableName = "Calls", ColumnName = "At", DataType = "DateTime", TimeOnly = timeOnly }],
+            Groups = [new GroupDefinition { TableName = "Calls", FieldName = "At", Condition = GroupCondition.ByHour }],
+            Sections = [
+                new Section { Type = SectionType.GroupHeader, HeightTwips = 300, Objects = [
+                    new TextObject { Name = "Hour", Text = "At {Group #1 Name}", Bounds = new(0, 0, 4000, 280) }] }
+            ]
+        };
+        var rows = JsonSerializer.SerializeToElement(new[] { new { At = "2024-01-03T09:05:00" }, new { At = "2024-01-03T08:05:00" } });
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>());
+        Assert.Equal(names.Split(';'), Text(print).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static string Text(PrintedReport print) => string.Join("\n", Enumerable
+        .Range(1, PrintedReport.ReadPage(print.Pdf, 1).Count).Select(n => PrintedReport.ReadPage(print.Pdf, n).Text));
+
+    // Each printed group name with the subtotal that follows its records.
+    private static string[] Subtotals(PrintedReport print)
+    {
         var result = new List<string>();
         string? name = null;
-        foreach (var line in lines)
+        foreach (var line in Text(print).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             if (Regex.IsMatch(line, @"^([\d./]+ )?\d+:\d\d(:\d\d)?(AM|PM)$")) name = line;
             else if (Regex.IsMatch(line, @"^\d+([.,]00)?$")) result.Add(name + "=" + line.Split('.', ',')[0]);
