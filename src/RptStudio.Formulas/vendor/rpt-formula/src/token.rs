@@ -165,6 +165,13 @@ pub mod op {
     /// `StartsWith` prefix test.
     pub const STARTS_WITH: u8 = 0x5b;
 
+    // Node kinds for a `Case` test. It compares like `=` and `<>`, but a list is not membership.
+
+    /// `Case v` and `Case Is = v`.
+    pub const CASE_EQ: u8 = 0x70;
+    /// `Case Is <> v`.
+    pub const CASE_NE: u8 = 0x71;
+
     // Prefix operator node kinds (distinct from the binary `+`/`-` token codes).
 
     /// Unary prefix `+`.
@@ -215,8 +222,8 @@ pub mod op {
             GT => ">",
             GE => ">=",
             LE => "<=",
-            EQ => "=",
-            NE => "<>",
+            EQ | CASE_EQ => "=",
+            NE | CASE_NE => "<>",
             AND => "And",
             OR => "Or",
             XOR => "Xor",

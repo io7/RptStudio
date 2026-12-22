@@ -468,7 +468,8 @@ fn deduce_binary(
         op::PERCENT => K::Number, // `%`
         op::CARET => K::Number,   // `^` always Number
         // comparisons: `=` `<>` `<` `>` `>=` `<=`
-        op::EQ | op::NE | op::LT | op::GT | op::GE | op::LE => K::Boolean,
+        op::EQ | op::NE | op::CASE_EQ | op::CASE_NE => K::Boolean,
+        op::LT | op::GT | op::GE | op::LE => K::Boolean,
         op::IN | op::LIKE | op::STARTS_WITH => K::Boolean,
         // `And` `Or` `Xor` `Eqv` `Imp`
         c if op::is_bool_op(c) => K::Boolean,

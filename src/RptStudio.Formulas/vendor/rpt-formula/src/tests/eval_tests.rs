@@ -1358,3 +1358,52 @@ fn a_unary_range_bound_compares_dates() {
         Ok(Value::Bool(false))
     );
 }
+
+#[test]
+fn equality_with_an_array_on_the_right_is_membership() {
+    // A multiple-value parameter binds to an array of values, ranges or both, and record selection
+    // compares a field with it by `=` as often as by `In`.
+    assert!(boolean(r#""Eva" = ["Ada", "Bea" To "Cia", "Eva"]"#));
+    assert!(boolean(r#""Bia" = ["Ada", "Bea" To "Cia"]"#));
+    assert!(!boolean(r#""Dag" = ["Ada", "Bea" To "Cia"]"#));
+    assert!(boolean(r#"Not ("Dag" = ["Ada", "Bea" To "Cia"])"#));
+    assert!(boolean(r#"Not ("Dag" In ["Ada", "Bea" To "Cia"])"#));
+    assert!(boolean("3 = [1, 3]"));
+    assert!(run(r#"3 = ["Ada"]"#).is_err());
+}
+
+#[test]
+fn inequality_with_an_array_on_the_right_is_refused() {
+    for src in [
+        r#""Dag" <> ["Ada", "Eva"]"#,
+        r#""Dag" <> ["Ada" To "Bea"]"#,
+        r#""Dag" <> ["Ada" To "Bea", "Eva"]"#,
+        "3 <> [1, 3]",
+    ] {
+        assert_eq!(
+            run(src),
+            Err(EvalError::Formula(
+                "<> with several values is not supported. Write Not ({field} In {?param}) instead."
+                    .into()
+            )),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_list_stays_a_type_mismatch_outside_a_direct_equality() {
+    // Case tests and the elements of an outer array compare one value with one value.
+    for src in [
+        r#"Select "Ada" Case ["Ada", "Eva"] : 1 Default : 2"#,
+        r#"Select "Ada" Case Is = ["Ada", "Eva"] : 1 Default : 2"#,
+        r#"Select "Ada" Case Is <> ["Ada", "Eva"] : 1 Default : 2"#,
+        r#""Ada" In [["Ada"], "Eva"]"#,
+    ] {
+        assert!(
+            matches!(run(src), Err(EvalError::TypeMismatch { .. })),
+            "{src}: {:?}",
+            run(src)
+        );
+    }
+}

@@ -94,7 +94,11 @@ internal static class PrintParameters
                     throw new ArgumentException($"Supply '{field.Name}' in preview data to apply this record selection.");
             }, recordText: new TextRangeSelection(report, overrides));
         return ranges.Select(pair => new RangePrompt(fields[pair.Key].Name, fields[pair.Key].PromptText,
-            ParameterInterval.Kind(fields[pair.Key]), pair.Value)).ToArray();
+            ParameterInterval.Kind(fields[pair.Key]), pair.Value)
+            {
+                Multiple = prompts?.GetValueOrDefault(pair.Key) is { Multiple: true, Range: true },
+                Discrete = prompts?.GetValueOrDefault(pair.Key)?.Discrete == true
+            }).ToArray();
 
         void Read(JsonElement values)
         {

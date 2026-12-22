@@ -45,6 +45,8 @@ internal sealed class PrintRangePrompt
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Prompt { get; set; } = "";
     [DataMember] public string Type { get; set; } = "";
+    [DataMember] public bool Multiple { get; set; }
+    [DataMember] public bool Discrete { get; set; }
     [DataMember] public PrintInterval[] Values { get; set; } = Array.Empty<PrintInterval>();
 }
 
