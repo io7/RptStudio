@@ -133,7 +133,7 @@ public static class ParameterListSources
                 continue;
             }
             if (++values >= ReadLimit)
-                throw new ArgumentException($"The column has more than {(ReadLimit - 1).ToString("N0", CultureInfo.InvariantCulture)} different values. " +
+                throw new ArgumentException($"The source gives more than {(ReadLimit - 1).ToString("N0", CultureInfo.InvariantCulture)} different rows. " +
                     $"A list of values can hold up to {ParameterValueLists.MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
             rows.Add(new(value, labelled ? Text(Cell(1), "String", where, label: true) : null, where));
         }

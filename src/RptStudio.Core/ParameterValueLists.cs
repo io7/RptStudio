@@ -160,9 +160,9 @@ public static class ParameterValueLists
     // keys that would become one, are refused. "1.50" and "100.0000" keep their value and pass.
     private static void Exact(string given, string canonical, string where)
     {
+        // A text that the type check reads but that is not plain decimal digits (a trailing NUL character) is refused too.
         string? exact = DecimalForm(given), kept = DecimalForm(canonical);
-        if (exact == null || kept == null) return;
-        if (exact != kept || NativeParameterRecord.StoredNumber(canonical) != canonical)
+        if (exact == null || kept == null || exact != kept || NativeParameterRecord.StoredNumber(canonical) != canonical)
             throw new ArgumentException($"The value {ParameterDefinition.Show(given.Trim())} on {where} has more digits than a number parameter keeps. " +
                 "Use a String parameter for this column.");
     }

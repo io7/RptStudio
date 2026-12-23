@@ -328,7 +328,7 @@ public sealed class ParameterListTests : IDisposable
         Assert.EndsWith("1 repeated row with the same value and label was added once.", result.Message);
         string many = Database("CREATE TABLE region (code INTEGER)",
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20001) INSERT INTO region SELECT i FROM n");
-        Assert.Equal("The column has more than 20,000 different values. A list of values can hold up to 10,000 values. The list is unchanged.",
+        Assert.Equal("The source gives more than 20,000 different rows. A list of values can hold up to 10,000 values. The list is unchanged.",
             Assert.Throws<ArgumentException>(() => Fetch(many, "Number", "code", null)).Message);
     }
 
@@ -362,6 +362,8 @@ public sealed class ParameterListTests : IDisposable
         Assert.StartsWith("The value \"1.0000000000000001e0000000000\" on line 2 has more digits", Refused("Number", "1\n1.0000000000000001e0000000000"));
         Assert.StartsWith("The value \"1e-1000000000\" on line 1 has more digits", Refused("Number", "1e-1000000000"));
         Assert.Equal([("5", null)], Rows(Import("Number", "5e0000000000")));
+        // A number text with a character the type check skips is refused, not rounded.
+        Assert.StartsWith("The value \"1.0000000000000001\0\" on line 2 has more digits", Refused("Number", "1\n1.0000000000000001\0"));
     }
 
     private static ParameterListResult Limited(string type, string csv, string? min = null, string? max = null, int? shortest = null, int? longest = null) =>
@@ -467,6 +469,16 @@ public sealed class ParameterListTests : IDisposable
         // A long exponent is compared in full and shown as given.
         Assert.Equal([Warning("5e0000000000")], (await PrintedReport.RenderAsync(numbers, Customers("{\"City\":\"5e0000000000\"}"))).Warnings);
         Assert.Equal([Warning("1e-70000000")], (await PrintedReport.RenderAsync(one, Customers("{\"City\":\"1e-70000000\"}"))).Warnings);
+        // A listed value is not rounded to a decimal, and a quoted answer is not either: the print keeps the text.
+        byte[] tiny = CityList("Discrete", "Number", "1E-29");
+        Assert.Equal([Warning("0")], (await PrintedReport.RenderAsync(tiny, Customers("{\"City\":0}"))).Warnings);
+        byte[] zero = CityList("Discrete", "Number", "0");
+        Assert.Equal([Warning("1e-29")], (await PrintedReport.RenderAsync(zero, Customers("{\"City\":\"1e-29\"}"))).Warnings);
+        // A long answer is cut without splitting a character.
+        byte[] names = CityList("Discrete", "String", "NORTH");
+        string longName = new string('A', 63) + "\U0001F600";
+        Assert.Equal([$"The answer \"{new string('A', 63)}…\" for 'City' is not in its list of values. The report uses it as given."],
+            (await PrintedReport.RenderAsync(names, Customers("{\"City\":\"" + longName + "\"}"))).Warnings);
     }
 
     [Fact]
