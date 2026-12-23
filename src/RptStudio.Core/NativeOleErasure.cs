@@ -2,13 +2,14 @@ using OpenMcdf;
 
 namespace RptStudio.Core;
 
-// Deleting a storage only frees its sectors. The document in an OLE object that the user removes must not stay
-// in the file, so its streams are overwritten first.
+// The document in an OLE object that the user removes must not stay in the file. Deleting its storage would only free
+// the sectors, and in a damaged file another object can use them too. So the streams are overwritten with zeros, and
+// the storage stays without a reference to it.
 internal static class NativeOleErasure
 {
     /// <summary>
     /// False when the object is no OLE object, has another placement, or is damaged in a way that makes it unsafe to
-    /// overwrite. The placement can still go. The data then stays in the file, without a reference to it.
+    /// overwrite. The placement can still go. The data then stays in the file.
     /// </summary>
     internal static bool IsSafe(ReportDefinitionPart part, int slot, Func<Action<RootStorage>, byte[]> writeCopy)
     {
@@ -16,9 +17,9 @@ internal static class NativeOleErasure
         string[] path = [.. part.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(s => "Subdocument " + s), Name(slot)];
         try
         {
-            // Damage can give two objects the same sectors. Remove it from a copy, and see that everything else is as before.
+            // Damage can give two objects the same sectors. Try it on a copy, and see that everything else is as before.
             byte[] before = writeCopy(_ => { });
-            byte[] after = writeCopy(root => Remove(path[..^1].Aggregate((Storage)root, (storage, name) => storage.OpenStorage(name)), slot));
+            byte[] after = writeCopy(root => Overwrite(path[..^1].Aggregate((Storage)root, (storage, name) => storage.OpenStorage(name)), slot));
             return OthersAreEqual(before, after, path);
         }
         catch (Exception ex) when (ex is InvalidDataException or FileFormatException or IOException or ArgumentException or InvalidOperationException)
@@ -27,18 +28,12 @@ internal static class NativeOleErasure
         }
     }
 
-    internal static void Remove(Storage parent, int slot)
-    {
-        var storage = parent.OpenStorage(Name(slot));
-        // The library deletes nested storages with recursion. When they nest too deep for that, the overwritten object stays.
-        if (Overwrite(storage)) parent.Delete(Name(slot));
-    }
-
     private static string Name(int slot) => FormattableString.Invariant($"Embedding {slot}");
 
-    private static bool Overwrite(Storage removed)
+    internal static void Overwrite(Storage parent, int slot)
     {
-        int depth = NativeSubreport.CheckStorage(removed, MaxDepth);
+        var removed = parent.OpenStorage(Name(slot));
+        NativeSubreport.CheckStorage(removed, MaxDepth);
         var pending = new Stack<Storage>([removed]);
         byte[] zeros = new byte[65536];
         while (pending.TryPop(out var storage))
@@ -51,7 +46,6 @@ internal static class NativeOleErasure
                     stream.Write(zeros, 0, (int)Math.Min(left, zeros.Length));
             }
         }
-        return depth <= NativeSubreport.MaxStorageDepth;
     }
 
     private const int MaxDepth = 4096;

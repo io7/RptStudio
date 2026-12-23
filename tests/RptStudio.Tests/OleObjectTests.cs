@@ -134,9 +134,9 @@ public sealed class OleObjectTests
         byte[] original = Acceptance();
         var doc = ReportDocument.Open(original);
         byte[] saved = doc.DeleteControl(Find(doc, "Budget").Id);
-        using var root = RootStorage.Open(new MemoryStream(saved));
-        Assert.False(root.ContainsEntry("Embedding 1"));
-        // Nothing of it stays in the freed part of the file. The other embedded object has the same content.
+        Assert.All(Snapshot(saved, "Embedding 1").Where(e => !e.Value.Contains(' ')), e => Assert.Equal("", e.Value.Trim('0')));
+        Assert.DoesNotContain("1", ReportDocument.Open(saved).Layout.Pictures.Keys);
+        // The other embedded object has the same content.
         Assert.Equal((2, 1), (Count(original, "Inert test content"u8), Count(saved, "Inert test content"u8)));
         Assert.Equal((2, 1), (Count(original, "Nested inert content"u8), Count(saved, "Nested inert content"u8)));
         static int Count(ReadOnlySpan<byte> file, ReadOnlySpan<byte> text)
@@ -409,11 +409,22 @@ public sealed class OleObjectTests
             Add(s, "\u0002OlePres003", Presentation(8, Dib(40, 20, (1, 2, 3))));
         })));
         Assert.Equal(icon.Layout.Pictures["1"].DataUrl, thumbnail.Layout.Pictures["1"].DataUrl);
+        byte[] content = Presentation(8, Dib(40, 20, (1, 2, 3)));
+        var damaged = ReportDocument.Open(Create(("Plan", s =>
+        {
+            Linked(s, "Invented drawing", PlanFile, Presentation(8, [], aspect: int.MaxValue)[..16]);
+            Add(s, "\u0002OlePres001", content);
+        })));
+        Assert.Equal(content[40..], damaged.Layout.Pictures["1"].Bytes![14..]);
 
-        // A picture that covers nothing draws nothing.
-        byte[] empty = Metafile(dib, device);
-        foreach (int at in new[] { 32, 33, blit - 6, blit - 5, blit - 14, blit - 13, blit + 4, blit + 5 }) empty[at] = 0;
-        Assert.Null(Shown(empty));
+        // A window without a height or a width shows nothing. A mode that is set after the drawing changes nothing.
+        foreach (int[] side in new[] { new[] { 32, blit - 8 }, [34, blit - 6] })
+        {
+            byte[] empty = (byte[])metafile.Clone();
+            foreach (int at in side) empty[at] = empty[at + 1] = 0;
+            Assert.Null(Shown(empty));
+        }
+        Assert.NotNull(Shown([..metafile[..^6], ..I32(4), 3, 1, 1, 0, ..metafile[^6..]]));
     }
 
     // xUnit writes out the arguments of every theory when it looks for tests, so the bytes are made in the test itself.
@@ -528,6 +539,8 @@ public sealed class OleObjectTests
         Assert.Equal(@"C:\Bøker.xls!Sheet1!R1C1", Source(Stream(relative, range)));
         Assert.Equal(@"..\..\Budget.xls", Source(Stream(relative, [])));
         Assert.Equal(@"..\..\Budget.xls", Source(Stream(whole, [])));
+        ansi[16] = 1;
+        Assert.Equal(@"C:\Bøker.xls", Source(Stream(ansi, [])));
         relative[17] = 0xff;
         Assert.Equal(string.Concat(Enumerable.Repeat(@"..\", 87))[..260] + "…", Source(Stream(relative, [])));
         Assert.Null(Source(Stream([], [])));
@@ -569,7 +582,7 @@ public sealed class OleObjectTests
         var error = Assert.Throws<InvalidDataException>(() => ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
             new("", 0, "Subreport", "Child", new(0, 0, 3000, 600)) { Report = report, ReportName = "Child" }));
         Assert.Contains("nested too deeply", error.Message);
-        // The user can still remove it, with its content.
+        // The user can still remove its content.
         byte[] removed = doc.DeleteControl(Find(doc, "Deep").Id);
         Assert.Empty(ReportDocument.Open(removed).Layout.Pictures);
         Assert.True(report.AsSpan().IndexOf("The deepest inert content"u8) > 0);

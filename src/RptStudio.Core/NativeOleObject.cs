@@ -15,7 +15,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
 {
     private const int MaxLinkStream = 256 * 1024, MaxTypeStream = 4096, MaxPath = 32767, MaxShown = 260;
     private const int MaxPresentations = 8, MaxMonikers = 8;
-    private const int Content = 1; // The aspect that shows the object itself
+    private const int Content = 1, Thumbnail = 2, Icon = 4, Printed = 8; // Aspects
     private static readonly Guid StandardLink = new("00000300-0000-0000-c000-000000000046");
     private static readonly Guid FileMoniker = new("00000303-0000-0000-c000-000000000046");
     private static readonly Guid ItemMoniker = new("00000304-0000-0000-c000-000000000046");
@@ -49,10 +49,10 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         {
             if (!storage.TryOpenStream(FormattableString.Invariant($"\u0002OlePres{i:000}"), out var stream)) continue;
             byte[] bytes;
+            bool tooLarge = stream.Length > maxSize - read;
             using (stream)
             {
-                if (stream.Length > maxSize - read) { shown ??= Content; problem ??= PictureResource.TooLarge; continue; }
-                bytes = new byte[(int)stream.Length];
+                bytes = new byte[tooLarge ? 512 : (int)stream.Length]; // The start is enough for the aspect
                 stream.ReadExactly(bytes);
                 read += bytes.Length;
             }
@@ -64,9 +64,10 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             // The size of the target device counts its own four bytes.
             data.Take(data.Int32() - 4);
             int aspect = data.Int32();
-            if (data.Failed) aspect = Content;
+            if (data.Failed || aspect is not (Content or Thumbnail or Icon or Printed)) aspect = Content;
             shown ??= aspect;
             if (aspect != shown) continue;
+            if (tooLarge) { problem ??= PictureResource.TooLarge; continue; }
             data.Take(20); // Index, flags, a reserved field and the extent
             var picture = data.Take(data.Int32());
             if (data.Failed || picture.Length == 0) { problem ??= PictureResource.Damaged; continue; }
@@ -111,18 +112,18 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             if (data.Failed) return [];
             switch (function)
             {
-                case 0x0103 when record.UInt16() == 8: break; // The mapping mode that fits the window to the object
+                case 0x0103 when !found.IsEmpty || record.UInt16() == 8: break; // The mapping mode that fits the window to the object
                 case 0x0107 or 0x0106 or 0x0104 or 0x0102 or 0x0201 or 0x0209: break; // Other modes and colors
                 case 0x020b when found.IsEmpty: origin = record.Take(4); break;
                 case 0x020c when found.IsEmpty: extent = record.Take(4); break;
-                case 0x0b41 or 0x0f43 when found.IsEmpty && extent.Length == 4:
+                case 0x0b41 or 0x0f43 when found.IsEmpty && extent.Length == 4 && extent[..2].ContainsAnyExcept((byte)0) && extent[2..].ContainsAnyExcept((byte)0):
                     if (record.Int32() != 0x00cc0020 || function == 0x0f43 && record.UInt16() != 0) return []; // Copy the source, RGB colors
                     int height = record.UInt16(), width = record.UInt16(), from = record.Int32();
                     var size = record.Take(4);
                     var place = record.Take(4);
                     found = record.Rest;
                     // The whole picture has to fill the whole window, the same way up.
-                    if (from != 0 || width == 0 || height == 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
+                    if (from != 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
                         BinaryPrimitives.ReadInt32LittleEndian(found[4..]) != width ||
                         Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(found[8..])) != height) return [];
                     break;
@@ -212,8 +213,8 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         if (path.Length == 0) return null;
         // [MS-OSHARED] says that the path starts with its parent folders. Two stored reports have only their number.
         const string parent = @"..\";
-        return path.StartsWith(parent, StringComparison.Ordinal) ? path
-            : string.Concat(Enumerable.Repeat(parent, Math.Min(parents, MaxShown))) + path;
+        bool whole = path[0] == '\\' || path.Contains(':') || path.StartsWith(parent, StringComparison.Ordinal);
+        return whole ? path : string.Concat(Enumerable.Repeat(parent, Math.Min(parents, MaxShown))) + path;
     }
 
     private static string? UserType(byte[] stream)

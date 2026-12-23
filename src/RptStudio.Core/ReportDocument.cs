@@ -277,7 +277,7 @@ public sealed partial class ReportDocument
                 bool erase = NativeOleErasure.IsSafe(part, slot, WriteCopy);
                 return WriteContents(part, storage =>
                 {
-                    if (erase) NativeOleErasure.Remove(storage, slot);
+                    if (erase) NativeOleErasure.Overwrite(storage, slot);
                     else NativePicture.RemoveUnused(storage, part, slot);
                     return design;
                 });
