@@ -152,8 +152,15 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         var names = PrintRunningTotalNames.Choose(printModel);
         var runningTotals = overrides.Data == null ? null : PrintRunningTotals.Plan(printModel, layout, names);
         PrintRunningTotalNames.Bind(printModel, names);
+        // Each embedded subreport computes its own running totals, for each instance it prints.
+        var childTotals = new Dictionary<ReportDefinition, PrintRunningTotals>();
         foreach (var child in PrintData.Descendants(printModel).Select(s => s.Report).OfType<ReportDefinition>().Distinct())
-            PrintRunningTotalNames.Bind(child, PrintRunningTotalNames.Choose(child));
+        {
+            var childNames = PrintRunningTotalNames.Choose(child);
+            if (subreportData.Count > 0 && PrintRunningTotals.Plan(child, scopes?.GetValueOrDefault(child).Layout, childNames) is { } childPlan)
+                childTotals[child] = childPlan;
+            PrintRunningTotalNames.Bind(child, childNames);
+        }
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var statistics = new PrintGroupStatistics.Scope())
@@ -201,6 +208,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
+        var childTotalStems = new Dictionary<string, PrintRunningTotals>(StringComparer.Ordinal);
         // Formula inputs for a group filter live only for that invocation.
         long availableCells = PrintData.AvailableCells(overrides);
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
@@ -225,14 +233,19 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
+                var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
+                if (totals != null) childTotalStems[stem] = totals;
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
-                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
+                        totals, warnings);
                     continue;
                 }
                 subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
                     availableCells: availableCells);
+                if (totals != null)
+                    subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
             }
         }
 
@@ -261,6 +274,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         printRdl = PrintTimeFunctions.Rewrite(printRdl);
         var printed = printSubreports ?? subreportRdls;
         foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
+        foreach (var (stem, totals) in childTotalStems)
+            if (printed.TryGetValue(stem, out var childRdl)) printed[stem] = totals.Rewrite(childRdl);
 
         DataTable? rows = null;
         if (rootData != null)

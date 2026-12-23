@@ -6,8 +6,15 @@ using StorageType = RptStudio.Core.NativeDatabaseFields.StorageType;
 
 namespace RptStudio.Core;
 
-/// <summary>Change of a database field or of a group (1 is the outermost). Omit for every record or no reset.</summary>
-public sealed record RunningTotalWhen(string? Field = null, int? Group = null);
+/// <summary>Change of a database field or of a group (1 is the outermost), or a condition formula in
+/// Crystal or Basic syntax that returns True. Omit for every record or no reset.</summary>
+public sealed record RunningTotalWhen(string? Field = null, int? Group = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Formula { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Syntax { get; init; }
+}
 
 public sealed record NewRunningTotal(string Scope, string Name, string Field, string Function,
     int? Parameter = null, string? SecondaryField = null, RunningTotalWhen? Evaluate = null, RunningTotalWhen? Reset = null);
@@ -46,8 +53,8 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         IReadOnlyList<LayoutRunningTotal> described)
     {
         // Adding a definition must leave every old slot intact. Only advertise sources that
-        // already have a unique native slot. The scope of the archived print checks is the main report.
-        if (part.Scope.Length != 0 || NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
+        // already have a unique native slot. A subreport stores its totals as the main report does.
+        if (NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
             !pool.Consistent(NativeFieldPool.Database) || !pool.Consistent(NativeFieldPool.RunningTotal) ||
             pool.Count(NativeFieldPool.RunningTotal) != totals.Count || totals.Count >= ushort.MaxValue ||
             described.Count != totals.Count) return null;
@@ -58,7 +65,9 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
                 !f.Source.StartsWith('@') && f.Source.IndexOfAny(['{', '}']) < 0 &&
                 TextRecord.IsSupported(f.Source) && !f.Source.Any(char.IsControl))
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
-            .Select(f => new SummarySource(f.Source, f.NativeType!.Type <= 7)).ToImmutableArray();
+            .Select(f => new SummarySource(f.Source, f.NativeType!.Type <= 7))
+            // Formula fields follow the database fields, as a formula's name starts with @.
+            .Concat(RunningTotalFormulas.Sources(part)).ToImmutableArray();
         return sources.Length == 0 ? null : new(sources, All);
     }
 
@@ -83,7 +92,10 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         return name;
     }
 
-    internal byte[] Encode(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request, bool skipNameCheck, out StorageType resultType)
+    /// <summary>The tag-128 record. A condition formula is named by its slot among the formulas: the
+    /// caller stores the formula first. Without the slots, the request is only checked.</summary>
+    internal byte[] Encode(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request, bool skipNameCheck, out StorageType resultType,
+        int? resetSlot = null, int? evaluateSlot = null)
     {
         string name = skipNameCheck ? request.Name.Trim() : ValidateName(layout, request.Name);
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
@@ -102,37 +114,52 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
                 if (request.Parameter != null) throw new ArgumentException("Only a rank or a percentile takes a number.");
                 break;
         }
-        var field = part.DatabaseFields.Resolve(source.Source);
-        var first = Reference.Database(field);
+        var (first, fieldType) = Operand(part, source.Source);
         // For one-field running totals the second reference repeats the first.
         var second = first;
         if (function.Argument is "Weight" or "SecondField")
         {
             if (!Sources.Any(s => s.Numeric && s.Source == request.SecondaryField))
-                throw new ArgumentException("Choose a numeric database field for the second input.");
-            second = Reference.Database(part.DatabaseFields.Resolve(request.SecondaryField));
+                throw new ArgumentException("Choose a numeric field for the second input.");
+            second = Operand(part, request.SecondaryField!).Reference;
         }
         else if (request.SecondaryField != null) throw new ArgumentException("This running total uses one field.");
         var summary = new NativeSummaryDefinition(name, function.Operation, request.Parameter ?? 0, first, second);
-        resultType = ResultType(function.Operation, field.NativeType!);
+        resultType = ResultType(function.Operation, fieldType);
         byte[] definition = summary.Encode(resultType);
-        return Frame(128, [..definition, ..Trigger(request.Reset), ..Trigger(request.Evaluate), 0, 0]);
+        return Frame(128, [..definition, ..Trigger(request.Reset, resetSlot, "reset"), ..Trigger(request.Evaluate, evaluateSlot, "evaluate"), 0, 0]);
 
-        byte[] Trigger(RunningTotalWhen? when)
+        byte[] Trigger(RunningTotalWhen? when, int? slot, string label)
         {
             if (when == null) return [0];
-            if (when is { Group: null, Field: { } value } && Sources.Any(s => s.Source == value))
+            if (when.Formula != null)
+            {
+                RunningTotalFormulas.CheckCondition(part, layout.Groups, when, label);
+                // The slot of the stored formula, or a placeholder while the request is checked.
+                return [3, ..new Reference("@" + ReportScripts.RunningTotalConditionName, NativeFieldPool.Formula.Pool, slot ?? 0).Encode()];
+            }
+            if (when.Syntax != null) throw new ArgumentException($"Enter the {label} formula.");
+            // A change of a formula field is not offered: no archived Crystal print shows when it counts as a change.
+            if (when is { Group: null, Field: { } value } && !value.StartsWith('@') && Sources.Any(s => s.Source == value))
                 return [1, ..Reference.Database(part.DatabaseFields.Resolve(value)).Encode()];
             if (when is { Field: null, Group: int group } && group is > 0 and <= ushort.MaxValue &&
-                group <= layout.Groups.Count && layout.Groups[group - 1].Id == ":g" + (group - 1).ToString(CultureInfo.InvariantCulture))
+                group <= layout.Groups.Count && layout.Groups[group - 1].Id == part.Scope + ":g" + (group - 1).ToString(CultureInfo.InvariantCulture))
                 return [2, ..UInt16(group)];
-            throw new ArgumentException("Choose one field or group from this report for each change condition.");
+            throw new ArgumentException("Choose one field, group or formula from this report for each condition.");
         }
     }
 
-    internal byte[] Append(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request)
+    // A database field by its declaration, a formula field by its slot among the formulas.
+    private static (Reference Reference, StorageType Type) Operand(ReportDefinitionPart part, string source)
     {
-        byte[] frame = Encode(part, layout, request, skipNameCheck: false, out _);
+        if (RunningTotalFormulas.Operand(part, source) is { } formula) return formula;
+        var field = part.DatabaseFields.Resolve(source);
+        return (Reference.Database(field), field.NativeType!);
+    }
+
+    internal byte[] Append(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request, int? resetSlot = null, int? evaluateSlot = null)
+    {
+        byte[] frame = Encode(part, layout, request, skipNameCheck: false, out _, resetSlot, evaluateSlot);
         return NativeFieldPool.Locate(part.Payload, part.Records)!.Append(NativeFieldPool.RunningTotal, frame);
     }
 
@@ -160,10 +187,71 @@ public sealed partial class ReportDocument
     public byte[] InsertRunningTotal(NewRunningTotal request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        request = request with { Reset = RunningTotalFormulas.Normalize(request.Reset), Evaluate = RunningTotalFormulas.Normalize(request.Evaluate) };
         var (part, layout) = WritableScope(request.Scope);
         var options = layout.RunningTotalOptions ??
-            throw new ArgumentException("Choose a writable main report with declared database fields and supported running totals.");
-        return WriteContents(part, ContentsCodec.Encode(options.Append(part, layout, request), part.Envelope));
+            throw new ArgumentException("Choose a writable report with declared database fields and supported running totals.");
+        // Check the whole request before a condition formula is stored.
+        options.Encode(part, layout, request, skipNameCheck: false, out _);
+        var current = this;
+        int? resetSlot = null, evaluateSlot = null;
+        if (request.Reset?.Formula != null) (current, resetSlot) = current.AppendCondition(request.Scope, request.Reset);
+        if (request.Evaluate?.Formula != null) (current, evaluateSlot) = current.AppendCondition(request.Scope, request.Evaluate);
+        var (target, targetLayout) = current.WritableScope(request.Scope);
+        var targetOptions = targetLayout.RunningTotalOptions ?? throw new ArgumentException("RptStudio cannot add the running total after its condition formula.");
+        return current.WriteContents(target, ContentsCodec.Encode(targetOptions.Append(target, targetLayout, request, resetSlot, evaluateSlot), target.Envelope));
+    }
+
+    // Stores a condition formula at the end of the formulas, where it takes the next slot.
+    private (ReportDocument Document, int Slot) AppendCondition(string scope, RunningTotalWhen when)
+    {
+        var (part, _) = WritableScope(scope);
+        int slot = ReportScripts.Pool(part)?.Count ?? throw new ArgumentException("This native field manager cannot accept new formulas.");
+        var change = new ScriptChange(scope, ReportScripts.RunningTotalConditionName, when.Syntax!, "Boolean", when.Formula!);
+        return (Open(WriteContents(part, ReportScripts.Write(part, change, root: rootPart, purpose: ReportScripts.RunningTotalCondition))), slot);
+    }
+
+    // Replaces the text or syntax of a stored condition formula. Its slot stays.
+    private ReportDocument ReplaceCondition(string scope, int slot, RunningTotalWhen when)
+    {
+        var (part, _) = WritableScope(scope);
+        var change = new ScriptChange(scope, ReportScripts.RunningTotalConditionName, when.Syntax!, "Boolean", when.Formula!) { Ordinal = slot };
+        return Open(WriteContents(part, ReportScripts.Write(part, change, root: rootPart, purpose: ReportScripts.RunningTotalCondition)));
+    }
+
+    // Edit keeps the slot of the running total. A condition formula that stays a formula keeps its
+    // slot; a new one is added at the end of the formulas; one that is no longer used is removed
+    // once the definition no longer names it.
+    private byte[] EditRunningTotal(string scope, NativeRunningTotalAuthoring authoring, string name, NewRunningTotal request)
+    {
+        request = request with { Reset = RunningTotalFormulas.Normalize(request.Reset), Evaluate = RunningTotalFormulas.Normalize(request.Evaluate) };
+        var item = authoring.Check(name, request);
+        if (item == null) return (byte[])original.Clone();
+        var current = this;
+        var native = item.Native;
+        int? resetSlot = null, evaluateSlot = null;
+        var retired = new List<int>();
+        foreach (var (trigger, when, reset) in new[] { (native.Reset, request.Reset, true), (native.Evaluate, request.Evaluate, false) })
+        {
+            int? slot = null;
+            if (trigger.Kind == 3 && when?.Formula != null)
+            {
+                slot = trigger.FormulaSlot;
+                if (when != (reset ? item.Reset : item.Evaluate)) current = current.ReplaceCondition(scope, trigger.FormulaSlot, when);
+            }
+            else if (when?.Formula != null) (current, slot) = current.AppendCondition(scope, when);
+            else if (trigger.Kind == 3) retired.Add(trigger.FormulaSlot);
+            if (reset) resetSlot = slot;
+            else evaluateSlot = slot;
+        }
+        var (part, layout) = current.WritableScope(scope);
+        var edited = NativeRunningTotalAuthoring.Read(part, layout, layout.RunningTotalOptions, layout.RunningTotalDefinitions, layout.RunningTotals, layout.Groups)
+            .Edit(name, request, resetSlot, evaluateSlot);
+        current = Open(current.WriteContents(part, ContentsCodec.Encode(edited, part.Envelope)));
+        if (retired.Count == 0) return current.original;
+        (part, layout) = current.WritableScope(scope);
+        var remaining = NativeRunningTotalAuthoring.Read(part, layout, layout.RunningTotalOptions, layout.RunningTotalDefinitions, layout.RunningTotals, layout.Groups);
+        return current.WriteContents(part, ContentsCodec.Encode(remaining.RetireConditions(retired, ReportScripts.LinkedFormulaSlots(part, current.rootPart)), part.Envelope));
     }
 
     /// <summary>Create, edit, rename or delete a running total field. An edit that changes nothing returns the original bytes.</summary>
@@ -178,8 +266,8 @@ public sealed partial class ReportDocument
             case "Create":
                 return InsertRunningTotal((change.Definition ?? throw new ArgumentException("Enter the running total definition.")) with { Scope = change.Scope });
             case "Edit":
-                return authoring.Edit(change.Name ?? "", change.Definition ?? throw new ArgumentException("Enter the running total definition.")) is { } edited
-                    ? WriteContents(part, ContentsCodec.Encode(edited, part.Envelope)) : (byte[])original.Clone();
+                return EditRunningTotal(change.Scope, authoring, change.Name ?? "",
+                    change.Definition ?? throw new ArgumentException("Enter the running total definition."));
             case "Rename":
                 return authoring.Rename(change.Name ?? "", change.NewName ?? "") is { } renamed
                     ? WriteContents(part, ContentsCodec.Encode(renamed, part.Envelope)) : (byte[])original.Clone();
@@ -200,7 +288,8 @@ public sealed partial class ReportDocument
         var others = authoring.Uses(name).Where(u => !u.Placement).Select(u => u.Text).Distinct().ToArray();
         if (others.Length > 0) throw new ArgumentException("Field is in use. Used by: " + string.Join(", ", others) + ".");
         var placed = part.Controls.Where(c => ("#" + name).Equals(c.Reference, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (placed.Length == 0) return WriteContents(part, ContentsCodec.Encode(authoring.Delete(name), part.Envelope));
+        if (placed.Length == 0)
+            return WriteContents(part, ContentsCodec.Encode(authoring.Delete(name, linked: ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
         if (placed.Any(c => !controls.TryGetValue(c.Id, out var obj) || !obj.CanDelete))
             throw new ArgumentException("RptStudio cannot delete a placed field of this running total. Delete it in SAP Crystal Reports first.");
         var current = this;
@@ -211,6 +300,7 @@ public sealed partial class ReportDocument
         var kept = NativeConditions.CountUses(remaining.Records);
         var updated = NativeRunningTotalAuthoring.Read(remaining, remainingLayout, remainingLayout.RunningTotalOptions,
             remainingLayout.RunningTotalDefinitions, remainingLayout.RunningTotals, remainingLayout.Groups);
-        return current.WriteContents(remaining, ContentsCodec.Encode(updated.Delete(name, hooks.Keys.Except(kept.Keys)), remaining.Envelope));
+        return current.WriteContents(remaining, ContentsCodec.Encode(updated.Delete(name, hooks.Keys.Except(kept.Keys),
+            ReportScripts.LinkedFormulaSlots(remaining, current.rootPart)), remaining.Envelope));
     }
 }

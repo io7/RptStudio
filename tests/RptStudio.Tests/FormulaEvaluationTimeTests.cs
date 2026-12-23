@@ -1,0 +1,238 @@
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+/// <summary>
+/// A formula is valid only at the time it is evaluated. The record selection runs on each record
+/// as it is read; the group selection once the groups and their summaries are known; formatting and
+/// formulas evaluated while printing last. A formula that reads a value its time comes before is
+/// refused with the value named, and the stored formula and its syntax stay. No archived report
+/// stores such a selection: the group selections there read group summaries only.
+/// </summary>
+public sealed class FormulaEvaluationTimeTests
+{
+    private static byte[] Ledger()
+    {
+        var report = ReportDocument.CreateFromTable("ledger", [
+            new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)]);
+        report = ReportDocument.Open(report).InsertGroup(new("", "ledger.region", "Ascending"));
+        report = ReportDocument.Open(report).InsertRunningTotal(new("", "Plain", "ledger.amount", "Sum"));
+        report = ReportDocument.Open(report).SetScript(new("", "Printed", "Crystal", "Number", "WhilePrintingRecords; PageNumber"));
+        report = ReportDocument.Open(report).SetScript(new("", "Total", "Crystal", "Number", "Sum({ledger.amount})"));
+        report = ReportDocument.Open(report).SetScript(new("", "IsLaterPage", "Crystal", "Boolean", "Function (NumberVar n) PageNumber > n") { Kind = "Custom function" });
+        report = ReportDocument.Open(report).SetScript(new("", "LaterThan", "Crystal", "Boolean", "Function (NumberVar n) IsLaterPage(n)") { Kind = "Custom function" });
+        return ReportDocument.Open(report).SetScript(new("", "Twice", "Basic", "Number", "formula = {ledger.amount} * 2"));
+    }
+
+    private static ScriptChange Selection(ReportDocument doc, string kind, string text)
+    {
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == kind);
+        return new("", slot.Name, "Crystal", "Boolean", text) { Ordinal = slot.Ordinal, Kind = slot.Kind };
+    }
+
+    [Theory]
+    [InlineData("Sum({ledger.amount}) > 3", "the summary Sum({ledger.amount})")]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) > 3", "the summary Sum({ledger.amount})")]
+    [InlineData("{#Plain} > 3", "the running total {#Plain}")]
+    [InlineData("PageNumber > 1", "PageNumber")]
+    [InlineData("WhilePrintingRecords; {ledger.id} > 1", "WhilePrintingRecords")]
+    [InlineData("{@Printed} > 1", "{@Printed}, which uses WhilePrintingRecords")]
+    [InlineData("{@Total} > 1", "{@Total}, which uses the summary Sum({ledger.amount})")]
+    [InlineData("Sum(({ledger.amount})) > 3", "the summary Sum({ledger.amount})")]
+    [InlineData("IsLaterPage(1)", "the custom function IsLaterPage, which uses PageNumber")]
+    [InlineData("LaterThan(1)", "the custom function IsLaterPage, which uses PageNumber")]
+    [InlineData("Shared NumberVar seen; seen > 0", "the shared variable seen")]
+    [InlineData("GroupNumber = 1", "GroupNumber")]
+    [InlineData("GroupName({ledger.region}) = \"North\"", "GroupName({ledger.region})")]
+    public void TheRecordSelectionCannotReadAValueThatComesLater(string text, string value)
+    {
+        var bytes = Ledger();
+        var doc = ReportDocument.Open(bytes);
+        var before = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        string message = $"The record selection cannot use {value}. Records are selected while they are read, before that value is known.";
+        // The formula workshop's check and the save give the same reason.
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.CheckScript(Selection(doc, "Record selection", text))).Message);
+        var edit = new NativeEdit(doc.Layout.Revision!, new DesignChanges(), SetScript: Selection(doc, "Record selection", text));
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => edit.Apply(doc)).Message);
+        var after = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        Assert.Equal((before.Text, before.Syntax), (after.Text, after.Syntax));
+    }
+
+    [Theory]
+    [InlineData("{#Plain} > 3", "the running total {#Plain}")]
+    [InlineData("PageNumber > 1", "PageNumber")]
+    [InlineData("{@Printed} > 1", "{@Printed}, which uses WhilePrintingRecords")]
+    [InlineData("IsLaterPage(1)", "the custom function IsLaterPage, which uses PageNumber")]
+    [InlineData("Shared NumberVar seen; seen > 0", "the shared variable seen")]
+    public void TheGroupSelectionCannotReadAValueOfThePrintedReport(string text, string value)
+    {
+        var doc = ReportDocument.Open(Ledger());
+        var error = Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, "Group selection", text)));
+        Assert.Equal($"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Group selection", "Sum({ledger.amount}, {ledger.region}) > 3")]
+    [InlineData("Group selection", "{@Total} > 3")]
+    [InlineData("Record selection", "{ledger.amount} > 3 And {@Twice} < 40")]
+    [InlineData("Record selection", "WhileReadingRecords; NumberVar n := n + 1; n < 5")]
+    [InlineData("Record selection", "")]
+    [InlineData("Record selection", "{ledger.region} = \"Sum({ledger.amount})\" // Sum({ledger.amount})")]
+    [InlineData("Group selection", "GroupName({ledger.region}) <> \"West\" And Sum(({ledger.amount}), {ledger.region}) > 3")]
+    public void ASelectionThatReadsAvailableValuesIsSaved(string kind, string text)
+    {
+        var doc = ReportDocument.Open(Ledger());
+        var saved = ReportDocument.Open(doc.SetScript(Selection(doc, kind, text)));
+        Assert.Equal(text, saved.Layout.Scripts.Single(s => s.Kind == kind).Text);
+    }
+
+    [Theory]
+    [InlineData("formula = {ledger.id} > 0 : Rem Sum(({ledger.amount}))", null)]
+    [InlineData("' Sum(({ledger.amount})) _\n  Sum(({ledger.amount}))\nformula = {ledger.id} > 0", null)]
+    [InlineData("Dim x As Number : Rem \"note\nformula = Sum(({ledger.amount})) > 0 And {ledger.region} = \"North\"", "{@Note}, which uses the summary Sum({ledger.amount})")]
+    public void ABasicCommentIsNotRead(string text, string? value)
+    {
+        // A selection is Crystal; it reads the Basic formula field.
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Note", "Basic", "Boolean", text)));
+        var change = Selection(doc, "Record selection", "{@Note}");
+        if (value == null)
+        {
+            Assert.Equal("{@Note}", ReportDocument.Open(doc.SetScript(change)).Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+            return;
+        }
+        Assert.Contains($"cannot use {value}.", Assert.Throws<ArgumentException>(() => doc.SetScript(change)).Message);
+    }
+
+    [Fact]
+    public void ASummaryOfAListParameterIsReadWithTheRecords()
+    {
+        // A multiple-value parameter is known before the records are read.
+        var bytes = ReportDocument.Open(Ledger()).SetParameter(new("", "Create",
+            Definition: new ParameterDefinition { Name = "Nums", Type = "Number", AllowMultipleValues = true, Optional = true }));
+        var doc = ReportDocument.Open(bytes);
+        var saved = ReportDocument.Open(doc.SetScript(Selection(doc, "Record selection", "Sum(({?Nums})) > 10")));
+        Assert.Equal("Sum(({?Nums})) > 10", saved.Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+        // A continued Basic comment that names a summary, beside a summary of the parameter.
+        doc = ReportDocument.Open(doc.SetScript(new("", "Noted", "Basic", "Boolean", "' a note _\n  Sum(({ledger.amount}))\nformula = Sum({?Nums}) > 0")));
+        saved = ReportDocument.Open(doc.SetScript(Selection(doc, "Record selection", "{@Noted}")));
+        Assert.Equal("{@Noted}", saved.Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+    }
+
+    [Fact]
+    public void AFormulaWithAnErrorStillNamesWhatItReads()
+    {
+        // @Late calls a custom function that a later edit gave a second parameter.
+        var doc = ReportDocument.Open(Ledger());
+        doc = ReportDocument.Open(doc.SetScript(new("", "Step", "Crystal", "Number", "Function (NumberVar n) n + 1") { Kind = "Custom function" }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Late", "Crystal", "Number", "WhilePrintingRecords; PageNumber + Step(1)")));
+        var step = doc.Layout.Scripts.Single(s => s.Name == "Step");
+        doc = ReportDocument.Open(doc.SetScript(new("", "Step", "Crystal", "Number", "Function (NumberVar n, NumberVar m) n + m") { Ordinal = step.Ordinal, Kind = step.Kind }));
+        var error = Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, "Record selection", "{@Late} > 1")));
+        Assert.Equal("The record selection cannot use {@Late}, which uses WhilePrintingRecords. Records are selected while they are read, before that value is known.", error.Message);
+    }
+
+    [Fact]
+    public void AValueTheStoredSelectionAlreadyReadsDoesNotBlockAnEdit()
+    {
+        // A selection saved before this check, or by another designer, may read a summary. An
+        // edit of another part of it, such as a link that rewrites it, still saves. A value it did
+        // not read before is refused.
+        var doc = ReportDocument.Open(Ledger());
+        var stored = new NativeEdit(doc.Layout.Revision!, new DesignChanges(), SetScript: Selection(doc, "Record selection", "{@Total} > 1"));
+        var legacy = ReportDocument.Open(StoreWithoutCheck(doc, "{@Total} > 1"));
+        var edited = ReportDocument.Open(legacy.SetScript(Selection(legacy, "Record selection", "{@Total} > 1 And {ledger.id} > 0")));
+        Assert.Equal("{@Total} > 1 And {ledger.id} > 0", edited.Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+        Assert.Throws<ArgumentException>(() => stored.Apply(doc));
+        foreach (string text in new[] { "PageNumber > 1", "{@Total} > 1 And PageNumber > 1" })
+            Assert.Contains("cannot use PageNumber.", Assert.Throws<ArgumentException>(() => legacy.SetScript(Selection(legacy, "Record selection", text))).Message);
+    }
+
+    // The selection as a report from Crystal stores it: through a formula field that reads the
+    // summary only after the selection names it.
+    private static byte[] StoreWithoutCheck(ReportDocument doc, string text)
+    {
+        var total = doc.Layout.Scripts.Single(s => s.Name == "Total");
+        var plain = doc.SetScript(new("", "Total", "Crystal", "Number", "{ledger.amount}") { Ordinal = total.Ordinal, Kind = total.Kind });
+        var named = ReportDocument.Open(plain);
+        var selected = ReportDocument.Open(named.SetScript(Selection(named, "Record selection", text)));
+        var again = selected.Layout.Scripts.Single(s => s.Name == "Total");
+        return selected.SetScript(new("", "Total", "Crystal", "Number", "Sum({ledger.amount})") { Ordinal = again.Ordinal, Kind = again.Kind });
+    }
+
+    // An argument of the wrong type, as Mid({ledger.region}, "two", 2), is not refused yet.
+    [Theory]
+    [InlineData("Crystal", "Left({ledger.region})", "Line 1, column 1: `Left` expects 2 arguments, got 1")]
+    [InlineData("Basic", "formula = Left({ledger.region})", "Line 1, column 11: `Left` expects 2 arguments, got 1")]
+    public void AnArgumentErrorIsRefusedAndTheFormulaAndItsLanguageStay(string syntax, string text, string message)
+    {
+        var bytes = ReportDocument.Open(Ledger()).SetScript(new("", "Short", "Basic", "String", "formula = Left({ledger.region}, 2)"));
+        var doc = ReportDocument.Open(bytes);
+        var slot = doc.Layout.Scripts.Single(s => s.Name == "Short");
+        var error = Assert.Throws<ArgumentException>(() => doc.SetScript(new("", "Short", syntax, "String", text) { Ordinal = slot.Ordinal, Kind = slot.Kind }));
+        Assert.Equal(message, error.Message);
+        var kept = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "Short");
+        Assert.Equal(("formula = Left({ledger.region}, 2)", "Basic"), (kept.Text, kept.Syntax));
+    }
+
+    [Fact]
+    public async Task FormattingCallsTheOtherLanguageAndReadsTheRowValue()
+    {
+        // A Basic rule reads a Crystal formula field, a Crystal rule reads a Basic one, and a
+        // Crystal rule reads the row's amount. 1 and 2 print black, -3 red.
+        var report = ReportDocument.Open(Ledger()).SetScript(new("", "Net", "Crystal", "Number", "If IsNull({ledger.amount}) Then 0 Else {ledger.amount}"));
+        var rules = new (string Name, string Binding, string Kind, string Syntax, string Formula)[]
+        {
+            ("Basic", "@Net", "Formula", "Basic", "If {@Net} < 0 Then formula = crRed Else formula = crBlack"),
+            ("Crystal", "@Twice", "Formula", "Crystal", "If {@Twice} < 0 Then crRed Else crBlack"),
+            ("Row", "ledger.id", "", "Crystal", "If {ledger.amount} < 0 Then crRed Else crBlack")
+        };
+        int x = 0;
+        foreach (var rule in rules)
+        {
+            var doc = ReportDocument.Open(report);
+            int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            report = doc.InsertControl(new("", details, "Field", rule.Name, new(x, 0, 1100, 240))
+                { Binding = rule.Binding, BindingKind = rule.Kind.Length == 0 ? null : rule.Kind });
+            x += 1200;
+            doc = ReportDocument.Open(report);
+            var placed = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == rule.Name);
+            report = doc.SetObjectFormat(new(new("", placed.FormatIndex!.Value), [new("FontColor", Formula: rule.Formula, Syntax: rule.Syntax)]));
+        }
+        // Save and open again before printing.
+        report = ReportDocument.Open(report).SaveDesign(new DesignChanges());
+        var rows = new[] { (1, 1m), (2, 2m), (3, -3m) }.Select(r => new Dictionary<string, object?>
+            { ["ledger.id"] = r.Item1, ["ledger.region"] = "North", ["ledger.amount"] = r.Item2 }).ToArray();
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(printed.Warnings);
+        // Each printed word, with "!" after a red one.
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var lines = new List<string>();
+        foreach (var line in pdf.GetPage(1).Letters.Where(l => !string.IsNullOrWhiteSpace(l.Value))
+                     .GroupBy(l => Math.Round(l.StartBaseLine.Y)).OrderByDescending(g => g.Key))
+        {
+            var words = new List<string>();
+            string word = "";
+            bool isRed = false;
+            double end = double.NaN;
+            foreach (var letter in line.OrderBy(l => l.StartBaseLine.X))
+            {
+                if (letter.StartBaseLine.X - end > 2)
+                {
+                    words.Add(word + (isRed ? "!" : ""));
+                    (word, isRed) = ("", false);
+                }
+                word += letter.Value;
+                isRed |= letter.Color.ToRGBValues().r > 0.5;
+                end = letter.EndBaseLine.X;
+            }
+            words.Add(word + (isRed ? "!" : ""));
+            lines.Add(string.Join(" ", words));
+        }
+        // @Net, @Twice and the id of each row.
+        Assert.Equal(["North", "1.00 2.00 1.00", "2.00 4.00 2.00", "-3.00! -6.00! 3.00!"], lines);
+    }
+}

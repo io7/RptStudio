@@ -30,6 +30,8 @@ internal sealed class NativeFormula
     public required int Purpose { get; init; }
     public required byte ResultCode { get; init; }
     public bool HasNumberResult { get; private init; }
+    /// <summary>The stored value type: its code, width and byte length.</summary>
+    internal (byte Code, int Width, int Bytes) Storage { get; private init; }
     public required IReadOnlyList<FormulaDependency> Dependencies { get; init; }
     private int dependenciesAt, textEnd, dialectAt = -1, nullTreatmentAt = -1, typeAt, sizeAt;
     // An unknown stored ordinal is preserved and cannot be changed in the editor.
@@ -90,6 +92,8 @@ internal sealed class NativeFormula
         return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Purpose = purpose, ResultCode = definition.Data[nameSize], Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
             // The Number declaration stores type 6, width 8, empty description and byte length 8.
             HasNumberResult = definition.Data.AsSpan(nameSize).SequenceEqual((ReadOnlySpan<byte>)[6, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 8]),
+            Storage = definition.Data.Length - nameSize >= 7 ? (definition.Data[nameSize], BinaryPrimitives.ReadUInt16BigEndian(definition.Data.AsSpan(nameSize + 1)),
+                BinaryPrimitives.ReadInt32BigEndian(definition.Data.AsSpan(definition.Data.Length - 4))) : (definition.Data[nameSize], 0, 0),
             typeAt = HeaderSize + nameSize, sizeAt = HeaderSize + definitionSize - 4,
             Dependencies = dependencies, dependenciesAt = dependenciesAt, textEnd = textEnd, dialectAt = dialectAt, nullTreatmentAt = nullAt,
             TextStart = wrapper.StreamOffset + 2 * HeaderSize + textEnd - size,

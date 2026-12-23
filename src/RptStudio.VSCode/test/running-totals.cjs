@@ -57,6 +57,21 @@ async function testRunningTotal({openFile, saveFile, closeFile, history}, source
   await until(async () => await option.count() === 0, 'Undo left the new running total in the field list');
   await history('Redo');
   await until(async () => await option.count() === 1, 'Redo did not restore the new running total');
+
+  // A condition formula in Basic syntax. A formula field has no "On change of" choice.
+  await title.click({button:'right'});
+  await report.press('Enter');
+  await command.click();
+  assert.equal(await select('Evaluate').locator('option', {hasText:'On change of @'}).count(), 0);
+  const formula = dialog.getByRole('textbox', {name:'Evaluate formula'});
+  assert.equal(await formula.isVisible(), false);
+  await select('Evaluate').selectOption({label:'Use a formula'});
+  await formula.fill('formula = {Entry.Units} > 1');
+  await select('Evaluate syntax').selectOption('Basic');
+  await name.fill('Pens counted');
+  await create.click();
+  await dialog.waitFor({state:'detached'});
+  await until(async () => await picker.inputValue() === '#Pens counted', 'Creation did not select the formula total for placement');
   await toolbar.getByRole('button', {name:'Field', exact:true}).click();
   await picker.selectOption('#Grønn sum');
   // Place it in the free space to the right of the price, at any zoom.
@@ -72,12 +87,17 @@ async function testRunningTotal({openFile, saveFile, closeFile, history}, source
 
   const saved = await run('inspect', await fs.readFile(file));
   const before = await run('inspect', original);
-  assert.deepEqual(saved.runningTotals.slice(0, -1), before.runningTotals);
-  assert.equal(saved.runningTotals.at(-1).name, 'Grønn sum');
+  assert.deepEqual(saved.runningTotals.slice(0, -2), before.runningTotals);
+  assert.equal(saved.runningTotals.at(-2).name, 'Grønn sum');
+  assert.equal(saved.runningTotals.at(-1).name, 'Pens counted');
+  const counted = saved.runningTotalEntries.find(e => e.name === 'Pens counted');
+  assert.equal(counted.evaluate.formula, 'formula = {Entry.Units} > 1');
+  assert.equal(counted.evaluate.syntax, 'Basic');
+  assert.equal(counted.canEdit, true);
   const field = saved.sections.find(s => s.name === 'Details').objects.find(o => o.binding === '#Grønn sum');
   assert.equal(field.detail, detail);
   assert.deepEqual(await fs.readFile(sourceFile), original);
-  console.log('Installed VS Code created, undid, restored, placed and saved a running total with a group reset.');
+  console.log('Installed VS Code created, undid, restored, placed and saved a running total with a group reset, and one with a Basic condition formula.');
   return file;
 }
 

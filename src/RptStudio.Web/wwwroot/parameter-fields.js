@@ -393,7 +393,7 @@ function showRunningTotalDialog({options, groups, entry, save, restoreFocus, can
   const extra = parameterNode("label"), caption = parameterNode("span");
   extra.append(caption);
 
-  function condition(initial, initialWhen) {
+  function condition(label, initial, initialWhen) {
     const select = parameterNode("select"), values = [undefined];
     select.add(new Option(initial));
     let selectedIndex = 0;
@@ -402,16 +402,40 @@ function showRunningTotalDialog({options, groups, entry, save, restoreFocus, can
       if (initialWhen?.group === index + 1) selectedIndex = values.length;
       values.push({group:index + 1});
     }
-    for (const {source} of options.sources) {
+    // A change of a formula field is not offered.
+    for (const {source} of options.sources.filter(s => !s.source.startsWith("@"))) {
       select.add(new Option("On change of " + source));
       if (initialWhen?.field && initialWhen.field.toLowerCase() === source.toLowerCase()) selectedIndex = values.length;
       values.push({field:source});
     }
+    // A condition formula returns True for each record that counts or starts the total over.
+    const formulaIndex = values.length;
+    select.add(new Option("Use a formula"));
+    values.push(undefined);
+    const text = parameterNode("textarea"), syntax = parameterNode("select");
+    text.rows = 3;
+    text.spellcheck = false;
+    syntax.add(new Option("Crystal syntax", "Crystal"));
+    syntax.add(new Option("Basic syntax", "Basic"));
+    const box = parameterNode("div", undefined, "running-total-formula");
+    box.append(parameterLabel(label + " formula", text), parameterLabel(label + " syntax", syntax));
+    if (initialWhen?.formula != null) {
+      selectedIndex = formulaIndex;
+      text.value = initialWhen.formula;
+      syntax.value = initialWhen.syntax === "Basic" ? "Basic" : "Crystal";
+    }
     select.selectedIndex = selectedIndex;
-    return {select, read:() => values[select.selectedIndex]};
+    const update = () => {
+      box.hidden = text.disabled = syntax.disabled = select.selectedIndex !== formulaIndex;
+      text.required = !box.hidden;
+    };
+    select.addEventListener("change", update);
+    update();
+    return {select, box,
+      read:() => select.selectedIndex === formulaIndex ? {formula:text.value, syntax:syntax.value} : values[select.selectedIndex]};
   }
 
-  const evaluate = condition("For each record", entry?.evaluate), reset = condition("Never", entry?.reset);
+  const evaluate = condition("Evaluate", "For each record", entry?.evaluate), reset = condition("Reset", "Never", entry?.reset);
   function updateArgument() {
     const kind = options.functions.find(f => f.name === operation.value)?.argument;
     const number = kind === "Percentile" || kind === "Rank";
@@ -452,8 +476,8 @@ function showRunningTotalDialog({options, groups, entry, save, restoreFocus, can
     if (entry.secondaryField && !second.disabled) second.value = entry.secondaryField;
   }
   modal.body.append(parameterLabel("Running total name", name), parameterLabel("Field to summarize", field),
-    parameterLabel("Type of summary", operation), extra, parameterLabel("Evaluate", evaluate.select),
-    parameterLabel("Reset", reset.select));
+    parameterLabel("Type of summary", operation), extra, parameterLabel("Evaluate", evaluate.select), evaluate.box,
+    parameterLabel("Reset", reset.select), reset.box);
   if (!editing && canPlace) modal.body.append(parameterNode("p", "After you create the total, click a report section to place it.", "parameter-detail"));
   modal.form.onsubmit = event => {
     event.preventDefault();
