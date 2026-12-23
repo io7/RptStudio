@@ -347,6 +347,39 @@ public sealed class GroupPercentageTests
         }
     }
 
+    // Print does not find a column such as "@Rate", neither as the field of the summary nor as a name to put in its place.
+    [Fact, InvariantCulture]
+    public async Task AStoredSummaryOfAColumnThatPrintDoesNotReadStaysBlankUnderAnotherColumn()
+    {
+        byte[] saved = ReportDocument.CreateFromTable("sales", [new("@Rate", TableColumnType.Number), new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]);
+        saved = ReportDocument.Open(saved).InsertGroup(new("", "sales.city", "Ascending"));
+        var doc = ReportDocument.Open(saved);
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        saved = doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 3600, 240)) { Binding = "sales.amount" });
+        var rows = new[] { 3m, 4m }.Select(a => new Dictionary<string, object?> { ["sales.@Rate"] = 9m, ["sales.city"] = "Alpha", ["sales.amount"] = a });
+        foreach (var (summarized, reason) in new (NativeSummaryDefinition.Reference?, string)[]
+            { (null, "does not read a column name such as sales.@Rate"), (new("sales.missing", 0, 9), "cannot find the field") })
+        {
+            var print = await Print(Stored(saved, 0, false, "Percentage of Sum of sales.@Rate", 0, "sales.@Rate", shareOf: 0, summarized: summarized), rows);
+            Assert.Contains(print.Warnings, w => w.StartsWith("Not printed: Percentage", StringComparison.Ordinal) && w.Contains(reason, StringComparison.Ordinal));
+            Assert.Equal(["Alpha", "3.00", "4.00"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        }
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ADisplayRuleOfASummaryThatIsNotCalculatedPrintsNothing()
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] saved = Stored(doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 3600, 240)) { Binding = "sales.amount" }), 1, false, Share, 0, shareOf: 0, owner: 1);
+        doc = ReportDocument.Open(saved);
+        var share = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Detail?.StartsWith("Percentage", StringComparison.Ordinal) == true);
+        saved = doc.SetObjectFormat(new(new("", share.FormatIndex!.Value), [new("DisplayString", Formula: "\"shown\"", Syntax: "Crystal")]));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Contains("stored as the summary of another group", Assert.Single(print.Warnings));
+        Assert.DoesNotContain("shown", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
     // A report footer without a field is laid out in another way: its texts would join in one line.
     [Theory, InvariantCulture]
     [InlineData("sales.missing", 9)]
@@ -433,6 +466,13 @@ public sealed class GroupPercentageTests
             Assert.Equal(["North", "Alpha", "Beta", "South", "Gamma"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
         }
 
+        // A period in a formula's name does not make it a column of a table. The parser does not see that this formula is a
+        // number, and gives the percentage Crystal's default format.
+        byte[] dotted = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double.#Used", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        print = await Print(Stored(dotted, 1, false, "Percentage of Sum of @Double.#Used", 0, shareOf: 0, summarized: reference with { Name = "@Double.#Used" }), rows);
+        Assert.Empty(print.Warnings);
+        Assert.Equal(["45.76%", "18.64%", "35.59%"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
         // Neither the name nor the slot alone finds a formula.
         foreach (var broken in new[] { reference with { Slot = 99 }, reference with { Slot = 0 }, reference with { Name = "@Missing" } })
         {
@@ -508,16 +548,16 @@ public sealed class GroupPercentageTests
         var weighted = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Net_Amount", "WeightedAverage", SecondaryField: "sales.Net-Amount")));
         Assert.Contains("cannot calculate this weighted average", weighted.Message);
         var error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Net_Amount", "Sum", PercentageOf: "Report")));
-        Assert.Contains("sales.Net_Amount and sales.Net-Amount print under the same name", error.Message, StringComparison.Ordinal);
+        Assert.Contains("sales.Net_Amount and the column Net-Amount print under the same name", error.Message, StringComparison.Ordinal);
 
         report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("Item-Code", TableColumnType.Text),
             new("Item_Code", TableColumnType.Text), new("@Rate", TableColumnType.Number), new("_Rate", TableColumnType.Number), new("weight", TableColumnType.Number)]);
         report = ReportDocument.Open(report).InsertGroup(new("", "sales.city", "Ascending"));
         error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Item-Code", "Maximum")));
-        Assert.Contains("cannot calculate this maximum: sales.Item-Code and sales.Item_Code print under the same name", error.Message, StringComparison.Ordinal);
+        Assert.Contains("cannot calculate this maximum: sales.Item-Code and the column Item_Code print under the same name", error.Message, StringComparison.Ordinal);
         foreach (var (field, weight, reason) in new[] { ("sales.@Rate", "sales.weight", "does not print a column name such as sales.@Rate"),
             ("sales.weight", "sales.@Rate", "does not print a column name such as sales.@Rate"),
-            ("sales._Rate", "sales.weight", "sales._Rate and sales.@Rate print under the same name") })
+            ("sales._Rate", "sales.weight", "sales._Rate and the column @Rate print under the same name") })
             Assert.Contains(reason, Assert.Throws<ArgumentException>(() =>
                 Add(report, new(":g0", field, "WeightedAverage", SecondaryField: weight))).Message, StringComparison.Ordinal);
     }

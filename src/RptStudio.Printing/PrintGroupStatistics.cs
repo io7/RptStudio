@@ -108,23 +108,18 @@ internal static class PrintGroupStatistics
         Bounds = field.Bounds, Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = suppress
     };
 
-    // The converter prints the sum of a Details column in place of a footer field whose name it does not know, and lays out
-    // a report footer without fields in another way. So a hidden summary of an unknown field takes the name of a column,
-    // of one outside Details if there is one.
-    private static string? AnyColumn(ReportDefinition report)
-    {
-        var details = report.Sections.Where(s => s.Type == SectionType.Details).SelectMany(s => s.Objects).OfType<FieldObject>()
-            .Select(f => f.FieldName.TrimEnd()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var columns = report.Fields.OfType<DatabaseField>().Select(f => f.ColumnName.TrimEnd()).Where(c => c.Length > 0).ToArray();
-        return columns.FirstOrDefault(c => !details.Contains(c)) ?? columns.FirstOrDefault();
-    }
+    // What stands in for a summary that is not calculated. It has to be a field, as the converter lays out a report footer
+    // without fields in another way, and one that the converter knows, as it prints the sum of a Details column in place of
+    // an unknown field. The name of a column would put it in that column's footer cell, which ignores the suppression.
+    private static FieldObject Hidden(FieldObject field) => new()
+        { Name = field.Name, FieldName = "Report Comments", Bounds = field.Bounds, SuppressOverride = true };
 
     // Print names a dataset field by its column, with other characters than letters, digits and "_" made "_". It reads a
     // column that starts with a mark of another kind of field without that mark, so it does not find it.
     private static string? NameProblem(ReportDefinition report, string source)
     {
         int dot = source.IndexOf('.');
-        if (dot <= 0) return null;
+        if (dot <= 0 || source.StartsWith('@')) return null; // A formula
         string table = source[..dot], column = source[(dot + 1)..], name = RdlConverter.SubreportRdlName("", column);
         if (column.Length > 0 && column[0] is '@' or '#' or '?' or '%') return $"The print does not read a column name such as {source}.";
         return report.Fields.OfType<DatabaseField>().Any(f => f.TableName.Equals(table, StringComparison.OrdinalIgnoreCase) &&
@@ -160,21 +155,20 @@ internal static class PrintGroupStatistics
                     }
                     string place = $"{obj.Detail} in {band.Name}";
                     replacements.Add((section, modelIndex, original));
-                    // The converter hides a suppressed field in most places, but not in a table's footer cell. Rewrite empties that one.
                     if (problem != null)
                     {
                         warnings.Add($"Not printed: {place}. {problem}");
-                        summary = summary with { Problem = problem };
+                        section.Objects[modelIndex] = Hidden(original);
+                        continue;
                     }
                     var target = (formats ??= new()).Target(original);
-                    if (summary is { Operation: 7 or 8, ShareOf: null, Problem: null }) target.PopulationStatistic = true;
+                    if (summary is { Operation: 7 or 8, ShareOf: null }) target.PopulationStatistic = true;
                     else Marked.GetValue(formats, _ => new(warnings)).Placements[original.Format.ForeColor!] = (summary, place);
-                    bool percentage = summary is { ShareOf: not null, Problem: null };
+                    bool percentage = summary.ShareOf != null;
                     // The stored Nth largest caption ends with a space.
-                    string name = (summary is { Problem: not null, Source: null } ? AnyColumn(report) : null) ?? original.FieldName.TrimEnd();
-                    section.Objects[modelIndex] = Copy(original, name,
+                    section.Objects[modelIndex] = Copy(original, original.FieldName.TrimEnd(),
                         percentage ? AggregateFunction.Percentage : summary.Operation == 8 ? AggregateFunction.StandardDeviation : AggregateFunction.Variance,
-                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, problem != null ? true : original.SuppressOverride);
+                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, original.SuppressOverride);
                 }
             }
         }
@@ -210,8 +204,7 @@ internal static class PrintGroupStatistics
             var (summary, place) = color == null || marked == null ? default : marked.Placements
                 .Where(p => color.Contains(p.Key, StringComparison.Ordinal)).Select(p => p.Value).FirstOrDefault();
             string newExpr;
-            if (summary?.Problem != null) newExpr = "Nothing";
-            else if (percentage.Success)
+            if (percentage.Success)
             {
                 if (summary?.ShareOf is not int share) continue;
                 string field = percentage.Groups[1].Value;

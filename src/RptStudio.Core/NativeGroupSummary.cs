@@ -121,17 +121,17 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         var weight = Sources.SingleOrDefault(s => s.Source == request.SecondaryField);
         if (function.Argument == "Weight" ? weight is not { Numeric: true } : request.SecondaryField != null)
             throw new ArgumentException(function.Argument == "Weight" ? "Choose a number field for the weight." : "Only a weighted average takes a second field.");
-        // Print reads "Net-Amount" and "Net_Amount" of one table as the same field, and does not find a column such as "@Rate".
-        static string Column(string field) => field[(field.IndexOf('.') + 1)..];
-        static string PrintedAs(string field) => field[..(field.IndexOf('.') + 1)] + NativeCrossTabLayout.PrintName(Column(field));
+        // Print can read "Net-Amount" and "Net_Amount" as the same field, and does not find a column such as "@Rate".
         if (shareOf != null || weight != null || !source.Numeric && function.TextAndDates)
             foreach (string used in new[] { source, weight }.OfType<SummarySource>().Select(s => s.Source))
             {
                 string kind = shareOf != null ? "percentage" : weight != null ? "weighted average" : function.Name.ToLowerInvariant();
-                if (Column(used) is ['@' or '#' or '?' or '%', ..])
+                string column = used[(used.IndexOf('.') + 1)..], printed = NativeCrossTabLayout.PrintName(column);
+                if (column is ['@' or '#' or '?' or '%', ..])
                     throw new ArgumentException($"RptStudio cannot calculate this {kind}: it does not print a column name such as {used}.");
-                if (part.DatabaseFields.Declared.FirstOrDefault(f => f.Source != used && PrintedAs(f.Source).Equals(PrintedAs(used), StringComparison.OrdinalIgnoreCase)) is { } twin)
-                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: {used} and {twin.Source} print under the same name.");
+                if (part.DatabaseFields.Columns.Select(c => c.TrimEnd()).FirstOrDefault(c => !c.Equals(column, StringComparison.OrdinalIgnoreCase) &&
+                    NativeCrossTabLayout.PrintName(c).Equals(printed, StringComparison.OrdinalIgnoreCase)) is { } twin)
+                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: {used} and the column {twin} print under the same name.");
             }
         int parameter = function.Check(request.Parameter);
         var measure = part.DatabaseFields.Resolve(source.Source);
