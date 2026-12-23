@@ -93,13 +93,14 @@ internal static partial class PrintGroupOrders
         if (used.FirstOrDefault(name => placements.Any(p => p.Linked.Contains(name, StringComparer.OrdinalIgnoreCase))) is { } link)
             return (null, $"reads {{?{link}}}, which the main report sets for each record.");
 
-        // The print converts a single value to the type of its parameter. A range and a list have their types already.
+        // The print converts a single number, text or Boolean to the type of its parameter. Dates and times are bound as they
+        // come, and a range and a list have their types already.
         object? Supplied(string name, object? value)
         {
-            var field = definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name, StringComparison.OrdinalIgnoreCase));
+            var field = definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (field == null || value is not IConvertible) return value;
             var typed = ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] }, new Dictionary<string, object?> { [field.Name] = value }).Values?[RdlConverter.ParameterRdlName(field)];
-            return typed is DateTime date ? new { date = date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) } : typed ?? value;
+            return typed is null or DateTime ? value : typed;
         }
         string[] supplied = placements.Select(p => JsonSerializer.Serialize(used.Where(p.Values.ContainsKey).ToDictionary(name => "?" + name, name => Supplied(name, p.Values[name])))).Distinct().ToArray();
         // One order holds for every placement of a subreport.

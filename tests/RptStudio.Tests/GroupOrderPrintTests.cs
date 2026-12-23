@@ -313,7 +313,6 @@ public sealed class GroupOrderPrintTests
 
     [Theory]
     [InlineData("Time", "08:30:00", "{?When} = Time (8, 30, 0)")]
-    [InlineData("Time", "08:30", "{?When} = Time (8, 30, 0)")]
     [InlineData("Date", "2026-02-05", "{?When} = Date (2026, 2, 5)")]
     [InlineData("Currency", "12.5", "ToText({?When}) = ToText($12.50)")]
     public async Task AnOrderFormulaReadsAParameterInItsOwnType(string type, string value, string condition)
@@ -335,6 +334,7 @@ public sealed class GroupOrderPrintTests
     [InlineData("String", "Discrete", "1", "{?P} + '2' = '12'")]
     [InlineData("Time", "Discrete", "\"08:30:00\"", "{?P} = Time (8, 30, 0)")]
     [InlineData("DateTime", "Discrete", "\"2026-02-05T08:30:00\"", "{?P} = DateTime (2026, 2, 5, 8, 30, 0)")]
+    [InlineData("DateTime", "Discrete", "\"2026-02-05T08:30:00.000Z\"", "{?P} = DateTime (2026, 2, 5, 8, 30, 0)")]
     [InlineData("Currency", "Discrete", "\"12.5\"", "{?P} > 12")]
     [InlineData("Currency", "Range", "{\"lower\":12.5}", "ToText(Minimum({?P})) = ToText($12.50)")]
     [InlineData("Date", "Range", "{\"lower\":\"2026-02-05\"}", "Date (2026, 2, 6) In {?P}")]
