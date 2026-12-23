@@ -276,7 +276,7 @@ internal sealed partial class PrintRunningTotals
             // Crystal adds 0 for a formula that gives another type, which prints as a total of nothing.
             foreach (string name in new[] { (total.Zero, total.Native.Summarized), (total.SecondZero, total.Native.Secondary) }
                 .Where(f => f.Item1 && f.Item2.StartsWith('@')).Select(f => f.Item2).Distinct(StringComparer.OrdinalIgnoreCase))
-                warnings.Add($"#{total.Native.Name}: {{{name}}} does not give a number. This running total reads 0 for it in each record.");
+                warnings.Add($"#{total.Native.Name}: {{{name}}} gives another type than a number. This running total reads each value that is not a number as 0.");
             // A total that is not computed asks nothing of the records the others read.
             neighbors.UnionWith(ownNeighbors);
             names.UnionWith(ownNames);

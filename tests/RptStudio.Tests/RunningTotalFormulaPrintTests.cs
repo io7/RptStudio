@@ -178,8 +178,8 @@ public sealed class RunningTotalFormulaPrintTests
     // Crystal adds 0 for a formula that gives a text. The edit of a formula that the total does not name itself is
     // allowed, so the preview says which formula it reads as 0.
     [Theory]
-    [InlineData("Sum", "{@Net}", "#Checked: {@Copy} does not give a number. This running total reads 0 for it in each record.")]
-    [InlineData("WeightedAverage", "{@Net}", "#Checked: {@Copy} does not give a number. This running total reads 0 for it in each record.")]
+    [InlineData("Sum", "{@Net}", "#Checked: {@Copy} gives another type than a number. This running total reads each value that is not a number as 0.")]
+    [InlineData("WeightedAverage", "{@Net}", "#Checked: {@Copy} gives another type than a number. This running total reads each value that is not a number as 0.")]
     [InlineData("Sum", "Length(ToText({@Net}))", null)]
     [InlineData("Count", "{@Net}", null)]
     public async Task ATotalOfAFormulaThatBecameATextWarns(string function, string copy, string? warning)

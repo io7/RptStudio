@@ -207,14 +207,20 @@ public sealed class ChartAuthoringPrintTests
         Assert.Contains(page.Paths, p => p.IsFilled && Hex(p.FillColor) == Planned);
     }
 
-    // Bars above and below the axis do not add up, so both can be large.
-    [Fact, InvariantCulture]
-    public async Task LargeValuesOnBothSidesOfTheAxisPrint()
+    // Bars that stand side by side do not add up, so both can be large.
+    [Theory, InvariantCulture]
+    [InlineData(1, 0, 7)]
+    [InlineData(-1, -600000000000000000000000000d, 7)]
+    public async Task TwoLargeValuesInACategoryPrint(int sign, double low, int ticks)
     {
-        var data = JsonDocument.Parse("""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":600000000000000000000000000,"Sales.Actual":-600000000000000000000000000}]}""").RootElement;
+        const decimal large = 600000000000000000000000000m;
+        var data = JsonDocument.Parse($$"""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":{{large}},"Sales.Actual":{{sign * large}}}]}""").RootElement;
         var page = await Print(Placed("Bar", "Sales.Planned", "Sales.Actual"), data);
         Assert.DoesNotContain("Not printed", Text(page));
-        Assert.All(new[] { Planned, Actual }, color => Assert.Contains(page.Paths, p => p.IsFilled && Hex(p.FillColor) == color));
+        var axis = Read(page, (decimal)low, large, ticks);
+        Assert.InRange(Assert.Single(Bars(page, axis, Planned)).To / (double)large, 0.99, 1.01);
+        var actual = Assert.Single(Bars(page, axis, Actual));
+        Assert.InRange((sign > 0 ? actual.To : actual.From) / (sign * (double)large), 0.99, 1.01);
     }
 
     // RptStudio prints its charts in the main report. In an embedded copy a chart of two values,

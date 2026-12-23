@@ -57,7 +57,7 @@ public sealed class RunningTotalPrintTests
         if (stem is "RtOpsBoolean-placed" or "RtOpsTime-placed" or "RtOpsDateTime-placed2")
         {
             Assert.NotEmpty(warnings);
-            Assert.All(warnings, warning => Assert.EndsWith("} does not give a number. This running total reads 0 for it in each record.", warning));
+            Assert.All(warnings, warning => Assert.EndsWith("} gives another type than a number. This running total reads each value that is not a number as 0.", warning));
         }
         else Assert.Empty(warnings);
         if (label != null)

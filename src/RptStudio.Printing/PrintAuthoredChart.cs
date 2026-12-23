@@ -144,10 +144,7 @@ internal static class PrintAuthoredChart
                 list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
         }
         catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
-        // A stack is as high as its category's positive values together, and as deep as the negative ones. The axis
-        // and a pie's total need room above that in a decimal.
-        if (Enumerable.Range(0, list.Length).Any(c => new[] { 1, -1 }.Any(sign =>
-            series.Sum(s => Math.Max(sign * (double)(s.Values[c] ?? 0), 0)) > MostValue)))
+        if (series.SelectMany(s => s.Values).Any(v => Math.Abs(v ?? 0) > MostValue))
             return (Data.Empty, "A value is too large for RptStudio to chart.");
         return (new(list.Select(g => g.Label).ToArray(), series, uncategorised), null);
     }
@@ -198,7 +195,8 @@ internal static class PrintAuthoredChart
         _ => string.CompareOrdinal(a.GetType().Name, b.GetType().Name)
     };
 
-    private const double MostValue = 1e27;
+    // A decimal ends at 7.9e28. A stack of two values, its axis and a pie of 60 categories fit under that.
+    private const decimal MostValue = 1e27m;
 
     // The value axis: up to eight equal steps of 1, 2, 4 or 5 times a power of ten that
     // include zero and every value. A decimal has 28 decimal places, so the step stays above that.
