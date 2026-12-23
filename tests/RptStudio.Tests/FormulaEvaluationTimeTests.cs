@@ -165,6 +165,26 @@ public sealed class FormulaEvaluationTimeTests
         Assert.Contains("cannot use the custom function Items, which uses PageNumber.", error.Message);
     }
 
+    [Fact]
+    public void FormulasSharedOverACycleOfCustomFunctionsAreReadOnce()
+    {
+        // Alpha and Beta hold Basic arrays named like each other, which RptStudio takes for calls, so
+        // the two functions call each other. Thirty formula fields that each read the next one twice
+        // reach that cycle in 2^29 ways; the check reads each formula and function once.
+        var doc = ReportDocument.Open(Ledger());
+        doc = ReportDocument.Open(doc.SetScript(new("", "Alpha", "Basic", "Auto",
+            "Function Alpha(n As Number) As Number\r\nDim beta(3) As Number\r\nbeta(1) = n\r\nAlpha = beta(1)\r\nEnd Function") { Kind = "Custom function" }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Beta", "Basic", "Auto",
+            "Function Beta(n As Number) As Number\r\nDim alpha(3) As Number\r\nalpha(1) = n\r\nBeta = alpha(1)\r\nEnd Function") { Kind = "Custom function" }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "F30", "Crystal", "Number", "Alpha({ledger.id})")));
+        for (int i = 29; i >= 1; i--)
+            doc = ReportDocument.Open(doc.SetScript(new("", $"F{i}", "Crystal", "Number", $"{{@F{i + 1}}} + {{@F{i + 1}}}")));
+        var saved = ReportDocument.Open(doc.SetScript(Selection(doc, "Record selection", "{@F1} > 0")));
+        Assert.Equal("{@F1} > 0", saved.Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+        var error = Assert.Throws<ArgumentException>(() => saved.SetScript(Selection(saved, "Record selection", "{@F1} > 0 And LaterThan(1)")));
+        Assert.Contains("cannot use the custom function IsLaterPage, which uses PageNumber.", error.Message);
+    }
+
     // The selection as a report from Crystal stores it: through a formula field that reads the
     // summary only after the selection names it.
     private static byte[] StoreWithoutCheck(ReportDocument doc, string text)
