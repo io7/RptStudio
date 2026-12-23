@@ -84,13 +84,15 @@ internal static partial class FormulaEvaluationTime
 
     /// <summary>The engine's checks of many formulas, in requests of a bounded size. A formula that
     /// cannot fit in a request with the report's custom functions gets a check with an error.</summary>
-    internal static FormulaEngine.Check[] CheckAll(ReportDefinitionPart part, IReadOnlyList<ReportFormula> formulas)
+    internal static FormulaEngine.Check[] CheckAll(ReportDefinitionPart part, IReadOnlyList<ReportFormula> formulas,
+        IReadOnlyDictionary<string, int>? types = null, IReadOnlyDictionary<string, ReportFormula>? functions = null)
     {
         // Each request holds the custom functions and the field types, then as many formulas as fit
         // in at most 1 MiB, well below the engine's 4 MiB.
         const int MaxBatch = 1024 * 1024, MaxCount = 200, Envelope = 1024;
-        var functions = ReportScripts.Functions(part);
-        int context = JsonSerializer.SerializeToUtf8Bytes(new { types = part.ScriptTypes, functions }, JsonSerializerOptions.Web).Length;
+        types ??= part.ScriptTypes;
+        functions ??= ReportScripts.Functions(part);
+        int context = JsonSerializer.SerializeToUtf8Bytes(new { types, functions }, JsonSerializerOptions.Web).Length;
         int budget = Math.Min(MaxBatch, FormulaEngine.MaxRequestBytes - context - Envelope);
         var sizes = formulas.Select(f => JsonSerializer.SerializeToUtf8Bytes(f, JsonSerializerOptions.Web).Length + 1).ToArray();
         var result = new FormulaEngine.Check[formulas.Count];
@@ -99,7 +101,7 @@ internal static partial class FormulaEvaluationTime
         void Send()
         {
             if (batch.Count == 0) return;
-            var checks = FormulaEngine.CheckFormulas(batch.Select(i => formulas[i]).ToArray(), part.ScriptTypes, functions);
+            var checks = FormulaEngine.CheckFormulas(batch.Select(i => formulas[i]).ToArray(), types, functions);
             for (int i = 0; i < batch.Count; i++) result[batch[i]] = checks[i];
             batch.Clear();
             size = 0;
@@ -149,7 +151,7 @@ internal static partial class FormulaEvaluationTime
     }
 
     // The formula fields ("@name") and custom functions ("()name") a formula calls, in text order.
-    private static IEnumerable<string> Next(FormulaEngine.Check check, bool references) =>
+    internal static IEnumerable<string> Next(FormulaEngine.Check check, bool references) =>
         (references ? check.References.Select(r => r.Name).Where(n => n.StartsWith('@')) : [])
             .Concat(check.Calls.Select(c => "()" + c));
 

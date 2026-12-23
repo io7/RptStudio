@@ -400,7 +400,8 @@ internal static class PrintGroupSelection
             var check = FormulaEngine.CheckFormulas([formula], functions: functions)[0];
             yield return check;
             foreach (var name in check.Calls)
-                if (functions?.TryGetValue(name, out var callee) == true) pending.Enqueue(callee);
+                // Under its own name the engine reads a custom function as one: its parameters and variables are its own.
+                if (functions?.TryGetValue(name, out var callee) == true) pending.Enqueue(callee with { FunctionName = name });
             foreach (var reference in check.References)
                 if (reference.Name.StartsWith('@') && definitions.TryGetValue(reference.Name[1..], out var field))
                     pending.Enqueue(field);
