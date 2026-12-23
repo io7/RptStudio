@@ -118,9 +118,11 @@ internal static class EngineClient
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromMinutes(15));
+        bool late = false;
+        using var first = limit.Token.Register(() => late = !token.IsCancellationRequested);
         var outcome = Deserialize<PrintJobOutcome>(await RunAsync(pdf, PrintJob, Serialize(job), limit.Token).ConfigureAwait(false));
         // The user did not ask for this cancel, so it must not pass as one.
-        if (outcome.State == "cancelled" && limit.IsCancellationRequested && !token.IsCancellationRequested)
+        if (late && outcome.State == "cancelled")
             return new PrintJobOutcome { State = "problem", Message = "The print job took longer than 15 minutes. " + outcome.Message };
         return outcome;
     }

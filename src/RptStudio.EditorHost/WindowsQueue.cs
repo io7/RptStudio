@@ -64,15 +64,24 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         ForOwnWindows(EnableOwner);
         return PrintOutcome.NothingSent;
         static void Close(nint window) { if (IsWindowVisible(window)) PostMessage(window, 0x10, 0, 0); } // WM_CLOSE, which is Cancel in a dialog
-        static void EnableOwner(nint window) => EnableWindow(GetWindow(window, 4), true); // GW_OWNER
+        static void EnableOwner(nint window)
+        {
+            nint owner = GetWindow(window, 4); // GW_OWNER
+            // A call to a window of this process would wait for the thread that hangs.
+            if (owner != 0 && !IsOwn(owner)) EnableWindow(owner, true);
+        }
     }
 
     private static void ForOwnWindows(Action<nint> action) => EnumWindows((window, _) =>
     {
-        GetWindowThreadProcessId(window, out int process);
-        if (process == Environment.ProcessId) action(window);
+        if (IsOwn(window)) action(window);
         return true;
     }, 0);
+    private static bool IsOwn(nint window)
+    {
+        GetWindowThreadProcessId(window, out int process);
+        return process == Environment.ProcessId;
+    }
 
     private PrintOutcome Print(PrintJob job, byte[] pdf, CancellationToken stop)
     {
