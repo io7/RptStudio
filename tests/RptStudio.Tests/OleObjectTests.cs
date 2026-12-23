@@ -263,6 +263,18 @@ public sealed class OleObjectTests
     }
 
     [Fact]
+    public void AShortPresentationThatIsOverTheLimitIsSkipped()
+    {
+        using var memory = new MemoryStream();
+        using var root = RootStorage.Create(memory);
+        byte[] small = Presentation(8, Dib(4, 2, (1, 2, 3)));
+        Add(root, "\u0002OlePres000", Presentation(8, Dib(10, 10, (1, 2, 3)))); // 400 bytes
+        Assert.Equal(("has a stored picture that is too large to draw", 0), (PictureResource.Read(root, 256).Problem, PictureResource.Read(root, 256).BudgetLength));
+        Add(root, "\u0002OlePres001", small);
+        Assert.Equal(small[40..], PictureResource.Read(root, 256).Bytes![14..]);
+    }
+
+    [Fact]
     public void ALinkIsKnownByItsClassWhenItsStreamIsMissing()
     {
         string detail = Find(ReportDocument.Open(Create(("Plan", s => Add(s, "\u0001CompObj", CompObj(LinkClass, "Invented drawing"))))), "Plan").Detail!;

@@ -52,9 +52,9 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             bool tooLarge = stream.Length > maxSize - read;
             using (stream)
             {
-                bytes = new byte[tooLarge ? 512 : (int)stream.Length]; // The start is enough for the aspect
+                bytes = new byte[(int)Math.Min(stream.Length, tooLarge ? 512 : int.MaxValue)]; // The start is enough for the aspect
                 stream.ReadExactly(bytes);
-                read += bytes.Length;
+                if (!tooLarge) read += bytes.Length;
             }
             var data = new Cursor(bytes);
             int marker = data.Int32();
@@ -213,7 +213,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         if (path.Length == 0) return null;
         // [MS-OSHARED] says that the path starts with its parent folders. Two stored reports have only their number.
         const string parent = @"..\";
-        bool whole = path[0] == '\\' || path.Contains(':') || path.StartsWith(parent, StringComparison.Ordinal);
+        bool whole = path[0] == '\\' || path.IndexOf(':') == 1 || path.Contains("://") || path.StartsWith(parent, StringComparison.Ordinal);
         return whole ? path : string.Concat(Enumerable.Repeat(parent, Math.Min(parents, MaxShown))) + path;
     }
 
