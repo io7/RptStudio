@@ -1268,7 +1268,13 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 }
                 Err(error) => Err(error.message),
             };
-            results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
+            match result {
+                Ok(value) => results.push(value),
+                // The caller loses every result of this request, so it needs to know which event failed.
+                Err(e) => {
+                    return Ok(json!({"error": format!("@{}: {e}", script.name), "event": index}));
+                }
+            }
         }
         if let Some(keep) = request.save_values {
             return Ok(json!({"results": results, "state": state.save(&keep)}));
@@ -1414,7 +1420,11 @@ mod array_tests {
             "printFunctions": [{}],
             "events": [{"script": 0, "instance": 0, "values": {}}]
         });
-        preview(request.to_string().as_bytes()).map(|answer| answer["results"][0].clone())
+        let answer = preview(request.to_string().as_bytes())?;
+        match answer["error"].as_str() {
+            Some(error) => Err(error.into()),
+            None => Ok(answer["results"][0].clone()),
+        }
     }
 
     #[test]
@@ -2004,7 +2014,11 @@ mod numeric_text_tests {
             "printFunctions": [{}],
             "events": [{"script": 0, "instance": 0, "values": {}}]
         });
-        preview(request.to_string().as_bytes()).map(|answer| answer["results"][0].clone())
+        let answer = preview(request.to_string().as_bytes())?;
+        match answer["error"].as_str() {
+            Some(error) => Err(error.into()),
+            None => Ok(answer["results"][0].clone()),
+        }
     }
 
     // The same call as a Crystal ToText, a Crystal CStr, a Basic CStr and a Basic ToText.

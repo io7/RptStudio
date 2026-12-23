@@ -1296,8 +1296,20 @@ internal sealed partial class PrintVariables
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
             BuildEvents();
             string? failure = null;
-            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock,
-                error => failure ??= error.Message, oneSymbolScripts.ContainsKey);
+            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock, Failed, oneSymbolScripts.ContainsKey);
+
+            // A printed value that divides by zero, itself or in a formula it reads, stops the print. A format keeps its saved setting.
+            void Failed(Exception error)
+            {
+                failure ??= error.Message;
+                if (DivisionError != null || FormulaEngine.FailedEvent(error) is not int at ||
+                    error.Message != "@" + scripts[events[at].Script].Name + PrintDivisions.Message) return;
+                var readers = new HashSet<int> { at };
+                for (int i = at + 1; i < events.Count; i++)
+                    if (events[i].EarlierValues?.Values.Any(readers.Contains) == true) readers.Add(i);
+                if (cellsToFormat.Any(cell => cell.Results.Any(index => readers.Contains(index) &&
+                    scripts[events[index].Script].Property is null or PrintTextElements.PrintedValue))) DivisionError = error.Message;
+            }
 
             void BuildEvents()
             {
@@ -1447,14 +1459,6 @@ internal sealed partial class PrintVariables
             JsonElement Result(int index) => index == StaticResult || Missing(index) ? DefaultAttribute : computed[index];
             if (failure != null)
             {
-                // The first result that is missing belongs to the formula that failed. A value that divides by zero there,
-                // itself or in a formula it calls, stops the print. A format keeps its saved setting.
-                var failed = cellsToFormat.SelectMany(cell => cell.Results.Where(Missing).Select(index => (Index: index, Site: placements[cell.Printed.Placement])))
-                    .OrderBy(result => result.Index).Take(1);
-                bool Divides(Placement site, int id) => scripts[id].Property is null or PrintTextElements.PrintedValue &&
-                    (site.CallsByScript.GetValueOrDefault(id)?.Helpers ?? []).Select(h => h.Script).Append(id)
-                        .Any(script => failure == "@" + scripts[script].Name + PrintDivisions.Message);
-                if (failed.Any(result => Divides(result.Site, events[result.Index].Script))) DivisionError = failure;
                 // Count each format once per placement, even when a cell spans pages.
                 var dropped = cellsToFormat.SelectMany(cell => cell.Results).Where(Missing)
                     .ToLookup(index => oneSymbolScripts.GetValueOrDefault(events[index].Script));

@@ -303,8 +303,8 @@ internal static partial class PrintScripts
         var totals = scope.RunningTotalDefinitions;
         var bindings = objects.OfType<FieldObject>().Select(o => o.FieldName)
             .Concat(objects.OfType<CrossTabObject>().SelectMany(g => g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))))
-            .Concat(objects.OfType<SubreportObject>().SelectMany(s => s.Links.Values.Append(s.OnDemandCaptionFormula ?? "")))
-            .Concat(designs.Select(o => o.PreviewTabCaptionField ?? "")).Concat(objects.OfType<ImageObject>().Select(o => o.FieldName))
+            .Concat(objects.OfType<SubreportObject>().SelectMany(s => s.Links.Values.Append(s.OnDemand ? s.OnDemandCaptionFormula ?? "" : "")))
+            .Concat(designs.Where(o => o.SubreportFormat?.OnDemand == true).Select(o => o.PreviewTabCaptionField ?? "")).Concat(objects.OfType<ImageObject>().Select(o => o.FieldName))
             .Concat(objects.OfType<ChartObject>().SelectMany(c => c.CategoryFields.Append(c.SeriesField)))
             .Concat(definition.Groups.SelectMany(g => new[] { g.FieldName, g.TopN?.FieldName ?? "" })).Concat(definition.SortFields.Select(s => s.FieldName))
             .Concat(designs.SelectMany(o => o.Chart?.FormulaInputs ?? []))

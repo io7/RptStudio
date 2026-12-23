@@ -33,6 +33,10 @@ internal static partial class FormulaEngine
     }
     internal static bool ReachedLimit(Exception ex) => ex.Data.Contains(LimitMark);
 
+    private const string EventMark = "RptStudio.FormulaEvent";
+    // The index of the print event whose formula failed.
+    internal static int? FailedEvent(Exception ex) => ex.Data[EventMark] as int?;
+
     // Wasmtime's signal handlers take the processor fault of an integer division by zero away from .NET, also one in the
     // report engine's own code. A later garbage collection then hangs or ends the process. Explicit checks need no handler.
     internal static Config LimitedConfig() => new Config().WithFuelConsumption(true).WithSignalsBasedTraps(false);
@@ -175,7 +179,12 @@ internal static partial class FormulaEngine
             int size = (int)result;
             if (size is < 0 or > 4 * 1024 * 1024) throw AtLimit(new InvalidDataException("The formula result exceeds 4 MiB."));
             using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
-            if (response.RootElement.TryGetProperty("error", out var error)) throw new ArgumentException(error.GetString());
+            if (response.RootElement.TryGetProperty("error", out var error))
+            {
+                var failure = new ArgumentException(error.GetString());
+                if (response.RootElement.TryGetProperty("event", out var at)) failure.Data[EventMark] = at.GetInt32();
+                throw failure;
+            }
             return read(response.RootElement);
         }
         catch (WasmtimeException ex) { throw AtLimit(new InvalidDataException("The formula preview exceeded its execution limits.", ex)); }

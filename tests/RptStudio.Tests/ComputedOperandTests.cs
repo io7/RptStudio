@@ -94,7 +94,7 @@ public sealed class ComputedOperandTests
             rows = new[] { 1, 2 }.Select(id => new Dictionary<string, object> { ["customer.customer_id"] = id }),
             subreports = new Dictionary<string, object[]> { ["/1"] = [] }
         });
-        if (error == null) Assert.Contains("50.00", (await PrintAsync(file, data)).Text);
+        if (error == null) Assert.Contains(50.ToString("N2", System.Globalization.CultureInfo.CurrentCulture), (await PrintAsync(file, data)).Text);
         else Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(file, data))).Message);
     }
 
@@ -214,6 +214,27 @@ public sealed class ComputedOperandTests
         var doc = Open(Open(New.InsertRunningTotal(new("", "Share", "Crew.Units", "Sum"))).SetScript(new("", "Share", "Crystal", "Number", "{Crew.Low}")));
         var (text, _) = await PrintAsync(Formula(doc, "Number", "RecordNumber / {#Share}"));
         Assert.Equal(["1.00", "0.67", "0.43", "0.27", "0.16", "0.10"], text.Split('\n').Select(line => line.Split(' ')[0]));
+    }
+
+    // One failure loses the results of the formulas before it too. The value in the footer is the one that failed.
+    [Fact]
+    public async Task AFormulaThatWorkedDoesNotHideTheOneThatFailed()
+    {
+        var doc = Place(Open(New.SetScript(new("", "Counter", "Crystal", "Number", "WhilePrintingRecords; RecordNumber"))), "Details", "CounterField", "@Counter", "Formula", 9000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; 1 / (RecordNumber - 6)", section: "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Contains(Zero, error.Message);
+    }
+
+    // The value in the header worked. The condition of an object calls the same formula and fails on row 2.
+    [Fact]
+    public async Task AValueThatWorkedIsNotTheFailureOfACondition()
+    {
+        var doc = Open(New.SetScript(new("", "Ratio", "Crystal", "Number", "WhilePrintingRecords; 1 / (RecordNumber - 2)")));
+        doc = Formula(doc, "Number", "WhilePrintingRecords; {@Ratio} * 8", section: "Report header");
+        int key = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", key), [new("Suppress", "false", Formula: "WhilePrintingRecords; {@Ratio} > 5", Syntax: "Crystal")])));
+        Assert.Contains((await PrintAsync(doc)).Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
     }
 
     // The condition of an object fails on row 2, and the value in the footer does not.
