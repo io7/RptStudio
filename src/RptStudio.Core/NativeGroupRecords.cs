@@ -67,8 +67,10 @@ internal static class NativeGroupRecords
     // A percentage also names the group whose total it divides by, 0 the whole report.
     internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0, int? shareOf = null)
     {
-        // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
-        NativeDatabaseFields.StorageType resultType = function.Operation is 6 or 9 ? new(4, 4, 4) : new(6, 8, 8);
+        // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number. In reports saved by
+        // Crystal, a minimum or maximum of text or dates has the type, width and byte length of its field.
+        var resultType = function.Operation is 6 or 9 ? new(4, 4, 4) :
+            function.TextAndDates && measure.NativeType is { IsTextOrDate: true } own ? own : new NativeDatabaseFields.StorageType(6, 8, 8);
         var definition = new NativeSummaryDefinition("", function.Operation, parameter,
             NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)) { ShareOf = shareOf }.Encode(resultType);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);

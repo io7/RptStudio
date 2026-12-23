@@ -232,6 +232,9 @@ public sealed class GroupPercentageTests
         // 0.1 + 0.2 - 0.3 is zero, although binary fractions leave a remainder.
         print = await Print(saved, Rows([("North", "Alpha", 1, 0.1m, null), ("North", "Alpha", 2, 0.2m, null), ("North", "Alpha", 3, -0.3m, null)]));
         Assert.Equal(["North", "Alpha"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        // A quarter is left of these weights. A cast to decimal, or a sum of the products in binary, loses digits of it.
+        print = await Print(saved, Rows([("North", "Alpha", 3, 100000000000000.25m, null), ("North", "Alpha", 3, -100000000000000m, null)]));
+        Assert.Equal(["North", "Alpha", "3.00"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
     }
 
     [Fact]
@@ -263,6 +266,32 @@ public sealed class GroupPercentageTests
     }
 
     // With only the city in Details, the converter reaches the footer's cell without its group and divides by the report.
+    // The converter ignores a hidden field in a footer cell under a column of Details.
+    [Theory, InvariantCulture]
+    [InlineData(2, null)]
+    [InlineData(1, null)]
+    [InlineData(0, 1)]
+    public async Task ASummaryThatIsNotCalculatedStaysBlankUnderItsColumn(int shareOf, int? owner)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] saved = doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 3600, 240)) { Binding = "sales.amount" });
+        int level = owner == null ? shareOf - 1 : 1;
+        saved = Stored(saved, level, false, Share, 0, shareOf: shareOf, owner: owner);
+        var print = await Print(saved, Rows(Sales));
+        Assert.StartsWith("Not printed: ", Assert.Single(print.Warnings));
+        Assert.Equal(["2.00", "2.00", "8.00", "5.00", "10.00"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AShareWhoseStoredFieldIsMissingIsNotTakenFromTheCaption()
+    {
+        byte[] saved = Stored(TwoLevels(), 1, false, "Percentage of Sum of sales.weight", 0, shareOf: 0, summarized: new("sales.amount", 0, 1));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Contains("cannot find the field", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
     [Theory, InvariantCulture]
     [InlineData("sales.city")]
     [InlineData("sales.amount")]
@@ -378,16 +407,78 @@ public sealed class GroupPercentageTests
             Assert.Single(details, $"Percentage of Sum of carrier_scorecard.claims_count · Share of the total for each {Month} ({interval})");
     }
 
+    // Alpha, North and the report; Delta has no item.
     [Theory, InvariantCulture]
-    [InlineData("Min", 5, "apple", "kiwi", "apple", "lime", "lime", "apple")]
-    [InlineData("Max", 4, "pear", "kiwi", "pear", "plum", "plum", "plum")]
-    public async Task AStoredExtremeOfTextPrintsTheText(string prefix, int operation, params string[] expected)
+    [InlineData("Minimum", "Min", 5, "apple", "kiwi", "apple", "lime", "lime", "apple")]
+    [InlineData("Maximum", "Max", 4, "pear", "kiwi", "pear", "plum", "plum", "plum")]
+    public async Task AFooterShowsTheFirstOrLastText(string function, string prefix, int operation, params string[] expected)
     {
         byte[] saved = TwoLevels();
         foreach (var (level, whole) in new[] { (1, false), (0, false), (0, true) })
-            saved = Stored(saved, level, whole, prefix + " of sales.item", (byte)operation, "sales.item", result: new(11, 255, 510));
+            saved = Add(saved, new(":g" + level, "sales.item", function, WholeReport: whole));
+        var records = TslvReader.ReadAll(Payload(saved));
+        // The value has the field's own type, width and byte length, as in the reports saved by Crystal.
+        var item = records.Where(r => r.Tag == 115).ElementAt(ItemSlot);
+        Assert.True(NativeDatabaseFields.Nested(item.ParseChildren()[0].Data, 113, out var field) || NativeDatabaseFields.Nested(item.Data, 113, out field));
+        foreach (var record in records.Where(r => r.Tag == 127))
+        {
+            Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
+            Assert.True(NativeDatabaseFields.Nested(body, 113, out var value));
+            Assert.Equal(field[^12..], value[^12..]);
+            Assert.Equal((byte)operation, NativeSummaryDefinition.Read(body)!.Operation);
+        }
+        Assert.Equal(3, records.Count(r => r.Tag == 159 && Caption(r) == prefix + " of sales.item"));
         var print = await Print(saved, Rows(Sales));
+        Assert.Empty(print.Warnings);
         Assert.Equal(expected, Lines(PrintedReport.ReadPage(print.Pdf, 1).Text).Where(l => char.IsLower(l[0])));
+        // One row, and no row at all.
+        print = await Print(saved, Rows(Sales.Where(s => s.City == "Beta")));
+        Assert.Equal(["kiwi", "kiwi", "kiwi"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text).Where(l => char.IsLower(l[0])));
+        print = await Print(saved, Rows([]));
+        Assert.Empty(Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("CarrierScorecard.rpt", "carrier_scorecard.period_month", 9, "2026-03-05", "2026-01-20", "2026-02-11", "01/20/2026", "03/05/2026")]
+    [InlineData("OperationalManifest.rpt", "tracking_event.event_time", 15, "2023-01-08T21:45:00", "2023-01-07T23:59:00", "2023-01-08T00:01:00", "01/07/2023 23:59:00", "01/08/2023 21:45:00")]
+    public async Task AFooterShowsTheFirstAndLastDate(string report, string date, int type, string a, string b, string c, string first, string last)
+    {
+        byte[] saved = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, report));
+        var layout = ReportDocument.Open(saved).Layout;
+        var group = layout.Groups[^1];
+        Assert.True(Assert.Single(layout.SummarySources, s => s.Source == date).TextOrDate);
+        int before = Definitions(saved).Length;
+        foreach (string function in new[] { "Minimum", "Maximum" }) saved = Add(saved, new(group.Id, date, function));
+        var added = TslvReader.ReadAll(Payload(saved)).Where(r => r.Tag == 127).Skip(before).ToArray();
+        Assert.Equal(2, added.Length);
+        foreach (var record in added)
+        {
+            Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
+            Assert.True(NativeDatabaseFields.Nested(body, 113, out var value));
+            Assert.Equal((byte)type, value[^12]);
+        }
+
+        // The fields that the two reports print or select by. The manifest leaves out a carrier with one shipment.
+        int shipment = 0;
+        Dictionary<string, object?> Row(string? day)
+        {
+            var row = new Dictionary<string, object?>
+            {
+                ["service_level.code"] = "STD", ["shipment_status.code"] = "OPEN", ["shipment.booked_date"] = "2023-01-05",
+                ["shipment.shipment_id"] = ++shipment
+            };
+            foreach (string field in layout.DatabaseFields.Where(f => type == 9 || f.EndsWith(".name", StringComparison.Ordinal)))
+                row.TryAdd(field, field.EndsWith(".name", StringComparison.Ordinal) ? "x" : 1);
+            row[date] = day;
+            return row;
+        }
+
+        var print = await Print(saved, new[] { Row(a), Row(b), Row(null), Row(c) });
+        int pages = PrintedReport.ReadPage(print.Pdf, 1).Count;
+        string text = string.Join("\n", Enumerable.Range(1, pages).Select(page => PrintedReport.ReadPage(print.Pdf, page).Text));
+        // The system's date format, as for a date field that is placed without a format of its own.
+        int at = text.IndexOf(first, StringComparison.Ordinal);
+        Assert.True(at >= 0 && text.IndexOf(last, at, StringComparison.Ordinal) > at, text);
     }
 
     [Fact, InvariantCulture]
@@ -478,8 +569,6 @@ public sealed class GroupPercentageTests
     [InlineData("sales.amount", "WeightedAverage", null, "a weighted average")]
     [InlineData("sales.amount", "Correlation", null, "a correlation")]
     [InlineData("sales.amount", "Covariance", null, "a covariance")]
-    [InlineData("sales.item", "Minimum", null, "a minimum only for a number field")]
-    [InlineData("sales.item", "Maximum", null, "a maximum only for a number field")]
     [InlineData("sales.amount", "Average", "Report", "a percentage of the average")]
     [InlineData("sales.city", "Count", "Report", "a percentage of the count")]
     public void ASummaryWithoutAStoredExampleIsRefusedByName(string field, string function, string? percentageOf, string name)

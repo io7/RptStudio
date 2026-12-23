@@ -12,7 +12,11 @@ public sealed record NewGroupSummary(string GroupId, string Field, string Functi
 {
     public const string Report = "Report";
 }
-public sealed record SummarySource(string Source, bool Numeric);
+public sealed record SummarySource(string Source, bool Numeric)
+{
+    /// <summary>Whether a group can show its first and last value: a text, date or date-time field.</summary>
+    public bool TextOrDate { get; init; }
+}
 
 public sealed record GroupSummaryFunction(string Name, string Label, bool NumericOnly, string? Argument = null)
 {
@@ -21,14 +25,17 @@ public sealed record GroupSummaryFunction(string Name, string Label, bool Numeri
     /// <summary>Whether a group can show it as a percentage of a larger group or the report. Every percentage in the
     /// reports that Crystal saved is one of a sum.</summary>
     public bool CanBePercentage { get; init; }
+    /// <summary>Whether it also takes a text, date or date-time field.</summary>
+    public bool TextAndDates { get; init; }
+    internal bool Takes(SummarySource source) => source.Numeric || !NumericOnly || TextAndDates && source.TextOrDate;
 
     internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true) { CanBePercentage = true };
     internal static readonly GroupSummaryFunction[] All = [
         Sum,
         new("Average", "Average", true) { Operation = 1, Prefix = "Avg" },
         new("Count", "Count", false) { Operation = 6 },
-        new("Minimum", "Minimum", true) { Operation = 5, Prefix = "Min" },
-        new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max" },
+        new("Minimum", "Minimum", true) { Operation = 5, Prefix = "Min", TextAndDates = true },
+        new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max", TextAndDates = true },
         new("DistinctCount", "Distinct count", false) { Operation = 9 },
         new("StandardDeviation", "Sample standard deviation", true) { Operation = 3, Prefix = "StdDev" },
         new("Variance", "Sample variance", true) { Operation = 2 },
@@ -62,7 +69,7 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
 {
     internal SummarySource[] Sources { get; } = sources;
     internal GroupSummaryFunction[] Functions { get; } = GroupSummaryFunction.All
-        .Where(f => !f.NumericOnly || sources.Any(s => s.Numeric)).ToArray();
+        .Where(f => sources.Any(f.Takes)).ToArray();
 
     internal static NativeGroupSummary? Read(ReportDefinitionPart part)
     {
@@ -86,7 +93,8 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         if (managerEnd < 0 || definitions.Any(r => r.Tag != 127 || r.Schema != 0x700 || part.Payload[r.StreamOffset] != 0xf8) ||
             records.GetRange(end, managerEnd - end).Any(r => r.Tag == 127)) return null;
         var sources = part.DatabaseFields.Declared.Where(f => f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0)
-            .Select(f => new SummarySource(f.Source, f.NativeType is { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 }))
+            .Select(f => new SummarySource(f.Source, f.NativeType is { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 })
+                { TextOrDate = f.NativeType is { IsTextOrDate: true } })
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
         return sources.Length == 0 ? null : new(manager.StreamOffset + 24, records[end].StreamOffset, definitions, sources);
     }
@@ -98,12 +106,12 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
     internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request, int? shareOf)
     {
         if (CrossTabCalculation.TwoFieldName(request.Function) is { } missing)
-            throw new ArgumentException($"RptStudio cannot add {missing} to a group or report footer: no report saved by Crystal shows how it is stored there. Use a running total instead.");
+            throw new ArgumentException($"RptStudio cannot add {missing} to a group or report footer: no report saved by Crystal has one placed there. Use a running total instead.");
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
         var function = GroupSummaryFunction.All.FirstOrDefault(f => f.Name == request.Function);
-        if (function is { Name: "Minimum" or "Maximum" } && source is { Numeric: false })
-            throw new ArgumentException($"RptStudio adds a {function.Name.ToLowerInvariant()} only for a number field: no report saved by Crystal shows how a group summary stores one of text or dates.");
-        if (function == null || source == null || function.NumericOnly && !source.Numeric)
+        if (function is { TextAndDates: true } && source != null && !function.Takes(source))
+            throw new ArgumentException($"RptStudio adds a {function.Name.ToLowerInvariant()} only for a number, text, date or date-time field: no report saved by Crystal shows how a group stores one of {source.Source}'s type.");
+        if (function == null || source == null || !function.Takes(source))
             throw new ArgumentException("Choose a supported summary function and a compatible report field.");
         if (shareOf != null && !function.CanBePercentage)
             throw new ArgumentException($"RptStudio adds a percentage only of a sum: no report saved by Crystal shows how a percentage of the {function.Label.ToLowerInvariant()} is stored.");

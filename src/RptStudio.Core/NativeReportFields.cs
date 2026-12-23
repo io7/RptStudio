@@ -114,6 +114,10 @@ internal sealed class NativeReportFields
         // summary has no counterpart in the converter.
         PrintedSummary? Printed(NativeSummaryDefinition summary, NativeDatabaseFields.Field? field)
         {
+            if (field == null && summary.Summarized.Pool != 1 && (summary.ShareOf != null || summary.Operation is 10 or 11 or 12))
+                return new(summary.Operation, Problem: "RptStudio cannot find the field that it is stored for.");
+            if (summary.ShareOf != null && summary.Hierarchical)
+                return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a hierarchical summary.");
             if (summary.Operation is 10 or 11 or 12)
             {
                 if (summary.ShareOf != null) return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a summary of two fields.");

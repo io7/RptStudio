@@ -286,7 +286,7 @@ export function createInspector({
       const previous = field.value;
       field.replaceChildren();
       const fn = selected();
-      for (const source of sources.filter(s => s.numeric || !fn.numericOnly))
+      for (const source of sources.filter(s => s.numeric || !fn.numericOnly || fn.textAndDates && s.textOrDate))
         field.append(element("option", source.source));
       if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
       const kind = fn.argument;

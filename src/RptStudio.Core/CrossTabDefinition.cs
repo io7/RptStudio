@@ -202,14 +202,14 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             };
     }
 
-    // The grid object holds its own number after its name record and position.
-    // Only the one-byte form, up to 127, is known. Other forms are not decoded.
+    // The grid object holds its own number after its name record and position. It is one byte, also above 127: in 29
+    // grids of public reports saved by Crystal, with numbers from 8 to 246, it is the owner that their summaries name.
     private static int? GridNumber(TslvRecord grid)
     {
         if (!NativeDatabaseFields.Nested(grid.Data, 184, out var body) ||
             !NativeDatabaseFields.Nested(body, 158, out var header)) return null;
         var rest = body.AsSpan(8 + header.Length);
         // Each coordinate takes two bytes unless its high bit is set.
-        return rest.Length > 20 && rest[16] < 0x80 && rest[18] < 0x80 && rest[20] is > 0 and < 0x80 ? rest[20] : null;
+        return rest.Length > 20 && rest[16] < 0x80 && rest[18] < 0x80 && rest[20] > 0 ? rest[20] : null;
     }
 }

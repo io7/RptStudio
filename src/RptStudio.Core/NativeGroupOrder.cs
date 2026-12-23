@@ -10,8 +10,10 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     /// <summary>0 for the outermost group. A summary can be a percentage of the total for a group with a lower level.</summary>
     public int Level { get; init; }
     /// <summary>The field, with the date interval, and with the group's number when another group has the same two.</summary>
-    public string Label => NativeGroupOrder.Label(Field, Interval, SharesLabel ? Level : null);
+    public string Label => NativeGroupOrder.Label(Field, Interval ?? PrintedInterval, SharesLabel ? Level : null);
     internal bool SharesLabel { get; init; }
+    // The interval that print uses when the stored one cannot be matched to this group.
+    internal string? PrintedInterval { get; init; }
     public bool CanEditInterval { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Interval { get; init; }
@@ -47,7 +49,8 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 Interval: g.Condition == GroupCondition.EachValue ? null : g.Condition.ToString()));
         return fields.ToDictionary(f => f.Key, f =>
         {
-            bool shared = fields.Values.Count(other => other == f.Value) > 1;
+            string own = Label(f.Value.Field, f.Value.Interval, null);
+            bool shared = fields.Values.Count(other => own.Equals(Label(other.Field, other.Interval, null), StringComparison.OrdinalIgnoreCase)) > 1;
             return (Label(f.Value.Field, f.Value.Interval, shared ? f.Key : null), shared);
         });
     }
@@ -141,6 +144,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
                 CanAddSummary = canPlace, Level = group.Level, SharesLabel = labels[group.Level].Shared,
+                PrintedInterval = interval == null && group.Condition != GroupCondition.EachValue ? group.Condition.ToString() : null,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null
             };
         }).ToArray();

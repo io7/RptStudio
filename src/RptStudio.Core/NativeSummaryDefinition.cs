@@ -23,6 +23,11 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
     /// <summary>For a percentage, the number of the group whose total it is a share of: 1 the outermost, 0 the whole
     /// report. Null for an ordinary summary. The calculation itself stays in <see cref="Operation"/>.</summary>
     internal int? ShareOf { get; init; }
+    /// <summary>Set when a cross-tab shows the summary as a percentage. The value names its total. Only 1 is known from a
+    /// report saved by Crystal, and no print shows whether that is the total of the row or of the column.</summary>
+    internal byte GridShare { get; init; }
+    /// <summary>Set when a hierarchical group adds the values of the groups below it.</summary>
+    internal bool Hierarchical { get; init; }
 
     internal static NativeSummaryDefinition? Read(byte[] data)
     {
@@ -33,14 +38,18 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
         byte operation = data[at];
         int parameter = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 2));
         at += 4;
-        return ReadReference(data, ref at) is { } first && ReadReference(data, ref at) is { } second
-            ? new(name, operation, parameter, first, second) { ShareOf = Share(data.AsSpan(at)) } : null;
+        if (ReadReference(data, ref at) is not { } first || ReadReference(data, ref at) is not { } second) return null;
+        // After the second reference: Int16 1 and the Int16 number of the group for a percentage in a group, or Int16 0.
+        // Then a byte for a hierarchical summary and a byte for a percentage in a cross-tab, which an Int16 follows.
+        var tail = data.AsSpan(at);
+        int? share = tail.Length == 6 && BinaryPrimitives.ReadInt16BigEndian(tail) == 1 ? BinaryPrimitives.ReadUInt16BigEndian(tail[2..]) : null;
+        int flags = share == null ? 2 : 4;
+        return new(name, operation, parameter, first, second)
+        {
+            ShareOf = share, Hierarchical = tail.Length > flags && tail[flags] != 0,
+            GridShare = tail.Length > flags + 1 ? tail[flags + 1] : (byte)0
+        };
     }
-
-    // After the second reference: Int16 0 and two more bytes, or for a percentage Int16 1, the Int16 number of the
-    // group and the two bytes. Twelve public reports saved by Crystal have the second form in a group section.
-    private static int? Share(ReadOnlySpan<byte> tail) =>
-        tail.Length == 6 && BinaryPrimitives.ReadInt16BigEndian(tail) == 1 ? BinaryPrimitives.ReadUInt16BigEndian(tail[2..]) : null;
 
     internal byte[] Encode(NativeDatabaseFields.StorageType result)
     {

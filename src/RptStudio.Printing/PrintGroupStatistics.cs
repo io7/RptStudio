@@ -73,15 +73,17 @@ internal static class PrintGroupStatistics
                 if (modelIndex >= 0 && modelIndex < objects.Count && objects[modelIndex] is FieldObject placed &&
                     !placed.FieldName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase))
                     objects[modelIndex] = Copy(placed, column, placed.SummaryFunction, placed.PercentageOfGroupLevel, placed.SuppressOverride);
-                foreach (string? input in new[] { formula ? null : source, summary.Second })
-                    if (input != null) NameTable(input);
-                if (formula) continue;
-                string table = source[..dot];
-                foreach (var db in report.Fields.OfType<DatabaseField>())
-                    if (string.Equals(db.ColumnName.TrimEnd(), column, StringComparison.OrdinalIgnoreCase) &&
-                        db.TableName.EndsWith(" " + table, StringComparison.OrdinalIgnoreCase) &&
-                        !layout.DatabaseFields.Contains(db.TableName + "." + column, StringComparer.OrdinalIgnoreCase))
-                        db.TableName = table;
+                if (!formula)
+                {
+                    string table = source[..dot];
+                    foreach (var db in report.Fields.OfType<DatabaseField>())
+                        if (string.Equals(db.ColumnName.TrimEnd(), column, StringComparison.OrdinalIgnoreCase) &&
+                            db.TableName.EndsWith(" " + table, StringComparison.OrdinalIgnoreCase) &&
+                            !layout.DatabaseFields.Contains(db.TableName + "." + column, StringComparer.OrdinalIgnoreCase))
+                            db.TableName = table;
+                    NameTable(source);
+                }
+                if (summary.Second is { } second) NameTable(second);
             }
         }
 
@@ -135,26 +137,26 @@ internal static class PrintGroupStatistics
                     if (problem == null && (summary.TwoFields || summary.ShareOf != null))
                     {
                         if (summary.Owner is int owner && owner != group) problem = "It is stored as the summary of another group.";
-                        else if (summary.ShareOf is int share && share > group) problem = "It divides by the total of a group that does not enclose it.";
+                        else if (summary.ShareOf is int share and > 0 && share >= group) problem = "It divides by the total of a group that does not enclose it.";
                         else if (new[] { summary.Source, summary.Second }.OfType<string>().FirstOrDefault(f => SharesPrintName(report, f)) is { } shared)
                             problem = $"Another field of the report prints under the same name as {shared}.";
                     }
                     string place = $"{obj.Detail} in {band.Name}";
                     replacements.Add((section, modelIndex, original));
+                    // The converter hides a suppressed field in most places, but not in a table's footer cell. Rewrite empties that one.
                     if (problem != null)
                     {
                         warnings.Add($"Not printed: {place}. {problem}");
-                        section.Objects[modelIndex] = Copy(original, original.FieldName.TrimEnd(), original.SummaryFunction, original.PercentageOfGroupLevel, suppress: true);
-                        continue;
+                        summary = summary with { Problem = problem };
                     }
                     var target = (formats ??= new()).Target(original);
-                    if (summary is { Operation: 7 or 8, ShareOf: null }) target.PopulationStatistic = true;
+                    if (summary is { Operation: 7 or 8, ShareOf: null, Problem: null }) target.PopulationStatistic = true;
                     else Marked.GetValue(formats, _ => new(warnings)).Placements[original.Format.ForeColor!] = (summary, place);
-                    bool percentage = summary.ShareOf != null;
+                    bool percentage = summary is { ShareOf: not null, Problem: null };
                     // The stored Nth largest caption ends with a space.
                     section.Objects[modelIndex] = Copy(original, original.FieldName.TrimEnd(),
                         percentage ? AggregateFunction.Percentage : summary.Operation == 8 ? AggregateFunction.StandardDeviation : AggregateFunction.Variance,
-                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, original.SuppressOverride);
+                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, problem != null ? true : original.SuppressOverride);
                 }
             }
         }
@@ -190,7 +192,8 @@ internal static class PrintGroupStatistics
             var (summary, place) = color == null || marked == null ? default : marked.Placements
                 .Where(p => color.Contains(p.Key, StringComparison.Ordinal)).Select(p => p.Value).FirstOrDefault();
             string newExpr;
-            if (percentage.Success)
+            if (summary?.Problem != null) newExpr = "Nothing";
+            else if (percentage.Success)
             {
                 if (summary?.ShareOf is not int share) continue;
                 string field = percentage.Groups[1].Value;
@@ -305,15 +308,34 @@ internal static class PrintGroupStatistics
     {
         if (values is not IList first || others is not IList second || first.Count != second.Count)
             throw new InvalidDataException("Cannot read the summary rows.");
-        // Weights that add up to zero have no average. Binary fractions such as 0.1 + 0.2 - 0.3 leave a remainder.
-        if (operation == 12)
-        {
-            var weights = Enumerable.Range(0, first.Count).Where(i => Number(first[i]) != null).Select(i => Number(second[i])).OfType<double>().ToArray();
-            if (weights.All(w => Math.Abs(w) < 1e15) && weights.Sum(w => (decimal)w) == 0) return null;
-        }
+        if (operation == 12 && TryAverage(first, second, out var average)) return average;
         var total = new RunningTotalAccumulator(operation, 0, RunningTotalAccumulator.Output.Value, new(ignoreCase: false));
         for (int i = 0; i < first.Count; i++) total.Add(Number(first[i]), Number(second[i]));
         return total.Result();
+    }
+
+    // Weights that add up to zero have no average, but binary fractions such as 0.1 + 0.2 - 0.3 leave a remainder. Use
+    // decimals, from the shortest text of each number, as a cast keeps only 15 digits. False when a value does not fit.
+    private static bool TryAverage(IList values, IList weights, out object? average)
+    {
+        average = null;
+        decimal sum = 0, weight = 0;
+        try
+        {
+            for (int i = 0; i < values.Count; i++)
+            {
+                if (Number(values[i]) is not { } value || Number(weights[i]) is not { } share) continue;
+                decimal x = Exact(value), w = Exact(share);
+                if (x == 0 && value != 0 || w == 0 && share != 0) return false;
+                sum += x * w;
+                weight += w;
+            }
+            if (weight != 0) average = sum / weight;
+            return true;
+        }
+        catch (OverflowException) { return false; }
+
+        static decimal Exact(double number) => decimal.Parse(number.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
     }
 
     private static object? Evaluate(bool deviation, bool population, object? values)

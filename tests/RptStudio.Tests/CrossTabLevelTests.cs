@@ -424,18 +424,20 @@ public sealed class CrossTabLevelTests
     }
 
     // A formula's text is followed by its purpose, which for a group selection is the number of the summary pool.
-    [Fact]
-    public void AGroupSelectionDoesNotKeepADeletedGridsEntries()
+    [Theory]
+    [InlineData("Sum({Sales.Amount}) > 0")]
+    [InlineData("Sum({Sales.Amount}) > 0 // Sales.Amount")]
+    public void AGroupSelectionDoesNotKeepADeletedGridsEntries(string text)
     {
         var doc = Insert(["Sales.Region"], ["Sales.Year"]);
         var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
-        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "Sum({Sales.Amount}) > 0") { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", text) { Ordinal = selection.Ordinal, Kind = selection.Kind }));
         var deleted = ReportDocument.Open(doc.DeleteControl(Grid(doc).Id));
         Assert.DoesNotContain(deleted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
-        Assert.Equal("Sum({Sales.Amount}) > 0", deleted.Layout.Scripts.Single(s => s.Kind == "Group selection").Text);
+        Assert.Equal(text, deleted.Layout.Scripts.Single(s => s.Kind == "Group selection").Text);
     }
 
-    // Crystal's Cross-Tab Expert has these calculations. No stored example shows how a cross-tab keeps them.
+    // Crystal's Cross-Tab Expert has these calculations. No stored example or print shows enough to add one.
     [Theory]
     [InlineData("Percentage", "a percentage")]
     [InlineData("WeightedAverage", "a weighted average")]

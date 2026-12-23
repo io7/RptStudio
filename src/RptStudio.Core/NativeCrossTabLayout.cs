@@ -568,16 +568,16 @@ internal sealed class NativeCrossTabLayout
         if (orders.Length > 0 && linked.Any(slot => slot >= orders.Min())) return null;
         var records = TslvReader.ReadAll(payload);
         // A running total can keep a condition by its slot alone, with no name to find it by.
-        if (records.Where(r => r.Tag == 128).SelectMany(Triggers).Any(t => t.Name.Length == 0 &&
+        if (records.Where(r => r.Tag == 128).SelectMany(Triggers).Any(t => t.Name.Length == 0 && t.Slot != ushort.MaxValue &&
             (t.Pool == 1 && orders.Any(o => t.Slot >= o) || t.Pool == 4 && names.Any(n => t.Slot >= n)))) return null;
         var pool = NativeFieldPool.Locate(payload, records)!;
         var measures = pool.Entries(NativeFieldPool.Summary).Select(e =>
             NativeDatabaseFields.Nested(e.Data, 126, out var body) ? NativeSummaryDefinition.Read(body)?.Summarized.Name : null).ToArray();
-        // A placement names a summary by its caption, which ends with the summarized field.
+        // A placement names a summary by its caption, which names the summarized field.
         bool Named(NativeFieldPool.Kind kind, int slot, string text) =>
             kind == NativeFieldPool.Formula ? part.Formulas.ElementAtOrDefault(slot) is { } formula && text.TrimStart('@').Equals(formula.Name, StringComparison.OrdinalIgnoreCase) :
             kind == NativeFieldPool.GroupName ? GeneratedName.IsMatch(text) :
-            measures.ElementAtOrDefault(slot) is { Length: > 0 } measure && text.TrimEnd().EndsWith(measure, StringComparison.OrdinalIgnoreCase);
+            measures.ElementAtOrDefault(slot) is { Length: > 0 } measure && text.Contains(measure, StringComparison.OrdinalIgnoreCase);
         byte[]? result = pool.Retire(new Dictionary<NativeFieldPool.Kind, int[]>
         {
             [NativeFieldPool.Formula] = orders, [NativeFieldPool.GroupName] = names, [NativeFieldPool.Summary] = summaries

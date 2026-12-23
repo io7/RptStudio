@@ -132,9 +132,12 @@ internal sealed class NativeFieldPool
     {
         var kinds = removed.Where(r => r.Value.Length > 0).ToDictionary(r => r.Key.Pool, r => (Kind: r.Key, Slots: r.Value, Count: Count(r.Key)));
         byte[] result = (byte[])payload.Clone(), masks = Masks();
+        // A formula's text is a string too, and its purpose and options follow it like a pool and a slot.
+        var texts = NativeFormula.Read(payload, records).Concat(NativeFormula.Read(payload, records, 335)).OfType<NativeFormula>()
+            .Select(f => f.TextStart - 4).ToHashSet();
         foreach (var (reference, pool, slot, name) in AllReferences(payload))
         {
-            if (!kinds.TryGetValue(pool, out var entry) || slot >= entry.Count || slot < entry.Slots.Min()) continue;
+            if (texts.Contains(reference.At) || !kinds.TryGetValue(pool, out var entry) || slot >= entry.Count || slot < entry.Slots.Min()) continue;
             bool named = names(entry.Kind, slot, name);
             // Plain text can read as a reference under the mask of another record. It must not change.
             if (masks.AsSpan(reference.At, reference.SlotAt + 2 - reference.At).IndexOfAnyExcept(reference.Mask) >= 0)

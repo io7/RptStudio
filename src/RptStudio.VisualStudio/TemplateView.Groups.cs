@@ -120,7 +120,7 @@ internal sealed partial class TemplateView
             summaryArgument.Text = function.Argument == "Rank" ? "2" : "50";
         }
         var previous = summaryField.SelectedItem as string;
-        var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly).Select(f => f.Source).ToArray();
+        var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly || function.TextAndDates && f.TextOrDate).Select(f => f.Source).ToArray();
         summaryField.ItemsSource = fields;
         summaryField.SelectedIndex = Math.Max(0, Array.IndexOf(fields, previous));
     }

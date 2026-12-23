@@ -286,7 +286,7 @@ public sealed class GroupSummaryTests
         byte[] saved = Sample("GroupDrawings.rpt");
         var doc = ReportDocument.Open(saved);
         string group = Assert.Single(doc.Layout.Groups).Id;
-        foreach (string func in new[] { "Minimum", "Maximum", "StandardDeviation" })
+        foreach (string func in new[] { "Average", "Median", "StandardDeviation" })
             Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(group, "customer.name", func)));
         foreach (string func in new[] { "Minimum", "Maximum", "DistinctCount", "StandardDeviation" })
             saved = ReportDocument.Open(saved).InsertGroupSummary(new(group, func == "DistinctCount" ? "customer.name" : "customer.credit_limit", func));
