@@ -152,6 +152,29 @@ public sealed class RunningTotalFormulaAuthoringTests
     }
 
     [Fact]
+    public void AFormulaIsOfferedOnlyWhenNothingItReachesIsKnownLater()
+    {
+        // Alpha and Beta hold Basic arrays named like each other, which RptStudio takes for calls, so
+        // the two functions call each other; the cycle reads no late value.
+        var doc = Ledger();
+        doc = ReportDocument.Open(doc.SetScript(new("", "Alpha", "Basic", "Auto",
+            "Function Alpha(n As Number) As Number\r\nDim beta(3) As Number\r\nbeta(1) = n\r\nAlpha = beta(1)\r\nEnd Function") { Kind = "Custom function" }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Beta", "Basic", "Auto",
+            "Function Beta(n As Number) As Number\r\nDim alpha(3) As Number\r\nalpha(1) = n\r\nBeta = alpha(1)\r\nEnd Function") { Kind = "Custom function" }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Cycled", "Crystal", "Number", "Alpha({Entry.Amount})")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Paged", "Crystal", "Number", "PageNumber")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Late", "Crystal", "Number", "{@Cycled} + {@Paged}")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Later", "Crystal", "Number", "{@Late} * 2")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Early", "Crystal", "Number", "{@Cycled} * 2")));
+        var offered = doc.Layout.RunningTotalOptions!.Sources.Select(s => s.Source).ToHashSet();
+        Assert.Contains("@Cycled", offered);
+        Assert.Contains("@Early", offered);
+        Assert.DoesNotContain("@Paged", offered);
+        Assert.DoesNotContain("@Late", offered);
+        Assert.DoesNotContain("@Later", offered);
+    }
+
+    [Fact]
     public void AFormulaFieldIsSummarizedByItsSlot()
     {
         var doc = ReportDocument.Open(Ledger().SetScript(new("", "Twice", "Crystal", "Number", "{Entry.Amount} * 2")));

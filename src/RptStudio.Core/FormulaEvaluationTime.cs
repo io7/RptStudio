@@ -132,15 +132,41 @@ internal static partial class FormulaEvaluationTime
 
     /// <summary>The first value the formula reads that is not available, directly or through a
     /// formula field or custom function it calls, as the message should name it. Null when every
-    /// value is available. <paramref name="visiting"/> names formula fields to leave out, such as the
-    /// formula itself.</summary>
-    internal static string? Unavailable(ReportDefinitionPart part, ReportFormula formula, FormulaEngine.Check check, Allow allow,
-        Known? known = null, HashSet<string>? visiting = null)
+    /// value is available.</summary>
+    internal static string? Unavailable(ReportDefinitionPart part, ReportFormula formula, FormulaEngine.Check check, Allow allow)
     {
-        known ??= new(part);
-        var visited = new HashSet<string>((visiting ?? []).Select(name => "@" + name), StringComparer.OrdinalIgnoreCase);
+        var known = new Known(part);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return Own(formula, check, allow).Concat(Next(check, references: true).SelectMany(node => Reach(node, allow, known, visited)))
             .FirstOrDefault();
+    }
+
+    /// <summary>The named formula fields that read no unavailable value, also through the formula
+    /// fields and custom functions they call. Each formula and function is read once for all of them:
+    /// a formula reads an unavailable value when anything it reaches reads one itself.</summary>
+    internal static HashSet<string> Available(Known known, IReadOnlyList<string> names, Allow allow)
+    {
+        var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var reading = new Queue<string>();
+        var pending = new Stack<string>(names.Select(name => "@" + name));
+        while (pending.TryPop(out var node))
+        {
+            if (!seen.Add(node)) continue;
+            var (messages, next) = known.Node(node, allow);
+            if (messages.Length > 0) reading.Enqueue(node);
+            foreach (string callee in next)
+            {
+                if (!callers.TryGetValue(callee, out var list)) callers[callee] = list = [];
+                list.Add(node);
+                pending.Push(callee);
+            }
+        }
+        var unavailable = new HashSet<string>(reading, StringComparer.OrdinalIgnoreCase);
+        while (reading.TryDequeue(out var node))
+            foreach (string caller in callers.GetValueOrDefault(node) ?? [])
+                if (unavailable.Add(caller)) reading.Enqueue(caller);
+        return names.Where(name => !unavailable.Contains("@" + name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     // Each unavailable value with the reference of the formula's own text that reaches it, in the

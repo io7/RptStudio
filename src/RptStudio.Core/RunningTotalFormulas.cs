@@ -25,8 +25,9 @@ internal static class RunningTotalFormulas
         // report asks for these sources when it opens.
         var known = new FormulaEvaluationTime.Known(part);
         known.Add(named, FormulaEvaluationTime.CheckAll(part, named.Select(f => f.Expression).ToArray()));
-        return formulas.Where(f => known.Formula(f) is { Error: null } check &&
-                FormulaEvaluationTime.Unavailable(part, f.Expression, check, RecordByRecord, known, new(StringComparer.OrdinalIgnoreCase) { f.Name }) == null)
+        var valid = formulas.Where(f => known.Formula(f).Error == null).ToArray();
+        var available = FormulaEvaluationTime.Available(known, valid.Select(f => f.Name).ToArray(), RecordByRecord);
+        return valid.Where(f => available.Contains(f.Name))
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .Select(f => new SummarySource("@" + f.Name, ReportScripts.ResultKind(f.ResultCode) is 1 or 2)).ToArray();
     }
