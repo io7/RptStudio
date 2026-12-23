@@ -144,8 +144,10 @@ internal static class PrintAuthoredChart
                 list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
         }
         catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
-        // A stack is as high as its category's values together, and the axis and a pie's total need room in a decimal.
-        if (Enumerable.Range(0, list.Length).Any(c => series.Sum(s => Math.Abs((double)(s.Values[c] ?? 0))) > MostValue))
+        // A stack is as high as its category's positive values together, and as deep as the negative ones. The axis
+        // and a pie's total need room above that in a decimal.
+        if (Enumerable.Range(0, list.Length).Any(c => new[] { 1, -1 }.Any(sign =>
+            series.Sum(s => Math.Max(sign * (double)(s.Values[c] ?? 0), 0)) > MostValue)))
             return (Data.Empty, "A value is too large for RptStudio to chart.");
         return (new(list.Select(g => g.Label).ToArray(), series, uncategorised), null);
     }

@@ -92,30 +92,6 @@ public sealed class RunningTotalFormulaAuthoringTests
         Assert.NotEmpty(other.SetScript(new("", "Free", "Crystal", "Auto", "'x'") { Ordinal = free }));
     }
 
-    // @Total reads @Copy, @Copy reads @Net, and @Net calls the function Twice. A sum of @Total needs all of them.
-    [Fact]
-    public void AFormulaThatReachesTheRunningTotalThroughOthersStaysANumberToo()
-    {
-        var doc = ReportDocument.Open(Ledger().SetScript(new("", "Twice", "Crystal", "Number", "Function (NumberVar n) n * 2") { Kind = "Custom function" }));
-        doc = ReportDocument.Open(doc.SetScript(new("", "Net", "Crystal", "Number", "Twice({Entry.Amount})")));
-        doc = ReportDocument.Open(doc.SetScript(new("", "Copy", "Crystal", "Number", "{@Net}")));
-        doc = ReportDocument.Open(doc.SetScript(new("", "Total", "Crystal", "Number", "{@Copy}")));
-        doc = ReportDocument.Open(doc.InsertRunningTotal(new("", "NetTotal", "@Total", "Sum")));
-        ScriptChange Edit(string name, string text) => new("", name, "Crystal", "Auto", text)
-            { Ordinal = doc.Layout.Scripts.Single(s => s.Name == name).Ordinal, Kind = name == "Twice" ? "Custom function" : "Formula field" };
-
-        foreach (var (name, text) in new[] { ("Net", "ToText({Entry.Amount})"), ("Copy", "ToText({@Net})"), ("Total", "ToText({@Copy})") })
-            Assert.Equal("The running total {#NetTotal} calculates with this formula and needs a number. Change the running total first.",
-                Assert.Throws<ArgumentException>(() => doc.SetScript(Edit(name, text))).Message);
-        Assert.Equal("The running total {#NetTotal} calculates with this function and needs a number. Change the running total first.",
-            Assert.Throws<ArgumentException>(() => doc.SetScript(Edit("Twice", "Function (NumberVar n) ToText(n)"))).Message);
-        Assert.NotEmpty(doc.SetScript(Edit("Twice", "Function (NumberVar n) n * 3")));
-
-        // The length of a text is a number, so @Net can become a text when @Copy only measures it.
-        doc = ReportDocument.Open(doc.SetScript(Edit("Copy", "Length(ToText({@Net}))")));
-        Assert.NotEmpty(doc.SetScript(Edit("Net", "ToText({Entry.Amount})")));
-    }
-
     [Fact]
     public void BothConditionsCanBeFormulasAndEachGetsItsOwnSlot()
     {

@@ -188,7 +188,7 @@ public sealed class ChartAuthoringPrintTests
     [InlineData("0.00000000000000000000001", "Q1", "0", "2E-24")]
     [InlineData("0.000000000004", "Q1", "0", "4E-12")]
     [InlineData("0.00000000004", "Q1", "0", "0.00000000004")]
-    [InlineData("400000000000000000000000000", "Q2", "-400000000000000000000000000", "-400000000000000000000000000")]
+    [InlineData("900000000000000000000000000", "Q2", "-900000000000000000000000000", "-1200000000000000000000000000")]
     [InlineData("900000000000000000000000000", "Q2", "900000000000000000000000000", "1000000000000000000000000000")]
     [InlineData("60000000000000000000000000000", "Q1", "60000000000000000000000000000", null)]
     [InlineData("9000000000000000000000000000", "Q1", "0", null)]
@@ -205,6 +205,16 @@ public sealed class ChartAuthoringPrintTests
         Assert.DoesNotContain("Not printed", Text(page));
         Assert.Contains(page.GetWords(), w => w.Text == tick);
         Assert.Contains(page.Paths, p => p.IsFilled && Hex(p.FillColor) == Planned);
+    }
+
+    // Bars above and below the axis do not add up, so both can be large.
+    [Fact, InvariantCulture]
+    public async Task LargeValuesOnBothSidesOfTheAxisPrint()
+    {
+        var data = JsonDocument.Parse("""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":600000000000000000000000000,"Sales.Actual":-600000000000000000000000000}]}""").RootElement;
+        var page = await Print(Placed("Bar", "Sales.Planned", "Sales.Actual"), data);
+        Assert.DoesNotContain("Not printed", Text(page));
+        Assert.All(new[] { Planned, Actual }, color => Assert.Contains(page.Paths, p => p.IsFilled && Hex(p.FillColor) == color));
     }
 
     // RptStudio prints its charts in the main report. In an embedded copy a chart of two values,
