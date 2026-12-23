@@ -452,6 +452,8 @@ internal static class PrintGroupSelection
                 _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""
             };
         }
+        // 2.0 and 2.00 are one number.
+        if (value is decimal number) return number.ToString("G29", CultureInfo.InvariantCulture);
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
 

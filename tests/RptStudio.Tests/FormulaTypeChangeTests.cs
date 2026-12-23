@@ -96,6 +96,10 @@ public sealed class FormulaTypeChangeTests
 
         var error = Assert.Throws<ArgumentException>(() => Script(report, "Show", "Function (NumberVar x) x", function));
         Assert.Equal("{@Size} reads a formula that uses this function and does not work with its new result type: A string is required here. Change {@Size} first.", error.Message);
+        // Also when the formula calls another function that uses the edited one.
+        report = Script(report, "Wrap", "Function (NumberVar x) ToText(Show(x))", function);
+        report = Script(report, "Size", "Length({@Label}) + Length(Wrap({ledger.id}))");
+        Assert.Equal(error.Message, Assert.Throws<ArgumentException>(() => Script(report, "Show", "Function (NumberVar x) x", function)).Message);
         report = Script(report, "Size", "Length(ToText({@Label}))");
         Assert.Equal(new() { ["Label"] = "Number", ["Size"] = "Number" }, Types(Script(report, "Show", "Function (NumberVar x) x", function)));
     }

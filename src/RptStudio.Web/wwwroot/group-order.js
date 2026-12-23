@@ -79,18 +79,16 @@ export function showGroupOrder({group, order, save, restoreFocus}) {
     title.value = name;
     for (const code of group.namedGroupOperators ?? []) compare.add(new Option(GROUP_COMPARISONS[code] ?? code, code));
     compare.value = operator;
-    let entry = operator === "Formula" ? condition : first;
-    entry.value = value;
+    // Each keeps its own text while the user looks at another comparison.
+    const entry = () => compare.value === "Formula" ? condition : first;
+    entry().value = value;
     last.value = to ?? "";
     const and = parameterNode("span", "to"), range = parameterNode("div", undefined, "group-order-value");
     range.append(first, condition, and, last);
     condition.placeholder = "{" + group.field + "} = …";
     const shown = () => {
-      const text = entry.value;
-      entry = compare.value === "Formula" ? condition : first;
-      entry.value = text;
-      first.hidden = entry !== first;
-      condition.hidden = entry !== condition;
+      first.hidden = entry() !== first;
+      condition.hidden = entry() !== condition;
       and.hidden = last.hidden = compare.value !== "Between";
       first.placeholder = compare.value === "OneOf" ? "North; South" : "";
     };
@@ -116,7 +114,7 @@ export function showGroupOrder({group, order, save, restoreFocus}) {
     cells[3].append(up, down, remove);
     row.append(...cells);
     row.read = () => {
-      const result = {name:title.value, operator:compare.value, value:entry.value};
+      const result = {name:title.value, operator:compare.value, value:entry().value};
       return compare.value === "Between" ? {...result, to:last.value} : result;
     };
     row.label = number => {

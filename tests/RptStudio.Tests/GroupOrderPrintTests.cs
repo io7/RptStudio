@@ -193,8 +193,8 @@ public sealed class GroupOrderPrintTests
         var records = Enumerable.Range(1, 200).Select(n => ((string?)regions[n % 4], n, 1m)).ToArray();
         var lines = await Lines(SetOrder(Report(), "Specified", Regions), Rows(records));
         IEnumerable<string> Expected(string name, params string[] members) =>
-            [name, .. records.Where(r => members.Contains(r.Item1)).Select(r => r.n.ToString("F2", CultureInfo.CurrentCulture)),
-                records.Count(r => members.Contains(r.Item1)).ToString("F2", CultureInfo.CurrentCulture)];
+            [name, .. records.Where(r => members.Contains(r.Item1)).Select(r => r.n.ToString("F2", CultureInfo.InvariantCulture)),
+                records.Count(r => members.Contains(r.Item1)).ToString("F2", CultureInfo.InvariantCulture)];
         Assert.Equal([.. Expected("Near", "South", "West"), .. Expected("North", "North"), .. Expected("The rest", "East")], lines);
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(SetOrder(Report(), "Specified", Regions), Rows(records))).Pdf);
         Assert.True(pdf.NumberOfPages > 2);
@@ -272,6 +272,10 @@ public sealed class GroupOrderPrintTests
         report = Select(report, "Count({ledger.id}, {ledger.amount}) > 1");
         var rows = Rows([("South", 1, 1.001m), ("South", 2, 1.002m), ("South", 3, 10m), ("South", 4, 10m)]);
         Assert.Equal(["Ten", "3.00", "4.00", "20.00"], await Lines(report, rows));
+        // Two amounts are the same number whatever decimals they are written with, also in an ordinary group.
+        rows = Rows([("South", 1, 2.0m), ("South", 2, 2.00m), ("South", 3, 3m)]);
+        foreach (var file in new[] { report, Select(Report("ledger.amount"), "Count({ledger.id}, {ledger.amount}) > 1") })
+            Assert.Equal(["1.00", "2.00", "4.00"], (await Lines(file, rows))[1..]);
     }
 
     [Fact]
@@ -306,7 +310,38 @@ public sealed class GroupOrderPrintTests
         Assert.Equal("West South North East Center", string.Join(" ", (await Lines(report, rows)).Where(l => char.IsLetter(l[0]))));
     }
 
-    // A report on customer.id and customer.since_date with a group for each interval of the date.
+    [Theory]
+    [InlineData("Time", "08:30:00", "{?When} = Time (8, 30, 0)")]
+    [InlineData("Date", "2026-02-05", "{?When} = Date (2026, 2, 5)")]
+    [InlineData("Currency", "12.5", "ToText({?When}) = ToText($12.50)")]
+    public async Task AnOrderFormulaReadsAParameterInItsOwnType(string type, string value, string condition)
+    {
+        var report = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "When", Type = type }));
+        report = SetOrder(report, "Formula", new() { Formula = $"If {condition} Then crDescendingOrder Else crAscendingOrder" });
+        object supplied = type == "Currency" ? decimal.Parse(value, CultureInfo.InvariantCulture) : value;
+        var rows = Rows(Records.Where(r => r.Region != null), new Dictionary<string, object> { ["When"] = supplied });
+        Assert.Equal("West South North East Center", string.Join(" ", (await Lines(report, rows)).Where(l => char.IsLetter(l[0]))));
+    }
+
+    // "Convert database NULL values to default" is the fifth byte of the report options.
+    private static byte[] ConvertNulls(byte[] report)
+    {
+        var payload = ParameterAuthoringTests.Payload(report);
+        payload[TslvReader.ReadAll(payload).First(r => r.Tag == 352).StreamOffset + 12] = 96 ^ 1;
+        return NativeReportFixture.ReplaceContents(report, "", envelope => ContentsCodec.Encode(payload, envelope));
+    }
+
+    [Fact]
+    public async Task ANullThatTheReportConvertsStaysZeroInItsGroup()
+    {
+        var report = ConvertNulls(Select(SetOrder(Report("ledger.amount"), "Specified", Named("Separate", Group("Ten", "Equal", "10"))), "Count({ledger.id}, {ledger.amount}) > 1"));
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+            { ["rows"] = new[] { Row(1, null), Row(2, 0m), Row(3, 5m) } });
+        Assert.Equal(["1.00", "2.00", "0.00"], (await Lines(report, rows))[1..]);
+        static object Row(int id, decimal? amount) => new Dictionary<string, object?> { ["ledger.id"] = id, ["ledger.region"] = "South", ["ledger.amount"] = amount };
+    }
+
+    // A report on customer.customer_id and customer.since_date with a group for each interval of the date.
     private static byte[] DateGroup(string interval, string order)
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
@@ -314,7 +349,7 @@ public sealed class GroupOrderPrintTests
     }
 
     private static JsonElement DateRows(params string[] days) => JsonSerializer.SerializeToElement(new Dictionary<string, object>
-        { ["rows"] = days.Select((day, i) => new Dictionary<string, object?> { ["customer.id"] = i + 1, ["customer.since_date"] = day }) });
+        { ["rows"] = days.Select((day, i) => new Dictionary<string, object?> { ["customer.customer_id"] = i + 1, ["customer.since_date"] = day }) });
 
     [Fact]
     public async Task AnIntervalWithoutAnOriginalOrderSaysSo()
@@ -325,6 +360,11 @@ public sealed class GroupOrderPrintTests
         Assert.NotEqual(expected, await Lines(descending, rows));
         Assert.Equal(expected, await Lines(SetOrder(descending, "Formula", new() { Formula = "crOriginalOrder" }), rows,
             "Group 1 ({customer.since_date}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group."));
+
+        // One group on an interval keeps every group of the report from the order of the records.
+        var both = ReportDocument.Open(DateGroup("Monthly", "Ascending")).InsertGroup(new("", "customer.customer_id", "Descending"));
+        Assert.Equal(await Lines(SetOrder(both, "Ascending", level: 1), rows), await Lines(SetOrder(both, "Formula", new() { Formula = "crOriginalOrder" }, 1), rows,
+            "Group 2 ({customer.customer_id}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group."));
     }
 
     // RptStudio does not write named groups for a date. A stored report can have them.
@@ -333,7 +373,8 @@ public sealed class GroupOrderPrintTests
     [InlineData("Separate")]
     public async Task NamedGroupsOfADatePrintTheirNames(string others)
     {
-        var report = DateGroup("Monthly", "Ascending");
+        var ordinary = DateGroup("Monthly", "Ascending");
+        var report = ordinary;
         const string condition = "{customer.since_date} < DateTime (2026, 02, 01, 00, 00, 00)";
         var payload = ParameterAuthoringTests.Payload(report);
         var records = TslvReader.ReadAll(payload);
@@ -348,9 +389,24 @@ public sealed class GroupOrderPrintTests
         string[] months = [Month(2), Month(3)], names = ["Early", "The rest", .. months];
         string[] expected = others == "Together" ? ["Early", "The rest"] : ["Early", .. months];
         Assert.Equal(expected, lines.Where(names.Contains));
-        // Each month prints as in an ordinary group.
-        Assert.Contains(Month(2), await Lines(DateGroup("Monthly", "Ascending"), DateRows("2026-02-05T00:00:00")));
+        // Each month prints and is selected as in an ordinary group.
+        var february = DateRows("2026-02-05T00:00:00", "2026-02-08T00:00:00", "2026-03-05T00:00:00");
+        string selection = $"GroupName({{customer.since_date}}, \"monthly\") = \"{new DateTime(2026, 2, 1).ToString("MMMM - yyyy", CultureInfo.CurrentCulture)}\"";
+        lines = await Lines(Select(ordinary, selection), february);
+        Assert.Equal([Month(2)], lines.Where(names.Contains));
+        if (others == "Separate") Assert.Equal(lines, await Lines(Select(report, selection), february));
         static string Month(int month) => new DateTime(2026, month, 1).ToString(PrintGroupNames.MonthlyPattern, CultureInfo.InvariantCulture);
+    }
+
+    // The first formula of the report is what the parsed model would read after such a name.
+    [Fact]
+    public async Task ANameWithTheWordsOfTheOrderFormulaKeepsTheNamedGroups()
+    {
+        var report = ReportDocument.CreateFromTable("ledger",
+            [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)]);
+        report = ReportDocument.Open(Script(report, "Down", "crDescendingOrder")).InsertGroup(new("", "ledger.region", "Ascending"));
+        const string others = "Not @Group Sort Order Formula";
+        Assert.Equal(["Near", "North", others], await Lines(SetOrder(report, "Specified", Regions with { OthersName = others })));
     }
 
     [Fact]

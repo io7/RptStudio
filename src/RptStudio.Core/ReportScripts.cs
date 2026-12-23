@@ -245,9 +245,10 @@ internal static class ReportScripts
         for (int n = 0; n < affected.Length; n++)
         {
             var field = fields[affected[n]];
-            // A custom function can also lose or gain a parameter. The formulas that call it are edited after it.
-            bool caller = FormulaEvaluationTime.Next(before[affected[n]], references: false).Any(reached.Contains);
-            if (!caller && before[affected[n]].Error == null && after[n].Error is { } error)
+            // A custom function can also lose or gain a parameter. A formula that fails for that reason, whatever the types
+            // of the formulas it reads, is edited after the function.
+            if (before[affected[n]].Error == null && after[n].Error is { } error &&
+                (!function || FormulaEvaluationTime.CheckAll(part, [sources[n]], functions: functions)[0].Error == null))
                 throw new ArgumentException((function ? $"{{@{field.Name}}} reads a formula that uses this function and does not work with its new result type"
                     : $"{{@{field.Name}}} uses this formula and does not work with the result type {Types[result]}") + $": {error.TrimEnd('.')}. Change {{@{field.Name}}} first.");
             int type = types[Key(field)];

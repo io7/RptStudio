@@ -39,30 +39,48 @@ internal static partial class PrintGroupOrders
 
     /// <summary>Gives each group with an order formula the order that the formula returns. One that cannot decide
     /// the order for the whole report is named, and its group keeps the stored order.</summary>
-    internal static IReadOnlyList<string> ApplyFormulas(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlySet<string> ranges, PrintClock clock)
+    internal static IReadOnlyList<string> ApplyFormulas(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, PrintClock clock)
     {
         var warnings = new List<string>();
+        Dictionary<ReportDefinition, List<Placement>>? placements = null;
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
                 if (definition.Groups[i] is not { TopN: null } group || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
-                var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), report, definition, scope.Layout, data.Parameters, ranges, clock);
+                if (placements == null) Place(report, new(data.Parameters.ToDictionary(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), placements = []);
+                var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), placements[definition], scope.Layout, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
                 if (problem != null)
                     warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in its stored order, {(stored switch { GroupSortOrder.Descending => "descending",
                         GroupSortOrder.OriginalOrder => "original order", _ => "ascending" })}: its order formula {problem}");
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
-                // The converter keeps the order of the records for a group on each value of one table.
-                if (order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, definition.Groups[i])) continue;
+                // The converter keeps the order of the records when every group is on each value, and of one table.
+                if (order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, definition.Groups[i]) &&
+                    definition.Groups.All(g => g is { Condition: GroupCondition.EachValue, TopN: null })) continue;
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
                 warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
             }
         return warnings;
     }
 
-    private static (GroupSortOrder? Order, string? Problem) Evaluate(ReportFormula formula, ReportDefinition report, ReportDefinition definition,
-        ReportLayout layout, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock)
+    // The parameter values of one placement of a report, and the parameters whose value changes from record to record.
+    private sealed record Placement(Dictionary<string, object?> Values, HashSet<string> Linked);
+
+    // A subreport takes a value of its own, and otherwise that of the same parameter in the report that holds it.
+    private static void Place(ReportDefinition report, Placement placement, Dictionary<ReportDefinition, List<Placement>> all)
+    {
+        if (!all.TryGetValue(report, out var known)) all.Add(report, known = []);
+        known.Add(placement);
+        foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+        {
+            if (sub.Report == null) continue;
+            var values = new Dictionary<string, object?>(placement.Values, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in sub.ParameterValueOverrides) values[name] = value;
+            Place(sub.Report, new(values, [.. placement.Linked.Except(sub.ParameterValueOverrides.Keys, StringComparer.OrdinalIgnoreCase), .. sub.Links.Keys]), all);
+        }
+    }
+
+    private static (GroupSortOrder? Order, string? Problem) Evaluate(ReportFormula formula, List<Placement> placements, ReportLayout layout, PrintClock clock)
     {
         var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
         if (checks.FirstOrDefault(c => c.Error != null) is { Error: { } invalid }) return (null, $"is not valid: {invalid.TrimEnd('.')}.");
@@ -71,16 +89,23 @@ internal static partial class PrintGroupOrders
             return (null, $"reads {{{field.Name}}}, which can differ from record to record.");
         if (checks.Any(c => FormulaDependencies.UsesRecord(c) || FormulaDependencies.UsesPage(c)) || checks.SelectMany(c => c.Variables).Any(v => v.Scope == 0))
             return (null, "reads a value that is not known before the report prints.");
-        var placements = PrintData.Descendants(report).Where(s => s.Report == definition).ToArray();
-        var linked = placements.SelectMany(s => s.Links.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (checks.SelectMany(c => c.References).FirstOrDefault(r => r.Name.StartsWith('?') && linked.Contains(r.Name[1..])) is { } link)
-            return (null, $"reads {{{link.Name}}}, which the main report sets for each record.");
+        var used = checks.SelectMany(c => c.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (used.FirstOrDefault(name => placements.Any(p => p.Linked.Contains(name, StringComparer.OrdinalIgnoreCase))) is { } link)
+            return (null, $"reads {{?{link}}}, which the main report sets for each record.");
 
-        // A subreport can have values of its own for its parameters.
-        var values = parameters.ToDictionary(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, value) in placements.SelectMany(s => s.ParameterValueOverrides)) values[name] = value;
-        var used = checks.SelectMany(c => c.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]);
-        var raw = JsonSerializer.SerializeToElement(ReadTimeFormulas.Parameters(definition, used, values, ranges));
+        string[] supplied = placements.Select(p => JsonSerializer.Serialize(used.Where(p.Values.ContainsKey).ToDictionary(name => "?" + name, name => p.Values[name]))).Distinct().ToArray();
+        // One order holds for every placement of a subreport.
+        if (supplied.Length > 1) return (null, "reads a parameter that has different values where the subreport is placed.");
+        JsonElement raw;
+        try
+        {
+            raw = JsonSerializer.Deserialize<JsonElement>(supplied[0]);
+            raw = layout.Inputs?.Bind(raw) ?? raw;
+        }
+        catch (ArgumentException e)
+        {
+            return (null, $"cannot be evaluated: {e.Message.TrimEnd('.')}.");
+        }
         var answer = FormulaEngine.EvaluateRows([raw], layout.Formulas, [new("order", formula)], clock, false,
             parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];
         const string choices = "It must return crAscendingOrder, crDescendingOrder or crOriginalOrder.";
@@ -116,7 +141,8 @@ internal static partial class PrintGroupOrders
             if (!scope.Tables.Any(t => t.Rows.Count > 0)) continue;
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
-                if (definition.Groups[i] is not { TopN: null, SortOrder: GroupSortOrder.Specified } group ||
+                // The layout knows a specified order. The parsed model can take a group's own name for the formula of the order.
+                if (definition.Groups[i] is not { TopN: null } group ||
                     scope.Layout.Groups[i].OrderDetails is not { Conditions: { } conditions, Named: { } named } details) continue;
                 string field = "{" + Qualified(group) + "}";
                 int type = group.FieldName.StartsWith('@') ? Array.IndexOf(Kinds, definition.Fields.OfType<FormulaField>()
@@ -176,7 +202,7 @@ internal static partial class PrintGroupOrders
             foreach (var table in item.Value == null || item.Original.FieldName.StartsWith('@') ? [] : item.Tables)
                 if (PrintData.FindColumn(table, Qualified(item.Original)) is { } source && table.Columns[value!] is { } own && source.DataType == own.DataType)
                     foreach (DataRow row in table.Rows)
-                        if (!row.IsNull(own)) row[own] = row[source];
+                        if (!row.IsNull(own) && !row.IsNull(source)) row[own] = row[source];
             Specified.Add(group, new(Qualified(item.Original), rank, value, item.Count, item.Discard, item.Original.Condition,
                 item.Value == null ? null : Copy(item.Original, "", value!, GroupSortOrder.Ascending)));
             item.Report.Groups[item.Index] = group;
@@ -192,7 +218,7 @@ internal static partial class PrintGroupOrders
     // A formula names a group by its field: Sum({amount}, {region}) or GroupName({region}).
     [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|\b(?<name>[a-z]+)\s*\((?<arguments>(?:[^(){}""']|\{[^{}]*\}|""(?:""""|[^""])*"")*)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Call();
-    [GeneratedRegex(@"(?<=^|,)(?<before>\s*\{)(?<field>[^{}]*)(?=\}\s*(?:,|$))")]
+    [GeneratedRegex(@"(?<=^|,)(?<before>\s*\{)(?<field>[^{}]*)(?=\}\s*(?:,\s*""(?<period>[^""]*)""\s*)?(?:,|$))")]
     private static partial Regex FieldArgument();
 
     // The first argument that names a group. Two fields or a number and a field come before it in some summaries.
@@ -205,13 +231,14 @@ internal static partial class PrintGroupOrders
         _ => null
     };
 
-    private static string Bind(string text, Dictionary<string, string> columns) => Call().Replace(text, call =>
+    private static string Bind(string text, List<(string Field, GroupCondition Condition, string Column)> groups) => Call().Replace(text, call =>
     {
         if (FirstGroupArgument(call.Groups["name"].Value) is not int first) return call.Value;
         var arguments = call.Groups["arguments"];
         string bound = FieldArgument().Replace(arguments.Value, match =>
             // The commas of a field name are inside its braces, and those of a text inside its quotes.
-            Position(arguments.Value[..match.Index]) >= first && columns.TryGetValue(match.Groups["field"].Value.Trim(), out var column)
+            Position(arguments.Value[..match.Index]) >= first && groups.FirstOrDefault(g => g.Field.Equals(match.Groups["field"].Value.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    (!match.Groups["period"].Success || PrintGroupNames.IsPeriod(g.Condition, match.Groups["period"].Value))).Column is { } column
                 ? match.Groups["before"].Value + column : match.Value);
         return call.Value[..(arguments.Index - call.Index)] + bound + ")";
     });
@@ -225,12 +252,11 @@ internal static partial class PrintGroupOrders
     {
         foreach (var definition in PrintData.Descendants(report).Select(s => s.Report).OfType<ReportDefinition>().Prepend(report).Distinct().ToArray())
         {
-            var columns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var group in definition.Groups)
-                if (For(group) is { } named) columns.TryAdd(named.Field, group.FieldName);
-            if (columns.Count == 0) continue;
-            string? Bound(string? text) => text == null ? null : Bind(text, columns);
-            foreach (var formula in definition.Fields.OfType<FormulaField>()) formula.FormulaText = Bind(formula.FormulaText, columns);
+            var groups = definition.Groups.Select(g => (Group: g, Named: For(g))).Where(g => g.Named != null)
+                .Select(g => (g.Named!.Field, g.Named.Condition, g.Group.FieldName)).ToList();
+            if (groups.Count == 0) continue;
+            string? Bound(string? text) => text == null ? null : Bind(text, groups);
+            foreach (var formula in definition.Fields.OfType<FormulaField>()) formula.FormulaText = Bind(formula.FormulaText, groups);
             foreach (var section in definition.Sections)
             {
                 if (section.SuppressFormula != null) SetSuppress(section, Bound(section.SuppressFormula));

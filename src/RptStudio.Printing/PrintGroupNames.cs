@@ -78,8 +78,6 @@ internal static class PrintGroupNames
     // The report's groups that GroupName({field}) can name.
     internal static (GroupDefinition Group, int Level)[] Matching(FormulaEngine.GroupField field, ReportDefinition report)
     {
-        // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval.
-        string period = field.Period.Replace(" ", "").Replace("/", "");
         return report.Groups.Select((group, index) => (group, index)).Where(pair =>
         {
             var (g, named) = (pair.group, PrintGroupOrders.For(pair.group));
@@ -88,9 +86,13 @@ internal static class PrintGroupNames
             string qualified = named?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
             string column = qualified.StartsWith('@') ? qualified : qualified[(qualified.IndexOf('.') + 1)..];
             return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) &&
-                (period.Length == 0 || (named?.Condition ?? g.Condition).ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
+                (field.Period.Length == 0 || IsPeriod(named?.Condition ?? g.Condition, field.Period));
         }).ToArray();
     }
+
+    // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval.
+    internal static bool IsPeriod(GroupCondition condition, string period) =>
+        condition.ToString().Equals(period.Replace(" ", "").Replace("/", ""), StringComparison.OrdinalIgnoreCase);
 
     internal static string Expression(FormulaEngine.GroupField field, ReportDefinition report, XElement table)
     {
@@ -101,16 +103,14 @@ internal static class PrintGroupNames
             throw new NotSupportedException($"GroupName needs one report group matching {{{field.Name}}}" +
                 (field.Period.Length == 0 ? "." : $" with the '{field.Period}' interval."));
         var (definition, level) = matching[0];
-        if (PrintGroupOrders.For(definition) != null)
-        {
-            string name = Caption(null, definition);
-            return $"IIf(IsNothing({name}), \"\", CStr({name}))";
-        }
+        var named = PrintGroupOrders.For(definition);
+        string name = Caption(null, definition);
+        if (named is { Own: null }) return $"IIf(IsNothing({name}), \"\", CStr({name}))";
         var expression = groups[level].Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');
         if (string.IsNullOrEmpty(expression)) throw new NotSupportedException($"Cannot read the group key for {{{field.Name}}}.");
         string date = TimeOnly(report, definition) ? "" : "yyyy-MM-dd ";
-        string value = definition.Condition switch
+        string value = (named?.Condition ?? definition.Condition) switch
         {
             GroupCondition.Monthly => $"Format({expression}, \"MMMM - yyyy\")",
             GroupCondition.Quarterly or GroupCondition.Semiannually or GroupCondition.Daily or GroupCondition.Weekly or
@@ -121,6 +121,8 @@ internal static class PrintGroupNames
             _ => $"CStr({expression})"
         };
         value = $"IIf(IsNothing({expression}), \"\", {value})";
+        // The last key of a group with named ones is the value of a record that keeps its own group.
+        if (named != null) return $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, {value}, {name})";
         if (definition.TopN is { DiscardOthers: false } top)
         {
             string rank = "Fields!" + RdlConverter.TopNRankField(definition.Level) + ".Value";
