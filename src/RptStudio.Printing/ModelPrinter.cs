@@ -89,7 +89,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             updated = PrintChartText.Apply(layout, updated);
             if (!ReferenceEquals(definition, report)) updated = PrintAuthoredChart.Apply(definition, updated, null, layout, null, subreport: true);
             updated = PrintObjectLooks.FillSubreports(definition, updated);
-            if (formats != null) updated = formats.Looks.FramePictures(layout, formats.ApplyImageLinks(layout, updated));
+            if (formats != null) updated = formats.ApplyImages(definition, scope, updated);
             return decorations.Mark(layout, updated);
         }
 

@@ -11,9 +11,10 @@ namespace RptStudio.Tests;
 
 // Text rotation, vertical alignment, field indents and picture borders in the printed PDF. No print of
 // them by Crystal Reports is on file (unmeasured); the tests follow SAP's user guide.
-public sealed class ObjectLookPrintTests
+public sealed partial class ObjectLookPrintTests
 {
     private static readonly PropertyEdit[] Box = [new("TopLine", "1"), new("BottomLine", "1"), new("LeftLine", "1"), new("RightLine", "1")];
+    private static string Twips(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private static readonly string[][] Values = [["North", "ANorth", "AOslo"], ["South", "ASouth", "AVoss"]];
     private const double Margin = 18, Baseline = 8.95;
 
@@ -94,7 +95,10 @@ public sealed class ObjectLookPrintTests
             foreach (string value in Values[page - 1])
             {
                 double top = Record(lines, value).Top;
-                Assert.Equal(90, In(lines, page, Place(top, (3300, 240, 300, 1200)), value).Degrees);
+                // Text that reads upwards starts at the bottom, above its left indent.
+                var turned = In(lines, page, Place(top, (3300, 240, 300, 1200)), value);
+                Assert.Equal(90, turned.Degrees);
+                Assert.InRange(top + 72 - turned.Y, 5.9, 6.1);
                 // At the bottom of its object, its only line starts at both indents.
                 var box = Place(top, FieldBox);
                 var field = In(lines, page, box, value);
@@ -290,7 +294,7 @@ public sealed class ObjectLookPrintTests
     public async Task EachParagraphOfAGrowingFieldIndentsItsFirstLine(int left, int first, double firstAt, double restAt)
     {
         var report = Create(heading: null);
-        report.Set("LookField", new("LeftIndent", left.ToString()), new("FirstIndent", first.ToString()), new("RightIndent", "0"), new("CanGrow", "true"), new("Width", "1200"));
+        report.Set("LookField", new("LeftIndent", Twips(left)), new("FirstIndent", Twips(first)), new("RightIndent", "0"), new("CanGrow", "true"), new("Width", "1200"));
         var data = Rows(("One two three four\r\nfive & <six> seven eight", "Oslo"));
         var lines = Lines(await report.PrintAsync(data));
         var top = lines.Single(l => l.Text == "1" && l.Y < 200 && l.X < 90).Y - Baseline;

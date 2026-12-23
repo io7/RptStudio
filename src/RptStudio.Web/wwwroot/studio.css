@@ -128,7 +128,7 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 .item.drawn-shape { padding: 0; border: 0; }
 .item.framed { isolation: isolate; overflow: visible; }
 .picture-frame { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
-.placed { display: block; width: 100%; height: 100%; }
+.placed { display: block; box-sizing: border-box; width: 100%; height: 100%; }
 .turned-90, .turned-270 { writing-mode: vertical-rl; }
 .turned-90 { transform: rotate(180deg); }
 .item img { width: 100%; height: 100%; display: block; object-fit: fill; }

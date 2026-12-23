@@ -94,15 +94,17 @@ export function createReportRenderer({
   // object holds its text in a block of its own height.
   function placeText(item, obj, vertical) {
     const { rotation, firstIndent = 0, leftIndent = 0, rightIndent = 0 } = obj.look ?? {};
+    const block = !rotation && !vertical && singleLine(obj) ? item
+      : element("span", undefined, "placed" + (rotation ? " turned-" + rotation : ""));
     if (firstIndent || leftIndent || rightIndent) {
-      item.style.paddingLeft = Math.max(0, leftIndent) / 15 + "px";
-      item.style.paddingRight = Math.max(0, rightIndent) / 15 + "px";
-      item.style.textIndent = Math.max(firstIndent, -Math.max(0, leftIndent)) / 15 + "px";
+      // Along the line, which stands on end in a turned object.
+      block.style.paddingInlineStart = Math.max(0, leftIndent) / 15 + "px";
+      block.style.paddingInlineEnd = Math.max(0, rightIndent) / 15 + "px";
+      block.style.textIndent = Math.max(firstIndent, -Math.max(0, leftIndent)) / 15 + "px";
       if (firstIndent && item.textContent.includes("\n") && !item.children.length)
         item.replaceChildren(...item.textContent.split(/\r\n?|\n/).map(text => element("div", text || "\u00a0")));
     }
-    if (!rotation && !vertical && singleLine(obj)) return;
-    const block = element("span", undefined, "placed" + (rotation ? " turned-" + rotation : ""));
+    if (block === item) return;
     block.style.alignContent = {Middle:"center",Bottom:"end"}[vertical] ?? "start";
     if (rotation) {
       // The length of a line is the height of the object. A field stays on one line.

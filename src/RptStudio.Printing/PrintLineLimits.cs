@@ -99,32 +99,21 @@ internal sealed class PrintLineLimits : IDisposable
     internal static double Points(string? value) => value is { Length: > 2 } &&
         double.TryParse(value[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var points) ? points : 0;
 
-    // The same cap for a field whose paragraphs start on a line of another width than the rest.
-    internal static string LimitIndented(string text, int count, double first, double rest, string family, string size, string weight, string fontStyle)
+    // The same cap for a text with first-line indents, which the engine lays out as html: count the lines it makes
+    // of the markup, and cut the text after the last letter of the last line that fits.
+    internal static string LimitIndented(string text, string markup, int count, double width, string family, string size, string weight, string fontStyle)
     {
         var active = Active.Value ?? throw new InvalidOperationException("Missing print layout for the line limit.");
-        var kept = new List<string>();
-        int lines = 0;
-        foreach (string paragraph in text.ReplaceLineEndings("\n").Split('\n'))
-        {
-            if (lines >= count) break;
-            string opening = Measured(paragraph, first)[0], tail = paragraph[Math.Min(opening.Length, paragraph.Length)..].TrimStart(' ');
-            lines++;
-            var more = tail.Length == 0 ? [] : Measured(tail, rest);
-            if (lines + more.Length > count)
-            {
-                kept.Add(string.Join(' ', more.Take(count - lines).Select(line => line.TrimEnd(' ')).Prepend(opening.TrimEnd(' '))));
-                break;
-            }
-            lines += more.Length;
-            kept.Add(paragraph);
-        }
-        return string.Join("\n", kept);
-
-        string[] Measured(string part, double width) => active.measure(new PageText(part)
-        {
-            W = (float)width, SI = Style(family, size, weight, fontStyle)
-        }, active.graphics, out _, out _) is { Length: > 0 } broken ? broken : [""];
+        var html = new PageTextHtml(markup) { W = (float)width, SI = Style(family, size, weight, fontStyle) };
+        html.Build(active.graphics).GetAwaiter().GetResult();
+        var lines = html.OfType<PageText>().Where(run => run.Text.Length > 0).GroupBy(run => run.Y).OrderBy(line => line.Key)
+            .Select(line => line.Sum(run => run.Text.Count(c => !char.IsWhiteSpace(c)))).ToArray();
+        if (lines.Length <= count) return text;
+        int letters = lines.Take(count).Sum(), end = 0;
+        for (; letters > 0 && end < text.Length; end++)
+            if (!char.IsWhiteSpace(text[end])) letters--;
+        // Blank lines count too.
+        return text[..end] + new string('\n', lines.Take(count).Reverse().TakeWhile(line => line == 0).Count());
     }
 
     private static StyleInfo Style(string family, string size, string weight, string fontStyle) => new()

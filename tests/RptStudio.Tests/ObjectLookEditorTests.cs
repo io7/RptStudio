@@ -27,7 +27,7 @@ public sealed class ObjectLookEditorTests
         foreach (var report in new[] { layout, layout.Subreports.Single().Layout })
         {
             Host.TemplateLook Look(string name) => report.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).Look!;
-            Assert.Equal(90, Look("LookTurned").Rotation);
+            Assert.Equal((90, 120), (Look("LookTurned").Rotation, Look("LookTurned").LeftIndent));
             Assert.Equal(270, Look("LookText").Rotation);
             var field = Look("LookField");
             Assert.Equal((0, "Bottom", 120, 60, 40), (field.Rotation, field.VerticalAlignment, field.FirstIndent, field.LeftIndent, field.RightIndent));

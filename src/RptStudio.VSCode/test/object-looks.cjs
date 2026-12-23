@@ -33,9 +33,11 @@ async function testObjectLooks({openFile, closeFile}, file) {
     const turned = await inside('LookTurned');
     assert.ok(turned.height > turned.width, 'The turned field is upright on the canvas');
     assert.ok(await letters('LookTurned') > 0, '90 degrees must read upwards');
+    // Its left indent is at the start of the line, at the bottom of the object: 120 twips are 8 pixels.
+    assert.ok(Math.abs(turned.bottom - 8) < 1 && turned.left >= 0 && turned.right >= 0, 'The turned indent is not along the line: ' + JSON.stringify(turned));
     assert.ok(await letters('LookText') < 0, '270 degrees must read downwards');
     // The field stands at the bottom of its object, and its first line has an indent of its own.
-    const field = await item('LookField').evaluate(el => { const s = getComputedStyle(el); return [s.paddingLeft, s.paddingRight, s.textIndent].map(v => Number(parseFloat(v).toFixed(1))); });
+    const field = await item('LookField').locator('.placed').evaluate(el => { const s = getComputedStyle(el); return [s.paddingLeft, s.paddingRight, s.textIndent].map(v => Number(parseFloat(v).toFixed(1))); });
     assert.deepEqual(field, [4, 2.7, 8]);
     const lowered = await inside('LookField');
     assert.ok(lowered.bottom < 2 && lowered.top > 30, 'The field is not at the bottom: ' + JSON.stringify(lowered));

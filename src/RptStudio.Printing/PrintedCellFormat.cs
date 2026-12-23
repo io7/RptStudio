@@ -278,6 +278,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
         }
         var text = displayString ?? numberText ?? booleanText ?? temporalText ?? Text;
         if (cell is PageText field && text != null) field.Text = looks?.FieldText(cell, text) ?? text;
+        if (text != null || style != null) looks?.Rebuild(cell);
         if (cell is PageTextHtml html && elementStyles != null)
         {
             foreach (var (element, changes) in elementStyles) html.Text = element.ApplyPrinted(html.Text, changes.Font, text: changes.Text);

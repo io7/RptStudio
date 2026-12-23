@@ -91,6 +91,8 @@ internal sealed partial class PrintObjectFlow
                             {
                                 box.Element(ns + "ToolTip")?.Remove();
                                 box.Element(ns + "Style")?.SetElementValue(ns + "PaddingTop", $"={RdlType}.PaddingTop({position}, {index}, {part})");
+                                // Each further part of the text starts at its own top.
+                                box.Element(ns + "Style")?.Element(ns + "VerticalAlign")?.Remove();
                             }
                         }
                         else if (part > 0)

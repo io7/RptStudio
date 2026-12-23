@@ -47,7 +47,7 @@ internal sealed class ObjectLookReport
         PropertyEdit Rule(string key, string yes, string no) => new(key, Formula: $"If {{{Name}}} = \"North\" Then {yes} Else {no}", Syntax: "Crystal");
         var report = Create();
         foreach (string scope in new[] { report.Child, "" }) report.Add(scope, "Field", "LookTurned", (3300, 240, 300, 1200), binding: Name);
-        return report.Set("LookTurned", [new("Rotation", "90"), ..box])
+        return report.Set("LookTurned", [new("Rotation", "90"), new("LeftIndent", "120"), ..box])
             .Set("LookField", [new("VerticalAlignment", "8"), new("LeftIndent", "60"), new("FirstIndent", "120"), new("RightIndent", "40"), ..box])
             .Set("LookText", [new("Rotation", "270"), Rule("VerticalAlignment", "crCenteredVertically", "crBottomAligned"), ..box])
             .Set("LookPicture", [..box, new("BackColor", "#FFFF00"), new("DropShadow", "true")]).Set("LookPicture", Rule("BorderColor", "crRed", "crBlue"));
@@ -61,12 +61,14 @@ internal sealed class ObjectLookReport
 
     internal LayoutObject Find(string scope, string name) => Layout(scope).Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
 
-    internal void Add(string scope, string kind, string name, (int X, int Y, int Width, int Height) box, string? text = null, string? binding = null, string section = "Details")
+    internal void Add(string scope, string kind, string name, (int X, int Y, int Width, int Height) box, string? text = null, string? binding = null, string section = "Details", string? source = null)
     {
         int band = Layout(scope).Sections.ToList().FindIndex(s => s.Name == section);
         bytes = ReportDocument.Open(bytes).InsertControl(new(scope, band, kind, name, new(box.X, box.Y, box.Width, box.Height), text)
-            { Binding = binding, Image = kind == "Picture" ? Read("PictureMark.png") : null });
+            { Binding = binding, BindingKind = source, Image = kind == "Picture" ? Read("PictureMark.png") : null });
     }
+
+    internal void Calculate(string name, string formula) => bytes = ReportDocument.Open(bytes).SetScript(new("", name, "Crystal", "String", formula));
 
     /// <summary>Changes the object in both reports.</summary>
     internal ObjectLookReport Set(string name, params PropertyEdit[] edits)

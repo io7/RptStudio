@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -46,7 +47,10 @@ internal sealed class PrintObjectLooks
 
     private readonly string prefix = "RptStudioLook" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<Look> looks = [];
-    private readonly Dictionary<ReportLayout, List<(string Name, int Look)>> pictures = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ReportObject, int> pictures = [];
+    // A field that is placed more than once in a row: its placements from left to right, by the look of the first.
+    private readonly Dictionary<int, int[]> repeated = [];
+    private readonly Dictionary<(XElement Row, int Look), int> written = [];
     private readonly Dictionary<ReportObject, Dictionary<string, string>> pictureColumns = [];
     private readonly Dictionary<ReportObject, string> vertical = [];
     private readonly Dictionary<PageItem, Placed> placed = [];
@@ -110,9 +114,10 @@ internal sealed class PrintObjectLooks
     internal static byte Code(string? line) => line switch { "Solid" => 1, "Double" => 2, "Dashed" => 3, "Dotted" => 4, _ => 0 };
 
     // Runs after the conditional formats, whose columns the marks refer to.
-    internal static void Mark(IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes, ref PrintConditionalFormats.Plan? plan)
+    internal static void Mark(IReadOnlyCollection<KeyValuePair<ReportDefinition, ReportLayout>> scopes, ref PrintConditionalFormats.Plan? plan)
     {
-        foreach (var (_, layout, obj, design) in Objects(scopes))
+        var fields = new Dictionary<ReportObject, int>();
+        foreach (var (_, _, obj, design) in Objects(scopes))
         {
             plan ??= new();
             var marks = plan.Looks;
@@ -122,48 +127,71 @@ internal sealed class PrintObjectLooks
             {
                 marks.looks.Add(new(look, obj) { Columns = marks.pictureColumns.GetValueOrDefault(obj) ?? [], Shadow = obj.Format.DropShadow });
                 obj.Format = obj.Format with { DropShadow = false };
-                if (!marks.pictures.TryGetValue(layout, out var names)) marks.pictures.Add(layout, names = []);
-                names.Add((RdlConverter.SubreportRdlName("", obj.Name), index));
+                marks.pictures[obj] = index;
             }
             else if (obj is TextObject or FieldObject)
             {
                 if (marks.vertical.TryGetValue(obj, out var align)) look = look with { VerticalAlignment = align == "Top" ? null : align };
                 marks.looks.Add(new(look, obj));
                 plan.Target(obj).Look = index;
+                if (obj is FieldObject) fields[obj] = index;
             }
         }
+        if (fields.Count == 0) return;
+        // The converter writes the cells of a row by field name, each with the format of the first placement.
+        foreach (var row in scopes.SelectMany(s => s.Key.Sections).Where(s => s.Type == SectionType.Details))
+            foreach (var group in row.Objects.OfType<FieldObject>().GroupBy(f => f.FieldName, StringComparer.OrdinalIgnoreCase))
+            {
+                var placements = group.OrderBy(f => f.Bounds.Left).ToArray();
+                if (placements.Length == 1 || !placements.Any(fields.ContainsKey)) continue;
+                var marks = plan!.Looks;
+                foreach (var field in placements.Where(f => !fields.ContainsKey(f)))
+                {
+                    fields[field] = marks.looks.Count;
+                    plan.Target(field).Look = marks.looks.Count;
+                    marks.looks.Add(new(new(), field));
+                }
+                marks.repeated[fields[placements[0]]] = placements.Select(f => fields[f]).ToArray();
+            }
     }
 
+    internal bool Marks(ReportObject picture) => pictures.ContainsKey(picture);
+
     // Pictures carry no text colour to mark, so they are found by the name the converter gives them.
-    internal string FramePictures(ReportLayout? layout, string rdl)
+    internal void FramePicture(ReportObject picture, XElement image, bool withoutRecords = false)
     {
-        if (layout == null || !pictures.TryGetValue(layout, out var names)) return rdl;
-        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
-        XNamespace ns = doc.Root!.Name.Namespace;
-        var fields = PrintConditionalFormats.Plan.DeclaredFields(doc);
-        foreach (var image in doc.Descendants(ns + "Image").ToArray())
+        if (!pictures.TryGetValue(picture, out int index) || withoutRecords && looks[index].Columns.Count > 0) return;
+        XNamespace ns = image.Name.Namespace;
+        var look = looks[index];
+        var format = look.Object.Format;
+        var style = image.Element(ns + "Style");
+        if (style == null) image.Add(style = new XElement(ns + "Style"));
+        string Value(string property, string stored) => look.Columns.TryGetValue(property, out var column) ? $"=Fields!{column}.Value" : stored;
+        static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
+        style.SetElementValue(ns + "BorderStyle", "");
+        style.Element(ns + "BorderStyle")!.ReplaceNodes(
+            new XElement(ns + "Left", Value("LeftLine", Line(format.BorderLeft))), new XElement(ns + "Right", Value("RightLine", Line(format.BorderRight))),
+            new XElement(ns + "Top", Value("TopLine", Line(format.BorderTop))), new XElement(ns + "Bottom", Value("BottomLine", Line(format.BorderBottom))));
+        style.SetElementValue(ns + "BorderColor", "");
+        style.Element(ns + "BorderColor")!.ReplaceNodes(new XElement(ns + "Default", Value("BorderColor", format.BorderColor ?? "#000000")));
+        style.SetElementValue(ns + "BorderWidth", "");
+        style.Element(ns + "BorderWidth")!.ReplaceNodes(new XElement(ns + "Default", "1pt"));
+        if (format.BackColor != null) style.SetElementValue(ns + "BackgroundColor", Value("BackColor", format.BackColor));
+        image.SetAttributeValue(Site, $"{index},0,0,0");
+    }
+
+    // A record's formula that gives no line or color leaves the stored one. So does one that waits for the print:
+    // it must not cost the report its other print formulas, such as one that hides a text.
+    internal static bool KeepsFrame(PageItem item, FormulaEngine.PrintScript script, JsonElement result, List<string> warnings)
+    {
+        if (item is not PageImage || !FramesPicture(script.Property!) || result.ValueKind == JsonValueKind.Object) return false;
+        try { FormatResult.Value(script.Property!, new(result, null)); return false; }
+        catch (ArgumentException ex)
         {
-            int index = names.Where(n => n.Name == (string?)image.Attribute("Name") && looks[n.Look].Columns.Values.All(fields.Contains))
-                .Select(n => n.Look).DefaultIfEmpty(-1).First();
-            if (index < 0) continue;
-            var look = looks[index];
-            var format = look.Object.Format;
-            var style = image.Element(ns + "Style");
-            if (style == null) image.Add(style = new XElement(ns + "Style"));
-            string Value(string property, string stored) => look.Columns.TryGetValue(property, out var column) ? $"=Fields!{column}.Value" : stored;
-            static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
-            style.SetElementValue(ns + "BorderStyle", "");
-            style.Element(ns + "BorderStyle")!.ReplaceNodes(
-                new XElement(ns + "Left", Value("LeftLine", Line(format.BorderLeft))), new XElement(ns + "Right", Value("RightLine", Line(format.BorderRight))),
-                new XElement(ns + "Top", Value("TopLine", Line(format.BorderTop))), new XElement(ns + "Bottom", Value("BottomLine", Line(format.BorderBottom))));
-            style.SetElementValue(ns + "BorderColor", "");
-            style.Element(ns + "BorderColor")!.ReplaceNodes(new XElement(ns + "Default", Value("BorderColor", format.BorderColor ?? "#000000")));
-            style.SetElementValue(ns + "BorderWidth", "");
-            style.Element(ns + "BorderWidth")!.ReplaceNodes(new XElement(ns + "Default", "1pt"));
-            if (format.BackColor != null) style.SetElementValue(ns + "BackgroundColor", Value("BackColor", format.BackColor));
-            image.SetAttributeValue(Site, $"{index},0,0,0");
+            string warning = $"Print variables: @{script.Name}: {ex.Message}";
+            if (!warnings.Contains(warning)) warnings.Add(warning);
+            return true;
         }
-        return doc.ToString(SaveOptions.DisableFormatting);
     }
 
     // The converter gives a subreport's frame its lines, and leaves out the background color.
@@ -187,6 +215,13 @@ internal sealed class PrintObjectLooks
     internal void Place(int index, XElement box, XElement style)
     {
         XNamespace ns = box.Name.Namespace;
+        if (repeated.TryGetValue(index, out var placements) && box.Element(ns + "Width") == null && box.Ancestors(ns + "TableRow").FirstOrDefault() is { } row)
+        {
+            written[(row, index)] = written.GetValueOrDefault((row, index)) + 1;
+            int own = placements[Math.Min(written[(row, index)], placements.Length) - 1];
+            if (own != index) box.SetElementValue(ns + "CanGrow", looks[own].Object.Format.CanGrow ? "true" : "false");
+            index = own;
+        }
         var (look, obj, first) = (looks[index].Stored, looks[index].Object, looks[index].First);
         double Pad(string key) => style.Element(ns + key)?.Value is { } value &&
             PrintFontSize.Points(Regex.Match(value, """, "(-?[\d.]+pt)"\)$""") is { Success: true } choice ? choice.Groups[1].Value : value, out var points) ? points : 0;
@@ -241,7 +276,7 @@ internal sealed class PrintObjectLooks
             var look = looks[index];
             if (look.BreaksFirstLine && item.Element(ns + "Style") is { } style)
             {
-                if (SplitsRecord(item)) LevelLines(item, style, look);
+                if (SplitsRecord(item) || Repeats(item)) LevelLines(item, style, look);
                 else IndentFirstLine(item, style, look);
             }
             string Column(string property, string text, string fallback) => look.Columns.TryGetValue(property, out var column) ? string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value") : fallback;
@@ -256,6 +291,11 @@ internal sealed class PrintObjectLooks
     private static bool SplitsRecord(XElement box) =>
         box.Ancestors(box.Name.Namespace + "TableRow").FirstOrDefault() is { } row && row.Descendants(box.Name.Namespace + "Textbox")
             .Any(b => b.Attribute(PrintObjectFlow.GrowWhen) != null || b.Attribute(PrintObjectFlow.KeepWhen) != null) || box.Attribute(PrintObjectFlow.GrowWhen) != null;
+
+    // A subreport that runs over several pages repeats the rows above and below it on each of them, as plain
+    // text (PrintSubreportContinuation).
+    private static bool Repeats(XElement box) => box.Ancestors().FirstOrDefault(e => e.Name.LocalName is "Header" or "Footer") is { Parent: { Name.LocalName: "Table" } table } &&
+        table.Descendants(box.Name.Namespace + "Subreport").Any();
 
     private static void LevelLines(XElement box, XElement style, Look look)
     {
@@ -288,8 +328,7 @@ internal sealed class PrintObjectLooks
         if (value is not string { Length: > 0 } text) return value;
         if (html) return Tag(first) + text + "</div>";
         if (limit > 0)
-            text = PrintLineLimits.LimitIndented(text, limit, PrintLineLimits.ContentWidth(width, left, right, wrap) - Math.Max(0, -first) / 20d,
-                PrintLineLimits.ContentWidth(width, left, right, wrap) - Math.Max(0, first) / 20d, family, size, weight, fontStyle);
+            text = PrintLineLimits.LimitIndented(text, Markup(text, first), limit, PrintLineLimits.ContentWidth(width, left, right, wrap), family, size, weight, fontStyle);
         return Markup(text, first);
     }
 
@@ -303,6 +342,12 @@ internal sealed class PrintObjectLooks
     internal string FieldText(PageItem item, string text) =>
         item is PageTextHtml && placed.GetValueOrDefault(item) is { Look: { BreaksFirstLine: true } look } && look.Object is FieldObject { Format.InterpretsHtml: false }
             ? Markup(text, look.First) : text;
+
+    // The engine has measured the lines of the text and font that this item had before the print formulas.
+    internal void Rebuild(PageItem item)
+    {
+        if (item is PageTextHtml html && placed.GetValueOrDefault(item) is { Look.BreaksFirstLine: true }) html.Reset();
+    }
 
     // The length of a turned line is the height of its object.
     internal double? LineRoom(PageItem item) =>
@@ -328,8 +373,10 @@ internal sealed class PrintObjectLooks
                 var mark = tip[(at + prefix.Length)..].Split(',');
                 item.Tooltip = at == 0 ? null! : tip[..at];
                 float Number(int i) => mark.Length > i && float.TryParse(mark[i], NumberStyles.Float, CultureInfo.InvariantCulture, out float number) ? number : 0;
+                // The engine writes a record's own number in the culture of the print.
+                int Twips(int i) => mark.Length > i && int.TryParse(mark[i], NumberStyles.Integer, CultureInfo.CurrentCulture, out int twips) ? twips : 0;
                 placed[item] = new(looks[(int)Number(0)], Number(1), Number(2), Number(3))
-                    { Shadow = mark.ElementAtOrDefault(4) == "1", DeltaX = (int)Number(5), DeltaWidth = (int)Number(6) };
+                    { Shadow = mark.ElementAtOrDefault(4) == "1", DeltaX = Twips(5), DeltaWidth = Twips(6) };
             }
     }
 
@@ -367,10 +414,8 @@ internal sealed class PrintObjectLooks
         bool middle = style.VerticalAlign == VerticalAlignEnum.Middle;
         style.VerticalAlign = VerticalAlignEnum.Top;
         text.SI = style;
-        var bounds = mark.Look.Object.Bounds;
-        double height = (mark.Look.Stored.Rotation != 0 ? bounds.Width : bounds.Height) / 20d;
         // One part of an object that a page break splits holds no more than that part.
-        height = Math.Min(height, text.H - (mark.Look.Stored.Rotation != 0 ? 0 : mark.Top));
+        double height = mark.Look.Stored.Rotation != 0 ? text.H : Math.Min(mark.Look.Object.Bounds.Height / 20d, text.H - mark.Top);
         double lines;
         double pitch = Pitch(style);
         if (text is PageTextHtml html)
@@ -401,7 +446,7 @@ internal sealed class PrintObjectLooks
         var frame = new PageText("")
         {
             Page = item.Page, X = item.X, Y = item.Y, W = item.W, H = item.H, ZIndex = item.ZIndex,
-            SI = (StyleInfo)item.SI.Clone(), HyperLink = item.HyperLink, Tooltip = item.Tooltip, Bookmark = item.Bookmark
+            SI = (StyleInfo)item.SI.Clone(), HyperLink = item.HyperLink, Tooltip = item.Tooltip
         };
         var text = (PageText)((ICloneable)item).Clone();
         text.X = x + (width - height) / 2;
