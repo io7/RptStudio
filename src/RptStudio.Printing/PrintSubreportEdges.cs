@@ -151,9 +151,9 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
             }
     }
 
-    internal Task Render(Report report, MemoryStreamGen output, Pages pages)
+    internal Task Render(Report report, MemoryStreamGen output, Pages pages, PrintObjectLooks? looks = null)
     {
-        var ink = new PrintPdf.SubreportInk(paper);
+        var ink = new PrintPdf.SubreportInk(paper, looks);
         if (!Active) return PrintPdf.WritePages(report, output, pages, ink);
         var split = new SplitFrames(ink);
         int number = 0;

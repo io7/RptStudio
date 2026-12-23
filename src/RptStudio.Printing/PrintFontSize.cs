@@ -73,6 +73,27 @@ internal sealed class PrintFontSize : IDisposable
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ParagraphLineHeight")]
     private static extern string ParagraphLineHeight(RdlConverter converter, TextParagraph paragraph, ObjectFormat font);
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "CrystalLinesIn")]
+    private static extern int CrystalLinesIn(RdlConverter? _, int height, double pitch);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EngineLineTwips")]
+    private static extern double EngineLine(RdlConverter? _, ObjectFormat font, double points);
+
+    // The measures the converter sets a box by, in points, for a box that is laid out after conversion.
+    internal static int LinesIn(double height, double pitch) => CrystalLinesIn(null, (int)Math.Round(height * 20), pitch * 20);
+
+    internal static double BaselineDrop(ObjectFormat font) =>
+        Baseline(Active.Value!.converter, font.InterpretsHtml ? font with { IsTextObject = true } : font) / 20d;
+
+    internal static (int Left, int Right) LineRoom(ObjectFormat font, int width) => Active.Value!.BreakInset(font, width, width);
+
+    // The room that lets the renderer draw the lines Crystal fits in a box that may not grow, and no more.
+    internal static double LinesHeight(ObjectFormat font, double height, double pitch, double em)
+    {
+        double points = font.FontSize ?? 10, stored = PrintConditionalFormats.FontEmPoints(font.FontName, points, font.Bold, font.Italic);
+        double letters = EngineLine(null, font, points) / 20 * (stored > 0 ? em / stored : 1);
+        return (LinesIn(height, pitch) - 1) * pitch + letters + 0.1;
+    }
+
     // The pinned converter returns its private CellInset type, in twentieths of a point.
     private (int Left, int Right) BreakInset(ObjectFormat font, int width, int room)
     {

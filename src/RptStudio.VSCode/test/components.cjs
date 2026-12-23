@@ -46,9 +46,10 @@ const {testRunningTotal} = require('./running-totals.cjs');
 const {testDatabaseFields} = require('./database-fields.cjs');
 const {testAlignObjects} = require('./align-objects.cjs');
 const {testKeyboardAndHistory} = require('./keyboard-history.cjs');
+const {testObjectLooks} = require('./object-looks.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
+  'ObjectLooks.rpt','LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
@@ -66,6 +67,7 @@ async function exercise(session) {
   const shard = process.env.RPTSTUDIO_DESKTOP_SHARD || 'all';
   // A local run of one editor command: RPTSTUDIO_DESKTOP_SHARD=align.
   if (shard === 'align') return testAlignObjects(session, path.join(workspace, 'CustomerStatement.rpt'));
+  if (shard === 'looks') return testObjectLooks(session, path.join(workspace, 'ObjectLooks.rpt'));
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
   if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
@@ -106,6 +108,7 @@ async function exercise(session) {
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testAlignObjects(session,path.join(workspace,'CustomerStatement.rpt'));
+  await testObjectLooks(session,path.join(workspace,'ObjectLooks.rpt'));
   await testKeyboardAndHistory(session,sample);
   await testInsertGroup(session,workspace);
   await testCrossTabLevels(session,path.join(workspace,'CrossTabSales.rpt'));

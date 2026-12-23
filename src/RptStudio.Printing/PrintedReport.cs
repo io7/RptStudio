@@ -107,11 +107,14 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
                 picture.MimeType = "image/png";
             }
         }
+        var designs = PrintData.Scopes(parsed.Report, layout, overrides).Select(s => KeyValuePair.Create(s.Key, s.Value.Layout)).ToArray();
+        PrintObjectLooks.Prepare(designs);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading) : null;
         foreach (var (site, text) in civilText) (formatPlan ??= new()).Target(site).LiteralText = text;
         foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
+        PrintObjectLooks.Mark(designs, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
         return result with { Warnings = [.. unlisted, .. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };

@@ -99,6 +99,42 @@ internal sealed class PrintLineLimits : IDisposable
     internal static double Points(string? value) => value is { Length: > 2 } &&
         double.TryParse(value[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var points) ? points : 0;
 
+    // The same cap for a field whose paragraphs start on a line of another width than the rest.
+    internal static string LimitIndented(string text, int count, double first, double rest, string family, string size, string weight, string fontStyle)
+    {
+        var active = Active.Value ?? throw new InvalidOperationException("Missing print layout for the line limit.");
+        var kept = new List<string>();
+        int lines = 0;
+        foreach (string paragraph in text.ReplaceLineEndings("\n").Split('\n'))
+        {
+            if (lines >= count) break;
+            string opening = Measured(paragraph, first)[0], tail = paragraph[Math.Min(opening.Length, paragraph.Length)..].TrimStart(' ');
+            lines++;
+            var more = tail.Length == 0 ? [] : Measured(tail, rest);
+            if (lines + more.Length > count)
+            {
+                kept.Add(string.Join(' ', more.Take(count - lines).Select(line => line.TrimEnd(' ')).Prepend(opening.TrimEnd(' '))));
+                break;
+            }
+            lines += more.Length;
+            kept.Add(paragraph);
+        }
+        return string.Join("\n", kept);
+
+        string[] Measured(string part, double width) => active.measure(new PageText(part)
+        {
+            W = (float)width, SI = Style(family, size, weight, fontStyle)
+        }, active.graphics, out _, out _) is { Length: > 0 } broken ? broken : [""];
+    }
+
+    private static StyleInfo Style(string family, string size, string weight, string fontStyle) => new()
+    {
+        FontFamily = family,
+        FontSize = (float)Points(size),
+        FontWeight = StyleInfo.GetFontWeight(weight, FontWeightEnum.Normal),
+        FontStyle = StyleInfo.GetFontStyle(fontStyle, FontStyleEnum.Normal)
+    };
+
     // The RDL expression parser binds registered static methods by their public signatures.
     public static object? Limit(object? value, int count, double width, string family, string size, string weight, string fontStyle)
     {
@@ -107,13 +143,7 @@ internal sealed class PrintLineLimits : IDisposable
         var item = new PageText(text)
         {
             W = (float)width,
-            SI = new StyleInfo
-            {
-                FontFamily = family,
-                FontSize = (float)Points(size),
-                FontWeight = StyleInfo.GetFontWeight(weight, FontWeightEnum.Normal),
-                FontStyle = StyleInfo.GetFontStyle(fontStyle, FontStyleEnum.Normal)
-            }
+            SI = Style(family, size, weight, fontStyle)
         };
         var lines = active.measure(item, active.graphics, out _, out _);
         return lines.Length <= count ? text : string.Join("\n", lines.Take(count).Select(line => line.TrimEnd(' ')));

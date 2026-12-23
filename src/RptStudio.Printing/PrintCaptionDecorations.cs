@@ -40,7 +40,7 @@ internal sealed class PrintCaptionDecorations
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    internal async Task Apply(Report report, Pages pages, PrintSubreportEdges? edges = null)
+    internal async Task Apply(Report report, Pages pages, PrintSubreportEdges? edges = null, PrintObjectLooks? looks = null)
     {
         // The RDL text style has a single decoration. A caption with both marks keeps its
         // underline and takes only the strike vectors from the same PDF renderer and layout.
@@ -58,7 +58,8 @@ internal sealed class PrintCaptionDecorations
                     if (box.Bookmark?.StartsWith(prefix, StringComparison.Ordinal) != true) continue;
                     bool perRun = box.Bookmark[prefix.Length] == 'R';
                     box.Bookmark = box.Bookmark.Length == prefix.Length + 1 ? null! : box.Bookmark[(prefix.Length + 1)..];
-                    if (box is PageTextHtml html)
+                    var text = looks?.TurnOf(box)?.Text as PageText ?? box;
+                    if (text is PageTextHtml html)
                     {
                         await html.Build(pages.G);
                         foreach (var run in html.OfType<PageText>())
@@ -72,13 +73,13 @@ internal sealed class PrintCaptionDecorations
                             Decorate(box, run, page, ink);
                         }
                     }
-                    else if (!perRun) Decorate(box, box, page, ink);
+                    else if (!perRun) Decorate(box, text, page, ink);
                 }
                 if (ink.Count == 0) continue;
                 strokes.AddPage(page);
                 owners.Add(ink);
             }
-            if (owners.Count > 0) await AddStrokes(report, strokes, owners, edges);
+            if (owners.Count > 0) await AddStrokes(report, strokes, owners, edges, looks);
         }
     }
 
@@ -108,7 +109,7 @@ internal sealed class PrintCaptionDecorations
         page.AddObject(copy);
     }
 
-    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners, PrintSubreportEdges? edges)
+    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners, PrintSubreportEdges? edges, PrintObjectLooks? looks)
     {
         using var buffer = new MemoryStreamGen();
         await PdfCulture.Write(() => report.RunRenderPdf(buffer, strokes));
@@ -139,6 +140,7 @@ internal sealed class PrintCaptionDecorations
                 items.InsertRange(items.IndexOf(box) + 1, after);
                 if (edges != null)
                     foreach (var line in after) edges.CopyMark(box, line);
+                foreach (var line in after) looks?.TurnWith(box, line);
             }
         }
     }

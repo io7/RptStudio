@@ -61,18 +61,19 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         return initial;
     }
 
-    private async Task MeasureAsync(Report initial, Plan plan)
+    private async Task MeasureAsync(Report initial, Plan plan, PrintObjectLooks? looks)
     {
         using (initial)
         using (var metrics = new PrintLineLimits(initial))
         using (var pages = await initial.BuildPages())
         {
             Continuation.Complete(pages);
+            looks?.ReadMarks(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
             var pageEndAmounts = plan.RunningTotals?.ApplyPages(pages);
-            plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true, pageEndAmounts: pageEndAmounts);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true, pageEndAmounts: pageEndAmounts, looks: looks);
             Flow.Measure(pages, metrics);
         }
     }
@@ -80,17 +81,18 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     private bool CanSkipPageEdits(Plan plan, PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes) =>
         plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
-        formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
+        formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && formats?.Looks.Active != true &&
         !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active && !PaintOrder.Active;
 
     internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
         PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
     {
+        var looks = formats is { Looks.Active: true } ? formats.Looks : null;
         var first = await PlaceGroupsAsync(plan.Load);
         bool measured = Flow.NeedsMeasurement;
         if (measured)
         {
-            await MeasureAsync(first, plan);
+            await MeasureAsync(first, plan, looks);
             first = await plan.Load(measure: false);
         }
 
@@ -98,7 +100,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         {
             using var result = pass == 0 ? first : await plan.Load(measure: false);
             VisibleRecords.Reset();
-            using var lineLimits = formats?.HasLineLimits == true || Flow.NeedsMeasurement && plan.Variables != null
+            using var lineLimits = looks != null || formats?.HasLineLimits == true || Flow.NeedsMeasurement && plan.Variables != null
                 ? new PrintLineLimits(result) : null;
             // Even sheets with no custom objects need the printable area when painted.
             using var pages = await result.BuildPages();
@@ -112,6 +114,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // so a copied page footer total gets its own page's value. Read the temporary
             // tooltip marks in reverse order before applying variable formats.
             Continuation.Complete(pages);
+            looks?.ReadMarks(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             Edges.ReadMarks(pages);
@@ -127,7 +130,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // display strings, formats, suppression and embedded runs are not overwritten.
             var pageEndAmounts = plan.RunningTotals?.ApplyPages(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges, paintOrder: PaintOrder,
-                pageEndAmounts: pageEndAmounts);
+                pageEndAmounts: pageEndAmounts, looks: looks);
             // Suppress If Duplicated starts over on a new page. A newly visible field can
             // move the next page break, so use the final page assignments to settle the layout.
             if (measured && Flow.Replan())
@@ -140,9 +143,10 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             Sheets.Split(pages);
             PaintOrder.Apply(pages, Edges);
             PrintDrawingStrokes.Apply(pages, PaintOrder, Edges);
+            if (looks != null) await looks.Apply(pages, lineLimits!, Edges, PaintOrder);
             var links = plan.Drilldowns?.Read(pages, clock.StartedAt) ?? [];
-            if (Decorations.HasCaptions) await Decorations.Apply(result, pages, Edges);
-            await PdfCulture.Write(() => Edges.Render(result, output, pages));
+            if (Decorations.HasCaptions) await Decorations.Apply(result, pages, Edges, looks);
+            await PdfCulture.Write(() => Edges.Render(result, output, pages, looks));
             return links;
         }
     }

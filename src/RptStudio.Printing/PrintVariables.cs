@@ -1161,7 +1161,7 @@ internal sealed partial class PrintVariables
 
     internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics,
         bool measuring = false, PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null,
-        IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null)
+        IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null, PrintObjectLooks? looks = null)
     {
         var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
         if (pageLabel != null)
@@ -1515,7 +1515,7 @@ internal sealed partial class PrintVariables
                         }
                     }
                     format.FinishNumber(laterOnPage);
-                    changes.Add(() => format.Apply(flow, metrics, measuring, edges, paintOrder));
+                    changes.Add(() => format.Apply(flow, metrics, measuring, edges, paintOrder, looks));
                 }
             }
             foreach (var change in changes) change();

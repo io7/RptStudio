@@ -88,7 +88,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 updated = updated.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
             updated = PrintChartText.Apply(layout, updated);
             if (!ReferenceEquals(definition, report)) updated = PrintAuthoredChart.Apply(definition, updated, null, layout, null, subreport: true);
-            return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
+            updated = PrintObjectLooks.FillSubreports(definition, updated);
+            if (formats != null) updated = formats.Looks.FramePictures(layout, formats.ApplyImageLinks(layout, updated));
+            return decorations.Mark(layout, updated);
         }
 
         main = PrintBlankSections.RepeatPageHeader(report, Rewrite(report, main, "Report"));
@@ -306,6 +308,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
         pagination.PaintOrder.Mark(printModel, ref printRdl, printed);
+        formats?.Looks.Finish(ref printRdl, printed);
 
         return new(Load, drawings, variables, drilldowns, runningTotals);
 
