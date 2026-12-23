@@ -53,6 +53,7 @@
     setPrintDateAndTime(setting, selection) { return insert({type:'setPrintDateAndTime', setting, selection}); },
     insertRunningTotal(total, selection) { return insert({type:'insertRunningTotal', total, selection}); },
     setRunningTotal(change, selection) { return insert({type:'setRunningTotal', change, selection}); },
+    setGroupOrder(change) { return insert({type:'setGroupOrder', change}); },
     setParameter(change, selection) { return insert({type:'setParameter', change, selection}); },
     // Fetch or Import for a parameter's list of values. It resolves with the new rows, or with nothing when cancelled.
     parameterList(kind, request) { return insert({type:'parameterList', kind, request}); },

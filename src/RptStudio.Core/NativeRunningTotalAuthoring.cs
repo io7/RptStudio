@@ -400,7 +400,7 @@ internal sealed class NativeRunningTotalAuthoring
         foreach (int slot in candidates.OrderDescending())
         {
             // A slot whose pool entry is not this formula record is left as it is.
-            if (slot >= count || slot >= entries.Count || linked.Contains(slot) || part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 or 8 } formula ||
+            if (slot >= count || slot >= entries.Count || linked.Contains(slot) || part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 or 8 or NativeGroupCondition.SortFormulaPurpose } formula ||
                 entries[slot].StreamOffset != formula.Wrapper.StreamOffset || References(formula).Any()) continue;
             var pool = NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!;
             if (!pool.Consistent(kind)) throw new ArgumentException("The report's formula count does not match its formula fields.");

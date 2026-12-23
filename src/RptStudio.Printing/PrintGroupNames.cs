@@ -80,8 +80,9 @@ internal static class PrintGroupNames
         return report.Groups.Select((group, index) => (group, index)).Where(pair =>
         {
             var g = pair.group;
-            string qualified = g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName;
-            return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(g.FieldName, StringComparison.OrdinalIgnoreCase)) &&
+            string qualified = PrintGroupOrders.For(g)?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
+            string column = qualified.StartsWith('@') ? qualified : qualified[(qualified.IndexOf('.') + 1)..];
+            return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) &&
                 (period.Length == 0 || g.Condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
         }).ToArray();
     }
@@ -95,6 +96,11 @@ internal static class PrintGroupNames
             throw new NotSupportedException($"GroupName needs one report group matching {{{field.Name}}}" +
                 (field.Period.Length == 0 ? "." : $" with the '{field.Period}' interval."));
         var (definition, level) = matching[0];
+        if (PrintGroupOrders.For(definition) != null)
+        {
+            string name = Caption(null, definition);
+            return $"IIf(IsNothing({name}), \"\", CStr({name}))";
+        }
         var expression = groups[level].Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');
         if (string.IsNullOrEmpty(expression)) throw new NotSupportedException($"Cannot read the group key for {{{field.Name}}}.");

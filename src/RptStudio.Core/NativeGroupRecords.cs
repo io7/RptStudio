@@ -52,9 +52,14 @@ internal static class NativeGroupRecords
     {
         // Crystal records one field dependency in its generated order formula. Both possible
         // results are 2 for an ordinary group: the direction itself is in the group condition.
-        string formula = $"if IsNull ({{{field.Source}}})\r\nthen 2\r\nelse 2";
-        var body = Frame(118, [..Value(name, 6, 8, 8), ..UInt16(1), ..Reference(field.Source, field.Pool, field.Slot),
-            ..String(formula), 5, 0, ..UInt16(1), ..new byte[16]]);
+        return OrderFormula(field.Source, field.Pool, field.Slot, name, $"if IsNull ({{{field.Source}}})\r\nthen 2\r\nelse 2", comparesText: false);
+    }
+
+    internal static byte[] OrderFormula(string source, byte pool, int slot, string name, string formula, bool comparesText)
+    {
+        // The options hold a mark that a formula compares texts, which the conditions of named groups can do.
+        var body = Frame(118, [..Value(name, 6, 8, 8), ..UInt16(1), ..Reference(source, pool, slot),
+            ..FormulaString.Native(formula), 5, 0, ..UInt16(1), ..new byte[7], (byte)(comparesText ? 1 : 0), ..new byte[8]]);
         return Frame(119, [..body, ..Int32(0)]);
     }
 

@@ -86,11 +86,12 @@ internal static class ReportScripts
     internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null,
         byte? purpose = null)
     {
-        bool condition = purpose == RunningTotalCondition;
+        // The formula of a running total's condition or of a group's order, which no workshop lists.
+        bool condition = purpose != null;
         var original = change.Ordinal is int id ? (id < 0 ? part.CustomFunctions.ElementAtOrDefault(~id) : part.Formulas.ElementAtOrDefault(id)) ??
             throw new ArgumentException("Select an existing script in this report.") : null;
-        if (original != null && ((Kind(original) == null && original.Purpose != 11 && !(condition && original.Purpose == RunningTotalCondition)) ||
-            original.Name != change.Name || condition != (original.Purpose == RunningTotalCondition)))
+        if (original != null && ((Kind(original) == null && original.Purpose != 11 && original.Purpose != purpose) ||
+            original.Name != change.Name || condition != (original.Purpose == purpose)))
             throw new ArgumentException("This script no longer matches the selection. Reopen the workshop.");
         bool function = original?.Purpose == 11 || original == null && change.Kind == "Custom function";
         if (!formatProperty && !condition && original == null && change.Kind is not ("Custom function" or "Formula field")) throw new ArgumentException("Choose a formula field or a custom function.");

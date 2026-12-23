@@ -9,6 +9,7 @@ const {testSubreportNames} = require('./subreport-names.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
 const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
+const {testGroupOrder} = require('./group-order.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testCrossTabLevels} = require('./cross-tab-handoff.cjs');
 const {testScripts} = require('./report-scripts.cjs');
@@ -116,6 +117,7 @@ async function exercise(session) {
   await testParameterLists(session,sample);
   await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));
   await testFormulaGroup(session,workspace);
+  await testGroupOrder(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));
   await testLinkedPrinting(session,path.join(workspace,'ProductCatalog.rpt'),path.join(workspace,'LinkedProducts.json'));

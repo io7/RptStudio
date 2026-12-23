@@ -164,6 +164,7 @@ function activate(context) {
         setPrintDateAndTime: msg => ['Set print date and time', doc.setPrintDateAndTime(msg.setting, msg.selection, doc.epoch)],
         insertRunningTotal: msg => ['Create running total', doc.insertRunningTotal(msg.total, msg.selection, doc.epoch)],
         setRunningTotal: msg => [parameterCommand(msg.change) + ' running total', doc.setRunningTotal(msg.change, msg.selection, doc.epoch)],
+        setGroupOrder: msg => ['Change group order', doc.setGroupOrder(msg.change, doc.epoch)],
         setParameter: msg => [parameterCommand(msg.change) + ' parameter field', doc.setParameter(msg.change, msg.selection, doc.epoch)],
         setObjectFormat: msg => ['Format object', doc.setObjectFormat(withMode(msg.format), doc.epoch)],
         setScript: msg => ['Edit report script', doc.setScript(msg.script, doc.epoch)],

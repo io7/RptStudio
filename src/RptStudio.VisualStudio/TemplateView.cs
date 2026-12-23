@@ -59,7 +59,7 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
         Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
         Func<TemplateParameterChange, string?> setParameter, Func<TemplateNewRunningTotal, string?> insertRunningTotal,
-        Func<TemplateRunningTotalChange, string?> setRunningTotal, RenderPreview print, Func<string> reportPath)
+        Func<TemplateRunningTotalChange, string?> setRunningTotal, Func<TemplateGroupOrderChange, string?> setGroupOrder, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -83,6 +83,7 @@ internal sealed partial class TemplateView : UserControl
         this.setParameter = setParameter;
         this.insertRunningTotal = insertRunningTotal;
         this.setRunningTotal = setRunningTotal;
+        this.setGroupOrder = setGroupOrder;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);

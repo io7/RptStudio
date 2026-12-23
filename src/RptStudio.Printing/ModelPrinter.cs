@@ -76,6 +76,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         string Rewrite(ReportDefinition definition, string rdl, string scope)
         {
             var layout = scopeFor(definition);
+            rdl = PrintGroupOrders.Rewrite(definition, rdl);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated, formats);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
@@ -162,6 +163,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 childTotals[child] = childPlan;
             PrintRunningTotalNames.Bind(child, childNames);
         }
+        PrintGroupOrders.BindFormulas(printModel);
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var statistics = new PrintGroupStatistics.Scope())

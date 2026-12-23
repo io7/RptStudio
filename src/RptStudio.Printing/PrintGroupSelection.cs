@@ -89,7 +89,7 @@ internal static class PrintGroupSelection
         bool hasUnboundLinkParam = parms == null && !string.IsNullOrWhiteSpace(report.RecordSelectionFormula) &&
             report.RecordSelectionFormula.Contains("{?", StringComparison.Ordinal);
 
-        var groupColumns = new DataColumn?[report.Groups.Count];
+        DataColumn?[] groupColumns = new DataColumn?[report.Groups.Count], rankColumns = new DataColumn?[report.Groups.Count];
         var groupLevelByField = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < report.Groups.Count; i++)
         {
@@ -97,6 +97,13 @@ internal static class PrintGroupSelection
             string field = g.FieldName.TrimStart('@');
             string qualified = string.IsNullOrEmpty(g.TableName) ? field : g.TableName + "." + field;
             groupColumns[i] = PrintData.FindColumn(data, qualified) ?? PrintData.FindColumn(data, field);
+            // Formulas name a group in specified order by its own field.
+            if (PrintGroupOrders.For(g) is { } named)
+            {
+                field = named.Field.TrimStart('@');
+                qualified = field;
+                rankColumns[i] = data.Columns[named.Rank];
+            }
             groupLevelByField.TryAdd(qualified, i);
             groupLevelByField.TryAdd(field, i);
             int dot = field.LastIndexOf('.');
@@ -161,6 +168,8 @@ internal static class PrintGroupSelection
                 else
                 {
                     string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
+                    // Another value can have the text of a named group's name.
+                    if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;
                     prefix = lvl == 0 ? part : prefix + "\u001f" + part;
                 }
                 keys[lvl] = prefix;

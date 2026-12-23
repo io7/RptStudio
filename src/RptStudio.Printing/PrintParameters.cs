@@ -37,6 +37,11 @@ internal static class PrintParameters
         }
         foreach (var rule in objects.SelectMany(o => o.AppliedFormatRules).Concat(layout.Sections.SelectMany(s => s.StoredFormatRules ?? [])))
             yield return rule.Expression;
+        foreach (var details in layout.Groups.Select(g => g.OrderDetails).OfType<GroupOrderDetails>())
+        {
+            if (details.Formula != null) yield return new(details.Formula, details.Syntax == "Basic");
+            foreach (string condition in details.Conditions ?? []) yield return new(condition);
+        }
         yield return new(layout.Selections.Record);
         yield return new(layout.Selections.Group);
     }

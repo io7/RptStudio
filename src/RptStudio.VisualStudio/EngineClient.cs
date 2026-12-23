@@ -49,7 +49,7 @@ internal static class EngineClient
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null, TemplatePrintDateAndTime? printDateAndTime = null,
         TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null, TemplateRunningTotalChange? runningTotalChange = null,
-        TemplateNewCrossTab? crossTab = null)
+        TemplateNewCrossTab? crossTab = null, TemplateGroupOrderChange? groupOrder = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -58,7 +58,7 @@ internal static class EngineClient
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
                 summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null || printDateAndTime != null ||
-                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null) ? null : edits,
+                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null || groupOrder != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             InsertCrossTab = crossTab,
@@ -72,6 +72,7 @@ internal static class EngineClient
             SetParameter = parameter,
             InsertRunningTotal = runningTotal,
             SetRunningTotal = runningTotalChange,
+            SetGroupOrder = groupOrder,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));

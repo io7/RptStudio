@@ -229,6 +229,9 @@ class Report {
   setRunningTotal(change, selection, epoch, token) {
     return this.structuralEdit({setRunningTotal:change}, epoch, token, change.scope, {...selection, scope:change.scope});
   }
+  setGroupOrder(change, epoch, token) {
+    return this.structuralEdit({setGroupOrder:change}, epoch, token, change.scope, {scope:change.scope, group:change.group});
+  }
   // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
   // the object selected in that scope, which stays selected when the command keeps it.
   setParameter(change, selection, epoch, token) {
@@ -263,7 +266,7 @@ class Report {
       }
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
-      if (operation.setRunningTotal && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
+      if ((operation.setRunningTotal || operation.setGroupOrder) && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
         return undefined;
       let selection, undoSelection;
       // Applying a multiline caption can shift a later drawing or subreport's

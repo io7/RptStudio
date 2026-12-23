@@ -2,6 +2,7 @@ import {showFormatEditor} from "./format-editor.js";
 import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
 import {showParameterFields, showNewRunningTotal, showRunningTotalFields} from "./parameter-fields.js";
+import {showGroupOrder, groupOrderText} from "./group-order.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
 import {groupDatabaseFields} from "./database-fields.js";
@@ -219,7 +220,7 @@ const inspector = createInspector({
   renderReport: renderer.renderReport,
   updateActions, updateSave, notify,
   setCaption: textEditor.setCaption,
-  editSubreport, openFormat, openSubreportLinks
+  editSubreport, openFormat, openSubreportLinks, openGroupOrder, groupOrderText
 });
 
 async function openFormat(obj, opener, action, textElement) {
@@ -416,6 +417,26 @@ async function setRunningTotal(change, revision) {
   const payload = change.action === "Edit" && change.definition ? {...change, definition:{scope:change.scope, ...change.definition}} : change;
   if (editorHost) await editorHost.setRunningTotal(payload, {scope:change.scope, id, ...target});
   else await saveStructuralEdit({setRunningTotal:payload}, change.scope, id, target, current);
+}
+
+// A pending direction is saved with the new order, which then replaces it.
+function openGroupOrder(group) {
+  if (state.busy || state.preview || !group.canSetOrder) return;
+  const scope = byId("scope").value, revision = docs.get("")?.revision;
+  const current = () => {
+    if (docs.get("")?.revision !== revision || byId("scope").value !== scope || !docs.has(scope))
+      throw new Error("The report changed. Close the dialog and try again.");
+  };
+  showGroupOrder({
+    group, order:groupOrders.get(group.id) ?? group.order,
+    save:async change => {
+      current();
+      const payload = {scope, group:group.id, ...change};
+      if (editorHost) await editorHost.setGroupOrder(payload);
+      else await saveStructuralEdit({setGroupOrder:payload}, scope, group.id, undefined, current);
+    },
+    restoreFocus:() => (byId("group-order-change") ?? byId("object-picker"))?.focus({preventScroll:true})
+  });
 }
 
 // Field Explorer > Parameter Fields of the report or subreport on show.
