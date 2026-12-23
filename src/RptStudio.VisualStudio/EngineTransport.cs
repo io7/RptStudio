@@ -17,7 +17,7 @@ internal static class EngineTransport
         byte[]? clockOrigins = null)
     {
         // Drawing a print job can take minutes. Its worker takes the job out of the queue when its input closes,
-        // and then says how the job ended. Only a worker that does not answer is stopped.
+        // and then says how the job ended. Only a worker that does not answer is stopped. The caller's token holds the time limit.
         bool job = command == PrintJob;
         token.ThrowIfCancellationRequested();
         string folder = Path.GetDirectoryName(typeof(EngineTransport).Assembly.Location);
@@ -32,10 +32,8 @@ internal static class EngineTransport
         };
         using var process = Process.Start(start) ?? throw new IOException("Could not start the RptStudio report engine.");
         using var timeout = job ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(token);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        if (job) limit.CancelAfter(TimeSpan.FromMinutes(15));
-        else timeout.CancelAfter(TimeSpan.FromSeconds(60));
-        using var stop = job ? limit.Token.Register(() =>
+        if (!job) timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        using var stop = job ? token.Register(() =>
         {
             timeout.CancelAfter(TimeSpan.FromSeconds(90));
             try { process.StandardInput.Close(); }
@@ -58,12 +56,12 @@ internal static class EngineTransport
             await WriteInputAsync(input, report, request, clockOrigins, frameFile: job).ConfigureAwait(false);
             if (!job) input.Close();
         }
-        catch (ObjectDisposedException) when (limit.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (token.IsCancellationRequested) { }
         catch (IOException)
         {
             // An engine that rejects its input can close the pipe before the last write.
             await wait.ConfigureAwait(false);
-            if (process.ExitCode == 0 && !(job && limit.IsCancellationRequested)) throw;
+            if (process.ExitCode == 0 && !(job && token.IsCancellationRequested)) throw;
         }
         await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
         if (!job) token.ThrowIfCancellationRequested();

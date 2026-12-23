@@ -52,19 +52,25 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         await Task.WhenAny(printing, Task.Delay(Timeout.Infinite, stop));
         // A printer that asks for a file name waits in StartDoc, before there is a job. Its window belongs to the editor's window,
         // which stays disabled until this one is closed. Ending the process instead would leave the editor locked.
-        for (int i = 0; i < 20 && !printing.IsCompleted; i++)
+        // The editor waits 90 seconds for an answer.
+        var clock = Stopwatch.StartNew();
+        while (!printing.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(60))
         {
-            if (starting) CloseOwnWindows();
+            if (starting) ForOwnWindows(Close);
             await Task.Delay(100);
         }
-        return starting && !printing.IsCompleted ? PrintOutcome.NothingSent : await printing;
+        if (!starting || printing.IsCompleted) return await printing;
+        // The window does not answer and disappears with this process. Windows does not enable its owner then.
+        ForOwnWindows(EnableOwner);
+        return PrintOutcome.NothingSent;
+        static void Close(nint window) { if (IsWindowVisible(window)) PostMessage(window, 0x10, 0, 0); } // WM_CLOSE, which is Cancel in a dialog
+        static void EnableOwner(nint window) => EnableWindow(GetWindow(window, 4), true); // GW_OWNER
     }
 
-    private static void CloseOwnWindows() => EnumWindows((window, _) =>
+    private static void ForOwnWindows(Action<nint> action) => EnumWindows((window, _) =>
     {
-        const int close = 0x10; // WM_CLOSE, which is Cancel in a dialog
         GetWindowThreadProcessId(window, out int process);
-        if (process == Environment.ProcessId && IsWindowVisible(window)) PostMessage(window, close, 0, 0);
+        if (process == Environment.ProcessId) action(window);
         return true;
     }, 0);
 
@@ -441,6 +447,10 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
     private static extern int GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, int relation);
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(nint window, bool enable);
     [DllImport("user32.dll", EntryPoint = "PostMessageW")]
     private static extern bool PostMessage(nint window, int message, nint first, nint second);
     [DllImport("winspool.drv", EntryPoint = "EnumPrintersW", CharSet = CharSet.Unicode, SetLastError = true)]

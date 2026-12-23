@@ -73,6 +73,26 @@ test('cancelling a print job closes its input and waits for how the job ended', 
   }
   assert.deepEqual(calls,['end','destroy']);
   assert.equal(kills,0);
+
+  // The time limit cancels in the same way, but the user did not ask for it.
+  t.mock.timers.enable({apis:['setTimeout']});
+  const token = {onCancellationRequested(handler) { cancel = handler; return {dispose(){}}; }};
+  const late = run('print-job',Buffer.from('%PDF'),{printer:'Office'},token);
+  t.mock.timers.tick(15 * 60000);
+  child.stdout.emit('data',Buffer.from('{"state":"cancelled","message":"Removed"}'));
+  child.emit('close',0);
+  assert.deepEqual(await late,{state:'problem',message:'The print job took longer than 15 minutes. Removed'});
+  // A click on Cancel printing after the limit does not give an engine that hangs more time.
+  const hanging = run('print-job',Buffer.from('%PDF'),{printer:'Office'},token);
+  t.mock.timers.tick(15 * 60000);
+  t.mock.timers.tick(80000);
+  cancel();
+  assert.equal(kills,0);
+  t.mock.timers.tick(10000);
+  assert.equal(kills,1);
+  child.emit('close',null);
+  await assert.rejects(hanging,/took too long and was stopped/);
+  assert.deepEqual(calls,['end','destroy','end','end']);
 });
 
 test('worker stops on timeout and oversized binary or JSON output', async t => {

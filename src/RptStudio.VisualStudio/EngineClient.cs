@@ -114,8 +114,16 @@ internal static class EngineClient
     }
 
     // Cancelling takes the job out of the print queue. The outcome then says so.
-    public static async Task<PrintJobOutcome> PrintJobAsync(byte[] pdf, PrintJobRequest job, CancellationToken token) =>
-        Deserialize<PrintJobOutcome>(await RunAsync(pdf, PrintJob, Serialize(job), token).ConfigureAwait(false));
+    public static async Task<PrintJobOutcome> PrintJobAsync(byte[] pdf, PrintJobRequest job, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromMinutes(15));
+        var outcome = Deserialize<PrintJobOutcome>(await RunAsync(pdf, PrintJob, Serialize(job), limit.Token).ConfigureAwait(false));
+        // The user did not ask for this cancel, so it must not pass as one.
+        if (outcome.State == "cancelled" && limit.IsCancellationRequested && !token.IsCancellationRequested)
+            return new PrintJobOutcome { State = "problem", Message = "The print job took longer than 15 minutes. " + outcome.Message };
+        return outcome;
+    }
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
         Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page), token).ConfigureAwait(false));
