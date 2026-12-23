@@ -63,10 +63,13 @@ public static class RptStudioPrintTest {
 '@
 
 function Test-PrintJob {
-    if (!$env:RPTSTUDIO_TEST_QUEUE) { Write-Host 'Skipped print jobs: this computer has no test queue.'; return }
+    if (!$env:RPTSTUDIO_TEST_QUEUE -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { Write-Host 'Skipped print jobs: this computer has no test queue.'; return }
     $rows = '[{"Number":1},{"Number":2},{"Number":3}]'
     function Print-Message { (Editor-Control 'RptStudioPrintMessage').Current.Name }
     function Print-Dialog {
+        # The dialog starts on the default printer, which must be one that writes to a file.
+        $standard = (Get-CimInstance Win32_Printer -Filter 'Default=TRUE').Name
+        if ($standard -cnotin $env:RPTSTUDIO_TEST_QUEUE, $env:RPTSTUDIO_TEST_QUEUE_PAUSED, 'Microsoft Print to PDF') { throw "The default printer is $standard." }
         Invoke-EditorButton 'RptStudioPrintSend'
         Wait-For {
             $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Print')
@@ -164,7 +167,7 @@ function Test-PrintJob {
 
                 # This one asks for a file name in a window of the engine, which must be in front of Visual Studio.
                 Use-Printer 'Microsoft Print to PDF'
-                foreach ($keep in $true, $false) {
+                foreach ($end in 'save', 'cancel', 'stop') {
                     if (![RptStudioTestAutomation]::AcceptFileDialog((Print-Dialog))) { throw 'Could not accept Microsoft Print to PDF.' }
                     $prompt = Wait-For {
                         $worker = Get-Process RptStudio.EditorHost -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -174,14 +177,15 @@ function Test-PrintJob {
                     } 'the file name window of Microsoft Print to PDF'
                     Start-Sleep -Milliseconds 700 # The window is found before it is in front.
                     if ([RptStudioPrintTest]::GetForegroundWindow() -ne $prompt) { throw 'The file name window opened behind another window.' }
-                    if ($keep) {
+                    if ($end -eq 'save') {
                         $target = Join-Path $temp 'printed.pdf'
                         Wait-For { [RptStudioTestAutomation]::SetFileName($prompt, $target) } "name of the printed file" | Out-Null
                         if (![RptStudioTestAutomation]::AcceptFileDialog($prompt)) { throw "Could not save the printed file." }
                         Wait-PrintMessage '^(Printed on|Sent to) Microsoft Print to PDF: 4 pages'
                         if ((Page-Of ([IO.File]::ReadAllBytes($target)) 4).Count -ne 4) { throw 'Microsoft Print to PDF did not write four pages.' }
                     } else {
-                        if (![RptStudioTestAutomation]::CancelFileDialog($prompt)) { throw 'Could not cancel the file name.' }
+                        if ($end -eq 'stop') { Invoke-EditorButton 'RptStudioPrintStop' }
+                        elseif (![RptStudioTestAutomation]::CancelFileDialog($prompt)) { throw 'Could not cancel the file name.' }
                         Wait-PrintMessage '^Printing was cancelled\. Nothing was sent to the printer\.$'
                     }
                 }

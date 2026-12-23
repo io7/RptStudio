@@ -13,6 +13,7 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
     private const int ErrorCancelled = 1223, ErrorInvalidParameter = 87, ErrorInsufficientBuffer = 122;
     private const int JobDeleting = 4, JobDeleted = 0x100;
     private readonly TimeSpan watch = watch ?? TimeSpan.FromSeconds(30);
+    private volatile bool starting;
 
     public PrintQueues List()
     {
@@ -45,7 +46,14 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         finally { ClosePrinter(printer); }
     }
 
-    public Task<PrintOutcome> PrintAsync(PrintJob job, byte[] pdf, CancellationToken stop) => Task.Run(() => Print(job, pdf, stop));
+    public async Task<PrintOutcome> PrintAsync(PrintJob job, byte[] pdf, CancellationToken stop)
+    {
+        var printing = Task.Run(() => Print(job, pdf, stop));
+        await Task.WhenAny(printing, Task.Delay(Timeout.Infinite, stop));
+        // A printer that asks for a file name waits in StartDoc. Its window closes with this process, before there is a job.
+        for (int i = 0; i < 20 && !printing.IsCompleted; i++) await Task.Delay(100);
+        return starting && !printing.IsCompleted ? PrintOutcome.NothingSent : await printing;
+    }
 
     private PrintOutcome Print(PrintJob job, byte[] pdf, CancellationToken stop)
     {
@@ -54,9 +62,7 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         nint device = 0;
         try
         {
-            var mode = Mode(printer, job.Printer, job.Settings);
-            var order = Order(job, pages, mode);
-            mode = Mode(printer, job.Printer, mode);
+            var (mode, order) = Prepare(printer, job, pages);
             device = CreateDC("WINSPOOL", job.Printer, null, mode);
             if (device == 0) throw Failure($"The printer {job.Printer} cannot be reached");
             var sheet = new Sheet(Caps(88), Caps(90), Caps(8), Caps(10), Caps(112), Caps(113)); // LOGPIXELS, HORZRES, VERTRES, PHYSICALOFFSET
@@ -75,15 +81,17 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
                 if (pages.FirstPageOutside(left, top, left + sheet.Width * 72.0 / sheet.DpiX, top + sheet.Height * 72.0 / sheet.DpiY) is int cut)
                     note = $" Page {cut} has marks closer to the paper's edge than this printer can print. They are missing on paper: choose Fit to page to get them.";
             }
-            if (stop.IsCancellationRequested) return NothingSent();
+            if (stop.IsCancellationRequested) return PrintOutcome.NothingSent;
 
             var document = new DocInfo { Size = Marshal.SizeOf<DocInfo>(), Name = job.Title };
-            int id = StartDoc(device, in document);
+            starting = true;
+            int id = StartDoc(device, in document), refused = Marshal.GetLastPInvokeError();
+            starting = false;
             if (id <= 0)
             {
-                // Printers that ask for a file name start here. Cancel in that dialog ends the job.
-                if (Marshal.GetLastPInvokeError() == ErrorCancelled) return NothingSent();
-                throw Failure($"The printer {job.Printer} did not accept the job");
+                // Cancel in the window for the file name ends the job.
+                if (refused == ErrorCancelled) return PrintOutcome.NothingSent;
+                throw Failure($"The printer {job.Printer} did not accept the job", refused);
             }
             using var changes = new JobChanges(printer, id);
             try
@@ -98,6 +106,12 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
                     Check(StartPage(device));
                     if (number > 0) DrawPage(device, sheet, pages, number, job.FitToPage);
                     Check(EndPage(device));
+                }
+                // The last moment at which nothing of the job has to leave the queue.
+                if (stop.IsCancellationRequested)
+                {
+                    AbortDoc(device);
+                    return Removed();
                 }
                 changes.Start();
                 Check(EndDoc(device));
@@ -125,12 +139,11 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         static void Check(int result) { if (result <= 0) throw new Win32Exception(Marshal.GetLastPInvokeError()); }
     }
 
-    private static PrintOutcome NothingSent() => new("cancelled", "Printing was cancelled. Nothing was sent to the printer.");
     private static PrintOutcome Removed() => new("cancelled",
         "Printing was cancelled. The job was removed from the print queue. Pages that had already reached the printer can still come out.");
     private static PrintOutcome RemovedByOthers(int id, PrintJob job) => new("cancelled",
         $"Job {id} was removed from the print queue of {job.Printer} before it was finished. The report is not printed, or only a part of it.");
-    private static NotPrintedException Failure(string what) => new($"{what}: {Reason(Marshal.GetLastPInvokeError())}");
+    private static NotPrintedException Failure(string what, int? error = null) => new($"{what}: {Reason(error ?? Marshal.GetLastPInvokeError())}");
     private static string Reason(int error) =>
         error == 0 ? "Windows gives no reason." : new Win32Exception(error).Message.TrimEnd().TrimEnd('.') + ".";
 
@@ -148,10 +161,34 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         });
     }
 
-    // Sets orientation, paper and copies in the printer's settings, and returns the pages in the order they are sent. 0 is an empty side.
-    private static int[] Order(PrintJob job, PrintPages pages, byte[] mode)
+    // The printer's settings for this job, and the pages in the order they are sent. 0 is an empty side.
+    private static (byte[] Mode, int[] Order) Prepare(nint printer, PrintJob job, PrintPages pages)
     {
-        const int orientation = 1, paperSize = 2, paperLength = 4, paperWidth = 8, scale = 0x10, copies = 0x100, duplex = 0x1000, collate = 0x8000, formName = 0x10000;
+        // The driver makes the copies when it can also keep their page order. Otherwise the job holds every copy.
+        bool byDriver = job.Copies == 1 || DeviceCapabilities(job.Printer, null, 18, 0, 0) >= job.Copies &&
+            (!job.Collate || DeviceCapabilities(job.Printer, null, 22, 0, 0) == 1); // DC_COPIES, DC_COLLATE
+        var mode = Mode(printer, job.Printer, job.Settings);
+        Set(mode, job, pages, byDriver ? job.Copies : 1);
+        mode = Mode(printer, job.Printer, mode);
+        // The driver can correct a number that it said it could make, for example for this paper.
+        if (byDriver && job.Copies > 1 && (Field(mode, 86) != job.Copies || pages.Numbers.Length > 1 && (Field(mode, 100) == 1) != job.Collate))
+        {
+            byDriver = false;
+            Set(mode, job, pages, 1);
+            mode = Mode(printer, job.Printer, mode);
+        }
+        if (byDriver) return (mode, pages.Numbers);
+        const int duplex = 0x1000;
+        bool twoSided = (BinaryPrimitives.ReadInt32LittleEndian(mode.AsSpan(72)) & duplex) != 0 && Field(mode, 94) is 2 or 3;
+        return (mode, PrintPages.Order(pages.Numbers, job.Copies, job.Collate, twoSided));
+    }
+
+    private static short Field(byte[] mode, int offset) => BinaryPrimitives.ReadInt16LittleEndian(mode.AsSpan(offset));
+
+    // Sets orientation, paper and copies in the printer's settings.
+    private static void Set(byte[] mode, PrintJob job, PrintPages pages, int driverCopies)
+    {
+        const int orientation = 1, paperSize = 2, paperLength = 4, paperWidth = 8, scale = 0x10, copies = 0x100, collate = 0x8000, formName = 0x10000;
         int fields = BinaryPrimitives.ReadInt32LittleEndian(mode.AsSpan(72));
         void Set(int offset, int value) => BinaryPrimitives.WriteInt16LittleEndian(mode.AsSpan(offset), (short)value);
         Set(76, pages.Landscape ? 2 : 1);
@@ -174,18 +211,9 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
                 fields |= paperSize | paperLength | paperWidth;
             }
         }
-        // The driver makes the copies when it can also keep their page order. Otherwise the job holds every copy.
-        bool byDriver = job.Copies == 1 || DeviceCapabilities(job.Printer, null, 18, 0, 0) >= job.Copies &&
-            (!job.Collate || DeviceCapabilities(job.Printer, null, 22, 0, 0) == 1); // DC_COPIES, DC_COLLATE
-        Set(86, byDriver ? job.Copies : 1);
-        Set(100, byDriver && job.Collate ? 1 : 0);
-        bool twoSided = (fields & duplex) != 0 && BinaryPrimitives.ReadInt16LittleEndian(mode.AsSpan(94)) is 2 or 3;
+        Set(86, driverCopies);
+        Set(100, driverCopies > 1 && job.Collate ? 1 : 0);
         BinaryPrimitives.WriteInt32LittleEndian(mode.AsSpan(72), fields | copies | collate);
-        if (byDriver) return pages.Numbers;
-        if (!job.Collate) return pages.Numbers.SelectMany(n => Enumerable.Repeat(n, job.Copies)).ToArray();
-        // On two-sided paper every copy starts on a new sheet.
-        int[] copy = twoSided && pages.Numbers.Length % 2 == 1 ? [.. pages.Numbers, 0] : pages.Numbers;
-        return Enumerable.Repeat(copy, job.Copies).SelectMany(n => n).ToArray();
     }
 
     // The printer's own number for a paper of this size, measured in tenths of a millimetre.
@@ -219,24 +247,38 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
 
     private PrintOutcome Watch(nint printer, int id, JobChanges changes, PrintJob job, PrintPages pages, string note, CancellationToken stop)
     {
-        const int printed = 0x80, complete = 0x1000;
+        const int inPrinter = 0x10, printed = 0x80, complete = 0x1000;
+        var moment = TimeSpan.FromSeconds(1);
+        TimeSpan? gone = null;
         string sent = $"Sent to {job.Printer}: {pages.Summary}.";
         for (var clock = Stopwatch.StartNew(); ; changes.Wait(50))
         {
             // A finished job leaves the queue at once. Its last status then comes from the notifications alone.
             int? listed = JobStatus(printer, id);
             int status = (listed ?? 0) | changes.Read();
-            if (listed == null && (status & (printed | complete | JobDeleting | JobDeleted)) == 0)
-                return new("left", $"{sent} Job {id} has left the print queue, and Windows does not say how it ended. Check the pages at the printer.{note}");
             if ((status & printed) != 0)
                 return new("completed", $"Printed on {job.Printer}: {pages.Summary}. The print queue reports job {id} as printed.{note}");
             if ((status & complete) != 0)
                 return new("left", $"{sent} The print queue has sent job {id} to the printer. Check the pages there.{note}");
             if ((status & (JobDeleting | JobDeleted)) != 0) return RemovedByOthers(id, job);
+            if (listed is not int current)
+            {
+                // The last notification can arrive after the job has left.
+                gone ??= clock.Elapsed;
+                if (clock.Elapsed - gone < moment) continue;
+                return new("left", $"{sent} Job {id} has left the print queue, and Windows does not say how it ended. Check the pages at the printer.{note}");
+            }
             if (stop.IsCancellationRequested)
-                return SetJob(printer, id, 0, 0, 5) ? Removed() // JOB_CONTROL_DELETE
-                    : new("problem", $"Job {id} could not be cancelled and can still print: {Reason(Marshal.GetLastPInvokeError())}");
-            string? trouble = First(JobTroubles, listed ?? 0) ?? PrinterTrouble(printer);
+            {
+                if (SetJob(printer, id, 0, 0, 5)) return Removed(); // JOB_CONTROL_DELETE
+                int refused = Marshal.GetLastPInvokeError();
+                // The job can end while the user reaches for the button.
+                if (JobStatus(printer, id) == null) continue;
+                return new("problem", $"Job {id} could not be cancelled and can still print: {Reason(refused)}");
+            }
+            string? trouble = First(JobTroubles, current);
+            // A printer can report an empty tray or a low toner while it prints from another one. That only counts for a job that stands still.
+            if (trouble == null && (current & inPrinter) == 0 && clock.Elapsed > moment) trouble = PrinterTrouble(printer);
             if (trouble != null)
                 return new("problem", $"Not printed: {job.Printer} {trouble}. Job {id} waits in the print queue and prints when the problem is solved, unless you delete it there.");
             if (clock.Elapsed >= watch)
@@ -333,17 +375,23 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         finally { Marshal.FreeHGlobal(buffer); }
     }
 
+    // Null when the queue no longer has the job. Every other failure is an error, because the job can still print.
     private static int? JobStatus(nint printer, int id)
     {
-        GetJob(printer, id, 1, 0, 0, out int size);
-        int error = Marshal.GetLastPInvokeError();
-        if (error == ErrorInvalidParameter) return null;
-        if (error != ErrorInsufficientBuffer)
-            throw new IOException($"The print queue stopped answering: {Reason(error)} Look there for job {id} before you print again.");
-        // The text of the job can grow between the two calls.
-        nint buffer = Marshal.AllocHGlobal(size += 1024);
-        try { return GetJob(printer, id, 1, buffer, size, out _) ? Marshal.PtrToStructure<JobInfo>(buffer).Status : null; }
-        finally { Marshal.FreeHGlobal(buffer); }
+        for (int size = 0; ;)
+        {
+            nint buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (GetJob(printer, id, 1, buffer, size, out int needed)) return Marshal.PtrToStructure<JobInfo>(buffer).Status;
+                int error = Marshal.GetLastPInvokeError();
+                if (error == ErrorInvalidParameter) return null;
+                if (error != ErrorInsufficientBuffer || needed <= size)
+                    throw new IOException($"The print queue stopped answering: {Reason(error)} Look there for job {id} before you print again.");
+                size = needed + 1024; // The text of the job can grow between two calls.
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

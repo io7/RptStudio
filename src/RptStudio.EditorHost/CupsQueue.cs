@@ -16,7 +16,9 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
 
     public PrintQueues List()
     {
-        var names = Run("lpstat", ["-e"]).Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var listed = Run("lpstat", ["-e"]);
+        if (listed.Exit == Missing) throw NoService("lpstat");
+        var names = listed.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         string standard = Run("lpstat", ["-d"]).Output.Trim();
         return new(names, names.FirstOrDefault(n => standard.EndsWith(": " + n, StringComparison.Ordinal)));
     }
@@ -31,14 +33,17 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         if (job.FitToPage) arguments.AddRange(["-o", "print-scaling=fit", "-o", "fit-to-page"]);
         else
         {
-            arguments.AddRange(["-o", "media=" + Media(job.Printer, pages.Paper), "-o", "print-scaling=none"]);
+            var (media, listed) = Media(job.Printer, pages.Paper);
+            arguments.AddRange(["-o", "media=" + media, "-o", "print-scaling=none"]);
+            if (!listed) note = $" The print queue does not list {pages.Paper} among its papers: check the paper and the size of the pages.";
             if (pages.FirstPageOutside(UsualMargin, UsualMargin, pages.Width - UsualMargin, pages.Height - UsualMargin) is int near)
-                note = $" Page {near} has marks within 4 mm of the paper's edge. Many printers cannot print there: check that page.";
+                note += $" Page {near} has marks within 4 mm of the paper's edge. Many printers cannot print there: check that page.";
         }
-        if (stop.IsCancellationRequested) return NothingSent();
+        if (stop.IsCancellationRequested) return PrintOutcome.NothingSent;
 
         // Let lp finish once it has started. A job that it made without telling its number could not be cancelled.
         var sent = Run("lp", arguments, pdf);
+        if (sent.Exit == Missing) throw NoService("lp");
         if (sent.Exit != 0) throw new NotPrintedException($"The print service refused the job for {job.Printer}: {Reason(sent)}");
         string queue = job.Printer.Split('/')[0];
         var id = Regex.Match(sent.Output, $@"{Regex.Escape(queue)}-\d+");
@@ -49,8 +54,8 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         while (true)
         {
             var (state, said) = Read(queue, id.Value);
+            if (stop.IsCancellationRequested && InQueue(state)) return Cancel(queue, id.Value, job, pages);
             if (Finished(state, said, job, pages, id.Value) is { } outcome) return outcome with { Message = outcome.Message + note };
-            if (stop.IsCancellationRequested) return Cancel(queue, id.Value, job, pages);
             if (clock.Elapsed >= watch)
                 return new("waiting", $"Sent to {job.Printer}: {pages.Summary}. Job {id.Value} is still in the print queue and has not finished.{said}{note}");
             try { await Task.Delay(500, stop); }
@@ -58,7 +63,6 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         }
     }
 
-    private static PrintOutcome NothingSent() => new("cancelled", "Printing was cancelled. Nothing was sent to the printer.");
 
     private PrintOutcome Cancel(string queue, string id, PrintJob job, PrintPages pages)
     {
@@ -67,9 +71,12 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
             return new("cancelled", "Printing was cancelled. The job was removed from the print queue. Pages that had already reached the printer can still come out.");
         // The job can end while the user reaches for the button.
         var (state, said) = Read(queue, id);
-        return Finished(state, said, job, pages, id)
-            ?? new("problem", $"Job {id} could not be cancelled and can still print: {Reason(cancelled)}");
+        if (!InQueue(state) && Finished(state, said, job, pages, id) is { } outcome) return outcome;
+        return new("problem", $"Job {id} could not be cancelled and can still print: {Reason(cancelled)}");
     }
+
+    // A stopped queue still has the job, and prints it when the queue starts again.
+    private static bool InQueue(string state) => state is "active" or "stopped" or "unknown";
 
     private static PrintOutcome? Finished(string state, string said, PrintJob job, PrintPages pages, string id) => state switch
     {
@@ -92,9 +99,10 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         if (at < 0) return ("gone", "");
         var details = lines.Skip(at + 1).TakeWhile(l => l.StartsWith('\t')).Select(l => l.Trim()).ToArray();
         string said = details.FirstOrDefault(l => l.StartsWith("Status: ", StringComparison.Ordinal)) is { Length: > 8 } message
-            ? $" The queue says: “{message[8..].Trim()}”" : "";
-        var reasons = details.SelectMany(l => l.Split(' ')).ToHashSet(StringComparer.Ordinal);
-        bool Has(params string[] any) => any.Any(reasons.Contains);
+            ? $" The queue says: “{message[8..].Trim().TrimEnd('.')}”." : "";
+        // Only this line holds states. The others hold free text and the name of the queue.
+        var reasons = details.FirstOrDefault(l => l.StartsWith("Alerts:", StringComparison.Ordinal))?[7..].Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
+        bool Has(params string[] any) => any.Intersect(reasons).Any();
         if (Has("job-completed-successfully", "job-completed-with-warnings")) return ("completed", said);
         if (Has("job-completed-with-errors")) return ("errors", said);
         if (Has("job-canceled-by-user", "job-canceled-by-operator", "job-canceled-at-device")) return ("cancelled", said);
@@ -104,19 +112,23 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         return (Run("lpstat", ["-p", queue]).Output.Contains(" disabled since ", StringComparison.Ordinal) ? "stopped" : "active", said);
     }
 
-    // CUPS prints on the queue's own paper when it does not have the one that the job asks for.
-    private string Media(string printer, Paper paper)
+    // CUPS prints on the queue's own paper when it does not have the one that the job asks for. Listed says that the queue names this paper.
+    private (string Media, bool Listed) Media(string printer, Paper paper)
     {
         var options = Run("lpoptions", ["-p", printer, "-l"]);
         var sizes = options.Output.Split('\n').FirstOrDefault(l => l.StartsWith("PageSize/", StringComparison.Ordinal) ||
             l.StartsWith("media/", StringComparison.Ordinal))?.Split(':', 2)[^1].Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.TrimStart('*')).ToArray();
         bool custom = sizes == null || sizes.Any(s => s.StartsWith("Custom.", StringComparison.Ordinal));
-        if (paper.Name != null && (custom || sizes!.Contains(paper.Name, StringComparer.OrdinalIgnoreCase))) return paper.Name;
-        if (custom) return FormattableString.Invariant($"Custom.{paper.ShortSide:0.##}x{paper.LongSide:0.##}mm");
+        if (paper.Name != null && (sizes == null || sizes.Contains(paper.Name, StringComparer.OrdinalIgnoreCase))) return (paper.Name, sizes != null);
+        if (custom) return (FormattableString.Invariant($"Custom.{paper.ShortSide:0.##}x{paper.LongSide:0.##}mm"), false);
         throw new NotPrintedException($"The print queue {printer} does not offer {paper} paper, which the report uses. " +
             "Choose Fit to page or another printer.");
     }
+
+    private const int Missing = 127;
+    private static NotPrintedException NoService(string command) =>
+        new($"This computer has no print service that RptStudio can use: the command {command} is missing.");
 
     private static string Reason(Result result)
     {
@@ -140,7 +152,8 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         try { process = Process.Start(start)!; }
         catch (Win32Exception)
         {
-            throw new NotPrintedException($"This computer has no print service that RptStudio can use: the command {command} is missing.");
+            // A job may already be in the queue, so this is an answer like any other.
+            return new(Missing, "", $"the command {command} is missing.");
         }
         using (process)
         {

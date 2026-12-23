@@ -183,12 +183,28 @@ public sealed class PrintJobTests
         Assert.Equal("completed", (await service.Print(pdf, new("Office", "Edges", FitToPage: true))).State);
         // A queue with custom sizes, and one that does not list its paper, take any size.
         service.Set("sizes", "*Letter Custom.WIDTHxHEIGHT");
-        await service.Print(pdf, new("Office", "Edges"));
-        Assert.Contains("media=A4", service.Arguments(2));
+        // The queue's word is missing then, and the message says so.
+        var custom = await service.Print(pdf, new("Office", "Edges"));
+        Assert.Contains("media=Custom.210x297mm", service.Arguments(2));
+        Assert.Contains("does not list A4 (210 × 297 mm) among its papers", custom.Message);
         service.Remove("sizes");
-        await service.Print(pdf, new("Office", "Edges"));
+        var unknown = await service.Print(pdf, new("Office", "Edges"));
         Assert.Contains("media=A4", service.Arguments(3));
+        Assert.Contains("does not list A4 (210 × 297 mm) among its papers", unknown.Message);
+        service.Set("sizes", "*Letter A4");
+        Assert.DoesNotContain("does not list", (await service.Print(pdf, new("Office", "Edges"))).Message);
     }
+
+    // 0 is an empty side.
+    [Theory]
+    [InlineData("1,2,3", 2, true, false, "1,2,3,1,2,3")]
+    [InlineData("1,2,3", 2, false, false, "1,1,2,2,3,3")]
+    [InlineData("1,2,3", 2, true, true, "1,2,3,0,1,2,3,0")]
+    [InlineData("1,2,3", 2, false, true, "1,2,1,2,3,0,3,0")]
+    [InlineData("2,4", 3, true, true, "2,4,2,4,2,4")]
+    [InlineData("1", 1, true, true, "1,0")]
+    public void EveryCopyStartsOnItsOwnSheetAndASheetKeepsItsPages(string pages, int copies, bool collate, bool twoSided, string expected) =>
+        Assert.Equal(expected, string.Join(',', PrintPages.Order(pages.Split(',').Select(int.Parse).ToArray(), copies, collate, twoSided)));
 
     [PrintServiceTheory]
     [InlineData("job-completed-successfully|", "completed", "completed")]
@@ -197,8 +213,9 @@ public sealed class PrintJobTests
     [InlineData("job-canceled-by-user|", "cancelled", "cancelled in the print queue")]
     [InlineData("aborted-by-system|Filter failed", "problem", "gave up job Office-1 on Office. The queue says: “Filter failed”")]
     [InlineData("printer-stopped|", "problem", "Not printed: the print queue of Office is stopped")]
-    [InlineData("job-printing|The printer is not responding.", "waiting", "has not finished. The queue says: “The printer is not responding.”")]
+    [InlineData("job-printing|The printer is not responding.", "waiting", "has not finished. The queue says: “The printer is not responding”.")]
     [InlineData("gone", "left", "does not say how it ended")]
+    [InlineData("job-canceled-by-user|job-completed-successfully", "cancelled", "cancelled in the print queue")]
     public async Task OnlyACompletedJobIsReportedAsPrinted(string states, string expected, string message)
     {
         using var service = new PrintService();
@@ -241,9 +258,9 @@ public sealed class PrintJobTests
         Assert.Equal(("cancelled", 0), (nothing.State, service.Jobs));
         Assert.Contains("Nothing was sent", nothing.Message);
 
-        async Task<PrintOutcome> CancelLater()
+        async Task<PrintOutcome> CancelLater(string states = "job-printing|")
         {
-            service.Set("states", "job-printing|");
+            service.Set("states", states);
             int jobs = service.Jobs;
             using var stop = new CancellationTokenSource();
             var printing = service.Print(pdf, new("Office", "Edges"), stop.Token, seconds: 30);
@@ -260,6 +277,28 @@ public sealed class PrintJobTests
         var kept = await CancelLater();
         Assert.Equal("problem", kept.State);
         Assert.Contains("can still print: cancel: cancel-job failed: Forbidden", kept.Message);
+        service.Remove("cannot-cancel");
+        service.Remove("cancel");
+        var unreachable = await CancelLater();
+        Assert.Equal("problem", unreachable.State);
+        Assert.Contains("can still print: the command cancel is missing", unreachable.Message);
+        Assert.DoesNotContain("Nothing was printed", unreachable.Message);
+    }
+
+    [PrintServiceFact]
+    public async Task CancelAlsoRemovesAJobFromAStoppedQueue()
+    {
+        byte[] pdf = await PaperEdgeReport.Print(false);
+        using var service = new PrintService();
+        service.Set("states", "none|");
+        service.Set("paused", "");
+        service.Set("slow", "");
+        using var stop = new CancellationTokenSource();
+        var printing = Task.Run(() => service.Print(pdf, new("Office", "Edges"), stop.Token));
+        while (service.Jobs == 0) await Task.Delay(20);
+        stop.Cancel();
+        Assert.Equal("cancelled", (await printing).State);
+        Assert.Contains("cancel Office-1", service.Log);
     }
 
     [PrintServiceFact]

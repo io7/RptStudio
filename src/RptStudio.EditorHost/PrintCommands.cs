@@ -16,8 +16,15 @@ internal static class PrintCommands
 
     internal static async Task Job(EditorProtocol p)
     {
-        var job = p.Request().Change<PrintJob>();
-        var pdf = p.PdfFrame();
+        PrintJob job;
+        byte[] pdf;
+        try { (job, pdf) = (p.Request().Change<PrintJob>(), p.PdfFrame()); }
+        catch (EndOfStreamException)
+        {
+            // The user cancelled while the editor still sent the pages.
+            p.Json(PrintOutcome.NothingSent);
+            return;
+        }
         p.Json(await Queue().PrintAsync(job, pdf, p.StopWhenInputCloses().Token));
     }
 

@@ -61,7 +61,7 @@ internal static class EngineTransport
         {
             // An engine that rejects its input can close the pipe before the last write.
             await wait.ConfigureAwait(false);
-            if (process.ExitCode == 0) throw;
+            if (process.ExitCode == 0 && !(job && token.IsCancellationRequested)) throw;
         }
         await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
         if (!job) token.ThrowIfCancellationRequested();

@@ -30,7 +30,9 @@ async function margins(page, pdf, number) {
 // the stand-in print service. "service" is undefined where neither exists, and then nothing is printed.
 async function testPrintJob({page,openFile,closeFile}, workspace, service) {
   const windows = process.platform === 'win32', queue = windows ? process.env.RPTSTUDIO_TEST_QUEUE : 'Office';
-  if (windows ? !queue : !service) { console.log('Skipped print jobs: this computer has no test queue.'); return; }
+  // Elsewhere the name could belong to a real printer.
+  const disposable = process.env.RUNNER_ENVIRONMENT === 'github-hosted';
+  if (windows ? !queue || !disposable : !service) { console.log('Skipped print jobs: this computer has no test queue.'); return; }
   for (const orientation of ['Portrait','Landscape']) {
     const report = path.join(workspace,'PaperEdge'+orientation+'.rpt');
     const view = await openFile(report);
@@ -55,15 +57,17 @@ async function testPrintJob({page,openFile,closeFile}, workspace, service) {
     const said = (pattern,problem) => until(async () => pattern.test(await message.textContent()),problem,90000)
       .catch(async error => { throw new Error(error.message+': '+await message.textContent()); });
 
-    // Cancel in the dialog sends nothing. A page that the report does not have is refused in the dialog.
+    // Cancel in the dialog sends nothing. The pages behind it cannot change while it is open. A page that the report does not have is refused in the dialog.
     await open();
     assert.equal(await settings.getByRole('combobox',{name:'Printer'}).inputValue(),queue);
     assert.ok(await settings.getByRole('radio',{name:/^Actual size/}).isChecked());
+    assert.ok(await preview.getByRole('button',{name:'Next page'}).isDisabled());
     await settings.getByLabel('Pages').fill('5');
     await send();
     assert.match(await settings.getByRole('alert').textContent(),/from 1 to 4/);
     await settings.getByRole('button',{name:'Cancel'}).click();
     await settings.waitFor({state:'detached'});
+    await until(() => start.evaluate(el => !el.disabled && el === el.ownerDocument.activeElement),'Focus did not return to Print…');
     if (service) assert.equal(await service.jobs(),orientation === 'Portrait' ? 0 : 4);
 
     await open();

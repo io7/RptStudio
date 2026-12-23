@@ -1,7 +1,7 @@
 #!/bin/sh
 # A print service for the tests. It never prints: each job's arguments and input stay in the folder of this script.
 # The tests copy it under the names lp, lpstat, lpoptions and cancel. Its answers follow CUPS 2.4 in the C locale.
-# Files that steer it: printers, default, sizes, refuse, paused, cannot-cancel, and states with one line for each
+# Files that steer it: printers, default, sizes, refuse, slow, paused, cannot-cancel, and states with one line for each
 # look at the queue ("<reasons>|<message>", or "gone"). The last line stays.
 here=$(cd "$(dirname "$0")" && pwd)
 name=$(basename "$0")
@@ -13,6 +13,7 @@ case $name in
     echo "$number" > "$here/jobs"
     printf '%s\n' "$@" > "$here/job-$number.arguments"
     cat > "$here/job-$number.pdf"
+    if [ -e "$here/slow" ]; then sleep 1; fi
     while [ "$1" != -d ]; do shift; done
     echo "$2" > "$here/queue"
     echo "request id is $2-$number (0 file(s))" ;;

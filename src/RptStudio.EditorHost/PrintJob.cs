@@ -13,7 +13,10 @@ internal sealed record PrintJob(string Printer, string Title, string? Pages = nu
 internal sealed record PrintQueues(string[] Names, string? Default);
 
 // State is completed, left, waiting, problem or cancelled. Only "completed" comes from a queue that says so.
-internal sealed record PrintOutcome(string State, string Message);
+internal sealed record PrintOutcome(string State, string Message)
+{
+    internal static readonly PrintOutcome NothingSent = new("cancelled", "Printing was cancelled. Nothing was sent to the printer.");
+}
 
 internal interface IPrintQueue
 {
@@ -95,6 +98,16 @@ internal sealed class PrintPages : IDisposable
     internal Paper Paper { get; }
     internal string Summary { get; }
     internal bool AllPages => Numbers.Length == document.NumberOfPages;
+
+    // The sides of a job that holds every copy itself. On two-sided paper each copy starts on a new sheet, and a sheet
+    // keeps its two pages when the copies are not collated. 0 is an empty side.
+    internal static int[] Order(int[] pages, int copies, bool collate, bool twoSided)
+    {
+        int sides = twoSided ? 2 : 1;
+        var sheets = pages.Chunk(sides).Select(s => s.Length == sides ? s : [.. s, 0]).ToArray();
+        var order = collate ? Enumerable.Repeat(sheets, copies).SelectMany(s => s) : sheets.SelectMany(s => Enumerable.Repeat(s, copies));
+        return order.SelectMany(s => s).ToArray();
+    }
 
     // "2-4, 7" becomes 2, 3, 4, 7. A print service prints a list of pages in ascending order, so both editors do.
     internal static int[] Select(string? list, int count)

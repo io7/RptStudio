@@ -195,31 +195,27 @@ function createPrintPreview(request, closeSnapshot) {
       try { await request('export'); } catch (error) { showMessage(error.message); }
       finally { state(false); }
     };
-    async function sendToPrinter() {
-      const settings = await choosePrintSettings(dialog, () => request('printers'), count);
-      if (!dialog.open || !settings) return;
-      printing = true; state(true);
-      const stop = button('cancel-print');
-      stop.hidden = false; stop.disabled = false; stop.focus();
-      showMessage('Printing on '+settings.printer+'…');
-      let failed = true;
-      try {
-        const outcome = await request('print-job',settings);
-        if (!outcome) return;
-        failed = outcome.state === 'problem';
-        showMessage(outcome.message);
-      } catch (error) { showMessage(error.message); }
-      finally {
-        printing = false; stop.hidden = true; state(false);
-        // After a failure the PDF is the next step.
-        if (dialog.open) (failed ? save : print).focus();
-      }
-    }
     print.onclick = async () => {
-      print.disabled = true;
-      try { await sendToPrinter(); }
-      catch (error) { if (dialog.open) { showMessage(error.message); state(busy); save.focus(); } }
-      finally { if (dialog.open) state(busy); }
+      const stop = button('cancel-print');
+      let next = print;
+      // The settings and the job must describe the pages that are shown now.
+      state(true);
+      try {
+        const settings = await choosePrintSettings(dialog, () => request('printers'), count);
+        if (!dialog.open || !settings) return;
+        printing = true; state(true);
+        stop.hidden = false; stop.disabled = false; stop.focus();
+        showMessage('Printing on '+settings.printer+'…');
+        const outcome = await request('print-job',settings);
+        if (!dialog.open || !outcome) return;
+        // After a failure the PDF is the next step.
+        if (outcome.state === 'problem') next = save;
+        showMessage(outcome.message);
+      } catch (error) { next = save; if (dialog.open) showMessage(error.message); }
+      finally {
+        printing = false; stop.hidden = true;
+        if (dialog.open) { state(false); next.focus(); }
+      }
     };
     button('cancel-print').onclick = event => {
       event.currentTarget.disabled = true;
