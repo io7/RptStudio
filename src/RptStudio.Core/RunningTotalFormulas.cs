@@ -7,29 +7,33 @@ namespace RptStudio.Core;
 /// The formulas of running totals: a formula field as the summarized value, and a condition formula
 /// (Crystal or Basic) that decides when a record is added or the total starts over. Print preview
 /// computes a running total record by record from the values each record reads, so a formula is
-/// offered or accepted only when it can be read that way: no variable, print-state value, page
-/// value, running total or summary, also not through the formulas it calls. Crystal itself reads
+/// accepted only when it can be read that way: no variable, print-state value, page value, running
+/// total or summary, also not through the formulas it calls. Crystal itself reads
 /// some of these while it prints; RptStudio does not compute such a total.
 /// </summary>
 internal static class RunningTotalFormulas
 {
     private static readonly string[] Types = ["", "Number", "Currency", "Boolean", "Date", "Time", "DateTime", "String"];
 
-    /// <summary>The formula fields of a scope that a running total can summarize, sorted by name.</summary>
-    internal static IEnumerable<SummarySource> Sources(ReportDefinitionPart part)
-    {
-        var named = Named(part).Values.ToArray();
-        var formulas = named.Where(f => ReportScripts.ResultKind(f.ResultCode) != 0 && IsPrintable(f.Name)).ToArray();
-        if (formulas.Length == 0) return [];
-        // Each formula field is checked once, in requests of a bounded size: the layout of every
-        // report asks for these sources when it opens.
-        var known = new FormulaEvaluationTime.Known(part);
-        known.Add(named, FormulaEvaluationTime.CheckAll(part, named.Select(f => f.Expression).ToArray()));
-        var valid = formulas.Where(f => known.Formula(f).Error == null).ToArray();
-        var available = FormulaEvaluationTime.Available(known, valid.Select(f => f.Name).ToArray(), RecordByRecord);
-        return valid.Where(f => available.Contains(f.Name))
+    /// <summary>The formula fields of a scope that a running total can name, sorted by name. Every
+    /// report's layout asks for this list when it opens, so it asks nothing of the formula engine:
+    /// a formula that print preview cannot compute record by record is refused when a total is saved.</summary>
+    internal static IEnumerable<SummarySource> Sources(ReportDefinitionPart part) =>
+        Named(part).Values.Where(f => ReportScripts.ResultKind(f.ResultCode) != 0 && IsPrintable(f.Name))
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .Select(f => new SummarySource("@" + f.Name, ReportScripts.ResultKind(f.ResultCode) is 1 or 2)).ToArray();
+
+    /// <summary>Refuses a formula field as the value a running total sums when print preview cannot
+    /// compute it record by record, and names the value it cannot read.</summary>
+    internal static void CheckOperand(ReportDefinitionPart part, string source)
+    {
+        if (!source.StartsWith('@') || !Named(part).TryGetValue(source[1..], out var formula)) return;
+        var check = FormulaEvaluationTime.CheckAll(part, [formula.Expression])[0];
+        if (check.Error is { } error)
+            throw new ArgumentException($"A running total cannot sum {{@{formula.Name}}}: the formula is not valid: {error.TrimEnd('.')}.");
+        if (FormulaEvaluationTime.Unavailable(part, formula.Expression, check, RecordByRecord) is { } value)
+            throw new ArgumentException($"A running total cannot sum {{@{formula.Name}}}, which uses {value}. " +
+                "RptStudio computes a running total record by record and cannot read that value there.");
     }
 
     /// <summary>The stored reference and value type of a summarized formula field, or null for another source.</summary>

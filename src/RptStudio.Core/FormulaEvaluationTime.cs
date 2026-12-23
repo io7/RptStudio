@@ -62,11 +62,6 @@ internal static partial class FormulaEvaluationTime
             return found;
         }
 
-        internal void Add(IReadOnlyList<NativeFormula> named, IReadOnlyList<FormulaEngine.Check> checks)
-        {
-            for (int i = 0; i < named.Count; i++) formulas[named[i].Name] = checks[i];
-        }
-
         internal FormulaEngine.Check Formula(NativeFormula formula)
         {
             if (!formulas.TryGetValue(formula.Name, out var check))
@@ -139,51 +134,6 @@ internal static partial class FormulaEvaluationTime
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return Own(formula, check, allow).Concat(Next(check, references: true).SelectMany(node => Reach(node, allow, known, visited)))
             .FirstOrDefault();
-    }
-
-    /// <summary>The named formula fields that read no unavailable value, also through the formula
-    /// fields and custom functions they call. A formula reads an unavailable value when anything it
-    /// reaches reads one itself. Formula fields are followed first, and custom functions only from
-    /// the formulas still available, so the functions are checked only when a formula's own walk
-    /// would check them too.</summary>
-    internal static HashSet<string> Available(Known known, IReadOnlyList<string> names, Allow allow)
-    {
-        var unavailable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var starts = names.Select(name => "@" + name).ToArray();
-        Mark(known, starts, allow, unavailable, functions: false);
-        Mark(known, starts.Where(start => !unavailable.Contains(start)), allow, unavailable, functions: true);
-        return names.Where(name => !unavailable.Contains("@" + name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
-
-    // Adds to unavailable the nodes reached from the starts that read an unavailable value, also
-    // through what they call. Each node is read once; a node that reads one itself is not followed,
-    // since nothing it calls changes that.
-    private static void Mark(Known known, IEnumerable<string> starts, Allow allow, HashSet<string> unavailable, bool functions)
-    {
-        var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var reading = new Queue<string>();
-        var pending = new Stack<string>(starts);
-        while (pending.TryPop(out var node))
-        {
-            if (!seen.Add(node)) continue;
-            if (unavailable.Contains(node) || known.Node(node, allow).Messages.Length > 0)
-            {
-                unavailable.Add(node);
-                reading.Enqueue(node);
-                continue;
-            }
-            foreach (string callee in known.Node(node, allow).Next)
-            {
-                if (!functions && callee.StartsWith("()", StringComparison.Ordinal)) continue;
-                if (!callers.TryGetValue(callee, out var list)) callers[callee] = list = [];
-                list.Add(node);
-                pending.Push(callee);
-            }
-        }
-        while (reading.TryDequeue(out var node))
-            foreach (string caller in callers.GetValueOrDefault(node) ?? [])
-                if (unavailable.Add(caller)) reading.Enqueue(caller);
     }
 
     // Each unavailable value with the reference of the formula's own text that reaches it, in the

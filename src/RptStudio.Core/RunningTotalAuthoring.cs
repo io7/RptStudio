@@ -114,6 +114,7 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
                 if (request.Parameter != null) throw new ArgumentException("Only a rank or a percentile takes a number.");
                 break;
         }
+        RunningTotalFormulas.CheckOperand(part, source.Source);
         var (first, fieldType) = Operand(part, source.Source);
         // For one-field running totals the second reference repeats the first.
         var second = first;
@@ -121,6 +122,7 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         {
             if (!Sources.Any(s => s.Numeric && s.Source == request.SecondaryField))
                 throw new ArgumentException("Choose a numeric field for the second input.");
+            RunningTotalFormulas.CheckOperand(part, request.SecondaryField!);
             second = Operand(part, request.SecondaryField!).Reference;
         }
         else if (request.SecondaryField != null) throw new ArgumentException("This running total uses one field.");

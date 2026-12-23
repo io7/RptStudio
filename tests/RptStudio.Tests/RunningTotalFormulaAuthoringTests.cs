@@ -152,7 +152,7 @@ public sealed class RunningTotalFormulaAuthoringTests
     }
 
     [Fact]
-    public void AFormulaIsOfferedOnlyWhenNothingItReachesIsKnownLater()
+    public void AFormulaIsSummedOnlyWhenNothingItReachesIsKnownLater()
     {
         // Alpha and Beta hold Basic arrays named like each other, which RptStudio takes for calls, so
         // the two functions call each other; the cycle reads no late value.
@@ -166,12 +166,17 @@ public sealed class RunningTotalFormulaAuthoringTests
         doc = ReportDocument.Open(doc.SetScript(new("", "Late", "Crystal", "Number", "{@Cycled} + {@Paged}")));
         doc = ReportDocument.Open(doc.SetScript(new("", "Later", "Crystal", "Number", "{@Late} * 2")));
         doc = ReportDocument.Open(doc.SetScript(new("", "Early", "Crystal", "Number", "{@Cycled} * 2")));
+        // The list asks nothing of the formula engine: every numeric formula field is in it.
         var offered = doc.Layout.RunningTotalOptions!.Sources.Select(s => s.Source).ToHashSet();
-        Assert.Contains("@Cycled", offered);
-        Assert.Contains("@Early", offered);
-        Assert.DoesNotContain("@Paged", offered);
-        Assert.DoesNotContain("@Late", offered);
-        Assert.DoesNotContain("@Later", offered);
+        Assert.Superset(new HashSet<string> { "@Cycled", "@Early", "@Paged", "@Late", "@Later" }, offered);
+        ReportDocument.Open(doc.InsertRunningTotal(new("", "Cycles", "@Cycled", "Sum")));
+        ReportDocument.Open(doc.InsertRunningTotal(new("", "Earlier", "@Early", "Sum")));
+        Assert.Contains("cannot sum {@Paged}, which uses PageNumber.",
+            Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(new("", "Pages", "@Paged", "Sum"))).Message);
+        Assert.Contains("cannot sum {@Late}, which uses {@Paged}, which uses PageNumber.",
+            Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(new("", "Lates", "@Late", "Sum"))).Message);
+        Assert.Contains("cannot sum {@Later}, which uses {@Paged}, which uses PageNumber.",
+            Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(new("", "Laters", "@Later", "Sum"))).Message);
     }
 
     [Fact]
@@ -181,8 +186,11 @@ public sealed class RunningTotalFormulaAuthoringTests
         var options = doc.Layout.RunningTotalOptions!;
         Assert.Contains(new SummarySource("@Twice", true), options.Sources);
         Assert.Contains(new SummarySource("@Title", false), options.Sources);
-        // A formula that is set while the report prints cannot be computed record by record.
-        Assert.DoesNotContain(options.Sources, s => s.Source == "@Head");
+        // A formula that is set while the report prints cannot be computed record by record: it is
+        // listed, and saving a total on it names the value.
+        Assert.Contains(options.Sources, s => s.Source == "@Head");
+        Assert.Contains("A running total cannot sum {@Head}, which uses the shared variable n.",
+            Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(new("", "Heads", "@Head", "Count"))).Message);
         // Formula fields follow the database fields.
         Assert.True(options.Sources.ToList().FindIndex(s => s.Source.StartsWith('@')) >
             options.Sources.ToList().FindLastIndex(s => !s.Source.StartsWith('@')));
