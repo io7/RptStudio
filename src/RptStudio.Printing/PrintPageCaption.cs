@@ -2,7 +2,8 @@ namespace RptStudio.Printing;
 
 // Writes the final page number and page count into a text that joins them with other text. A line limit
 // keeps only the first lines of the text, so just the numbers change and the lines stay as they are.
-// The caption is the whole text with a mark for each number.
+// The caption is the whole text with a mark for each number. A text that does not match it stays as
+// the engine printed it.
 internal static class PrintPageCaption
 {
     internal static string Fill(string text, string caption, Func<char, string> value)
@@ -37,7 +38,8 @@ internal static class PrintPageCaption
                     }
                     if (text[printed[i]] != expected) return false;
                 }
-                return !complete || j == whole.Length;
+                // A limited text ends between two words. That tells a number from a digit that follows it.
+                return j == whole.Length || !complete && (j == 0 || whole[j] > whole[j - 1] + 1);
             }
         }
         return text;

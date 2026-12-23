@@ -767,7 +767,7 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
-    public async Task AGrowingFooterOfFilledCellsKeepsItsFillAndBorders()
+    public async Task AGrowingFooterOfFilledCellsKeepsItsFill()
     {
         async Task<(double, double, double, double, string)[]> Fills(bool drawings)
         {

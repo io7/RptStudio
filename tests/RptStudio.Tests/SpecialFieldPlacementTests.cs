@@ -349,6 +349,10 @@ public sealed class SpecialFieldPlacementTests
     [InlineData("15 and 1/1", "C5 and P/C", "3405 and 12/340")]
     [InlineData("11", "PC", "12340")]
     [InlineData("Section 1", "Section C", "Section 340")]
+    [InlineData("Reference 15", "Reference C5 and more", "Reference 3405")]
+    [InlineData("Reference 1", "Reference C and more", "Reference 340")]
+    [InlineData("Nr 100", "Nr C00\nLine 2", "Nr 34000")]
+    [InlineData("11", "PC\nLine 2", "12340")]
     [InlineData("Another text 1", "Page P", "Another text 1")]
     [InlineData("", "Page P", "")]
     public void OnlyTheNumbersOfAPageTextChange(string printed, string caption, string expected) =>
@@ -376,25 +380,27 @@ public sealed class SpecialFieldPlacementTests
     // The converter prints each line of such a text in its own font when the lines fit the box. It measures
     // them with the field names in the text.
     [Theory]
-    [InlineData("Print Date")]
-    [InlineData("Print Time")]
-    [InlineData("Modification Date")]
-    public void ATextInTwoFontsKeepsItsLinesBesideTheReportsClock(string source)
+    [InlineData("Print Date", "Arial")]
+    [InlineData("Print Time", "Arial")]
+    [InlineData("Modification Date", "Arial")]
+    [InlineData("Print Date", "Courier New")]
+    [InlineData("Modification Time", "Times New Roman")]
+    public void ATextInTwoFontsKeepsItsLinesBesideTheReportsClock(string source, string font)
     {
         var differ = new List<int>();
-        for (int width = 1500; width <= 5000; width += 50)
+        for (int width = 1500; width <= 6000; width += 50)
         {
             var text = new Majorsilence.Crystal.Model.Objects.TextObject
             {
                 Name = "Head", Text = $"Statement {{{source}}}\nSecond line", Bounds = new(0, 0, width, 700),
-                Format = new() { FontName = "Arial", FontSize = 10 },
-                Runs = [new($"Statement {{{source}}}\n", "Arial", 12, true, false, false), new("Second line", "Arial", 9, false, false, false)]
+                Format = new() { FontName = font, FontSize = 10 },
+                Runs = [new($"Statement {{{source}}}\n", font, 12, true, false, false), new("Second line", "Arial", 9, false, false, false)]
             };
             var report = new ReportDefinition { Sections = [new Section { Type = SectionType.ReportHeader, HeightTwips = 700, Objects = [text] }] };
             var layout = new ReportLayout(9000, []) { Inputs = ReportDocument.Open(Sample("CustomerStatement.rpt")).Layout.Inputs };
             int Boxes(bool named)
             {
-                using var specials = new PrintSpecialFields();
+                using var specials = new PrintSpecialFields([report]);
                 if (named) specials.Mark(report, layout, new(2026, 12, 23));
                 string rdl = new Majorsilence.Crystal.Converter.RdlConverter().Convert(report);
                 Assert.Equal(named, !rdl.Contains("ExecutionTime", StringComparison.Ordinal));

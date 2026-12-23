@@ -25,6 +25,9 @@ internal sealed class PrintSpecialFields : IDisposable
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
+    // The names and texts of all reports in the print. One pass replaces the temporary names in every one.
+    private readonly HashSet<string> used;
+    private readonly string[] texts;
     private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
 
     private const string RdlType = "RptStudio.Printing.PrintSpecialFields";
@@ -33,6 +36,13 @@ internal sealed class PrintSpecialFields : IDisposable
     // The RDL expression parser binds registered static methods by their public signatures. Its own CDate reads
     // a year in the calendar of the print's culture.
     public static DateTime At(string moment) => DateTime.ParseExact(moment, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    internal PrintSpecialFields(IReadOnlyCollection<ReportDefinition> reports)
+    {
+        used = reports.SelectMany(r => r.Fields).SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
+            .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        texts = reports.SelectMany(r => r.Sections).SelectMany(s => s.Objects).OfType<TextObject>().Select(t => t.Text).ToArray();
+    }
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
 
@@ -72,7 +82,7 @@ internal sealed class PrintSpecialFields : IDisposable
                     if (names.TryGetValue(source, out string? known)) return known;
                     string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
                     return names[source] = "@" + Add(report, source, Moment(source, layout, printed, format) ??
-                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(report, source, taken));
+                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(source));
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
@@ -105,17 +115,16 @@ internal sealed class PrintSpecialFields : IDisposable
     }
 
     // The converter measures a text with its field names to see whether a line fits its box. So a name in
-    // text is about as wide as the special field's own name, in the proportions of a common font.
-    private string NameInText(ReportDefinition report, string source, HashSet<string> taken)
+    // text has as many characters as the special field's own name, and is about as wide in the proportions
+    // of a common font.
+    private string NameInText(string source)
     {
         double width = source.Sum(c => "fijlrtI ".Contains(c) ? .27 : c is 'M' or 'm' ? .83 : char.IsUpper(c) ? .69 : .55) - 1.02; // The mark @ is wide.
-        int digits = Math.Max(4, (int)(width / .55) - 1);
-        string narrow = width - (digits + 1) * .55 > .05 ? "i" : "";
+        int length = source.Length - 1, digits = Math.Clamp((int)Math.Round((width - .25 * length) / .3) - 1, 2, length - 1);
         while (true)
         {
-            string name = "h" + string.Concat(Enumerable.Range(0, digits).Select(_ => (char)('0' + Random.Shared.Next(10)))) + narrow;
-            if (!taken.Contains(name) && aliases.All(a => a.Name != name) &&
-                !report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Any(t => t.Text.Contains(name, StringComparison.OrdinalIgnoreCase))) return name;
+            string name = "h" + string.Concat(Enumerable.Range(1, length - 1).Select(i => i <= digits ? (char)('0' + Random.Shared.Next(10)) : "fijlt"[Random.Shared.Next(5)]));
+            if (used.Add(name) && !texts.Any(t => t.Contains(name, StringComparison.OrdinalIgnoreCase))) return name;
         }
     }
 

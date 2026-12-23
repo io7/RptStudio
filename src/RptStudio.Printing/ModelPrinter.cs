@@ -158,7 +158,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             using (var statistics = new PrintGroupStatistics.Scope())
             using (var fields = new PrintFormulaPlacements())
-            using (var specials = new PrintSpecialFields())
+            using (var specials = new PrintSpecialFields(scopes?.Keys.ToArray() ?? []))
             {
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
