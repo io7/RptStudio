@@ -45,7 +45,7 @@ internal static class PrintListAnswers
                 if (layouts.GetValueOrDefault(scope)?.Inputs?.Prompts is not { } prompts) continue;
                 foreach (var property in entry.Value.EnumerateObject())
                     if (prompts.Values.FirstOrDefault(p => p.Name.Equals(property.Name, StringComparison.OrdinalIgnoreCase)) is { Choices: not null } prompt)
-                        warnings.AddRange(Unlisted(prompt, property.Value, $" in '{placement.SubreportName}'"));
+                        warnings.AddRange(Unlisted(prompt, property.Value, $" in '{entry.Name}'"));
             }
         }
         return warnings.Distinct(StringComparer.Ordinal);
@@ -66,8 +66,8 @@ internal static class PrintListAnswers
         var listed = prompt.Choices!.Select(c => Canonical(shape, c) ?? c).ToHashSet(StringComparer.Ordinal);
         var items = answer.ValueKind == JsonValueKind.Array ? answer.EnumerateArray().ToArray() : [answer];
         foreach (var item in items)
-            if (Value(shape, item) is { } value && !listed.Contains(value))
-                yield return $"The answer \"{Shown(shape, value)}\" for '{prompt.Name}'{where} is not in its list of values. The report uses it as given.";
+            if (Value(shape, item) is var (value, shown) && !listed.Contains(value))
+                yield return $"The answer \"{shown}\" for '{prompt.Name}'{where} is not in its list of values. The report uses it as given.";
     }
 
     // The print matches a parameter's name without regard to case.
@@ -86,14 +86,21 @@ internal static class PrintListAnswers
         catch (Exception e) when (e is InvalidDataException or ArgumentException or IOException) { return []; }
     }
 
-    // One answer in comparable form. A real range, an empty one, a null and an answer of the wrong type are left to the
-    // checks that read the answer. A range whose two ends are one value and both included is a discrete answer.
-    private static string? Value(ParameterDefinition shape, JsonElement item)
+    // One answer in comparable form, and as the warning shows it. A real range, an empty one, a null and an answer of the
+    // wrong type are left to the checks that read the answer. A range whose two ends are one value and both included is a
+    // discrete answer.
+    private static (string Value, string Shown)? Value(ParameterDefinition shape, JsonElement item)
     {
         if (item.ValueKind == JsonValueKind.Object && item.EnumerateObject().Count() == 1 &&
             (item.TryGetProperty("date", out var tagged) || item.TryGetProperty("currency", out tagged)))
             item = tagged;
-        if (item.ValueKind != JsonValueKind.Object) return Text(item) is { } text ? Canonical(shape, text) : null;
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            if (Text(item) is not { } text || Canonical(shape, text) is not { } value) return null;
+            // A number shows as it was given; a long one is cut, so that a warning stays one short line.
+            string shown = shape.Type is "Number" or "Currency" ? text.Trim() : value;
+            return (value, shown.Length > 64 ? shown[..64] + "…" : shown);
+        }
         JsonElement? lower = null, upper = null;
         foreach (var bound in item.EnumerateObject())
         {
@@ -103,7 +110,7 @@ internal static class PrintListAnswers
                 bound.Name.Equals("includeUpper", StringComparison.OrdinalIgnoreCase)) && bound.Value.ValueKind != JsonValueKind.True) return null;
         }
         if (lower is not { } low || upper is not { } high || Value(shape, low) is not { } start || Value(shape, high) is not { } end) return null;
-        return start == end ? start : null;
+        return start.Value == end.Value ? start : null;
     }
 
     private static string? Text(JsonElement item) => item.ValueKind switch
@@ -119,15 +126,17 @@ internal static class PrintListAnswers
     // seconds of the time as written, as NativeParameterPrompt.BindTemporal does.
     private static readonly string[] Temporal = ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"];
 
-    // A number compares by its exact decimal value, as the print keeps a decimal answer: "1.50" is the listed 1.5, and
-    // 1.0000000000000000000000000001 is not the listed 1.
+    // A number compares by the decimal that the print binds: "1.50" is the listed 1.5, 1.0000000000000000000000000001 is
+    // not the listed 1, and 1.00000000000000000000000000001, which a decimal rounds to 1, is. A number beyond a decimal
+    // compares by its exact text.
     private static string? Canonical(ParameterDefinition shape, string text)
     {
         if (shape.Type is "Number" or "Currency")
         {
             try { shape.Canonical(text, "answer"); }
             catch (ArgumentException) { return null; }
-            return ParameterValueLists.DecimalForm(text);
+            return decimal.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal bound)
+                ? ParameterValueLists.DecimalForm(bound.ToString(CultureInfo.InvariantCulture)) : ParameterValueLists.DecimalForm(text);
         }
         // A DateTime answer also takes a civil date at midnight, as the print reads it.
         if (shape.Type == "DateTime" && text.Length == 10) text += "T00:00:00";
@@ -143,21 +152,5 @@ internal static class PrintListAnswers
             string format = shape.Type switch { "Date" => "yyyy-MM-dd", "Time" => "HH:mm:ss", _ => "yyyy-MM-ddTHH:mm:ss" };
             return moment.ToString(format, CultureInfo.InvariantCulture);
         }
-    }
-
-    // A number shows as plain decimal text again: "15e-1" as 1.5.
-    private static string Shown(ParameterDefinition shape, string value)
-    {
-        if (shape.Type is not ("Number" or "Currency") || value == "0") return value;
-        int e = value.IndexOf('e');
-        bool negative = value[0] == '-';
-        string digits = value[(negative ? 1 : 0)..e];
-        // The answer passed the number check, so the exponent stays within a few hundred.
-        int exponent = int.Parse(value[(e + 1)..], CultureInfo.InvariantCulture);
-        string text;
-        if (exponent >= 0) text = digits + new string('0', exponent);
-        else if (digits.Length > -exponent) text = digits[..(digits.Length + exponent)] + "." + digits[(digits.Length + exponent)..];
-        else text = "0." + new string('0', -exponent - digits.Length) + digits;
-        return (negative ? "-" : "") + text;
     }
 }

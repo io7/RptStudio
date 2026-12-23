@@ -328,7 +328,7 @@ public sealed class ParameterListTests : IDisposable
         Assert.EndsWith("1 repeated row with the same value and label was added once.", result.Message);
         string many = Database("CREATE TABLE region (code INTEGER)",
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20001) INSERT INTO region SELECT i FROM n");
-        Assert.Equal("The column has more than 10,000 values. The list is unchanged.",
+        Assert.Equal("The column has more than 20,000 different values. A list of values can hold up to 10,000 values. The list is unchanged.",
             Assert.Throws<ArgumentException>(() => Fetch(many, "Number", "code", null)).Message);
     }
 
@@ -358,6 +358,10 @@ public sealed class ParameterListTests : IDisposable
             Refused("Number", "9007199254740992", [new("9007199254740993")]));
         Assert.Equal([("9007199254740992", null)], Rows(Import("Number", "9007199254740992", replace: true, current: [new("9007199254740993")])));
         Assert.Equal([("0.29", null), ("-0", null), ("1E+300", null)], Rows(Import("Number", "0.29\n-0\n1e300")));
+        // An exponent with many digits is read in full: leading zeros, and one too small for a double.
+        Assert.StartsWith("The value \"1.0000000000000001e0000000000\" on line 2 has more digits", Refused("Number", "1\n1.0000000000000001e0000000000"));
+        Assert.StartsWith("The value \"1e-1000000000\" on line 1 has more digits", Refused("Number", "1e-1000000000"));
+        Assert.Equal([("5", null)], Rows(Import("Number", "5e0000000000")));
     }
 
     private static ParameterListResult Limited(string type, string csv, string? min = null, string? max = null, int? shortest = null, int? longest = null) =>
@@ -438,9 +442,8 @@ public sealed class ParameterListTests : IDisposable
         JsonElement Input(string city) => JsonDocument.Parse(
             "{\"rows\":[{\"CustomerID\":1,\"CustomerName\":\"Alder\",\"CustomerCity\":\"NORTH\"}],\"subreports\":{\"Child\":[{\"CustomerID\":2,\"CustomerName\":\"Birch\",\"CustomerCity\":\"SOUTH\"}]}," +
             "\"subreportParameters\":{\"Child\":{\"City\":\"" + city + "\"}}}").RootElement;
-        string warning = Assert.Single((await PrintedReport.RenderAsync(report, Input("LIMA"))).Warnings);
-        Assert.StartsWith("The answer \"LIMA\" for 'City' in '", warning);
-        Assert.EndsWith("' is not in its list of values. The report uses it as given.", warning);
+        Assert.Equal(["The answer \"LIMA\" for 'City' in 'Child' is not in its list of values. The report uses it as given."],
+            (await PrintedReport.RenderAsync(report, Input("LIMA"))).Warnings);
         Assert.Empty((await PrintedReport.RenderAsync(report, Input("SOUTH"))).Warnings);
     }
 
@@ -459,6 +462,11 @@ public sealed class ParameterListTests : IDisposable
         Assert.Equal([Warning("1.0000000000000000000000000001")],
             (await PrintedReport.RenderAsync(one, Customers("{\"City\":1.0000000000000000000000000001}"))).Warnings);
         Assert.Empty((await PrintedReport.RenderAsync(one, Customers("{\"City\":1.000}"))).Warnings);
+        // The print binds a decimal, which rounds this answer to the listed 1.
+        Assert.Empty((await PrintedReport.RenderAsync(one, Customers("{\"City\":1.00000000000000000000000000001}"))).Warnings);
+        // A long exponent is compared in full and shown as given.
+        Assert.Equal([Warning("5e0000000000")], (await PrintedReport.RenderAsync(numbers, Customers("{\"City\":\"5e0000000000\"}"))).Warnings);
+        Assert.Equal([Warning("1e-70000000")], (await PrintedReport.RenderAsync(one, Customers("{\"City\":\"1e-70000000\"}"))).Warnings);
     }
 
     [Fact]

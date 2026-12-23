@@ -168,11 +168,12 @@ public static class ParameterValueLists
     }
 
     private static readonly System.Text.RegularExpressions.Regex DecimalText =
-        new(@"\A([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,9}))?\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"\A([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?)(\d+))?\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The exact decimal value of a number's text, as sign, significant digits and exponent, so that "1.50", "15e-1" and
-    /// "1.5" match and no range limits the comparison. Null for text that is not a decimal number.
+    /// "1.5" match and no range limits the comparison. Null for text that is not a decimal number. An exponent too large
+    /// for any double gives a form that matches no other text.
     /// </summary>
     internal static string? DecimalForm(string text)
     {
@@ -180,8 +181,10 @@ public static class ParameterValueLists
         string whole = match.Groups[2].Value, fraction = match.Groups[3].Value;
         if (!match.Success || whole.Length + fraction.Length == 0) return null;
         string digits = (whole + fraction).TrimStart('0');
-        long exponent = (match.Groups[4].Success ? long.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture) : 0) - fraction.Length;
         if (digits.Length == 0) return "0";
+        string power = match.Groups[5].Value.TrimStart('0');
+        if (power.Length > 9) return "~" + text.Trim();
+        long exponent = (power.Length == 0 ? 0 : long.Parse(power, CultureInfo.InvariantCulture)) * (match.Groups[4].Value == "-" ? -1 : 1) - fraction.Length;
         int zeros = digits.Length - digits.TrimEnd('0').Length;
         string sign = match.Groups[1].Value == "-" ? "-" : "";
         return sign + digits[..^zeros] + "e" + (exponent + zeros).ToString(CultureInfo.InvariantCulture);
