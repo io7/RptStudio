@@ -8,7 +8,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const OWN = ['Majorsilence.Crystal.Parser.dll', 'RptStudio.Core.dll', 'RptStudio.EditorHost.dll', 'RptStudio.Printing.dll'];
-const CODE = 'src/RptStudio.VSCode/', MANIFEST = 'src/RptStudio.VisualStudio/source.extension.vsixmanifest', NOTICES = 'THIRD-PARTY-NOTICES.md', READ_ME = 'extension/readme.md';
+const CODE = 'src/RptStudio.VSCode/', MANIFEST = 'src/RptStudio.VisualStudio/source.extension.vsixmanifest', NOTICES = 'THIRD-PARTY-NOTICES.md';
 // WebAssembly modules that a build embeds in an assembly.
 const EMBEDDED = {'RptStudio.Core.dll': 'src/RptStudio.Formulas/engine.wasm', 'RptStudio.Printing.dll': 'src/RptStudio.SavedRows/reader.wasm'};
 const ENGINE_TEXTS = {'THIRD-PARTY-LICENSES.txt': 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt', 'PRINTING-LICENSES.txt': 'src/RptStudio.Printing/PRINTING-LICENSES.txt'};
@@ -19,7 +19,7 @@ const PLATFORMS = ['unix', 'linux', 'linux-x64', 'linux-arm64', 'osx', 'osx-x64'
 const EDITORS = {
   'VS Code': {
     engine: 'extension/engine/', workflow: 'VS Code editor', artifact: 'RptStudio-VSCode',
-    copies: {'extension/package.json': CODE + 'package.json', [READ_ME]: CODE + 'README.md', 'extension/LICENSE.txt': 'LICENSE', ['extension/' + NOTICES]: NOTICES},
+    copies: {'extension/package.json': CODE + 'package.json', 'extension/readme.md': CODE + 'README.md', 'extension/LICENSE.txt': 'LICENSE', ['extension/' + NOTICES]: NOTICES},
     generated: ['[Content_Types].xml', 'extension.vsixmanifest']
   },
   'Visual Studio': {
@@ -108,14 +108,16 @@ function readSource(root) {
   if (changed) problems.push('The checkout has changes that are not in the commit: ' + changed.split('\n').map(line => line.slice(3)).join(', ') + '.');
   return {root, read, version, problems, commit: git('rev-parse', 'HEAD'), parser: git('rev-parse', 'HEAD:vendor/majorsilence.crystal'),
     sdk: json(read('global.json')).sdk.version, notices: text(read(NOTICES)),
-    ids: {'VS Code': `${extension.publisher}.${extension.name}`, 'Visual Studio': `${identity(manifest, 'Publisher')}.${identity(manifest, 'Id')}`}};
+    ids: {'VS Code': `${extension.name} from ${extension.publisher}`, 'Visual Studio': `${identity(manifest, 'Id')} from ${identity(manifest, 'Publisher')}`}};
 }
 
 // The design page of the VS Code editor. The build puts it together from several files, so the same script writes it again.
-function designPage(root) {
+function designPage(source) {
+  const script = CODE + 'scripts/build.cjs';
+  if (!source.read(script).includes('process.argv[2]')) throw new Error(`${script} of this commit cannot write the design page alone. The commit is older than this check.`);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rptstudio-page-'));
   try {
-    execFileSync(process.execPath, [path.join(root, CODE, 'scripts/build.cjs'), folder], {stdio: ['ignore', 'ignore', 'inherit']});
+    execFileSync(process.execPath, [path.join(source.root, script), folder], {stdio: ['ignore', 'ignore', 'inherit']});
     return fs.readdirSync(folder).map(name => ['extension/media/' + name, text(fs.readFileSync(path.join(folder, name)))]);
   } finally { fs.rmSync(folder, {recursive: true, force: true}); }
 }
@@ -157,16 +159,14 @@ function checkPackage(name, data, source) {
   for (const [file, origin] of Object.entries(ENGINE_TEXTS)) same[folder + file] = origin;
   if (editor === 'VS Code') {
     for (const [, script] of source.read(CODE + '.vscodeignore').toString().matchAll(/^!([\w-]+\.js)\r?$/gm)) same['extension/' + script] = CODE + script;
-    for (const [file, content] of designPage(source.root)) {
+    for (const [file, content] of designPage(source)) {
       known.add(file);
       if (files.has(file) && text(files.get(file)) !== content) problems.push(`${file} differs from the page that this commit builds.`);
     }
   }
-  // The packaging tool can change the targets of the links in the read-me.
-  const words = (file, data) => file === READ_ME ? text(data).replace(/\]\([^)]*\)/g, ']()') : text(data);
   for (const [file, origin] of Object.entries(same)) {
     known.add(file);
-    if (files.has(file) && words(file, files.get(file)) !== words(file, source.read(origin))) problems.push(`${file} differs from ${origin} in this commit.`);
+    if (files.has(file) && text(files.get(file)) !== text(source.read(origin))) problems.push(`${file} differs from ${origin} in this commit.`);
   }
   for (const file of known) if (!files.has(file)) problems.push(`${file} is missing from the package.`);
   for (const file of files.keys()) if (!known.has(file)) problems.push(`${file} does not belong in the package.`);
@@ -175,7 +175,7 @@ function checkPackage(name, data, source) {
   const versions = {}, installed = files.get('extension.vsixmanifest');
   if (installed) {
     versions['extension.vsixmanifest'] = [identity(installed, 'Version')];
-    const id = `${identity(installed, 'Publisher')}.${identity(installed, 'Id')}`;
+    const id = `${identity(installed, 'Id')} from ${identity(installed, 'Publisher')}`;
     if (id !== source.ids[editor]) problems.push(`extension.vsixmanifest installs ${id}, this commit has ${source.ids[editor]}.`);
   }
   if (files.has('manifest.json')) versions['manifest.json'] = [json(files.get('manifest.json')).version];
@@ -254,13 +254,14 @@ function main(args) {
   const at = args.indexOf('--source');
   const root = at < 0 ? path.resolve(__dirname, '..') : path.resolve(args.splice(at, 2)[1]);
   if (!args.length) throw new Error('Usage: node tools/check-package.cjs [--source <checkout>] <package.vsix>...');
-  for (const file of args) fs.rmSync(file + '.record.json', {force: true});
-  const source = readSource(root);
-  let failed = false;
+  let source, unreadable, failed = false;
+  try { source = readSource(root); } catch (error) { unreadable = error; }
   for (const file of args) {
     const name = path.basename(file), target = file + '.record.json';
     let result;
     try {
+      fs.rmSync(target, {force: true});
+      if (unreadable) throw unreadable;
       result = checkPackage(name, fs.readFileSync(file), source);
     } catch (error) { result = {problems: [error.message]}; }
     if (result.problems.length) {
