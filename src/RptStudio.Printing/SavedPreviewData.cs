@@ -10,7 +10,7 @@ internal static class SavedPreviewData
 {
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
-        using var config = new Config().WithFuelConsumption(true);
+        using var config = FormulaEngine.LimitedConfig();
         var engine = new Engine(config);
         using var wasm = typeof(SavedPreviewData).Assembly.GetManifestResourceStream("RptStudio.SavedRows.wasm")!;
         return (engine, Module.FromStream(engine, "saved report rows", wasm));

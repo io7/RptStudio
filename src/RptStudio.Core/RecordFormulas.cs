@@ -42,6 +42,8 @@ internal sealed class FormulaInputs
             .Concat(report.Fields.OfType<DatabaseField>().Select(f => (f.TableName, f.ColumnName, f.DataType)));
 
     internal FormulaNulls? Nulls { get; }
+    // "Database Server is Case-Insensitive", which text comparisons follow.
+    internal bool IgnoreTextCase { get; }
     internal SavedReportClock? Modification { get; }
     internal IReadOnlyDictionary<string, int> Types { get; }
     internal IReadOnlyDictionary<string, NativeParameterPrompt> Prompts { get; }
@@ -49,6 +51,7 @@ internal sealed class FormulaInputs
         SavedReportClock? modification = null, IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null)
     {
         Nulls = nulls;
+        IgnoreTextCase = report.CaseInsensitiveStrings;
         Modification = modification;
         Prompts = prompts ?? new Dictionary<string, NativeParameterPrompt>();
         var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -197,7 +200,7 @@ internal static class RecordFormulas
             {
                 var rawPrompts = JsonSerializer.SerializeToElement(promptValues);
                 boundPrompts = layout.Inputs != null ? layout.Inputs.Bind(rawPrompts) : rawPrompts;
-                ValidateRanges(boundPrompts, prompts);
+                ValidateRanges(boundPrompts, prompts, layout.Inputs?.IgnoreTextCase == true);
             }
             var evaluator = new RowEvaluator(layout, rules, printClock, boundPrompts);
 
@@ -217,7 +220,7 @@ internal static class RecordFormulas
                     if (batch[i].EnumerateObject().Any(field => prompts.ContainsKey(field.Name)))
                     {
                         RequireSelectionAnswers(bound[i], prompts);
-                        ValidateRanges(bound[i], prompts);
+                        ValidateRanges(bound[i], prompts, layout.Inputs?.IgnoreTextCase == true);
                     }
                     else if (!checkedGlobal)
                     {
@@ -273,9 +276,8 @@ internal static class RecordFormulas
         }
     }
 
-    // BindRanges has already normalized numeric and temporal endpoints. Print uses
-    // report-specific collation and padding for text that the interpreter cannot match.
-    private static void ValidateRanges(JsonElement values, Dictionary<string, NativeParameterPrompt> prompts)
+    // BindRanges has already normalized numeric and temporal endpoints.
+    private static void ValidateRanges(JsonElement values, Dictionary<string, NativeParameterPrompt> prompts, bool ignoreCase)
     {
         if (prompts.Count == 0) return;
         foreach (var field in values.EnumerateObject())
@@ -287,8 +289,6 @@ internal static class RecordFormulas
                     throw new ArgumentException($"Supply a value for required parameter '{prompt.Name}'.");
                 continue;
             }
-            if (prompt.NativeType == 11)
-                throw new ArgumentException($"Use print preview for record selection with the text range '{prompt.Name}'.");
             if (prompt.Multiple)
                 foreach (var interval in field.Value.EnumerateArray()) CheckBounds(interval);
             else CheckBounds(field.Value);
@@ -300,6 +300,7 @@ internal static class RecordFormulas
                 bool reversed = prompt.NativeType switch
                 {
                     6 => lo.GetDecimal() > hi.GetDecimal(),
+                    11 => FormulaEngine.CompareText(lo.GetString()!, hi.GetString()!, ignoreCase) > 0,
                     7 => lo.GetProperty("currency").GetDecimal() > hi.GetProperty("currency").GetDecimal(),
                     _ => string.CompareOrdinal(lo.GetProperty("date").GetString(), hi.GetProperty("date").GetString()) > 0
                 };

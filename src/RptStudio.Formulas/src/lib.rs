@@ -1,5 +1,6 @@
 mod basic;
 mod culture;
+mod divisions;
 mod functions;
 mod print_state;
 mod ranges;
@@ -71,6 +72,11 @@ struct GroupField {
 struct Bindings {
     numeric_text: bool,
     array_operation: bool,
+    text_comparison: bool,
+    zero_divisor: bool,
+    literal_equality: bool,
+    excluded_text: bool,
+    computed_position: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
     assigned_names: HashSet<String>,
@@ -125,6 +131,11 @@ struct Request {
     #[serde(default, rename = "printModifications")]
     print_modifications: Vec<Option<SavedReportClock>>,
     nulls: Option<FormulaNulls>,
+    // The report's case option. Text comparisons follow it, and none is made without it.
+    #[serde(rename = "ignoreCase")]
+    ignore_case: Option<bool>,
+    #[serde(default, rename = "printIgnoreCase")]
+    print_ignore_case: Vec<Option<bool>>,
     #[serde(default, rename = "printNulls")]
     print_nulls: Vec<Option<FormulaNulls>>,
     #[serde(default, rename = "printScripts")]
@@ -175,6 +186,7 @@ struct Row<'a> {
     has_group_order: bool,
     selections: Option<&'a SelectionText>,
     nulls: Option<&'a FormulaNulls>,
+    ignore_case: Option<bool>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -267,7 +279,54 @@ impl Row<'_> {
     }
 }
 
+// The host orders text, so that a formula and the print's own ranges share one definition: trailing
+// spaces do not count, and case counts only when the report heeds it.
+#[cfg(target_arch = "wasm32")]
+fn compare_text(left: &str, right: &str, ignore_case: bool) -> std::cmp::Ordering {
+    #[link(wasm_import_module = "rptstudio")]
+    unsafe extern "C" {
+        fn compare_text(
+            left: *const u8,
+            left_length: usize,
+            right: *const u8,
+            right_length: usize,
+            ignore_case: u32,
+        ) -> i32;
+    }
+    // SAFETY: the host reads the two strings and returns. It keeps no pointer.
+    let order = unsafe {
+        compare_text(
+            left.as_ptr(),
+            left.len(),
+            right.as_ptr(),
+            right.len(),
+            u32::from(ignore_case),
+        )
+    };
+    order.cmp(&0)
+}
+
+// Native tests have no host. They get the same rule in plain character order.
+#[cfg(not(target_arch = "wasm32"))]
+fn compare_text(left: &str, right: &str, ignore_case: bool) -> std::cmp::Ordering {
+    let (left, right) = (left.trim_end_matches(' '), right.trim_end_matches(' '));
+    if ignore_case {
+        left.to_lowercase().cmp(&right.to_lowercase())
+    } else {
+        left.cmp(right)
+    }
+}
+
 impl EvalContext for Row<'_> {
+    fn compare_text(&self, left: &str, right: &str) -> Option<std::cmp::Ordering> {
+        self.ignore_case
+            .map(|ignore_case| compare_text(left, right, ignore_case))
+    }
+
+    fn ignores_text_case(&self) -> bool {
+        self.ignore_case == Some(true)
+    }
+
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
         self.variables(scope, name)?
             .borrow()
@@ -319,7 +378,8 @@ impl EvalContext for Row<'_> {
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
         if let Some(query) = name.strip_prefix(ranges::QUERY) {
             let argument = self.range_argument.take()?;
-            return match ranges::query(query, argument) {
+            let text = |a: &str, b: &str| self.compare_text(a, b).unwrap_or_else(|| a.cmp(b));
+            return match ranges::query(query, argument, &text) {
                 Ok(value) => Some(value),
                 Err(message) => {
                     self.error.borrow_mut().get_or_insert(message.into());
@@ -597,7 +657,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
         NullTreatment::Exception
     };
     let result = eval_with(ast, row, nulls).map_err(|error| RowError {
-        native: matches!(error, EvalError::Formula(_)),
+        native: matches!(error, EvalError::Formula(_) | EvalError::DivideByZero),
         message: error.to_string(),
     })?;
     Ok(match (formula.result_kind, result) {
@@ -988,6 +1048,7 @@ fn check(
     let custom = formula.function_name.as_deref();
     let (mut ast, mut diagnostics, scopes, offsets) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
+    let zero_division = divisions::reached(&ast, formula, &offsets);
     let record_layout = record_layout::analyze(&ast, formula.basic, functions);
     let lookup = |kind, name: &str| {
         types
@@ -1073,7 +1134,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -1165,6 +1226,11 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                     .print_nulls
                     .get(script.scope)
                     .and_then(Option::as_ref),
+                ignore_case: request
+                    .print_ignore_case
+                    .get(script.scope)
+                    .copied()
+                    .flatten(),
                 values,
                 shared: Some(&state.shared),
                 globals: Some(
@@ -1202,7 +1268,13 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 }
                 Err(error) => Err(error.message),
             };
-            results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
+            match result {
+                Ok(value) => results.push(value),
+                // The caller loses every result of this request, so it needs to know which event failed.
+                Err(e) => {
+                    return Ok(json!({"error": format!("@{}: {e}", script.name), "event": index}));
+                }
+            }
         }
         if let Some(keep) = request.save_values {
             return Ok(json!({"results": results, "state": state.save(&keep)}));
@@ -1226,6 +1298,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             selections: request.selections.as_ref(),
             modification: request.modification.as_ref(),
             nulls: request.nulls.as_ref(),
+            ignore_case: request.ignore_case,
             values: row_values(record)?,
             shared: None,
             globals: None,
@@ -1290,7 +1363,7 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
 }
 
 // Each .NET preview owns its own Wasm instance. Only these two bounded, linear
-// memory buffers cross the boundary. The module has no host imports.
+// memory buffers cross the boundary. Its one host import orders two strings.
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -1347,7 +1420,11 @@ mod array_tests {
             "printFunctions": [{}],
             "events": [{"script": 0, "instance": 0, "values": {}}]
         });
-        preview(request.to_string().as_bytes()).map(|answer| answer["results"][0].clone())
+        let answer = preview(request.to_string().as_bytes())?;
+        match answer["error"].as_str() {
+            Some(error) => Err(error.into()),
+            None => Ok(answer["results"][0].clone()),
+        }
     }
 
     #[test]
@@ -1937,7 +2014,11 @@ mod numeric_text_tests {
             "printFunctions": [{}],
             "events": [{"script": 0, "instance": 0, "values": {}}]
         });
-        preview(request.to_string().as_bytes()).map(|answer| answer["results"][0].clone())
+        let answer = preview(request.to_string().as_bytes())?;
+        match answer["error"].as_str() {
+            Some(error) => Err(error.into()),
+            None => Ok(answer["results"][0].clone()),
+        }
     }
 
     // The same call as a Crystal ToText, a Crystal CStr, a Basic CStr and a Basic ToText.
@@ -2122,5 +2203,110 @@ mod numeric_text_tests {
         let picture = "ToText(#1/31/2023#, \"x yyyy\")";
         assert_eq!(checked(picture, false), Json::Null);
         assert_eq!(record(picture, false), json!({"value": "x 2023"}));
+    }
+}
+
+#[cfg(test)]
+mod operation_tests {
+    use super::preview;
+    use serde_json::{Value as Json, json};
+
+    fn record(text: &str, basic: bool, ignore_case: bool) -> Json {
+        over(&json!({"crew.name": "iris  ", "crew.low": 0.0}), text, basic, ignore_case)
+    }
+
+    fn over(row: &Json, text: &str, basic: bool, ignore_case: bool) -> Json {
+        let request = json!({
+            "rows": [row],
+            "definitions": {},
+            "rules": [{"id": "case", "formula": {"text": text, "basic": basic}}],
+            "reportDate": "2026-01-01",
+            "preferInputs": false,
+            "ignoreCase": ignore_case
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        answer["results"][0]["case"].clone()
+    }
+
+    #[test]
+    fn text_follows_the_report_option_and_ignores_trailing_spaces() {
+        let null = json!({"crew.name": null});
+        for (text, answer) in [
+            ("{crew.name} = \"\"", json!(true)),
+            ("\"\" <> {crew.name}", json!(false)),
+            ("{crew.name} = \"\" Or {crew.name} In [\"ADA\"]", json!(true)),
+            ("{crew.name} In [\"ADA\"] Or {crew.name} = \"\"", Json::Null),
+        ] {
+            assert_eq!(over(&null, text, false, true)["value"], answer, "{text}");
+        }
+        for (text, ignoring, heeding) in [
+            ("{crew.name} = \"IRIS\"", true, false),
+            ("{crew.name} In [\"ADA\", \"IRIS\"]", true, false),
+            ("{crew.name} In [\"ada\", \"iris\"]", true, true),
+            ("{crew.name} In \"IRA\" To \"IRIS\"", true, false),
+            ("{crew.name} StartsWith \"IR\"", true, false),
+            ("{crew.name} Like \"IR*\"", true, false),
+            ("StrCmp({crew.name}, \"IRIS\") = 0", false, false),
+        ] {
+            assert_eq!(record(text, false, true), json!({"value": ignoring}), "{text}");
+            assert_eq!(record(text, false, false), json!({"value": heeding}), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_refused_operand_names_the_reason() {
+        let zero = "Division by zero.";
+        let start = "Start position is less than 1 or not an integer.";
+        let length = "String length is less than 0 or not an integer.";
+        for (text, error) in [
+            ("1 / {crew.low}", zero),
+            ("7 Mod 0.4", zero),
+            ("7 \\ 0.4", zero),
+            ("Mid(\"abc\", {crew.low})", start),
+            ("Mid(\"abc\", 1.5)", start),
+            ("Left(\"abc\", {crew.low} - 1)", length),
+        ] {
+            for (text, basic) in [(text.to_string(), false), (format!("Formula = {text}"), true)] {
+                assert_eq!(
+                    record(&text, basic, true),
+                    json!({"error": error, "nativeError": true}),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(record("7.5 Mod 2.5", false, true), json!({"value": 2.0}));
+        assert_eq!(record("1 / 0.4", false, true), json!({"value": 2.5}));
+        assert_eq!(record("30 % 40", false, true), json!({"value": 75.0}));
+    }
+
+    // The condition reaches a division only where the formula does.
+    #[test]
+    fn the_division_condition_follows_the_branches() {
+        let zero = |divisor: &str| format!("(Not IsNull({divisor}) And (({divisor}) = 0))");
+        for (text, basic, condition) in [
+            ("1 / {t.a}", false, json!(zero("{t.a}"))),
+            ("Formula = 1 / {t.a}", true, json!(zero("{t.a}"))),
+            ("If {t.a} = 0 Then 0 Else 1 / {t.a}", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And {}))", zero("{t.a}")))),
+            ("{t.a} > 0 And 1 / {t.a} > 2", false, json!(format!("(Not IsNull({{t.a}}) And (({{t.a}} > 0) And {}))", zero("{t.a}")))),
+            ("{@Margin} * 2", false, json!("\u{1}@Margin\u{1}")),
+            ("{t.a} / 0.4", false, Json::Null),
+            // A null field ends the formula before the division.
+            ("{t.b} / {t.a}", false, json!("(Not IsNull({t.b}) And Not IsNull({t.a}) And (({t.a}) = 0))")),
+            ("{t.a} / Sum({t.b})", false, json!("(Not IsNull({t.a}) And (Not IsNull(Sum({t.b})) And (Sum({t.b})) = 0))")),
+            ("Sum({t.b}) / {t.a}", false, json!(zero("{t.a}"))),
+            ("Switch({t.a} = 0, 7, True, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And ((True) And {})))", zero("{t.a}")))),
+            ("Choose({t.b}, 1, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}}) = 2 And {}))", zero("{t.a}")))),
+            ("If {t.b} = \"\" Then 1 / {t.a} Else 0", false, json!(format!("(({{t.b}} = \"\") And {})", zero("{t.a}")))),
+            ("Previous({t.b}) / {t.a}", false, Json::Null),
+            ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
+        ] {
+            let request = json!({
+                "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+                "preferInputs": false, "types": {"t.a": 6},
+                "checks": [{"text": text, "basic": basic}],
+            });
+            let answer = preview(request.to_string().as_bytes()).expect("the check runs");
+            assert_eq!(answer["checks"][0]["zeroDivision"], condition, "{text}");
+        }
     }
 }

@@ -123,10 +123,10 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
-- A formula that divides by zero prints ∞. There is no warning.
+- A formula that divides by zero stops the print and names the formula. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
 - A formatting formula on an object in Details that reads a summary or a running total is ignored. There is no warning.
 - A page footer with a database field or a running total can be missing on the page before the report footer.
-- `Mid` can print wrong text for later rows after a row where the start position is below 1.
+- An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
 - A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
 - Some properties are saved but not printed, such as text rotation, vertical alignment, and the border and shadow of a picture.
 - 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.

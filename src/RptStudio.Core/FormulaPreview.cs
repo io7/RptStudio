@@ -33,9 +33,17 @@ internal static partial class FormulaEngine
     }
     internal static bool ReachedLimit(Exception ex) => ex.Data.Contains(LimitMark);
 
+    private const string EventMark = "RptStudio.FormulaEvent";
+    // The index of the print event whose formula failed.
+    internal static int? FailedEvent(Exception ex) => ex.Data[EventMark] as int?;
+
+    // Wasmtime's signal handlers take the processor fault of an integer division by zero away from .NET, also one in the
+    // report engine's own code. A later garbage collection then hangs or ends the process. Explicit checks need no handler.
+    internal static Config LimitedConfig() => new Config().WithFuelConsumption(true).WithSignalsBasedTraps(false);
+
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
-        using var config = new Config().WithFuelConsumption(true);
+        using var config = LimitedConfig();
         var engine = new Engine(config);
         using var source = typeof(FormulaEngine).Assembly.GetManifestResourceStream("RptStudio.Formulas.wasm")!;
         return (engine, Module.FromStream(engine, "report formulas", source));
@@ -92,7 +100,7 @@ internal static partial class FormulaEngine
         var nulls = inputs?.Nulls;
         if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
             nulls = null;
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, modification = inputs?.Modification,
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, ignoreCase = inputs?.IgnoreTextCase, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
         if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
@@ -127,7 +135,8 @@ internal static partial class FormulaEngine
     }
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
-        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance, bool NumericText, bool ArrayOperation = false);
+        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance, bool NumericText, bool ArrayOperation = false,
+        bool TextComparison = false, bool LiteralEquality = false, bool ExcludedText = false, bool ZeroDivisor = false, string? ZeroDivision = null, bool ComputedPosition = false);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,
@@ -142,6 +151,11 @@ internal static partial class FormulaEngine
         return result;
     }
 
+    // The one order of text in a comparison, a list or a range: trailing spaces do not count, and the culture of
+    // the machine does not either. The report's case option decides whether case does.
+    internal static int CompareText(string left, string right, bool ignoreCase) =>
+        string.Compare(left.TrimEnd(' '), right.TrimEnd(' '), ignoreCase, CultureInfo.InvariantCulture);
+
     private static T Call<T>(byte[] request, Func<JsonElement, T> read)
     {
         try
@@ -151,6 +165,12 @@ internal static partial class FormulaEngine
             store.SetLimits(memorySize: 64 * 1024 * 1024);
             store.Fuel = 100_000_000;
             using var linker = new Linker(runtime.Engine);
+            linker.DefineFunction("rptstudio", "compare_text",
+                (Caller caller, int left, int leftLength, int right, int rightLength, int ignoreCase) =>
+                {
+                    var text = caller.GetMemory("memory")!;
+                    return CompareText(text.ReadString(left, leftLength, Encoding.UTF8), text.ReadString(right, rightLength, Encoding.UTF8), ignoreCase != 0);
+                });
             var instance = linker.Instantiate(store, runtime.Module);
             var memory = instance.GetMemory("memory")!;
             int start = instance.GetFunction<int,int>("input")!(request.Length);
@@ -159,7 +179,12 @@ internal static partial class FormulaEngine
             int size = (int)result;
             if (size is < 0 or > 4 * 1024 * 1024) throw AtLimit(new InvalidDataException("The formula result exceeds 4 MiB."));
             using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
-            if (response.RootElement.TryGetProperty("error", out var error)) throw new ArgumentException(error.GetString());
+            if (response.RootElement.TryGetProperty("error", out var error))
+            {
+                var failure = new ArgumentException(error.GetString());
+                if (response.RootElement.TryGetProperty("event", out var at)) failure.Data[EventMark] = at.GetInt32();
+                throw failure;
+            }
             return read(response.RootElement);
         }
         catch (WasmtimeException ex) { throw AtLimit(new InvalidDataException("The formula preview exceeded its execution limits.", ex)); }

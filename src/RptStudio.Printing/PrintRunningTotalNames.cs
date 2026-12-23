@@ -108,12 +108,14 @@ internal static class PrintRunningTotalNames
         string Reference(string field) => field.StartsWith('#') && aliases.TryGetValue(field[1..], out string? name) ? "#" + name : field;
         string? Condition(string? text, RunningTotalCondition kind) =>
             text == null ? null : kind == RunningTotalCondition.OnFormula ? Rename(text) : Reference(text);
-        string Rename(string text, bool basic = false)
-        {
-            foreach (var (name, alias) in aliases)
-                text = FormulaReferences.Rename(text, basic, "#" + name, "#" + alias);
-            return text;
-        }
+        string Rename(string text, bool basic = false) => PrintRunningTotalNames.Rename(text, basic, aliases);
+    }
+
+    internal static string Rename(string text, bool basic, Dictionary<string, string>? aliases)
+    {
+        foreach (var (name, alias) in aliases ?? [])
+            text = FormulaReferences.Rename(text, basic, "#" + name, "#" + alias);
+        return text;
     }
 
     // Inline fields in a caption use the same print names as placed fields.

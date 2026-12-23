@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Irony.Parsing;
 using Majorsilence.Crystal.Converter.Formula;
@@ -43,12 +44,15 @@ internal static class PrintParameters
 
     internal static IReadOnlyList<RangePrompt> Apply(ReportDefinition report, RuntimeOverrides overrides,
         Dictionary<string, List<ParameterInterval>> ranges, JsonElement data, JsonElement edits = default,
-        IReadOnlySet<string>? interpreted = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
-        IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null)
+        PrintScripts.RecordFormulaNames? interpreted = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
+        IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null, ReportLayout? layout = null)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var parameters)) Read(parameters);
         if (edits.ValueKind != JsonValueKind.Undefined) Read(edits);
+        if (layout != null)
+            ReportEngineFormulas.RestoreUnanswered(report, layout, interpreted, field => ranges.ContainsKey(field.Name) ||
+                overrides.Parameters.GetValueOrDefault(field.Name) != null || prompts?.GetValueOrDefault(field.Name)?.Optional == true);
         RewriteOptionalParameters(report, overrides, ranges, recurseSubreports: false);
         if (ranges.Count == 0) return [];
         foreach (var (name, intervals) in ranges)
@@ -155,7 +159,7 @@ internal static class PrintParameters
                     if (ranges.ContainsKey(field.Name)) throw new ArgumentException($"Supply lower and upper bounds for '{field.Name}'.");
                     overrides.Parameters[field.Name] = v.ValueKind switch
                     {
-                        JsonValueKind.String => v.GetString(),
+                        JsonValueKind.String => Typed(field, v.GetString()!),
                         JsonValueKind.Number => v.GetDecimal(),
                         JsonValueKind.True => true,
                         JsonValueKind.False => false,
@@ -165,6 +169,15 @@ internal static class PrintParameters
             }
         }
     }
+
+    // A link of an on-demand subreport carries its value as the text that the report engine writes. The formula engine
+    // compares it as a number or a Boolean.
+    private static object Typed(ParameterField field, string text) =>
+        field.DataType == "Boolean" && bool.TryParse(text, out bool truth) ? truth
+            : field.DataType is not ("Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency") ? text
+            : int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int whole) ? whole
+            : decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number) ||
+                decimal.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out number) ? number : text;
 
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,
     // surrounding Boolean operators and predicates belonging to other fields keep their meaning.

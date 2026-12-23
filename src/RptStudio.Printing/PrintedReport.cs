@@ -83,7 +83,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var prompts = layout.Inputs?.Prompts;
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
-        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts);
+        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts, layout);
         NativeParameterPrompt.RequireAnswers(layout, overrides.Parameters.Keys.Select(n => "?" + n), PrintParameters.Uses(parsed.Report, layout));
         string[] unlisted = [.. PrintListAnswers.Warnings(template, data, rangeEdits, prompts), .. PrintListAnswers.SubreportWarnings(parsed.Report, layout, data)];
         // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the

@@ -37,9 +37,11 @@ pub(super) fn call(node: &mut Node, name: &str, argument: Node) {
     ]);
 }
 
-fn order(left: &Value, right: &Value) -> Result<Ordering, String> {
+type TextOrder<'a> = &'a dyn Fn(&str, &str) -> Ordering;
+
+fn order(left: &Value, right: &Value, text: TextOrder) -> Result<Ordering, String> {
     let result = match (left, right) {
-        (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
+        (Value::Str(a), Value::Str(b)) => Some(text(a, b)),
         (Value::Date(a), Value::Date(b)) => Some(a.cmp(b)),
         (Value::Time(a), Value::Time(b)) => Some(a.cmp(b)),
         (Value::DateTime(ad, at), Value::DateTime(bd, bt)) => Some((ad, at).cmp(&(bd, bt))),
@@ -81,7 +83,7 @@ fn endpoint(value: &Value, lower: bool) -> Result<Option<(&Value, bool)>, String
     Ok((!bound.is_null()).then_some((bound, included)))
 }
 
-pub(super) fn query(name: &str, argument: Value) -> Result<Value, String> {
+pub(super) fn query(name: &str, argument: Value, text: TextOrder) -> Result<Value, String> {
     if name == "range" || name == "range array" {
         fn single(value: Value) -> Result<Value, String> {
             if matches!(value, Value::Range { .. } | Value::Null) {
@@ -122,7 +124,7 @@ pub(super) fn query(name: &str, argument: Value) -> Result<Value, String> {
         };
         outer = match outer {
             None => Some((value, included)),
-            Some((current, was_included)) => match order(value, current)? {
+            Some((current, was_included)) => match order(value, current, text)? {
                 Ordering::Equal => Some((current, included || was_included)),
                 Ordering::Less if lower => Some((value, included)),
                 Ordering::Greater if !lower => Some((value, included)),

@@ -31,6 +31,9 @@ internal sealed partial class PrintVariables
         internal string? CallError { get; init; }
         internal bool EmbeddedValue => Condition?.Property == PrintTextElements.PrintedValue;
     }
+    // The first printed value that divides by zero.
+    internal string? DivisionError { get; private set; }
+
     private sealed record HelperScript(int Script, string[] Callees, bool CanRedisplay);
     private sealed record Calls(HelperScript[] Helpers, string[] Callees);
     private sealed record VariableKey(string? Report, string Name);
@@ -1174,6 +1177,8 @@ internal sealed partial class PrintVariables
         bool measuring = false, PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null,
         IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null)
     {
+        // An earlier pass can know fewer pages. The last one decides.
+        DivisionError = null;
         var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
         if (pageLabel != null)
         {
@@ -1290,6 +1295,8 @@ internal sealed partial class PrintVariables
             if (occurrences.Count == 0) return;
             var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(Occurrence Printed, int[] Results)>();
+            // Every run of a value on the page, also a first run that the page header's later run replaces.
+            var printedValues = new HashSet<int>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var repeatedValues = new Dictionary<(int Scope, int Instance, string Name, int Section, int Page, int Row), int>();
             var started = new HashSet<(int Scope, int Instance)>();
@@ -1302,8 +1309,20 @@ internal sealed partial class PrintVariables
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
             BuildEvents();
             string? failure = null;
-            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock,
-                error => failure ??= error.Message, oneSymbolScripts.ContainsKey);
+            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock, Failed, oneSymbolScripts.ContainsKey);
+
+            // A printed value that divides by zero, itself or in a formula it reads, stops the print. A format keeps its saved
+            // setting. Only the first failure counts: the formulas after it run without the variables that it lost.
+            void Failed(Exception error)
+            {
+                if (failure != null) return;
+                failure = error.Message;
+                if (FormulaEngine.FailedEvent(error) is not int at || failure != "@" + scripts[events[at].Script].Name + PrintDivisions.Message) return;
+                var readers = new HashSet<int> { at };
+                for (int i = at + 1; i < events.Count; i++)
+                    if (events[i].EarlierValues?.Values.Any(readers.Contains) == true) readers.Add(i);
+                if (readers.Overlaps(printedValues)) DivisionError = failure;
+            }
 
             void BuildEvents()
             {
@@ -1390,6 +1409,8 @@ internal sealed partial class PrintVariables
                         Page: script.NeedsPage ? pageNumbers[printed.Page] : null,
                         Record: script.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
                 }
+                printedValues.UnionWith(result.Where((_, i) => !tabScripts.Contains(site.Scripts[i]) &&
+                    scripts[site.Scripts[i]].Property is null or PrintTextElements.PrintedValue));
                 if (redisplaying) cellsToFormat[slot] = (printed, result);
                 else { slot = cellsToFormat.Count; cellsToFormat.Add((printed, result)); }
                 return slot;

@@ -94,7 +94,12 @@ pub(super) fn apply_unary(code: u8, v: Value) -> Result<Value, EvalError> {
 
 /// Apply a binary operator to two already-evaluated values. `And`/`Or` reach it only when the left
 /// operand did not decide them ([`short_circuits`]). Shared by the tree-walker and the bytecode VM.
-pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalError> {
+pub(super) fn apply_binary(
+    code: u8,
+    l: Value,
+    r: Value,
+    ctx: &dyn EvalContext,
+) -> Result<Value, EvalError> {
     // `<>` against several values could mean "none of them" or "differs from any of them". Refuse
     // it, also where the single value is null.
     if code == op::NE && (single_against_array(&l, &r) || single_against_array(&r, &l)) {
@@ -135,7 +140,9 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
                 Ok(a / b)
             }
         }),
+        // `\` and `Mod` round both operands to whole numbers first, half away from zero: 7.5 Mod 2 is 0.
         op::BACKSLASH => numeric(l, r, "`\\`", |a, b| {
+            let (a, b) = (a.round(), b.round());
             if b == 0.0 {
                 Err(EvalError::DivideByZero)
             } else {
@@ -143,6 +150,7 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
             }
         }),
         op::MOD => numeric(l, r, "Mod", |a, b| {
+            let (a, b) = (a.round(), b.round());
             if b == 0.0 {
                 Err(EvalError::DivideByZero)
             } else {
@@ -171,12 +179,12 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
         }
         // The designer writes `{Field} = {?Param}` for a multiple-value parameter too, so a single
         // value against an array is membership. Its elements are values, ranges or both.
-        op::EQ if single_against_array(&l, &r) => value_in(&l, &r),
-        op::EQ if single_against_array(&r, &l) => value_in(&r, &l),
-        op::EQ | op::CASE_EQ => Ok(Value::Bool(values_eq(&l, &r)?)),
-        op::NE | op::CASE_NE => Ok(Value::Bool(!values_eq(&l, &r)?)),
+        op::EQ if single_against_array(&l, &r) => value_in(&l, &r, ctx),
+        op::EQ if single_against_array(&r, &l) => value_in(&r, &l, ctx),
+        op::EQ | op::CASE_EQ => Ok(Value::Bool(values_eq(&l, &r, ctx)?)),
+        op::NE | op::CASE_NE => Ok(Value::Bool(!values_eq(&l, &r, ctx)?)),
         op::LT | op::GT | op::GE | op::LE => {
-            let ord = compare(&l, &r)?;
+            let ord = compare(&l, &r, ctx)?;
             Ok(Value::Bool(match code {
                 op::LT => ord.is_lt(),
                 op::GT => ord.is_gt(),
@@ -191,13 +199,18 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
             lo_incl: code == op::RANGE_TO || code == op::RANGE_HI_EXCL,
             hi_incl: code == op::RANGE_TO || code == op::RANGE_LO_EXCL,
         }),
-        op::IN => value_in(&l, &r),
+        op::IN => value_in(&l, &r, ctx),
         op::LIKE => match (&l, &r) {
-            (Value::Str(s), Value::Str(pat)) => Ok(Value::Bool(like_match(s, pat))),
+            (Value::Str(s), Value::Str(pat)) => Ok(Value::Bool(like_match(
+                &folded(s, ctx),
+                &folded(pat, ctx),
+            ))),
             _ => Err(type_mismatch("Like", &l)),
         },
         op::STARTS_WITH => match (&l, &r) {
-            (Value::Str(s), Value::Str(p)) => Ok(Value::Bool(s.starts_with(p.as_str()))),
+            (Value::Str(s), Value::Str(p)) => Ok(Value::Bool(
+                folded(s, ctx).starts_with(folded(p, ctx).as_ref()),
+            )),
             _ => Err(type_mismatch("StartsWith", &l)),
         },
         c if op::is_bool_op(c) => {
@@ -576,29 +589,42 @@ fn single_against_array(l: &Value, r: &Value) -> bool {
     matches!(r, Value::Array(_)) && !matches!(l, Value::Array(_) | Value::Range { .. })
 }
 
-/// Equality across the scalar types (Number/Currency compare numerically; strings are
-/// case-sensitive, matching the formula language).
+/// Text as `Like`, `StartsWith` and a substring `In` see it, in lower case when the context ignores case.
+fn folded<'t>(text: &'t str, ctx: &dyn EvalContext) -> std::borrow::Cow<'t, str> {
+    if ctx.ignores_text_case() {
+        text.to_lowercase().into()
+    } else {
+        text.into()
+    }
+}
+
+/// Equality across the scalar types (Number/Currency compare numerically; strings follow the
+/// context's rule, or are case-sensitive without one).
 ///
 /// A range operand makes `=` a **membership** test rather than a comparison. That is not a
 /// convenience: it is the shape the designer generates for a range parameter, `{Field} = {?Param}`,
 /// so treating it as a type mismatch fails the record-selection formula on every row. Selection fails
 /// open, so the report then renders with no detail rows at all — an empty document is the symptom, and
 /// nothing in it says why.
-fn values_eq(l: &Value, r: &Value) -> Result<bool, EvalError> {
+fn values_eq(l: &Value, r: &Value, ctx: &dyn EvalContext) -> Result<bool, EvalError> {
     match (l, r) {
         (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
         // Either side may hold the range: `=` is symmetric, and a formula is free to write the
         // parameter first.
-        (_, Value::Range { .. }) => Ok(matches!(value_in(l, r)?, Value::Bool(true))),
-        (Value::Range { .. }, _) => Ok(matches!(value_in(r, l)?, Value::Bool(true))),
-        _ => Ok(compare(l, r)?.is_eq()),
+        (_, Value::Range { .. }) => Ok(matches!(value_in(l, r, ctx)?, Value::Bool(true))),
+        (Value::Range { .. }, _) => Ok(matches!(value_in(r, l, ctx)?, Value::Bool(true))),
+        _ => Ok(compare(l, r, ctx)?.is_eq()),
     }
 }
 
-pub(crate) fn compare(l: &Value, r: &Value) -> Result<std::cmp::Ordering, EvalError> {
+pub(crate) fn compare(
+    l: &Value,
+    r: &Value,
+    ctx: &dyn EvalContext,
+) -> Result<std::cmp::Ordering, EvalError> {
     use std::cmp::Ordering;
     match (l, r) {
-        (Value::Str(a), Value::Str(b)) => Ok(a.as_str().cmp(b.as_str())),
+        (Value::Str(a), Value::Str(b)) => Ok(ctx.compare_text(a, b).unwrap_or_else(|| a.cmp(b))),
         (Value::Date(a), Value::Date(b)) => Ok(a.cmp(b)),
         (Value::Time(a), Value::Time(b)) => Ok(a.cmp(b)),
         (Value::DateTime(ad, at), Value::DateTime(bd, bt)) => Ok((ad, at).cmp(&(bd, bt))),
@@ -620,20 +646,22 @@ pub(crate) fn compare(l: &Value, r: &Value) -> Result<std::cmp::Ordering, EvalEr
 }
 
 /// `x In y`: substring for strings, membership for arrays, bounds for ranges.
-fn value_in(l: &Value, r: &Value) -> Result<Value, EvalError> {
+fn value_in(l: &Value, r: &Value, ctx: &dyn EvalContext) -> Result<Value, EvalError> {
     match r {
         Value::Str(hay) => match l {
-            Value::Str(needle) => Ok(Value::Bool(hay.contains(needle.as_str()))),
+            Value::Str(needle) => Ok(Value::Bool(
+                folded(hay, ctx).contains(folded(needle, ctx).as_ref()),
+            )),
             v => Err(type_mismatch("In (string)", v)),
         },
         Value::Array(items) => {
             for item in items {
                 // An array of ranges tests range membership per element.
                 if let Value::Range { .. } = item {
-                    if let Value::Bool(true) = value_in(l, item)? {
+                    if let Value::Bool(true) = value_in(l, item, ctx)? {
                         return Ok(Value::Bool(true));
                     }
-                } else if values_eq(l, item)? {
+                } else if values_eq(l, item, ctx)? {
                     return Ok(Value::Bool(true));
                 }
             }
@@ -650,8 +678,8 @@ fn value_in(l: &Value, r: &Value) -> Result<Value, EvalError> {
             if l.is_null() {
                 return Ok(Value::Bool(false));
             }
-            let lo_ok = bound_holds(l, lo, *lo_incl, std::cmp::Ordering::Greater)?;
-            let hi_ok = bound_holds(l, hi, *hi_incl, std::cmp::Ordering::Less)?;
+            let lo_ok = bound_holds(l, lo, *lo_incl, std::cmp::Ordering::Greater, ctx)?;
+            let hi_ok = bound_holds(l, hi, *hi_incl, std::cmp::Ordering::Less, ctx)?;
             Ok(Value::Bool(lo_ok && hi_ok))
         }
         v => Err(type_mismatch("In", v)),
@@ -670,11 +698,12 @@ fn bound_holds(
     bound: &Value,
     incl: bool,
     inside: std::cmp::Ordering,
+    ctx: &dyn EvalContext,
 ) -> Result<bool, EvalError> {
     if bound.is_null() {
         return Ok(true);
     }
-    let ord = compare(v, bound)?;
+    let ord = compare(v, bound, ctx)?;
     Ok(if ord == std::cmp::Ordering::Equal {
         incl
     } else {
@@ -682,7 +711,7 @@ fn bound_holds(
     })
 }
 
-/// VB-style `Like`: `*` = any run, `?` = any one character (case-sensitive).
+/// VB-style `Like`: `*` = any run, `?` = any one character.
 fn like_match(s: &str, pat: &str) -> bool {
     fn rec(s: &[char], p: &[char]) -> bool {
         match p.split_first() {

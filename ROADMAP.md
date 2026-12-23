@@ -76,6 +76,8 @@ Both editors now provide a properties editor for stored suppression, font color,
 
 Both editors read native string-range parameters and apply inclusive, exclusive and unbounded ends to supported comparisons. The customer name fixture selects three rows from five. Its native prompt and both stored bounds reopened in an independent reader. SAP’s original Order Processing Efficiency Dashboard saves one customer interval and two discrete names in the same parameter. Its Basic custom function formats that array as rich text. Running that function remains open.
 
+[One rule for text](tests/RptStudio.Tests/TextComparisonTests.cs) now covers single values, lists, ranges and parameters in nine places. No archived SP40 page shows the option switched off, trailing spaces in the data or the order of accents, so those results are unmeasured.
+
 The 8.5 reader was checked against a pinned set of 23 original reports. The desktop test uses a fictional archive with two typed fields, a Windows-1252 formula and a second formula longer than 254 bytes. [Public Crystal Reports 8.5 collection](https://github.com/jorgerodriguesdev/RelatoriosCrystalReports02/tree/ab135038ebd68b7e98f53fbb8e934ac4212881e7)
 
 ### Upgrade a Crystal Reports 8.5 design

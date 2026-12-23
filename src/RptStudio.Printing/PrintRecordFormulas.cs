@@ -20,13 +20,13 @@ internal static class PrintRecordFormulas
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, HashSet<string>>? scripts = null, Dictionary<FieldObject, string>? civilText = null)
+        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null)
     {
         long remaining = PrintData.AvailableCells(data);
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? [], data.Parameters, errors, civilText);
+            Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText);
         return errors;
 
         void Reserve(long cells)
@@ -37,10 +37,14 @@ internal static class PrintRecordFormulas
     }
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, HashSet<string> scripts,
+        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText)
     {
-        var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
+        var scripts = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        var helpers = report.Fields.OfType<FormulaField>().Where(f => (scripts.Contains(f.Name) || names.Divided.Contains(f.Name)) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
+        // The report engine applies this selection. It is a formula only while its divisions are checked.
+        var dividedSelection = helpers.FirstOrDefault(f => f.Name.StartsWith(ReportEngineFormulas.DividedSelection, StringComparison.Ordinal));
+        if (dividedSelection != null) report.Fields.Remove(dividedSelection);
         var selectionField = helpers.Select(f => "@" + f.Name)
             .FirstOrDefault(field => report.RecordSelectionFormula?.EndsWith("{" + field + "}", StringComparison.Ordinal) == true);
         bool linkedSelection = selectionField != null && report.RecordSelectionFormula != "{" + selectionField + "}";
@@ -53,13 +57,14 @@ internal static class PrintRecordFormulas
         // A report header can still print its formulas when the supplied tables have no records.
         if (!tables.Any(table => table.Rows.Count > 0))
         {
+            // A division among constants fails without a record too.
+            scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
             return;
         }
         // The saved clock and selection text still print in a heading when selection removes every row.
         if (scripts.Count > 0)
         {
-            scripts = new(scripts, StringComparer.OrdinalIgnoreCase);
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
@@ -69,8 +74,11 @@ internal static class PrintRecordFormulas
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
                 layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f)).ToArray() : [];
         var computed = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name)).Concat(groups).Distinct().ToArray();
+        // Only a failed division in these matters here.
+        var divided = names.Divided.Select(name => "@" + name).Except(gridKeys.Concat(computed.Select(f => "@" + f.Name)), StringComparer.OrdinalIgnoreCase)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var fields = gridKeys.Concat(computed.Select(f => "@" + f.Name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (fields.Length == 0) return;
+        if (fields.Length + divided.Count == 0) return;
 
         var sourceColumns = tables.ToDictionary(t => t, t => t.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToArray());
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).Concat(sourceColumns.Values.SelectMany(names => names))
@@ -78,6 +86,7 @@ internal static class PrintRecordFormulas
         var columns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var fallbackFlags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().ToLookup(o => o.FieldName, StringComparer.OrdinalIgnoreCase);
+        var inText = PrintDivisions.InText(report, layout).ToLookup(p => "@" + p.Name, StringComparer.OrdinalIgnoreCase);
         var chartInputs = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []);
         var selectedFields = gridKeys.Concat(groupKeys).Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
@@ -93,20 +102,20 @@ internal static class PrintRecordFormulas
         }
         // A crosstab key shares the design grid's strict inputs and column lookup. Its
         // internal sort formula can read the same field, so project the two input sets separately.
-        var recordFields = fields.Where(f => !gridKeys.Contains(f)).ToArray();
+        var recordFields = fields.Where(f => !gridKeys.Contains(f)).Concat(divided).ToArray();
         var databaseInputs = DatabaseInputs(layout, recordFields);
         bool UsedForEverySelectedRow(string field)
         {
             if (selectedFields.Contains(field)) return true;
-            formulaAggregates ??= SummaryInputs(layout, placed.Select(g => g.Key).Concat(selectedFields));
+            formulaAggregates ??= SummaryInputs(layout, placed.Select(g => g.Key).Concat(inText.Select(g => g.Key)).Concat(selectedFields));
             return formulaAggregates.Contains(field);
         }
-        foreach (var (table, names) in sourceColumns)
+        foreach (var (table, sources) in sourceColumns)
         {
             // Pair results with the row that supplied the inputs, including sparse overrides.
             JsonElement Inputs(DataRow row, (string Field, string? Alias)[] inputs)
             {
-                var supplied = originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : names;
+                var supplied = originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sources;
                 var values = supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
                 // A missing declared database field is SQL NULL. An omitted @formula override must
                 // still be evaluated, and qualified and unique short column names denote the same input.
@@ -117,10 +126,14 @@ internal static class PrintRecordFormulas
             }
             void OnFieldError(int index, string field, FormulaEngine.Answer answer)
             {
+                if (!answer.NativeError && divided.Contains(field)) return;
+                if (field == "@" + dividedSelection?.Name) throw new ArgumentException($"Record selection on row {index + 1}: {answer.Error}");
                 if (field == selectionField)
                 {
                     string diagnostic = $"Record selection on row {index + 1}: {answer.Error}";
-                    if (!linkedSelection) throw new ArgumentException(diagnostic);
+                    // The report engine printed a selection that is here for its comparisons only, and can still take what this one does not.
+                    bool compared = selectionField.StartsWith("@" + ReportEngineFormulas.ComparedSelection, StringComparison.Ordinal);
+                    if (!linkedSelection && (answer.NativeError || !compared)) throw new ArgumentException(diagnostic);
                     if (answer.NativeError)
                     {
                         // Keep the row eligible for the actual parent link. Only an invocation
@@ -151,11 +164,18 @@ internal static class PrintRecordFormulas
                         if (!table.Rows[index].HasErrors) table.Rows[index].RowError = message;
                         return;
                     }
-                    if (!placed.Contains(field)) return;
+                    if (!placed.Contains(field) && !inText.Contains(field)) return;
                     if (!errorColumns.TryGetValue(field, out var column))
                     {
                         errorColumns.Add(field, column = AddColumn("String", DBNull.Value));
                         foreach (var site in placed[field]) errors.Add(site, $"Fields!{column}.Value");
+                        // A text object shows more than this formula, so a hidden field beside it carries the message.
+                        foreach (var (section, _, bounds) in inText[field].DistinctBy(p => p.Section))
+                        {
+                            var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
+                            section.Objects.Add(marker);
+                            errors.Add(marker, $"Fields!{column}.Value");
+                        }
                     }
                     table.Rows[index][column] = message;
                     return;
@@ -173,7 +193,7 @@ internal static class PrintRecordFormulas
                 var rows = table.Rows.Cast<DataRow>();
                 var values = RecordFormulas.Project(rows.Select(row => Inputs(row, inputs)), layout, requested, printClock, OnFieldError);
                 foreach (var (row, record) in rows.Zip(values))
-                    foreach (string field in requested)
+                    foreach (string field in requested.Where(columns.ContainsKey))
                     {
                         var value = record.GetProperty(field);
                         if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {

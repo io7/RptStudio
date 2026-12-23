@@ -153,7 +153,7 @@ public sealed class FormulaGroupTests
         {
             Assert.Equal("@Ratio", field);
             Assert.Contains("zero", answer.Error);
-            Assert.False(answer.NativeError);
+            Assert.True(answer.NativeError);
             errors.Add(index);
         }).ToArray();
         Assert.Equal(new[] { 0, 65 }, errors);

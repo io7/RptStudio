@@ -83,12 +83,13 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     private bool CanSkipPageEdits(Plan plan, PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes) =>
         plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
-        formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
+        formats?.HasDynamicGeometry != true &&
         !Decorations.HasCaptions && !Continuation.Active && !FooterRecords.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active && !PaintOrder.Active;
 
     internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
-        PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
+        PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes, PrintConditionalFormats.Plan? recordErrors)
     {
+        recordErrors ??= formats;
         var first = await PlaceGroupsAsync(plan.Load);
         bool measured = Flow.NeedsMeasurement;
         if (measured)
@@ -105,7 +106,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
                 ? new PrintLineLimits(result) : null;
             // Even sheets with no custom objects need the printable area when painted.
             using var pages = await result.BuildPages();
-            if (CanSkipPageEdits(plan, formats, fontSizes))
+            if (recordErrors?.HasRecordErrors != true && CanSkipPageEdits(plan, formats, fontSizes))
             {
                 await PdfCulture.Write(() => Edges.Render(result, output, pages));
                 return [];
@@ -123,7 +124,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             plan.RunningTotals?.ReadMarks(pages);
             plan.Variables?.ReadBandMarks(pages);
             Flow.BindPieces(pages);
-            formats?.CheckRecordErrors(pages);
+            recordErrors?.CheckRecordErrors(pages);
             var shadows = formats?.ApplyGeometry(pages);
             if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
             PageBreaks.Apply(pages, Edges);

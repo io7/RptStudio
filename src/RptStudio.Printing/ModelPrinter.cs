@@ -23,6 +23,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
     private readonly HashSet<string> missingData = [];
     private readonly SubreportCompilation compilation = new();
     private string? childError;
+    private PrintConditionalFormats.Plan? recordErrors;
 
     // A print owns its compilation and diagnostics. No report state crosses print requests.
     internal static Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides,
@@ -43,8 +44,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             using var matrixFormats = new PrintCrossTabFormats(printClock, overrides);
             var plan = await PrepareAsync(directory.FullName, pagination);
             using var output = new MemoryStreamGen();
-            var links = await pagination.RenderAsync(plan, output, originalFormats, fontSizes);
-            if (childError != null) throw new ArgumentException(childError);
+            var links = await pagination.RenderAsync(plan, output, originalFormats, fontSizes, recordErrors);
+            if ((childError ?? plan.Variables?.DivisionError) is { } error) throw new ArgumentException(error);
             matrixFormats.ThrowIfError();
             byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
             return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
@@ -153,6 +154,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         var names = PrintRunningTotalNames.Choose(printModel);
         var runningTotals = overrides.Data == null ? null : PrintRunningTotals.Plan(printModel, layout, names);
         PrintRunningTotalNames.Bind(printModel, names);
+        var totalNames = new Dictionary<ReportDefinition, Dictionary<string, string>?> { [printModel] = names };
         // Each embedded subreport computes its own running totals, for each instance it prints.
         var childTotals = new Dictionary<ReportDefinition, PrintRunningTotals>();
         foreach (var child in PrintData.Descendants(printModel).Select(s => s.Report).OfType<ReportDefinition>().Distinct())
@@ -161,12 +163,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (subreportData.Count > 0 && PrintRunningTotals.Plan(child, scopes?.GetValueOrDefault(child).Layout, childNames) is { } childPlan)
                 childTotals[child] = childPlan;
             PrintRunningTotalNames.Bind(child, childNames);
+            totalNames[child] = childNames;
         }
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var statistics = new PrintGroupStatistics.Scope())
             using (var fields = new PrintFormulaPlacements())
             using (var specials = new PrintSpecialFields(printModel, scopes?.Keys.ToArray() ?? []))
+            using (var divisions = new PrintDivisions())
             {
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
@@ -175,9 +179,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         statistics.Mark(definition, scope.Layout, ref formats);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
+                        divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+                if (divisions.Active) recordErrors = formats;
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }

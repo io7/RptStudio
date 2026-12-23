@@ -1,0 +1,394 @@
+using RptStudio.Core;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+// SAP documents that a formula cannot divide by zero and stops the report. The print names the formula instead of the
+// infinity sign or an empty field. A start position or a length that Crystal refuses does the same.
+public sealed class ComputedOperandTests
+{
+    private const string Zero = "Division by zero.";
+    private const string Start = "Start position is less than 1 or not an integer.";
+    private const string Length = "String length is less than 0 or not an integer.";
+
+    // Low is -1, 0, 1, -1, 0, 1.
+    [Theory]
+    [InlineData("{Crew.Units} / {Crew.Low}", "Crystal", "row 2")]
+    [InlineData("{Crew.Units} \\ {Crew.Low}", "Crystal", "row 2")]
+    [InlineData("{Crew.Units} Mod {Crew.Low}", "Crystal", "row 2")]
+    [InlineData("{Crew.Units} % {Crew.Low}", "Crystal", "row 2")]
+    [InlineData("{Crew.Units} Mod 0.4", "Crystal", "row 1")]
+    [InlineData("5 / 0", "Crystal", "row 1")]
+    [InlineData("Formula = {Crew.Units} / {Crew.Low}", "Basic", "row 2")]
+    public async Task ADivisionByZeroNamesTheFormulaAndItsRow(string formula, string syntax, string row)
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, syntax)));
+        Assert.Equal($"@Answer on {row}: {Zero}", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})")]
+    [InlineData("Sum({Crew.Units}) % Sum({Crew.Low})")]
+    [InlineData("If Sum({Crew.Units}) > 0 Then 1 / Sum({Crew.Low}) Else 0")]
+    [InlineData("If Sum({Crew.Low}) <> 0 Or 5 / Sum({Crew.Low}) > 1 Then 1 Else 0")]
+    [InlineData("WhilePrintingRecords; {Crew.Units} / Sum({Crew.Low})")]
+    [InlineData("Choose(Count({Crew.Key}) - 4, 7, 1 / Sum({Crew.Low}))")]
+    [InlineData("RecordNumber / (RecordNumber - 6)")]
+    [InlineData("PageNumber / (PageNumber - 1)")]
+    [InlineData("Formula = Sum({Crew.Units}) / Sum({Crew.Low})", "Basic")]
+    public async Task ASummaryThatIsZeroCannotDivide(string formula, string syntax = "Crystal")
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, syntax, "Report footer")));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    // Only a division that the formula reaches counts, and only one that prints.
+    [Theory]
+    [InlineData("If Sum({Crew.Low}) = 0 Then 0 Else Sum({Crew.Units}) / Sum({Crew.Low})", "0.00")]
+    [InlineData("IIf(Sum({Crew.Low}) = 0, 7, Sum({Crew.Units}) / Sum({Crew.Low}))", "7.00")]
+    [InlineData("If Sum({Crew.Low}) <> 0 And 5 / Sum({Crew.Low}) > 1 Then 1 Else 2", "2.00")]
+    [InlineData("Sum({Crew.Low}) / Sum({Crew.Units})", "0.00")]
+    [InlineData("((Sum({Crew.Units}) - 1) + 1) % (Count({Crew.Key}) + (2 - 1))", "900.00")]
+    [InlineData("Switch(Sum({Crew.Low}) = 0, 7, True, 1 / Sum({Crew.Low}))", "7.00")]
+    [InlineData("Choose(Count({Crew.Key}) - 5, 7, 1 / Sum({Crew.Low}))", "7.00")]
+    [InlineData("Sum({Crew.Units}) / Count({Crew.Key})", "10.50")]
+    [InlineData("Sum({Crew.Units}) % 50", "126.00")]
+    [InlineData("2 + Sum({Crew.Units}) % (Count({Crew.Key}) + 4) * 2 // 50 % off", "1,262.00")]
+    [InlineData("If Sum({Crew.Low}) = 0 Then Formula = 3 Else Formula = Sum({Crew.Units}) / Sum({Crew.Low})", "3.00", "Basic")]
+    public async Task AGuardedSummaryPrintsItsValue(string formula, string expected, string syntax = "Crystal")
+    {
+        var (text, warnings) = await PrintAsync(Formula(New, "Number", formula, syntax, "Report footer"));
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text.Split('\n')[^1]);
+    }
+
+    // A formula divides by zero too when a formula that it reads does.
+    [Theory]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "{@Margin} * 100", "@Answer: ")]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "If Sum({Crew.Low}) <> 1 Then {@Margin} Else 0", "@Answer: ")]
+    [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "If Sum({Crew.Low}) = 0 Then 0 Else {@Margin}", null)]
+    [InlineData("If Sum({Crew.Low}) = 0 Then 0 Else Sum({Crew.Units}) / Sum({Crew.Low})", "{@Margin} * 100", null)]
+    [InlineData("{Crew.Units} / ({Crew.Low} - 1)", "{@Margin} * 100", "@Answer on row 3: ")]
+    [InlineData("WhilePrintingRecords; 1 / (RecordNumber - 6)", "WhilePrintingRecords; {@Margin} * 2", "@Margin: ")]
+    public async Task ADivisionInsideAnotherFormulaCounts(string margin, string formula, string? error)
+    {
+        var doc = Formula(Open(New.SetScript(new("", "Margin", "Crystal", "Number", margin))), "Number", formula, section: "Report footer");
+        if (margin.StartsWith('{')) doc = Formula(Open(New.SetScript(new("", "Margin", "Crystal", "Number", margin))), "Number", formula);
+        if (error == null) Assert.EndsWith("\n0.00", (await PrintAsync(doc)).Text);
+        else Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+    }
+
+    // The same formula inside a text object.
+    [Theory]
+    [InlineData("100 / ({customer.customer_id} - 1)", "@SelectedSequence on row 1: ")]
+    [InlineData("100 / (Count({customer.customer_id}) - 2)", "@SelectedSequence: ")]
+    [InlineData("100 / Count({customer.customer_id})", null)]
+    public async Task ATextObjectReportsTheDivisionThatItShows(string formula, string? error)
+    {
+        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt")));
+        var script = doc.Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        byte[] file = doc.SetScript(new("", script.Name, "Crystal", "Number", formula) { Ordinal = script.Ordinal });
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { 1, 2 }.Select(id => new Dictionary<string, object> { ["customer.customer_id"] = id }),
+            subreports = new Dictionary<string, object[]> { ["/1"] = [] }
+        });
+        if (error == null) Assert.Contains(50.ToString("N2", System.Globalization.CultureInfo.CurrentCulture), (await PrintAsync(file, data)).Text);
+        else Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(file, data))).Message);
+    }
+
+    // The report engine still divides, and catches the processor's fault. Before, the formula engine's library had
+    // taken over that fault, and a garbage collection after it could hang or end the process.
+    [Fact]
+    public async Task AFaultInTheReportEngineLeavesTheProcessIntact()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", "{Crew.Units} \\ {Crew.Low}")));
+        object zero = 0;
+        int caught = 0;
+        for (int round = 0; round < 800; round++)
+        {
+            await Task.Yield();
+            Below(round % 40, () => { try { _ = 5 / (int)zero; } catch (DivideByZeroException) { caught++; } });
+            Below(round % 59, () => GC.Collect(0));
+        }
+        Assert.Equal(800, caught);
+
+        static void Below(int depth, Action act)
+        {
+            object[] frame = [depth, act];
+            if (depth == 0) act(); else Below(depth - 1, act);
+            GC.KeepAlive(frame);
+        }
+    }
+
+    // The report engine lacks StrCmp and says so in the field, as before. That is no division.
+    [Fact]
+    public async Task AFunctionThatTheReportEngineLacksIsNoDivision() =>
+        Assert.EndsWith("Function StrCmp is not known.", (await PrintAsync(Formula(New, "Number",
+            "If StrCmp({Crew.Name}, \"I\") <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
+
+    // The page count is known only when the pages are done.
+    [Fact]
+    public async Task APageCountDividesWhenThePagesAreDone()
+    {
+        var rows = Enumerable.Range(0, 80).SelectMany(_ => Rows()).ToArray();
+        var (text, warnings) = await PrintAsync(Formula(New, "Number", "100 / (TotalPageCount - 1)", section: "Report footer"), rows: rows);
+        Assert.Empty(warnings);
+        Assert.DoesNotContain("∞", text);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", "100 / (TotalPageCount - 1)", section: "Report footer")));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    // Crystal rounds both operands of Mod and \ first, half away from zero, and x % y is x as a percentage of y.
+    [Theory]
+    [InlineData("If {Crew.Low} = 0 Then 0 Else {Crew.Units} / {Crew.Low}", "-1.00 0.00 4.00 -8.00 0.00 32.00")]
+    // The value keeps the rounding of the amount as it is written: 1.005 is 1.01.
+    [InlineData("Round({Crew.Units} + 0.005, 2) / 0.25", "4.04 8.04 16.04 32.04 64.04 128.04")]
+    [InlineData("Round({Crew.Units} + 0.005, 2) / ({Crew.Low} + 2)", "1.01 1.01 1.34 8.01 8.01 10.67")]
+    [InlineData("If {Crew.Name} In [\"ADA\", \"IRIS\"] Then Round({Crew.Units} + 0.005, 2) Else 0", "1.01 0.00 0.00 0.00 0.00 32.01")]
+    [InlineData("{Crew.Units} % 4", "25.00 50.00 100.00 200.00 400.00 800.00")]
+    [InlineData("{Crew.Units} Mod ({Crew.Low} + 2.5)", "1.00 2.00 0.00 0.00 1.00 0.00")]
+    [InlineData("({Crew.Units} + 0.5) \\ ({Crew.Low} + 2.5)", "1.00 1.00 1.00 4.00 5.00 8.00")]
+    public async Task ADivisionPrintsCrystalsValueForEachRecord(string formula, string expected)
+    {
+        var (text, warnings) = await PrintAsync(Formula(New, "Number", formula));
+        Assert.Empty(warnings);
+        Assert.Equal(expected.Split(' '), text.Split('\n').Select(line => line.Split(' ')[0]));
+    }
+
+    [Fact]
+    public async Task ASelectionOrASuppressionThatDividesByZeroNamesTheRow()
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Select(New, "{Crew.Units} / {Crew.Low} > 0")));
+        Assert.Equal("Record selection on row 2: " + Zero, error.Message);
+        Assert.Equal(36, Marked((await PrintAsync(Select(New, "{Crew.Low} <> 0 And {Crew.Units} / {Crew.Low} > 0"))).Text));
+        var suppressed = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: "{Crew.Units} / {Crew.Low} > 0", Syntax: "Crystal")])));
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(suppressed));
+        Assert.EndsWith(Zero, error.Message);
+        Assert.Contains("on row 2", error.Message);
+        // Units as a percentage of 40: only the last one is above 50.
+        suppressed = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: "{Crew.Units} % 40 > 50", Syntax: "Crystal")])));
+        Assert.Equal(31, Marked((await PrintAsync(suppressed)).Text));
+    }
+
+    [Theory]
+    [InlineData("{Crew.Units} / {Crew.Low} > 0")]
+    [InlineData("{Crew.Name} = {?Who} And {Crew.Units} / {Crew.Low} > 0")]
+    public async Task ASubreportSelectionThatDividesByZeroNamesTheRow(string selection)
+    {
+        var child = Select(Parameter(New, new() { Name = "Who", Type = "String" }), selection);
+        var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Who", TableColumnType.Text)])), "Details", "WhoField", "Lead.Who", null, 9000);
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200)) { Report = child.SaveDesign(new()), ReportName = "Lines.rpt" }));
+        if (selection.Contains("Who", StringComparison.Ordinal))
+            doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Who", "Lead.Who", "Add")]));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc.SaveDesign(new()), System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Lead.Who"] = "BEA" } }, subreports = new Dictionary<string, object?> { ["Lines"] = Rows() }
+        })));
+        Assert.EndsWith("ecord selection on row 2: " + Zero, error.Message);
+    }
+
+    // The records of an on-demand subreport count when someone opens it.
+    [Fact]
+    public async Task AnOnDemandSubreportDoesNotStopItsParent()
+    {
+        var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Who", TableColumnType.Text)])), "Details", "WhoField", "Lead.Who", null, 9000);
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200))
+            { Report = Select(New, "{Crew.Units} / {Crew.Low} > 0").SaveDesign(new()), ReportName = "Lines.rpt" }));
+        var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines");
+        byte[] file = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Lead.Who"] = "BEA" } }, subreports = new Dictionary<string, object?> { ["Lines"] = Rows() }
+        });
+        var link = Assert.Single((await RptStudio.Printing.PrintedReport.RenderAsync(file, data)).Links);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => RptStudio.Printing.SubreportPreview.RenderAsync(file, data, [link.Target]));
+        Assert.Equal("Record selection on row 2: " + Zero, error.Message);
+    }
+
+    // The running total Share is never zero. The formula Share is, on row 2.
+    [Fact]
+    public async Task ARunningTotalIsNotTheFormulaOfTheSameName()
+    {
+        var doc = Open(Open(New.InsertRunningTotal(new("", "Share", "Crew.Units", "Sum"))).SetScript(new("", "Share", "Crystal", "Number", "{Crew.Low}")));
+        var (text, _) = await PrintAsync(Formula(doc, "Number", "RecordNumber / {#Share}"));
+        Assert.Equal(["1.00", "0.67", "0.43", "0.27", "0.16", "0.10"], text.Split('\n').Select(line => line.Split(' ')[0]));
+    }
+
+    // One failure loses the results of the formulas before it too. The value in the footer is the one that failed.
+    [Fact]
+    public async Task AFormulaThatWorkedDoesNotHideTheOneThatFailed()
+    {
+        var doc = Place(Open(New.SetScript(new("", "Counter", "Crystal", "Number", "WhilePrintingRecords; RecordNumber"))), "Details", "CounterField", "@Counter", "Formula", 9000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; 1 / (RecordNumber - 6)", section: "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Contains(Zero, error.Message);
+    }
+
+    // The value in the header worked. The condition of an object calls the same formula and fails on row 2.
+    [Fact]
+    public async Task AValueThatWorkedIsNotTheFailureOfACondition()
+    {
+        var doc = Open(New.SetScript(new("", "Ratio", "Crystal", "Number", "WhilePrintingRecords; 1 / (RecordNumber - 2)")));
+        doc = Formula(doc, "Number", "WhilePrintingRecords; {@Ratio} * 8", section: "Report header");
+        int key = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", key), [new("Suppress", "false", Formula: "WhilePrintingRecords; {@Ratio} > 5", Syntax: "Crystal")])));
+        Assert.Contains((await PrintAsync(doc)).Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
+    }
+
+    // A detail field shows the page header's later run of the formula that both call. Its own first run is the one that fails.
+    [Fact]
+    public async Task AValueThatTheHeaderRunsAgainStillStopsThePrint()
+    {
+        var doc = Open(New.SetScript(new("", "Share", "Crystal", "Number", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; 6 / (n - 1)")));
+        doc = Place(Open(doc.SetScript(new("", "Top", "Crystal", "Number", "WhilePrintingRecords; {@Share}"))), "Page header", "TopField", "@Top", "Formula", 6000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; {@Share}");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Equal("@Share: " + Zero, error.Message);
+    }
+
+    // The failed condition loses the divisor that the header set. That does not make the footer's value a division by zero.
+    [Fact]
+    public async Task AVariableLostWithAFailedConditionIsNotADivisionByZero()
+    {
+        var doc = Place(Open(New.SetScript(new("", "Setup", "Crystal", "Number", "WhilePrintingRecords; Shared NumberVar share := 2; share"))),
+            "Report header", "SetupField", "@Setup", "Formula", 6000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; Shared NumberVar share; 1 / share", section: "Report footer");
+        int key = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", key), [new("Suppress", "false", Formula: "WhilePrintingRecords; 1 / (RecordNumber - 2) > 5", Syntax: "Crystal")])));
+        // More records than one request holds.
+        var print = await PrintAsync(doc, rows: Rows(Enumerable.Repeat("Ada", 600)));
+        Assert.Contains(print.Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
+    }
+
+    // The condition of an object fails on row 2, and the value in the footer does not.
+    [Fact]
+    public async Task AFailedConditionIsNotTheFailureOfAValue()
+    {
+        var doc = Open(New.SetScript(new("", "Ratio", "Crystal", "Number", "WhilePrintingRecords; 1 / (RecordNumber - 2)")));
+        doc = Formula(doc, "Number", "WhilePrintingRecords; {@Ratio} * 8", section: "Report footer");
+        int key = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", key), [new("Suppress", "false", Formula: "WhilePrintingRecords; {@Ratio} > 5", Syntax: "Crystal")])));
+        Assert.Contains((await PrintAsync(doc)).Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
+    }
+
+    // No record supplies an amount, so only a division among constants fails.
+    [Fact]
+    public async Task AReportWithoutRecordsReportsOnlyAConstantDivision()
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", "5 / (3 - 3)", section: "Report header"), rows: []));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+        foreach (string formula in new[] { "{Crew.Units} / {Crew.Low}", "Sum({Crew.Units}) / Sum({Crew.Low})" })
+            Assert.DoesNotContain("∞", (await PrintAsync(Formula(New, "Number", formula, section: "Report footer"), rows: [])).Text);
+    }
+
+    // The option Default Values for Nulls takes a null amount as zero, and the formula goes on to divide.
+    [Fact]
+    public async Task ANullAmountThatCountsAsZeroIsDivided()
+    {
+        var rows = Rows().Select(row => new Dictionary<string, object?>(row) { ["Crew.Units"] = null });
+        var doc = Place(Open(New.SetScript(new("", "Answer", "Crystal", "Number", "{Crew.Units} / (Sum({Crew.Low}) - Sum({Crew.Low}))") { DefaultValuesForNulls = true })),
+            "Details", "AnswerField", "@Answer", "Formula", 6000);
+        Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows))).Message);
+    }
+
+    // A null amount ends the formula before it divides.
+    [Theory]
+    [InlineData("{Crew.Units} / Sum({Crew.Low})")]
+    [InlineData("{Crew.Units} / {Crew.Low}")]
+    public async Task ANullAmountIsNotDivided(string formula)
+    {
+        var rows = Rows().Select(row => new Dictionary<string, object?>(row) { ["Crew.Units"] = null });
+        Assert.Equal(63, Marked((await PrintAsync(Formula(New, "Number", formula), rows: rows)).Text));
+    }
+
+    // A subreport divides by its own parameter, whatever the main report's parameter of that name holds.
+    [Theory]
+    [InlineData(2, null)]
+    [InlineData(0, "@Answer: ")]
+    public async Task ASubreportDividesByItsOwnParameter(int rate, string? error)
+    {
+        var child = Formula(Parameter(New, new() { Name = "Rate", Type = "Number" }), "Number", "{Crew.Units} / {?Rate}");
+        if (rate != 0) child = Open(child.SetObjectFormat(new(new("", Section: Section(child, "Details")), [new("SectionSuppress", "false", Formula: "{Crew.Units} / {?Rate} > 5", Syntax: "Crystal")])));
+        var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Share", TableColumnType.Number)])), "Details", "ShareField", "Lead.Share", null, 9000);
+        doc = Parameter(doc, new() { Name = "Rate", Type = "Number" });
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200)) { Report = child.SaveDesign(new()), ReportName = "Lines.rpt" }));
+        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Rate", "Lead.Share", "Add")]));
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Lead.Share"] = rate } }, parameters = new { Rate = 0 },
+            subreports = new Dictionary<string, object?> { ["Lines"] = Rows() }
+        });
+        if (error != null) Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc.SaveDesign(new()), data))).Message);
+        else Assert.Equal(15, Marked((await PrintAsync(doc.SaveDesign(new()), data)).Text));
+    }
+
+    // Each formula with a value of its own takes a column of the two million cells. One that nothing reads takes none.
+    [Fact]
+    public void AnUnusedFormulaIsNotCalculated()
+    {
+        var doc = Formula(New, "String", "If {Crew.Name} In [\"ADA\"] Then \"YES\" Else \"NO\"");
+        foreach (var (name, text) in new[] { ("Unused", "{Crew.Name} In [\"ADA\"]"), ("Ratio", "{Crew.Units} / {Crew.Low}"), ("Inner", "{Crew.Name} < \"BEA\"") })
+            doc = Open(doc.SetScript(new("", name, "Crystal", name == "Ratio" ? "Number" : "Boolean", text)));
+        doc = Place(Open(doc.SetScript(new("", "Shown", "Crystal", "Boolean", "RecordNumber > 0 And {@Inner}"))), "Details", "ShownField", "@Shown", "Formula", 3000);
+        byte[] file = doc.SaveDesign(new());
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;
+        var names = RptStudio.Printing.PrintScripts.Configure(report, ReportDocument.OpenForPrint(file), false)[report];
+        Assert.Equal(["Answer", "Inner"], names.Order());
+        Assert.Empty(names.Divided);
+    }
+
+    // A running total skips the failed operand and says so, as it does for any formula that fails.
+    [Fact]
+    public async Task ARunningTotalOverAFailedDivisionWarns()
+    {
+        var doc = Open(New.SetScript(new("", "Ratio", "Crystal", "Number", "{Crew.Units} / {Crew.Low}")));
+        doc = Place(Open(doc.InsertRunningTotal(new("", "Total", "@Ratio", "Sum"))), "Report footer", "TotalField", "#Total", "Running total", 0);
+        var (text, warnings) = await PrintAsync(doc);
+        Assert.StartsWith("#Total: print preview cannot compute this running total", Assert.Single(warnings));
+        Assert.DoesNotContain("∞", text);
+    }
+
+    // Units are 1, 2, 4, 8, 16, 32. A position after the end gives an empty text.
+    [Theory]
+    [InlineData("Mid(\"abcdef\", {Crew.Units})", "[abcdef] [bcdef] [def] [] [] []")]
+    [InlineData("Mid(\"abcdef\", {Crew.Units}, {Crew.Low} + 1)", "[] [b] [de] [] [] []")]
+    [InlineData("Mid({Crew.Key}, Len({Crew.Key}))", "[0] [1] [2] [3] [4] [5]")]
+    [InlineData("Mid(\"a-bc\", InStr(\"a-bc\", \"-\") + 1)", "[bc] [bc] [bc] [bc] [bc] [bc]")]
+    [InlineData("Left(\"abcdef\", {Crew.Low} + 1)", "[] [a] [ab] [] [a] [ab]")]
+    [InlineData("Right(\"abcdef\", {Crew.Low} + 1)", "[] [f] [ef] [] [f] [ef]")]
+    [InlineData("ToText(InStr({Crew.Units}, \"abcabc\", \"a\"), 0)", "[1] [4] [4] [0] [0] [0]")]
+    [InlineData("ToText(InStr(\"abcABC\", \"C\", 1), 0)", "[3] [3] [3] [3] [3] [3]")]
+    [InlineData("ToText(InStr(1, \"abcABC\", \"C\"), 0)", "[6] [6] [6] [6] [6] [6]")]
+    [InlineData("ToText(InStrRev(\"abcabc\", \"a\", {Crew.Units}), 0)", "[1] [1] [4] [4] [4] [4]")]
+    [InlineData("ToText(InStrRev(\"abcabc\", \"a\", -1), 0)", "[4] [4] [4] [4] [4] [4]")]
+    public async Task AComputedPositionCutsTheSameTextInBothSyntaxes(string call, string expected)
+    {
+        string text = $"\"[\" + {call} + \"]\"";
+        foreach (var (syntax, formula) in new[] { ("Crystal", text), ("Basic", "Formula = " + text) })
+        {
+            var print = await PrintAsync(Formula(New, "String", formula, syntax));
+            Assert.Empty(print.Warnings);
+            Assert.Equal((syntax, expected), (syntax, string.Join(' ', print.Text.Split('\n').Select(line => line.Split(' ')[0]))));
+        }
+    }
+
+    [Theory]
+    [InlineData("Mid(\"abcdef\", {Crew.Units} - 2, 2)", Start)]
+    [InlineData("Mid(\"abcdef\", {Crew.Units} / 2)", Start)]
+    [InlineData("Mid(\"abcdef\", 0, 2)", Start)]
+    [InlineData("Mid(\"abcdef\", {Crew.Units}, {Crew.Low})", Length)]
+    [InlineData("Left(\"abcdef\", {Crew.Low})", Length)]
+    [InlineData("Left(\"abcdef\", {Crew.Units} / 2)", Length)]
+    [InlineData("Right(\"abcdef\", {Crew.Low})", Length)]
+    [InlineData("ToText(InStr({Crew.Low}, \"abcabc\", \"a\"), 0)", Start)]
+    public async Task APositionThatCrystalRefusesNamesTheFormula(string call, string message)
+    {
+        foreach (var (syntax, formula) in new[] { ("Crystal", call), ("Basic", "Formula = " + call) })
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "String", formula, syntax)));
+            Assert.Equal($"@Answer on row 1: {message}", error.Message);
+        }
+    }
+}

@@ -913,7 +913,7 @@ fn exec_op(
         Op::Bin(code) => {
             let r = stack.pop().ok_or_else(underflow)?;
             let l = stack.pop().ok_or_else(underflow)?;
-            stack.push(apply_binary(*code, l, r)?);
+            stack.push(apply_binary(*code, l, r, ctx)?);
         }
         Op::Un(code) => {
             let v = stack.pop().ok_or_else(underflow)?;
