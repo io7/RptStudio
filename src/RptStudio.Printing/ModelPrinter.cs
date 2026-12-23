@@ -176,10 +176,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         PrintScripts.BindBooleanSelection(definition);
                         statistics.Mark(definition, scope.Layout, ref formats);
                         fields.Mark(definition, scope.Layout, ref formats);
-                        specials.Mark(definition, scope.Layout, printClock.Moment);
+                        specials.Mark(definition, scope.Layout, printClock.Moment, formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+                fields.Rewrite(ref mainRdl, subreportRdls);
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }

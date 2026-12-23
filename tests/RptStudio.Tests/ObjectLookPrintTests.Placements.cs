@@ -1,3 +1,6 @@
+using Majorsilence.Crystal.Parser.Chunks;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Model.Fields;
 using RptStudio.Core;
 using Xunit;
 
@@ -24,15 +27,19 @@ public sealed partial class ObjectLookPrintTests
     }
 
     // Two placements of a formula, right of the other fields.
-    private static byte[] TwiceFormula()
+    private static byte[] TwiceFormula() =>
+        TwicePlaced(ReportDocument.Open(Fixture("BasicSyntax.rpt")).SetScript(new("", "Both", "Crystal", "String", "{customer.name}")), "@Both", "Formula", 0);
+
+    private static byte[] TwicePlaced(byte[] report, string binding, string? kind, int height)
     {
-        byte[] report = ReportDocument.Open(Fixture("BasicSyntax.rpt")).SetScript(new("", "Both", "Crystal", "String", "{customer.name}"));
         var layout = ReportDocument.Open(report).Layout;
         var details = layout.Sections.Single(s => s.Name == "Details");
         int band = layout.Sections.ToList().IndexOf(details), left = details.Objects.Max(o => o.Bounds.Left + o.Bounds.Width) + 100;
+        var bounds = details.Objects[0].Bounds with { Width = 1000 };
+        if (height > 0) bounds = bounds with { Height = height };
         foreach (string name in new[] { "Formula1", "Formula2" })
         {
-            report = ReportDocument.Open(report).InsertControl(new("", band, "Field", name, details.Objects[0].Bounds with { Left = left, Width = 1000 }) { Binding = "@Both", BindingKind = "Formula" });
+            report = ReportDocument.Open(report).InsertControl(new("", band, "Field", name, bounds with { Left = left }) { Binding = binding, BindingKind = kind });
             left += 1100;
         }
         return report;
@@ -96,6 +103,74 @@ public sealed partial class ObjectLookPrintTests
         report = Format(report, indented, new PropertyEdit("FirstIndent", "100"));
         var lines = await Names(report, "one\ntwo\nthree");
         Assert.Equal(["one", "one", "two", "two"], lines.Select(l => l.Text).Order());
+    }
+
+    // A missing amount stays blank, and a formula, running total or record number keeps its value.
+    [Theory]
+    [InlineData("customer.credit_limit", null, false, true, 2)]
+    [InlineData("customer.credit_limit", null, false, false, 2)]
+    [InlineData("customer.credit_limit", null, true, true, 3)]
+    [InlineData("@Double", "Formula", false, true, 3)]
+    [InlineData("@Double", "Formula", false, false, 2)]
+    [InlineData("@Double", "Formula", true, true, 3)]
+    [InlineData("#credit_total", "Running total", false, true, 3)]
+    [InlineData("Record Number", "Special", false, true, 3)]
+    public async Task EachPlacementInARowPrintsTheValueOfTheField(string binding, string? kind, bool convertDatabaseNulls, bool convertOtherNulls, int rows)
+    {
+        byte[] report = Fixture("BasicSyntax.rpt");
+        if (kind == "Formula") report = ReportDocument.Open(report).SetScript(new("", "Double", "Crystal", "Number", "{customer.credit_limit} * 2"));
+        if (kind == "Running total") report = ReportDocument.Open(report).InsertRunningTotal(new("", binding[1..], "customer.credit_limit", "Sum"));
+        // The report options hold the two null settings of Report Options.
+        report = NativeReportFixture.ReplaceContents(TwicePlaced(report, binding, kind, 900), "", contents =>
+        {
+            var payload = ContentsCodec.Decode(contents);
+            var options = TslvReader.ReadAll(payload).First(r => r.Tag == 352);
+            // The file masks each byte of a record with the same value.
+            int start = options.StreamOffset + 8, mask = payload[start] ^ options.Data[0];
+            Assert.All(options.Data.Index(), b => Assert.Equal(b.Item, payload[start + b.Index] ^ mask));
+            payload[start + 4] = (byte)((convertDatabaseNulls ? 1 : 0) ^ mask);
+            payload[start + 28] = (byte)((convertOtherNulls ? 1 : 0) ^ mask);
+            // A total can have the name of a column, which then gets another name in the print.
+            foreach (string prefix in kind == "Running total" ? ["", "#"] : Array.Empty<string>())
+                foreach (int at in NativeFieldPool.FindStrings(payload, prefix + "credit_total"))
+                    for (int i = 0; i < "credit_total".Length; i++) payload[at + 4 + prefix.Length + i] ^= (byte)("credit_total"[i] ^ "credit_limit"[i]);
+            return ContentsCodec.Encode(payload, contents);
+        });
+        if (kind == "Running total") Assert.Equal("#credit_limit", Placed(report, "Formula1").Binding);
+        double left = Placed(report, "Formula1").Bounds.Left / 20d, right = Placed(report, "Formula2").Bounds.Left / 20d;
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new { rows = new double?[] { 21, null, 43 }.Select((limit, i) => new Dictionary<string, object?>
+            { ["customer.name"] = "N", ["customer.tier"] = "A", ["customer.account_code"] = "C", ["customer.credit_limit"] = limit, ["customer.customer_id"] = i + 1 }) });
+        double margin = (await Names(Twice(), "Al")).Min(l => l.X) - Placed(Twice(), First).Bounds.Left / 20d;
+        var plain = Values(await PrintAsync(report, data));
+        Assert.Equal(rows, plain.First.Length);
+        Assert.Equal(plain.First.Select(l => l.Text), plain.Second.Select(l => l.Text));
+
+        var turned = Values(await PrintAsync(Format(report, "Formula2", new PropertyEdit("Rotation", "90")), data));
+        Assert.Equal(plain.First.Select(l => (l.Text, 0)), turned.First.Select(l => (l.Text, l.Degrees)));
+        Assert.Equal(plain.Second.Select(l => (l.Text, 90)), turned.Second.Select(l => (l.Text, l.Degrees)));
+
+        (Line[] First, Line[] Second) Values(byte[] pdf)
+        {
+            var lines = Lines(pdf).Where(l => l.X > left + margin - 4 && l.Text.Any(char.IsDigit)).OrderBy(l => l.Page).ThenBy(l => l.Y).ToArray();
+            return (lines.Where(l => l.X < right + margin - 4).ToArray(), lines.Where(l => l.X >= right + margin - 4).ToArray());
+        }
+    }
+
+    // A line break at the end takes no room, and a tab stops where Crystal's does.
+    [Fact]
+    public async Task ACopyOfAFormulaKeepsItsTabsAndItsLastLineBreak()
+    {
+        byte[] report = TwicePlaced(ReportDocument.Open(Fixture("BasicSyntax.rpt")).SetScript(new("", "Both", "Crystal", "String",
+            "{customer.name} & Chr(9) & \"end\" & Chr(13) & Chr(10)")), "@Both", "Formula", 900);
+        foreach (string name in new[] { "Formula1", "Formula2" }) report = Format(report, name, new PropertyEdit("VerticalAlignment", "8"));
+        double left = Placed(report, "Formula1").Bounds.Left / 20d;
+        var lines = Lines(await PrintAsync(report, System.Text.Json.JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object>
+            { ["customer.name"] = "Al", ["customer.tier"] = "A", ["customer.account_code"] = "C", ["customer.credit_limit"] = 2, ["customer.customer_id"] = 1 } } })));
+        var names = lines.Where(l => l.Text.StartsWith("Al", StringComparison.Ordinal) && l.X > left).OrderBy(l => l.X).ToArray();
+        var ends = lines.Where(l => l.Text.EndsWith("end", StringComparison.Ordinal) && l.X > left).OrderBy(l => l.X).ToArray();
+        Assert.Equal((2, 2), (names.Length, ends.Length));
+        Assert.InRange(names[1].Y - names[0].Y, -0.1, 0.1);
+        Assert.InRange(ends[1].EndX - names[1].X - (ends[0].EndX - names[0].X), -0.1, 0.1);
     }
 
     // The converter lets no line break in a cell whose field cannot grow.

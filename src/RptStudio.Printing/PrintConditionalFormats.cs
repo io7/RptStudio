@@ -302,6 +302,9 @@ internal static class PrintConditionalFormats
             return target;
         }
 
+        // Found by the token, which stays in the format when another pass replaces the object.
+        internal bool Places(ReportObject obj) => StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target) && target.Look != null;
+
         private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
 
         internal bool HasLineLimits => StyleTokens.Values.Any(target => target.MaxLines > 0);

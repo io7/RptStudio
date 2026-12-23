@@ -82,6 +82,18 @@ public sealed partial class ObjectLookPrintTests
     }
 
     [Fact]
+    public async Task APictureKeepsItsNameWhenAnotherNeedsANewOne()
+    {
+        var report = Create();
+        foreach (var (name, x) in new[] { ("Logo A", 6900), ("Logo_A", 8000), ("RptStudioPicture1", 9200) }) report.Add("", "Picture", name, (x, 240, 900, 450));
+        report.SetIn("", "RptStudioPicture1", new("HyperlinkType", "0"), new("Hyperlink", "https://example.com/own"));
+        using var file = PdfDocument.Open(await report.PrintAsync());
+        var links = file.GetPage(1).GetHyperlinks();
+        Assert.NotEmpty(links);
+        Assert.All(links, l => Assert.True(l.Bounds.Left > Margin + 9100 / 20d));
+    }
+
+    [Fact]
     public async Task TwoPicturesWithOneRdlNameHaveTheirOwnFormulas()
     {
         var report = Create().Set("LookText", Rule("VerticalAlignment", "crBottomAligned", "crCenteredVertically", atPrint: true));
@@ -162,8 +174,9 @@ public sealed partial class ObjectLookPrintTests
     public async Task AFormulaThatMovesAPictureLeavesItsFrameInAnEmptySubreport()
     {
         var report = Create();
-        report.SetIn(report.Child, "LookPicture", [..Box, new("BackColor", "#FFFF00")]);
-        report.SetIn(report.Child, "LookPicture", Rule("DeltaX", "200", "0"), Rule("TopLine", "crNoLine", "DefaultAttribute"));
+        report.SetIn(report.Child, "LookPicture", [..Box, new("BackColor", "#FFFF00"), new("DropShadow", "true")]);
+        report.SetIn(report.Child, "LookPicture", Rule("DeltaX", "200", "0"), Rule("TopLine", "crNoLine", "DefaultAttribute"),
+            Rule("BackColor", "crRed", "crBlue"), Rule("DropShadow", "False", "True"));
         var data = System.Text.Json.JsonSerializer.SerializeToElement(new
         {
             rows = new[] { Row(1, "North", "Oslo"), Row(2, "South", "Voss") },
@@ -175,7 +188,7 @@ public sealed partial class ObjectLookPrintTests
         int empty = file.GetPage(2).GetImages().Count() - 1;
         Assert.True(empty > 0);
         var inks = Inks(pdf).Where(i => i.Page == 2).ToArray();
-        Assert.Equal((4 * empty, empty), (inks.Count(i => i.Stroke != null), inks.Count(i => i.Fill == "FFFF00")));
+        Assert.Equal((4 * empty, empty, 2 * empty), (inks.Count(i => i.Stroke != null), inks.Count(i => i.Fill == "FFFF00"), inks.Count(i => i.Fill == "000000")));
     }
 
     // The limit counts the first line, which is shorter, and the lines below it, which hang.

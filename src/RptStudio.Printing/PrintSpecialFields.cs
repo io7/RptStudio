@@ -46,7 +46,7 @@ internal sealed class PrintSpecialFields : IDisposable
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
 
-    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed)
+    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed, PrintConditionalFormats.Plan? formats = null)
     {
         var taken = report.Fields.SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -58,7 +58,7 @@ internal sealed class PrintSpecialFields : IDisposable
             var section = report.Sections[band.FileIndex];
             foreach (var item in band.Objects)
                 if (item.PlacedSpecial is (var source, var index) &&
-                    (shared.Contains(source) || section.Type == SectionType.Details && IsName(source) && item.RecordNumberIndex == null) &&
+                    (shared.Contains(source) || section.Type == SectionType.Details && IsName(source) && (item.RecordNumberIndex == null || Repeats(section, source))) &&
                     section.Objects.ElementAtOrDefault(index) is FieldObject field && field.Bounds == item.Bounds &&
                     field.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase))
                     Replace(section, index, new FieldObject
@@ -67,6 +67,13 @@ internal sealed class PrintSpecialFields : IDisposable
                         FieldName = "@" + Add(report, source, IsDate(source) && field.Format.FormatString != null ? "Globals!ExecutionTime" : null),
                         SuppressOverride = field.SuppressOverride, SuppressFormula = field.SuppressFormula
                     });
+        }
+
+        // The converter gives the cells of one field the settings of the first, also for the record number.
+        bool Repeats(Section section, string source)
+        {
+            var same = section.Objects.OfType<FieldObject>().Where(f => f.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)).ToArray();
+            return same.Length > 1 && same.Any(f => formats?.Places(f) == true);
         }
 
         bool Renamed(string source) => shared.Contains(source) || Moment(source, layout, printed, null) != null;
