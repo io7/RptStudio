@@ -65,20 +65,39 @@ internal sealed class NativeCrossTabLayout
 
     // Print names a database field by its column alone, with every character other than an ASCII letter,
     // digit or underscore made an underscore, and keeps one field per name. A grid may use only a field
-    // that has its print name to itself: "Area-ID" and "Area_ID", or Orders.Amount and Refunds.Amount, would
-    // share one value.
+    // that has its print name to itself among all the report's database fields, pictures and fields
+    // without an editable type included: "Area-ID" and "Area_ID", or Orders.Amount and Refunds.Amount,
+    // would share one value. A column that starts with a field prefix (@, ?, # or %) is left out, as
+    // print reads such a name as a formula, parameter, running total or other field.
     private static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part)
     {
+        static string Column(string source) => source[(source.LastIndexOf('.') + 1)..];
         static string PrintName(string source)
         {
-            string name = Regex.Replace(source[(source.LastIndexOf('.') + 1)..], "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
+            string name = Regex.Replace(Column(source), "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
             return name.Length > 0 && char.IsDigit(name[0]) ? "_" + name : name;
         }
-        var declared = part.DatabaseFields.Declared.ToArray();
-        var unique = declared.GroupBy(f => PrintName(f.Source), StringComparer.OrdinalIgnoreCase)
+        var unique = part.DatabaseFields.Sources.Concat(part.DatabaseFields.Pictures.Select(p => p.Source))
+            .Distinct(StringComparer.OrdinalIgnoreCase).GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return declared.Where(f => f.NativeType != null && unique.Contains(PrintName(f.Source)) && TextRecord.IsSupported(f.Source))
+        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && unique.Contains(PrintName(f.Source)) &&
+                Column(f.Source) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    // The names of the report's formulas, read from the field list so that a formula the editors cannot
+    // read still counts, leaving out the entries at the given slots.
+    private static HashSet<string> FormulaNames(ReportDefinitionPart part, IEnumerable<int> except)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool) return names;
+        var skip = except.ToHashSet();
+        var entries = pool.Entries(NativeFieldPool.Formula);
+        for (int i = 0; i < entries.Count; i++)
+            if (!skip.Contains(i) && NativeDatabaseFields.Nested(entries[i].Data, 118, out var body) &&
+                NativeDatabaseFields.Nested(body, 113, out var value) && new TslvRecord { Data = value }.ReadMutf8String(0, out _) is { } name)
+                names.Add(name);
+        return names;
     }
 
     // A new grid needs a field list it can extend and at least one field for its levels. A grid made by
@@ -173,7 +192,7 @@ internal sealed class NativeCrossTabLayout
         foreach (var grid in part.Records.Where(r => r.Tag == 185))
             if (GridHeader(grid) is { } header) used.Add(header.Grid);
         // The order formulas are named after the grid number. A formula of that name would then be listed twice.
-        var formulas = part.Formulas.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var formulas = FormulaNames(part, []);
         for (int number = 1; number < 128; number++)
             if (!used.Contains(number) && !Enumerable.Range(0, MaxLevels + 1)
                     .Any(index => formulas.Contains(OrderName(true, number, index)) || formulas.Contains(OrderName(false, number, index))))
@@ -222,12 +241,18 @@ internal sealed class NativeCrossTabLayout
 
     // The layout in section twips. Columns run from the innermost level (the data) out to the total;
     // rows run from the data down to the total.
+    private static (int Width, int Height) Size(int rows, int columns) =>
+        (rows * HeaderWidth + (columns + 1) * CellWidth, columns * HeaderHeight + (rows + 1) * CellHeight);
+
+    private static bool Fits(int left, int top, int width, int height) =>
+        left >= 0 && top >= 0 && left + width <= short.MaxValue && top + height <= short.MaxValue;
+
     private static (byte[] Records, ObjectBounds Bounds) Records(Plan plan)
     {
         int rows = plan.Rows.Count, columns = plan.Columns.Count;
         int rowHeaders = rows * HeaderWidth, columnHeaders = columns * HeaderHeight;
-        int width = rowHeaders + (columns + 1) * CellWidth, height = columnHeaders + (rows + 1) * CellHeight;
-        if (plan.Left < 0 || plan.Top < 0 || plan.Left + width > short.MaxValue || plan.Top + height > short.MaxValue)
+        var (width, height) = Size(rows, columns);
+        if (!Fits(plan.Left, plan.Top, width, height))
             throw new ArgumentException("Place the cross-tab so that it ends within 32,767 twips.");
         int X(int level) => plan.Left + rowHeaders + (columns - level) * CellWidth;
         int Y(int level) => plan.Top + columnHeaders + (rows - level) * CellHeight;
@@ -356,7 +381,8 @@ internal sealed class NativeCrossTabLayout
             GridHeader(start) is not { } header || NativeDatabaseFields.Nested(start.Data, 184, out var frame) is false ||
             start.Data.Length < 8 + frame.Length + 4 ||
             NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool || !pool.Consistent(NativeFieldPool.Formula) ||
-            !pool.Consistent(NativeFieldPool.Summary) || !pool.Consistent(NativeFieldPool.GroupName)) return null;
+            !pool.Consistent(NativeFieldPool.Summary) || !pool.Consistent(NativeFieldPool.GroupName) ||
+            start.Data.Length < 8 + frame.Length + 4) return null;
         var totals = start.Data.AsSpan(8 + frame.Length, 4);
         var options = new CrossTabOptions(header.ShowGrid, totals[3] == 0, totals[1] == 0);
 
@@ -402,6 +428,10 @@ internal sealed class NativeCrossTabLayout
         var plan = new Plan(header.Name, header.Left, header.Top, header.Grid, options, rows, columns,
             new(measure, calculation, summary.Parameter, slot));
         if (header.Name.Length == 0 || header.Name != control.Name) return null;
+        // Compare the size first: Records refuses a grid that would end past the coordinate limit, and
+        // this runs for every grid in a report that is opened.
+        var (width, height) = Size(rows.Count, columns.Count);
+        if (width != header.Width || height != header.Height || !Fits(header.Left, header.Top, width, height)) return null;
         var (expected, bounds) = Records(plan);
         int from = start.StreamOffset, to = NativeFieldPool.EndOf(records, records[control.End]);
         if (bounds.Width != header.Width || bounds.Height != header.Height ||
@@ -490,6 +520,9 @@ internal sealed class NativeCrossTabLayout
 
         if (SharedOutside())
             throw new ArgumentException("Another object uses this cross-tab's fields. Remove that use first, then change the levels.");
+        var foreign = FormulaNames(part, levels.Select(l => l.OrderSlot));
+        if (Levels(next).Select(l => OrderName(l.Row, next.Grid, l.Index)).FirstOrDefault(foreign.Contains) is { } clash)
+            throw new ArgumentException($"The report has a formula named '{clash}'. Rename it, then change the levels.");
         var (records, bounds) = Records(next);
         var section = part.WritableSections[control.Section];
         int from = part.Records[control.Start].StreamOffset, to = NativeFieldPool.EndOf(part.Records, part.Records[control.End]);
@@ -512,24 +545,49 @@ internal sealed class NativeCrossTabLayout
     }
 
     // A change rewrites the grid's group names, order formulas and summary, and can remove some of them.
-    // An object outside the grid that uses one would then show another field, or a removed one.
+    // An object outside the grid that uses one would then show another field, or a removed one. Look for
+    // uses by name and by slot, as the Crystal grid editors do: a stored reference may carry another caption.
     private bool SharedOutside()
     {
         int from = part.Records[control.Start].StreamOffset, to = NativeFieldPool.EndOf(part.Records, part.Records[control.End]);
         bool Outside(string name, byte pool, int slot) =>
             NativeFieldPool.FindReferences(part.Payload, name, pool, slot).Any(r => r.At < from || r.At >= to);
         var levels = Levels(plan).ToArray();
+        int summary = plan.Value.Slot;
         if (levels.Any(l => Outside(Caption(l.Row, l.Index), 4, l.Level.NameSlot) ||
                 Outside("@" + OrderName(l.Row, plan.Grid, l.Index), 1, l.Level.OrderSlot)) ||
-            Outside(plan.Value.Calculation.Caption(plan.Value.Field.Source, plan.Value.Parameter), 2, plan.Value.Slot))
+            Outside(plan.Value.Calculation.Caption(plan.Value.Field.Source, plan.Value.Parameter), 2, summary))
             return true;
         var orders = levels.Select(l => l.Level.OrderSlot).ToHashSet();
         var names = levels.Select(l => l.Level.NameSlot).ToHashSet();
-        if (part.Controls.Any(c => c.FormulaOrdinal is int ordinal && orders.Contains(ordinal)) ||
+        var links = levels.SelectMany(l => new[] { "@" + OrderName(l.Row, plan.Grid, l.Index), Caption(l.Row, l.Index) })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool Uses(byte pool, int slot) => pool == 1 && orders.Contains(slot) || pool == 4 && names.Contains(slot) || pool == 2 && slot == summary;
+
+        foreach (var record in part.Records)
+        {
+            if (record.StreamOffset >= from && record.StreamOffset < to) continue;
+            if (record.Tag is 159 or 161)
+            {
+                if (orders.Any(o => NativeCrossTabRow.UsesControlSlot(record, 1, o)) || names.Any(n => NativeCrossTabRow.UsesControlSlot(record, 4, n)) ||
+                    NativeCrossTabRow.UsesControlSlot(record, 2, summary)) return true;
+            }
+            else if (record.Tag == 229)
+            {
+                if (levels.Any(l => NativeCrossTabRow.UsesAxisSlot(record, l.Level.NameSlot, l.Level.OrderSlot))) return true;
+            }
+            else if (record.Tag == 41)
+            {
+                if (record.ReadMutf8String(0, out int after) is { Length: > 0 } && after + 3 <= record.Data.Length &&
+                    Uses(record.Data[after], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(after + 1)))) return true;
+            }
+            else if (record.Tag == 262 && record.ReadMutf8String(2, out _) is { } link && links.Contains(link)) return true;
+        }
+        if (part.Controls.Any(c => c.GridId != control.Id && (c.FormulaOrdinal is int f && orders.Contains(f) ||
+                c.SummarySlot == summary || c.GridField is { } g && Uses(g.Pool, g.Slot))) ||
             NativeConditions.CountUses(part.Records).Keys.Any(orders.Contains)) return true;
         return part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().SelectMany(f => f.Dependencies)
-            .Any(d => d.Entry.Length >= 3 && BinaryPrimitives.ReadUInt16BigEndian(d.Entry.AsSpan(^2)) is var slot &&
-                (d.Entry[^3] == 1 && orders.Contains(slot) || d.Entry[^3] == 4 && names.Contains(slot)));
+            .Any(d => d.Entry.Length >= 3 && Uses(d.Entry[^3], BinaryPrimitives.ReadUInt16BigEndian(d.Entry.AsSpan(^2))));
     }
 
     private static int[] Slots(IEnumerable<int> current, int count, int wanted, out int[] dropped)

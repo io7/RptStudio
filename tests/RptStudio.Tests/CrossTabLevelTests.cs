@@ -312,9 +312,12 @@ public sealed class CrossTabLevelTests
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [..Columns,
             new("Area ID", TableColumnType.Text), new("Area_ID", TableColumnType.Text),
-            new("Net-Amount", TableColumnType.Number), new("Net_Amount", TableColumnType.Number)]));
+            new("Net-Amount", TableColumnType.Number), new("Net_Amount", TableColumnType.Number), new("#Code", TableColumnType.Text)]));
         var fields = doc.Layout.CrossTabFields!;
         Assert.DoesNotContain(fields.Levels, f => f.StartsWith("Sales.Area", StringComparison.Ordinal));
+        // Print reads a name with a field prefix as a running total, formula or parameter.
+        Assert.DoesNotContain("Sales.#Code", fields.Levels);
+        Assert.Contains("Sales.Region", fields.Levels);
         Assert.DoesNotContain(fields.Counted, f => f.StartsWith("Sales.Area", StringComparison.Ordinal) || f.StartsWith("Sales.Net", StringComparison.Ordinal));
         Assert.Contains("Sales.Amount", fields.Numbers);
         Assert.DoesNotContain(fields.Numbers, f => f.StartsWith("Sales.Net", StringComparison.Ordinal));
@@ -347,6 +350,18 @@ public sealed class CrossTabLevelTests
         Assert.Contains(inserted.Layout.ReportFields, f => f.Source == "@Row #513 Order");
     }
 
+    // A formula made after the insert can take the name of a later level's order formula. Adding that
+    // level would then list two formulas of one name, so it is refused.
+    [Fact]
+    public void ALevelDoesNotTakeAnotherFormulasName()
+    {
+        var doc = Insert(["Sales.Region"], ["Sales.Year"]);
+        doc = ReportDocument.Open(doc.SetScript(new("", "Row #258 Order", "Crystal", "String", "\"mine\"")));
+        var error = Assert.Throws<ArgumentException>(() => Change(doc, ("RowLevel2", "Sales.City")));
+        Assert.Contains("Row #258 Order", error.Message, StringComparison.Ordinal);
+        Assert.Equal(["Sales.Year", "Sales.Quarter"], Grid(Change(doc, ("ColumnLevel2", "Sales.Quarter"))).CrossTab!.Columns.Select(a => a.Field));
+    }
+
     // A grid that prints its grand totals first ("Before") prints its subtotals first too.
     [Fact]
     public void ASubtotalTakesTheGrandTotalsPosition()
@@ -367,5 +382,19 @@ public sealed class CrossTabLevelTests
         var subtotal = matrix.Descendants(ns + "DynamicRows").Last().Element(ns + "Subtotal")!;
         Assert.Equal("Before", (string?)subtotal.Element(ns + "Position"));
         Assert.Equal("Total", (string?)subtotal.Descendants(ns + "Value").Single());
+
+        // With the grand total suppressed there is no position to copy. The stored total cell above the
+        // data cell says totals first, as the converter reads it for the grand total.
+        var bare = new XElement(ns + "Matrix", new XElement(ns + "RowGroupings", Level("Region", null), Level("City", null)));
+        _ = new XDocument(new XElement(ns + "Report", bare));
+        static Majorsilence.Crystal.Model.Objects.CrossTabCellLayout Cell(int row, int top) =>
+            new() { RowLevel = row, ColumnLevel = 1, Box = new Majorsilence.Crystal.Model.ObjectBounds(3000, top, 1400, 440) };
+        var first = grid with { Options = new(true, false, true), CellLayouts = [Cell(0, 440), Cell(1, 880), Cell(2, 1320)] };
+        Assert.True(PrintCrossTabSubtotals.Apply(bare, first, null));
+        Assert.Equal("Before", (string?)bare.Descendants(ns + "DynamicRows").Last().Element(ns + "Subtotal")!.Element(ns + "Position"));
+        var after = new XElement(ns + "Matrix", new XElement(ns + "RowGroupings", Level("Region", null), Level("City", null)));
+        _ = new XDocument(new XElement(ns + "Report", after));
+        Assert.True(PrintCrossTabSubtotals.Apply(after, grid with { CellLayouts = [Cell(2, 440), Cell(0, 1320)] }, null));
+        Assert.Null(after.Descendants(ns + "DynamicRows").Last().Element(ns + "Subtotal")!.Element(ns + "Position"));
     }
 }

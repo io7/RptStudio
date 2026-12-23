@@ -19,11 +19,13 @@ internal static class PrintCrossTabSubtotals
             .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
         bool changed = false;
-        Add("Row", grid.Rows.Count, model?.RowLevels);
-        Add("Column", grid.Columns.Count, model?.ColumnLevels);
+        // The converter prints a grand total first when its stored cell lies above or left of the data cell.
+        var arrangement = grid.PreviewArrangement();
+        Add("Row", grid.Rows.Count, model?.RowLevels, arrangement.TotalAbove);
+        Add("Column", grid.Columns.Count, model?.ColumnLevels, arrangement.TotalLeft);
         return changed;
 
-        void Add(string kind, int fields, List<CrossTabAxisLevel>? levels)
+        void Add(string kind, int fields, List<CrossTabAxisLevel>? levels, bool totalFirst)
         {
             var axes = matrix.Element(ns + (kind + "Groupings"))?.Elements(ns + (kind + "Grouping"))
                 .Select(g => g.Element(ns + ("Dynamic" + kind + "s"))).OfType<XElement>().ToArray();
@@ -44,9 +46,11 @@ internal static class PrintCrossTabSubtotals
                 string label = levels?.FirstOrDefault(l => l.Level == k)?.TotalLabel ?? "Total";
                 box.SetElementValue(ns + "Value", label.StartsWith('=') ? "=\"" + label.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"" : label);
                 var after = axis.Element(ns + "Sorting") ?? grouping;
-                // A grid with its totals first ("Before") prints each subtotal before its groups too.
+                // A grid with its totals first ("Before") prints each subtotal before its groups too, also
+                // when its grand total is suppressed and gives no position to copy.
                 var subtotal = new XElement(ns + "Subtotal", new XElement(ns + "ReportItems", box));
                 if (grand?.Element(ns + "Position") is { } position) subtotal.Add(new XElement(position));
+                else if (grand == null && totalFirst) subtotal.Add(new XElement(ns + "Position", "Before"));
                 after.AddAfterSelf(subtotal);
                 changed = true;
             }
