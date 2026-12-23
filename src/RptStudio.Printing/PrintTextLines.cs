@@ -39,10 +39,12 @@ internal sealed class PrintTextLines
     private static bool MixesFonts(TextObject text) => text.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToArray() is { Length: > 1 } runs &&
         runs.Any(r => !SameFont(r.FontName, r.FontSize, runs[0].FontName, runs[0].FontSize));
 
-    // The tallest font in the first paragraph.
-    private static ObjectFormat FirstFont(TextObject text)
+    // The tallest font in a paragraph.
+    private static ObjectFormat TallestFont(TextObject text, int paragraph)
     {
-        int end = text.Text.IndexOf('\n');
+        int start = 0;
+        while (paragraph-- > 0) start = text.Text.IndexOf('\n', start) + 1;
+        int end = text.Text.IndexOf('\n', start);
         if (end < 0) end = text.Text.Length;
         int at = 0;
         TextRun? tallest = null;
@@ -50,7 +52,7 @@ internal sealed class PrintTextLines
         {
             if (at >= end) break;
             at += run.Text.Length;
-            if (!string.IsNullOrWhiteSpace(run.Text) && !(run.FontSize <= tallest?.FontSize)) tallest = run;
+            if (at > start && !string.IsNullOrWhiteSpace(run.Text) && !(run.FontSize <= tallest?.FontSize)) tallest = run;
         }
         return tallest == null ? text.Format : text.Format with { FontName = tallest.FontName, FontSize = tallest.FontSize, Bold = tallest.Bold, Italic = tallest.Italic };
     }
@@ -92,9 +94,10 @@ internal sealed class PrintTextLines
         // The room that the converter leaves holds a whole number of lines in the font of the box. Lines in several
         // fonts have no such number: each one that fits in the box prints.
         if (!text.Format.CanGrow && MixesFonts(styled) && Points("PaddingBottom") > -Points("PaddingTop")) Set("PaddingBottom", -Points("PaddingTop"));
-        if (text.Format.CanGrow || Pitch(FirstFont(styled)) is not double pitch || !PrintFontSize.Points(box.Element(ns + "Height")?.Value, out var height)) return;
+        if (text.Format.CanGrow || Pitch(TallestFont(styled, 0)) is not double pitch || !PrintFontSize.Points(box.Element(ns + "Height")?.Value, out var height)) return;
         double room = height - Points("PaddingTop") - pitch * text.Format.LineSpacing;
-        bool oneLine = OnOneLine(text);
+        // The converter measures the box by one of the fonts. Two lines in smaller ones can fit.
+        bool oneLine = OnOneLine(text) && !(MixesFonts(styled) && Pitch(TallestFont(styled, styled.Text.Contains('\n') ? 1 : 0)) * text.Format.LineSpacing <= room);
         if (oneLine || Points("PaddingBottom") > room) Set("PaddingBottom", room);
         if (!oneLine) return;
         // As much more room on each side leaves the line where its alignment has it.

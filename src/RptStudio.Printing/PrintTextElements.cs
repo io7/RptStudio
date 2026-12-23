@@ -200,6 +200,7 @@ internal sealed class PrintTextElements
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
+        var placed = report.Sections.SelectMany(s => s.Objects).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
         foreach (var (name, styled) in names)
         {
             if (textObjects[name].ToArray() is not [var source]) continue;
@@ -209,7 +210,7 @@ internal sealed class PrintTextElements
             {
                 var (piece, first) = pieces[i];
                 // The converter leaves out the lines under a box that is full.
-                int next = pieces.Length == 1 ? int.MaxValue : first + piece.Text.Count(c => c == '\n') + 1;
+                int next = ReferenceEquals(piece, source) ? int.MaxValue : first + piece.Text.Count(c => c == '\n') + 1;
                 var own = styled.Elements.Where(e => e.Element.Paragraph >= first && e.Element.Paragraph < next).ToArray();
                 if (own.Length > 0) Write(RdlConverter.SubreportRdlName("", piece.Name), piece, first, own, styled.Lines, format);
             }
@@ -220,7 +221,8 @@ internal sealed class PrintTextElements
         {
             if (boxes[name].ToArray() is not [var box] || box.Element(ns + "Value") is not { } value) return;
             var expression = new List<string>();
-            var empty = boxes[name + "_NoRows"].ToArray() is [var copy] ? copy : null;
+            // An object of the report can have the name that the converter gives its copy for an empty result.
+            var empty = !placed.Contains(name + "_NoRows") && boxes[name + "_NoRows"].ToArray() is [var copy] ? copy : null;
             var emptyValue = empty?.Element(ns + "Value");
             var emptyStyle = empty?.Element(ns + "Style");
             List<string>? emptyExpression = emptyValue == null || emptyStyle == null ? null : [];

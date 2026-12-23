@@ -107,7 +107,7 @@ internal sealed class TextObjectDraft
         var next = Items.Take(start).Concat(added).Concat(Items.Skip(end)).ToList();
         int mark = MarkBefore(start);
         // From the start of a line into a later one, only the later one is left. It keeps its alignment and indents.
-        if (mark == start - 1 && !IsLineEnd(end) && !added.Any(i => i.Mark) && Items.Skip(start).Take(end - start).LastOrDefault(i => i.Mark) is { } last) next[mark] = last;
+        if (mark == start - 1 && (!IsLineEnd(end) || Items[end - 1].Mark) && !added.Any(i => i.Mark) && Items.Skip(start).Take(end - start).LastOrDefault(i => i.Mark) is { } last) next[mark] = last;
         // An empty line keeps the style of the text that was deleted from it.
         else if (end > start && !Items[start].Mark && (mark + 1 >= next.Count || next[mark + 1].Mark))
         {
@@ -201,15 +201,15 @@ internal sealed class TextObjectDraft
         return step < 0 ? from + starts[starts.Length - 1] : starts.Length > 1 ? from + starts[1] : to;
     }
 
-    /// <summary>Takes over what an input method wrote in the box itself, in the style that was chosen for it.</summary>
-    public void Adopt(IReadOnlyList<Item> items, Range selection, Style? style = null)
+    /// <summary>Takes over what an input method wrote in the box itself, in the style that was chosen for it. It started to write at a position.</summary>
+    public void Adopt(IReadOnlyList<Item> items, Range selection, Style? style = null, int from = int.MaxValue)
     {
         static bool Same(Item a, Item b) => a.Mark == b.Mark && a.Field == b.Field && a.Char == b.Char;
         // The box does not know the styles of what it did not write.
         int most = Math.Min(Items.Count, items.Count), start = 0, rest = 0;
-        while (start < most && Same(Items[start], items[start])) start++;
+        while (start < Math.Min(most, from) && Same(Items[start], items[start])) start++;
         while (rest < most - start && Same(Items[Items.Count - 1 - rest], items[items.Count - 1 - rest])) rest++;
-        if (start == items.Count && start == Items.Count) return;
+        if (items.Count == Items.Count && start + rest == items.Count) return;
         var written = items.Skip(start).Take(items.Count - start - rest).Select(i => style == null || !i.IsText ? i : new Item { Char = i.Char, Style = style });
         Change(Items.Take(start).Concat(written).Concat(Items.Skip(Items.Count - rest)).ToList(), selection, true);
     }
@@ -224,14 +224,16 @@ internal sealed class TextObjectDraft
 
     // Text from this draft keeps its styles and its fields. From another text object, a field comes along only when
     // this report has it. It never becomes text.
-    public List<Item> Paste(TemplateTextClip clip, int position, TemplateFieldChoice[] fields, out List<string> missing)
+    public List<Item> Paste(TemplateTextClip clip, Range replaced, TemplateFieldChoice[] fields, out List<string> missing)
     {
         missing = new List<string>();
-        int? paragraph = Items[MarkBefore(position)].Source;
+        int? paragraph = Items[MarkBefore(replaced.Start)].Source;
+        // A field leaves its formulas with the original while that is there.
+        var kept = new HashSet<int?>(Items.Where((item, i) => item.Field != null && !item.Again && (i < replaced.Start || i >= replaced.End)).Select(i => i.Element));
         var added = new List<Item>();
         foreach (var item in Read(clip.Paragraphs).Skip(clip.StartsLine ? 0 : 1))
         {
-            if (clip.Draft == id) item.Again = item.Field != null && item.Element != null;
+            if (clip.Draft == id) item.Again = item.Field != null && item.Element != null && kept.Contains(item.Element);
             else
             {
                 item.Element = null;

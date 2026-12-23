@@ -58,7 +58,7 @@ internal sealed class NativeTextContent
     // The lines of a text with one literal in each paragraph. The text can be longer than the caption editor takes.
     internal static IReadOnlyList<LayoutTextElement>? CaptionLines(ReportDefinitionPart part, ControlRecord control)
     {
-        if (control is not { Kind: "Text", GridId: null, TextElements: null, ParagraphCount: not (null or 1) } ||
+        if (control is not { Kind: "Text" or "Field heading", GridId: null, TextElements: null, ParagraphCount: not (null or 1) } ||
             NativeTextElement.ReadAll(part.Payload, part.Records, control.Start, control.End, control.Id) is not var (elements, _)) return null;
         var lines = elements.Select(e => e.Describe(part, control.Id)).ToArray();
         return lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font)).Distinct().Count() > 1 ? lines : null;
@@ -156,6 +156,7 @@ internal sealed class NativeTextContent
     internal byte[] Write(ReportDefinitionPart part, IReadOnlyList<TextContentParagraph> paragraphs, LayoutSection? section)
     {
         byte[] payload = part.Payload;
+        paragraphs = KeepCaptionFormulas(part, paragraphs);
         if (paragraphs.Count != spans.Count)
         {
             payload = (byte[])payload.Clone();
@@ -194,6 +195,16 @@ internal sealed class NativeTextContent
             var (field, pool) = Resolve(part, section, run);
             return NativeControlWriter.EmbeddedRun(field, pool);
         }
+    }
+
+    // The font formulas of a caption are stored in its first literal and belong to the whole text. They go to another
+    // literal when the first one is deleted.
+    private IReadOnlyList<TextContentParagraph> KeepCaptionFormulas(ReportDefinitionPart part, IReadOnlyList<TextContentParagraph> paragraphs)
+    {
+        bool Conditional(int index) => Style(part, elements[index])!.Slots.Any(slot => slot.Ordinal >= 0);
+        if (Control.TextElements != null || !Conditional(0) || paragraphs.Any(p => p.Runs.Any(r => r.Element == 0))) return paragraphs;
+        var heir = paragraphs.SelectMany(p => p.Runs).FirstOrDefault(r => r.Field == null && (r.Element is not int own || !Conditional(own)));
+        return paragraphs.Select(p => p with { Runs = p.Runs.Select(r => ReferenceEquals(r, heir) ? r with { Element = 0 } : r).ToArray() }).ToArray();
     }
 
     // One run of an element keeps its conditional formulas. Another one, after a split or a copy, has the

@@ -76,7 +76,11 @@ function Test-FormattedText([string]$template, [string]$plainTemplate) {
     Open-TextObjectDialog $node
     Select-TextEnd -Start
     Send-TextKeys 0x44,0x45,0x41,0x52,0x20
-    Wait-For { (Get-TextPage).DocumentRange.GetText(-1).StartsWith('dear SEQLEFT', [StringComparison]::Ordinal) } 'typed text before the first run' | Out-Null
+    Wait-For {
+        $shown = (Get-TextPage).DocumentRange.GetText(-1)
+        if (!$shown.StartsWith('dear SEQLEFT', [StringComparison]::Ordinal)) { throw "The dialog shows '$shown'." }
+        $true
+    } 'typed text before the first run' | Out-Null
     Select-TextPart 'dear '
     Set-TextToggle 'Bold'
     Select-TextEnd

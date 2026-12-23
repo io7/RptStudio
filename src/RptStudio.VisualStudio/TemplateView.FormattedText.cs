@@ -94,6 +94,8 @@ internal sealed partial class TemplateView
         private Range selection;
         private Style? pending;
         private bool rendering, refreshing, composing;
+        // Where the input method started to write.
+        private int composed = int.MaxValue;
         // Shows the text in its style once an input method is done with the box.
         private readonly DispatcherTimer written = new(DispatcherPriority.Input) { Interval = TimeSpan.Zero };
 
@@ -101,6 +103,7 @@ internal sealed partial class TemplateView
         {
             (this.model, this.apply) = (model, apply);
             draft = new TextObjectDraft(model.Paragraphs);
+            page.Document.PagePadding = new Thickness(0);
             original = draft.Paragraphs();
             selection = new Range(1, draft.End);
             window = FormatWindow(owner, "Edit Text Object — " + model.Name, "RptStudioTextObject", 700, 460);
@@ -208,11 +211,17 @@ internal sealed partial class TemplateView
             AutomationProperties.SetAutomationId(page, "RptStudioTextPage");
             shell.Children.Add(page);
 
-            TextCompositionManager.AddPreviewTextInputStartHandler(page, (_, e) => composing = e.TextComposition is FrameworkTextComposition);
+            TextCompositionManager.AddPreviewTextInputStartHandler(page, (_, e) =>
+            {
+                composing = e.TextComposition is FrameworkTextComposition;
+                if (composing) composed = selection.Start;
+            });
             written.Tick += (_, _) =>
             {
                 written.Stop();
-                if (!composing && window.IsVisible) Render();
+                if (composing) return;
+                composed = int.MaxValue;
+                if (window.IsVisible) Render();
             };
             page.PreviewTextInput += (_, e) =>
             {
@@ -260,7 +269,9 @@ internal sealed partial class TemplateView
             rendering = true;
             try
             {
-                var document = new FlowDocument { PagePadding = new Thickness(0) };
+                // Screen readers read the document that the box had first, so it stays and gets new lines.
+                var lines = page.Document.Blocks;
+                lines.Clear();
                 Paragraph? line = null;
                 Run? run = null;
                 Item? previous = null;
@@ -268,7 +279,7 @@ internal sealed partial class TemplateView
                 {
                     if (item.Mark)
                     {
-                        document.Blocks.Add(line = new Paragraph { Margin = new Thickness(0), Tag = item });
+                        lines.Add(line = new Paragraph { Margin = new Thickness(0), Tag = item });
                         Look(line, item.Style);
                         run = null;
                     }
@@ -290,7 +301,6 @@ internal sealed partial class TemplateView
                     }
                     previous = item;
                 }
-                page.Document = document;
                 page.Selection.Select(PointerAt(selection.Anchor), PointerAt(selection.Focus));
             }
             finally { rendering = false; }
@@ -403,7 +413,7 @@ internal sealed partial class TemplateView
                         if (!char.IsControl(c) || c == '\t') items.Add(new Item { Char = c, Style = near.Style, Element = near.Field != null ? null : near.Element });
                 }
             }
-            if (items.Count > 0) draft.Adopt(items, selection, pending);
+            if (items.Count > 0) draft.Adopt(items, selection, pending, composed);
         }
 
         private IReadOnlyList<Style> Styles() => selection.IsEmpty && pending != null ? new[] { pending } : draft.Styles(selection);
@@ -596,7 +606,7 @@ internal sealed partial class TemplateView
                 ShowStatus("Another version of RptStudio copied this text. Copy it again.");
                 return;
             }
-            var added = draft.Paste(clip, selection.Start, model.Fields, out var missing);
+            var added = draft.Paste(clip, selection, model.Fields, out var missing);
             if (added.Count > 0) Put(selection.Start, selection.End, added);
             if (missing.Count > 0) ShowStatus("Not pasted, because this report cannot insert it: " + string.Join(", ", missing) + ".");
         }

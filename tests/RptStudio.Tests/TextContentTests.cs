@@ -312,6 +312,9 @@ public sealed class TextContentTests
         Assert.Equal(Uses(file), Uses(mixed.SaveDesign(new())));
         doc = ReportDocument.Open(Set(mixed, "Letter", Edit(Inspect(mixed, "Letter"), 0, runs => runs.Skip(1))));
         Assert.Equal("crRed", doc.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula);
+        // Also when text from another object replaces all of it.
+        doc = ReportDocument.Open(Set(doc, "Letter", Line(Literal("New", Bold))));
+        Assert.Equal(("crRed", Bold), (doc.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula, Named(doc, "Letter").Font));
     }
 
     private static Dictionary<int, int> Uses(byte[] file) => NativeConditions.CountUses(TslvReader.ReadAll(NativeReportFixture.Payload(file)));
@@ -373,6 +376,25 @@ public sealed class TextContentTests
             return ContentsCodec.Encode([..payload[..end], ..empty.ToArray(), ..payload[style..end], ..payload[end..]], encoded);
         });
         Assert.Contains("RptStudio keeps it as it is.", Assert.Throws<ArgumentException>(() => Inspect(ReportDocument.Open(file), "Letter")).Message);
+    }
+
+    // Edit Text Object keeps a heading of a field in one style. A stored one can have more.
+    [Fact]
+    public void AFieldHeadingShowsTheColorOfEachLine()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
+        doc = ReportDocument.Open(doc.SaveDesign(new() { Labels = { [Named(doc, "Text7").Id] = "Product\nname" } }));
+        var file = NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(payload);
+            var color = records.Skip(ControlRecord.Read(payload, records, "").Single(c => c.Name == "Text7").Start).Where(r => r.Tag == 257).ElementAt(1);
+            var block = FormatProperties.Block.Read(color, color.StreamOffset, 8 + color.Data.Length)!;
+            return ContentsCodec.Encode([..payload[..color.StreamOffset], ..block.SetValue(block.Cells[0], "#FF0000"), ..payload[(color.StreamOffset + 8 + color.Data.Length)..]], encoded);
+        });
+        var lines = Named(ReportDocument.Open(file), "Text7").CaptionLines!;
+        Assert.Equal("#FF0000", lines[1].Color);
+        Assert.NotEqual("#FF0000", lines[0].Color);
     }
 
     // The caption editor takes 2,048 characters, a text object more.

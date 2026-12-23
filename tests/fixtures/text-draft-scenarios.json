@@ -46,6 +46,10 @@
     {"name": "copy a field to a place before it", "steps": [{"copy": [6, 7], "at": [1, 1]}],
       "expected": ["0: [customer.name]#1~|Dear *#0|[customer.name]#1|, terms:#2", "1: [@Limit]#3"]},
     {"name": "move a field", "steps": [{"copy": [6, 7], "at": [1, 1]}, {"type": "", "at": [7, 8]}],
-      "expected": ["0: [customer.name]#1|Dear *#0|, terms:#2", "1: [@Limit]#3"]}
+      "expected": ["0: [customer.name]#1|Dear *#0|, terms:#2", "1: [@Limit]#3"]},
+    {"name": "move a field and copy it to a place before it", "steps": [{"cut": [6, 7]}, {"paste": [14, 14]}, {"copy": [14, 15], "at": [1, 1]}],
+      "expected": ["0: [customer.name]#1~|Dear *#0|, terms:#2|[customer.name]#1", "1: [@Limit]#3"]},
+    {"name": "delete a whole line before an empty one", "steps": [{"type": "", "at": [16, 17]}, {"type": "\n", "at": [16, 16]}, {"type": "", "at": [1, 16]}],
+      "expected": ["1: ", "1: "]}
   ]
 }

@@ -191,17 +191,49 @@ public sealed class TextContentPrintTests
         Assert.Equal("Type {customer.name} for Ada", Lines(Words(pdf))[0]);
     }
 
-    // An empty result prints the static sections from a copy that the converter makes of each text.
+    // Without a record, Crystal prints Details once with empty fields. The converter makes a copy of each text for that.
     [Fact]
     public async Task AnEmptyResultPrintsTheSameText()
     {
-        var doc = Letter(600);
-        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
-        doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Top", new(200, 0, 4000, 600), "x")));
-        using var pdf = await Print(TextContentTests.Set(doc, "Top", Line(Literal("Type {customer.name} ", Bold, "#FF0000"), Literal("for: "), Field("Database", "customer.name"))));
+        using var pdf = await Print(Set(Letter(600), Line(Literal("Type {customer.name} ", Bold, "#FF0000"), Literal("for: "), Field("Database", "customer.name"))));
         var words = Words(pdf);
         Assert.Equal("Type {customer.name} for:", Lines(words)[0]);
         Assert.Equal((1d, 0d, 0d), words[0].Color);
+    }
+
+    // The converter names that copy Letter_NoRows, and a second line in another font Letter_Line2.
+    [Fact]
+    public async Task ObjectsWithTheNamesOfTheConverterKeepTheirOwnText()
+    {
+        var both = Arial with { Underline = true, Strikeout = true };
+        async Task<string[]> Marked(string other, ReportFont font)
+        {
+            var doc = Letter(300);
+            int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+            doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", other, new(200, 0, 4000, 300), "Other")));
+            doc = ReportDocument.Open(TextContentTests.Set(doc, other, Line(Literal("Other", font))));
+            using var pdf = await Print(Set(doc, Line(Literal("Plain ", Bold), Literal("marked", both))), "Ada");
+            Assert.Equal(["Other", "Plain marked", "Next"], Lines(Words(pdf)));
+            return pdf.GetPage(1).GetWords().Where(w => Marks(pdf, w) > 0).Select(w => w.Text + Marks(pdf, w)).ToArray();
+        }
+        Assert.Equal(["marked2"], await Marked("Letter_NoRows", Arial));
+        Assert.Equal(["Other1", "marked2"], await Marked("Letter_Line2", Arial with { Strikeout = true }));
+    }
+
+    [Fact]
+    public async Task AnEmptyResultKeepsBothDecorations()
+    {
+        using var pdf = await Print(Set(Letter(300), Line(Literal("Plain ", Bold), Literal("marked", Arial with { Underline = true, Strikeout = true }))));
+        Assert.Equal(2, Marks(pdf, pdf.GetPage(1).GetWords().Single(w => w.Text == "marked")));
+    }
+
+    // The lines through or under a word. None may stand over it.
+    private static int Marks(PdfDocument pdf, UglyToad.PdfPig.Content.Word word)
+    {
+        var marks = pdf.GetPage(1).Paths.Select(p => p.GetBoundingRectangle()).OfType<UglyToad.PdfPig.Core.PdfRectangle>()
+            .Where(r => Math.Abs(r.Left - word.BoundingBox.Left) < 3 && Math.Abs(r.Right - word.BoundingBox.Right) < 3 && Math.Abs(r.Bottom - word.BoundingBox.Bottom) < 14).ToArray();
+        Assert.All(marks, r => Assert.True(r.Top < word.BoundingBox.Top - 0.5, $"{r} over {word.BoundingBox}"));
+        return marks.Length;
     }
 
     // A formula on one run keeps the converter from dividing the text. All its lines still fit.
@@ -239,6 +271,24 @@ public sealed class TextContentPrintTests
         Assert.Equal(["Notice", "Small", "Next to last", "Last but one", "End", "Next"], Lines(Words(pdf)));
     }
 
+    // The converter measures the box by the font of the last line, which is too large for it.
+    [Fact]
+    public async Task SmallLinesAboveALargeOneBothPrint()
+    {
+        var small = Arial with { Size = 8 };
+        using var pdf = await Print(Bordered(Set(Letter(600), Line(Literal("One", small)), Line(Literal("Two", small)), Line(Literal("Large", Arial with { Size = 24 })))), "Ada");
+        Assert.Equal(["One", "Two", "Next"], Lines(Words(pdf)));
+    }
+
+    // Both lines have the same decorations, so nothing but the box asks for runs.
+    [Fact]
+    public async Task ACaptionWithABorderKeepsBothDecorationsInEverySize()
+    {
+        var both = Arial with { Underline = true, Strikeout = true };
+        using var pdf = await Print(Bordered(Set(Letter(1000), Line(Literal("Large", both with { Size = 18 })), Line(Literal("Small", both)))), "Ada");
+        Assert.Equal([2, 2], pdf.GetPage(1).GetWords().Where(w => w.Text != "Next").Select(w => Marks(pdf, w)));
+    }
+
     // The converter divides this text into two boxes. The second has two decorations, which the engine draws one by one.
     [Fact]
     public async Task ALineInAnotherSizeKeepsBothItsDecorations()
@@ -247,12 +297,7 @@ public sealed class TextContentPrintTests
         async Task<int> Strokes(ReportFont font)
         {
             using var pdf = await Print(Set(Letter(1200), Line(Literal("Notice", Arial with { Size = 18 }), Literal("!", Arial with { Size = 18 }, "#FF0000")), Line(Literal("Withdrawn", font))), "Ada");
-            var word = pdf.GetPage(1).GetWords().Single(w => w.Text == "Withdrawn");
-            // Marks through or under the letters, none over them.
-            var marks = pdf.GetPage(1).Paths.Select(p => p.GetBoundingRectangle()).OfType<UglyToad.PdfPig.Core.PdfRectangle>()
-                .Where(r => r.Left < word.BoundingBox.Right && r.Right > word.BoundingBox.Left && Math.Abs(r.Bottom - word.BoundingBox.Bottom) < 14).ToArray();
-            Assert.All(marks, r => Assert.True(r.Top < word.BoundingBox.Top - 0.5, $"{r} over {word.BoundingBox}"));
-            return marks.Length;
+            return Marks(pdf, pdf.GetPage(1).GetWords().Single(w => w.Text == "Withdrawn"));
         }
         Assert.Equal((0, 2), (await Strokes(Arial), await Strokes(both)));
     }
@@ -264,14 +309,17 @@ public sealed class TextContentPrintTests
         // The first paragraph of this text is centered and the second indented. The box is 52.5 points high.
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "MixedTextParagraphs.rpt")));
         TextContentRun Of(string text, double size, string color = "#000000") => Literal(text, Arial with { Size = size }, color);
-        async Task<double> Left(params TextContentParagraph[] below)
+        async Task<double> Left(params TextContentParagraph[] above)
         {
-            var file = TextContentTests.Set(doc, "SizeProbe", [Line(Of("One", 18), Of("more", 18, "#FF0000")) with { Source = 0 }, Line(Of("Two", 24)) with { Source = 0 },
-                Line(Of("Indented", 10)) with { Source = 1 }, Line(Of("Out", 10)) with { Source = 0 }, ..below]);
+            var file = TextContentTests.Set(doc, "SizeProbe", [..above, Line(Of("Indented", 10, "#FF0000")) with { Source = 1 }, Line(Of("Out", 10)) with { Source = 0 }, Line(Of("Out too", 9)) with { Source = 0 }]);
             var rows = new[] { new Dictionary<string, object> { ["customer.account_code"] = "A1" } };
             using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new { rows }))).Pdf);
             return Words(pdf).Single(w => w.Text == "Indented").Left;
         }
-        Assert.Equal(await Left(), await Left(Line(Of("Out too", 9)) with { Source = 0 }), 1);
+        // Here the first line fills the box alone.
+        var file = ReportDocument.Open(TextContentTests.Set(doc, "SizeProbe", Line(Of("Indented", 48, "#FF0000")) with { Source = 1 }, Line(Of("Out", 10)) with { Source = 0 }));
+        using (var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(file.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["customer.account_code"] = "A1" } } }))).Pdf))
+            Assert.Equal(await Left(), Words(pdf).Single(w => w.Text == "Indented").Left, 0);
+        Assert.Equal(await Left(), await Left(Line(Of("One ", 18), Literal("more", Arial with { Size = 18, Bold = true })) with { Source = 0 }, Line(Of("Two", 24)) with { Source = 0 }), 1);
     }
 }

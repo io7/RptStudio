@@ -46,7 +46,7 @@ export function createTextDraft(paragraphs) {
     const next = [...items.slice(0, start), ...added, ...items.slice(end)];
     const mark = markBefore(start), removed = items[start], lastMark = items.slice(start, end).findLast(item => item.mark);
     // From the start of a line into a later one, only the later one is left. It keeps its alignment and indents.
-    if (mark === start - 1 && lastMark && items[end] && !items[end].mark && !added.some(item => item.mark)) next[mark] = lastMark;
+    if (mark === start - 1 && lastMark && (items[end - 1].mark || items[end] && !items[end].mark) && !added.some(item => item.mark)) next[mark] = lastMark;
     // An empty line keeps the style of the text that was deleted from it.
     else if (end > start && !removed.mark && (!next[mark + 1] || next[mark + 1].mark))
       next[mark] = {...items[mark], style:removed.style, element:removed.field != null ? undefined : removed.element};
@@ -66,8 +66,12 @@ export function createTextDraft(paragraphs) {
         ? [{mark:true, source, style:style ?? near.style}] : [...Array(c.length).keys()].map(i => ({char:c[i], style:style ?? near.style, element})));
     },
     styled,
-    // An item to put in once more. A field leaves its formulas with the one that is there already.
-    again(item) { return {...item, style:styled(item.style.font, item.style.color), ...(item.field != null && item.element != null ? {copy:true} : {})}; },
+    // Items to put in once more, in place of a selection. A field leaves its formulas with the original while that is there.
+    again(copied, start, end) {
+      const kept = new Set(items.filter((item, i) => item.field != null && !item.copy && (i < start || i >= end)).map(item => item.element));
+      return copied.map(({copy, ...item}) => ({...item, style:styled(item.style.font, item.style.color),
+        ...(item.field != null && item.element != null && kept.has(item.element) ? {copy:true} : {})}));
+    },
     restyle(style, changes) { return styled({...style.font, ...changes}, changes.color ?? style.color); },
     format(start, end, changes, selection) {
       change(items.map((item, i) => {
@@ -417,8 +421,7 @@ export function showTextObjectEditor({model, families, apply, restoreFocus}) {
     // along only when this report has it. It never becomes text.
     const {id:from, items} = JSON.parse(copied), missing = new Set();
     const {source} = draft.items.slice(0, start).findLast(item => item.mark);
-    const added = items.flatMap(item => {
-      if (from === id) return draft.again(item);
+    const added = from === id ? draft.again(items, start, end) : items.flatMap(item => {
       const style = draft.styled(item.style.font, item.style.color);
       if (item.mark) return {mark:true, source, style};
       if (item.char != null) return {char:item.char, style};
