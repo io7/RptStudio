@@ -4,11 +4,41 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
+// What printing needs to calculate one placed summary itself. ShareOf is the number of the group whose total a
+// percentage divides by, 0 the whole report. Problem says why the value cannot be calculated.
+internal sealed record PrintedSummary(byte Operation, int Parameter = 0, int? ShareOf = null, string? Second = null, string? Problem = null)
+{
+    internal bool TwoFields => Operation is 10 or 11 or 12;
+
+    /// <summary>Whether print finds this "table.column" or "@formula" by its name. With another period, as in a SQL command's
+    /// column "SUM(T.AMOUNT)", the mark of another kind of field or a space at an end, it can read another field.</summary>
+    internal static bool PrintReads(string source)
+    {
+        string[] names = source.StartsWith('@') ? [source[1..]] : source.Split('.');
+        return names.Length == (source.StartsWith('@') ? 1 : 2) &&
+            names.All(n => n.Length > 0 && n == n.Trim() && !n.Contains('.') && n[0] is not ('@' or '#' or '?' or '%'));
+    }
+
+    /// <summary>The summarized database field or @formula, which a caption can misname.</summary>
+    internal string? Source { get; init; }
+    /// <summary>The number of the group that the summary is stored for, 0 the whole report.</summary>
+    internal int? Owner { get; init; }
+}
+
 // Tag 126 is shared by ordinary summaries (127) and running totals (128).
 // The enclosing record determines how to fill the unused second input.
 internal sealed record NativeSummaryDefinition(string Name, byte Operation, int Parameter,
     NativeSummaryDefinition.Reference Summarized, NativeSummaryDefinition.Reference Secondary)
 {
+    /// <summary>For a percentage, the number of the group whose total it is a share of: 1 the outermost, 0 the whole
+    /// report. Null for an ordinary summary. The calculation itself stays in <see cref="Operation"/>.</summary>
+    internal int? ShareOf { get; init; }
+    /// <summary>Set when a cross-tab shows the summary as a percentage. The value names its total: reports saved by Crystal
+    /// have 1 and 2, and no print shows which of them is the total of the row.</summary>
+    internal byte GridShare { get; init; }
+    /// <summary>Set when a hierarchical group adds the values of the groups below it.</summary>
+    internal bool Hierarchical { get; init; }
+
     internal static NativeSummaryDefinition? Read(byte[] data)
     {
         if (!NativeDatabaseFields.Nested(data, 113, out var definition) ||
@@ -18,14 +48,24 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
         byte operation = data[at];
         int parameter = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 2));
         at += 4;
-        return ReadReference(data, ref at) is { } first && ReadReference(data, ref at) is { } second
-            ? new(name, operation, parameter, first, second) : null;
+        if (ReadReference(data, ref at) is not { } first || ReadReference(data, ref at) is not { } second) return null;
+        // After the second reference: Int16 1 and the Int16 number of the group for a percentage in a group, or Int16 0.
+        // Then a byte for a hierarchical summary and a byte for a percentage in a cross-tab, which an Int16 follows.
+        var tail = data.AsSpan(at);
+        int? share = tail.Length == 6 && BinaryPrimitives.ReadInt16BigEndian(tail) == 1 ? BinaryPrimitives.ReadUInt16BigEndian(tail[2..]) : null;
+        int flags = share == null ? 2 : 4;
+        return new(name, operation, parameter, first, second)
+        {
+            ShareOf = share, Hierarchical = tail.Length > flags && tail[flags] != 0,
+            GridShare = tail.Length > flags + 1 ? tail[flags + 1] : (byte)0
+        };
     }
 
     internal byte[] Encode(NativeDatabaseFields.StorageType result)
     {
         var value = Frame(113, [..String(Name), result.Type, ..UInt16(result.Width), ..String(""), ..Int32(result.ByteLength)]);
-        return Frame(126, [..value, Operation, 0, ..UInt16(Parameter), ..Summarized.Encode(), ..Secondary.Encode(), ..Int32(0)]);
+        byte[] share = ShareOf is int level ? [..UInt16(1), ..UInt16(level), 0, 0] : Int32(0);
+        return Frame(126, [..value, Operation, 0, ..UInt16(Parameter), ..Summarized.Encode(), ..Secondary.Encode(), ..share]);
     }
 
     internal sealed record Reference(string Name, byte Pool, int Slot)

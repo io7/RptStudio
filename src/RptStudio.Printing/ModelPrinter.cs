@@ -176,7 +176,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     foreach (var (definition, scope) in scopes)
                     {
                         PrintScripts.BindBooleanSelection(definition);
-                        statistics.Mark(definition, scope.Layout, ref formats);
+                        statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
                         divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);

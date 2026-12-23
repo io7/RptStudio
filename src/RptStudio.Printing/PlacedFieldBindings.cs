@@ -65,6 +65,8 @@ internal static class PlacedFieldBindings
         foreach (var band in layout.Sections)
         {
             var objects = report.Sections[band.FileIndex].Objects;
+            foreach (var item in band.Objects)
+                if (item.PrintedSummary?.Definition.Second is { } second) bindings.Register(second, shared);
             for (int i = 0; i < objects.Count; i++)
             {
                 if (objects[i] is SubreportObject { Report: { } child } sub)

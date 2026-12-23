@@ -5,22 +5,38 @@ namespace RptStudio.Core;
 
 /// <summary>A summary for the footer of one group. <see cref="Parameter"/> is the N of a ranked calculation or the P
 /// of a percentile. With <see cref="WholeReport"/> the report footer receives the total over every record instead; the
-/// group then only names the report or subreport.</summary>
-public sealed record NewGroupSummary(string GroupId, string Field, string Function, int? Parameter = null, bool WholeReport = false);
-public sealed record SummarySource(string Source, bool Numeric);
+/// group then only names the report or subreport. <see cref="PercentageOf"/> shows the value as a percentage of the same
+/// calculation for a group outside this one, by its identifier, or for the whole report, by <see cref="Report"/>.
+/// <see cref="SecondaryField"/> is the weight field of a weighted average.</summary>
+public sealed record NewGroupSummary(string GroupId, string Field, string Function, int? Parameter = null, bool WholeReport = false,
+    string? PercentageOf = null, string? SecondaryField = null)
+{
+    public const string Report = "Report";
+}
+public sealed record SummarySource(string Source, bool Numeric)
+{
+    /// <summary>Whether a group can show its first and last value: a text, date or date-time field.</summary>
+    public bool TextOrDate { get; init; }
+}
 
 public sealed record GroupSummaryFunction(string Name, string Label, bool NumericOnly, string? Argument = null)
 {
     internal byte Operation { get; init; }
     internal string Prefix { get; init; } = Name;
+    /// <summary>Whether a group can show it as a percentage of a larger group or the report. Every percentage in the
+    /// reports that Crystal saved is one of a sum.</summary>
+    public bool CanBePercentage { get; init; }
+    /// <summary>Whether it also takes a text, date or date-time field.</summary>
+    public bool TextAndDates { get; init; }
+    internal bool Takes(SummarySource source) => source.Numeric || !NumericOnly || TextAndDates && source.TextOrDate;
 
-    internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true);
+    internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true) { CanBePercentage = true };
     internal static readonly GroupSummaryFunction[] All = [
         Sum,
         new("Average", "Average", true) { Operation = 1, Prefix = "Avg" },
         new("Count", "Count", false) { Operation = 6 },
-        new("Minimum", "Minimum", true) { Operation = 5, Prefix = "Min" },
-        new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max" },
+        new("Minimum", "Minimum", true) { Operation = 5, Prefix = "Min", TextAndDates = true },
+        new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max", TextAndDates = true },
         new("DistinctCount", "Distinct count", false) { Operation = 9 },
         new("StandardDeviation", "Sample standard deviation", true) { Operation = 3, Prefix = "StdDev" },
         new("Variance", "Sample variance", true) { Operation = 2 },
@@ -32,12 +48,14 @@ public sealed record GroupSummaryFunction(string Name, string Label, bool Numeri
         new("NthLargest", "Nth largest", true, "Rank") { Operation = 15, Prefix = "Nth Largest" },
         new("NthSmallest", "Nth smallest", true, "Rank") { Operation = 16, Prefix = "Nth Smallest" },
         new("Mode", "Mode", true) { Operation = 17 },
-        new("NthMostFrequent", "Nth most frequent", true, "Rank") { Operation = 18, Prefix = "Nth Most Frequent" }
+        new("NthMostFrequent", "Nth most frequent", true, "Rank") { Operation = 18, Prefix = "Nth Most Frequent" },
+        new("WeightedAverage", "Weighted average", true, "Weight") { Operation = 12, Prefix = "Weighted avg" }
     ];
 
     // Crystal ends a cross-tab's Nth largest caption with a space. The parser reads that space into the field name
     // and then leaves the number without its format, so a group summary is written without it.
-    internal string Caption(string source, int parameter) =>
+    internal string Caption(string source, int parameter, string? weight = null) =>
+        weight != null ? $"{Prefix} of {source} with {weight}" :
         Operation >= 13 ? CrossTabCalculation.Find(Operation)!.Caption(source, parameter).TrimEnd() : Prefix + " of " + source;
 
     internal int Check(int? parameter) => Argument switch
@@ -54,7 +72,7 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
 {
     internal SummarySource[] Sources { get; } = sources;
     internal GroupSummaryFunction[] Functions { get; } = GroupSummaryFunction.All
-        .Where(f => !f.NumericOnly || sources.Any(s => s.Numeric)).ToArray();
+        .Where(f => sources.Any(f.Takes)).ToArray();
 
     internal static NativeGroupSummary? Read(ReportDefinitionPart part)
     {
@@ -78,26 +96,50 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         if (managerEnd < 0 || definitions.Any(r => r.Tag != 127 || r.Schema != 0x700 || part.Payload[r.StreamOffset] != 0xf8) ||
             records.GetRange(end, managerEnd - end).Any(r => r.Tag == 127)) return null;
         var sources = part.DatabaseFields.Declared.Where(f => f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0)
-            .Select(f => new SummarySource(f.Source, f.NativeType is { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 }))
+            .Select(f => new SummarySource(f.Source, f.NativeType is { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 })
+                { TextOrDate = f.NativeType is { IsTextOrDate: true } })
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
         return sources.Length == 0 ? null : new(manager.StreamOffset + 24, records[end].StreamOffset, definitions, sources);
     }
 
     internal bool CanPlace(NativeSection section) => appendOffset < section.Header;
 
-    internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request)
+    /// <summary>Add a summary to a footer. <paramref name="shareOf"/> is the number of the group whose total a
+    /// percentage divides by, 0 the whole report.</summary>
+    internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request, int? shareOf)
     {
+        var function = GroupSummaryFunction.All.FirstOrDefault(f => f.Name == request.Function);
+        if (function == null && CrossTabCalculation.TwoFieldName(request.Function) is { } missing)
+            throw new ArgumentException($"RptStudio cannot add {missing} to a group or report footer: no report saved by Crystal has one placed there. Use a running total instead.");
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
-        var function = Functions.FirstOrDefault(f => f.Name == request.Function);
-        if (function == null || source == null || function.NumericOnly && !source.Numeric)
+        if (function is { TextAndDates: true } && source != null && !function.Takes(source))
+            throw new ArgumentException($"RptStudio adds a {function.Name.ToLowerInvariant()} only for a number, text, date or date-time field: no report saved by Crystal shows how a group stores one of {source.Source}'s type.");
+        if (function == null || source == null || !function.Takes(source))
             throw new ArgumentException("Choose a supported summary function and a compatible report field.");
+        if (shareOf != null && !function.CanBePercentage)
+            throw new ArgumentException($"RptStudio adds a percentage only of a sum: no report saved by Crystal shows how a percentage of the {function.Label.ToLowerInvariant()} is stored.");
+        var weight = Sources.SingleOrDefault(s => s.Source == request.SecondaryField);
+        if (function.Argument == "Weight" ? weight is not { Numeric: true } : request.SecondaryField != null)
+            throw new ArgumentException(function.Argument == "Weight" ? "Choose a number field for the weight." : "Only a weighted average takes a second field.");
+        if (shareOf != null || weight != null || !source.Numeric && function.TextAndDates)
+            foreach (string used in new[] { source, weight }.OfType<SummarySource>().Select(s => s.Source))
+            {
+                string kind = shareOf != null ? "percentage" : weight != null ? "weighted average" : function.Name.ToLowerInvariant();
+                if (!PrintedSummary.PrintReads(used))
+                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: it does not print a field name such as {used}.");
+                // Print can read "Net-Amount" and "Net_Amount" as the same field.
+                string column = used[(used.IndexOf('.') + 1)..], printed = NativeCrossTabLayout.PrintName(column);
+                if (part.DatabaseFields.Columns.FirstOrDefault(c => !c.Equals(column, StringComparison.OrdinalIgnoreCase) &&
+                    NativeCrossTabLayout.PrintName(c).Equals(printed, StringComparison.OrdinalIgnoreCase)) is { } twin)
+                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: {used} and the column {twin} print under the same name.");
+            }
         int parameter = function.Check(request.Parameter);
         var measure = part.DatabaseFields.Resolve(source.Source);
-        var definition = NativeGroupRecords.Summary(measure, group.Level, function, parameter);
-        int slot = Array.FindIndex(definitions, r => part.Payload.AsSpan(r.StreamOffset, 8 + r.Data.Length).SequenceEqual(definition));
-        bool append = slot < 0;
-        if (append && definitions.Length == ushort.MaxValue) throw new ArgumentException("The summary field pool is full.");
-        if (append) slot = definitions.Length;
+        var added = new List<byte[]>();
+        // Crystal stores the total that a percentage divides by as a summary of its own, before the percentage.
+        if (shareOf is int divisor) Slot(NativeGroupRecords.Summary(measure, divisor - 1, function));
+        int slot = Slot(NativeGroupRecords.Summary(measure, group.Level, function, parameter, shareOf,
+            weight == null ? null : part.DatabaseFields.Resolve(weight.Source)));
         var footer = layout.Sections[group.FooterSection];
         var section = part.WritableSections[footer.FileIndex];
         var objects = footer.Objects.Where(o => o.GridId == null).ToArray();
@@ -109,15 +151,26 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         do { name = FormattableString.Invariant($"GroupSummary{n++}"); } while (names.Contains(name));
         var placement = new NewControl(part.Scope, group.FooterSection, "Field", name,
             new(0, (int)top, Math.Clamp(layout.WidthTwips, 1, 3600), 240));
-        var bytes = section.InsertPayload(part, placement, new(function.Caption(source.Source, parameter), slot), 2);
-        if (append)
+        string caption = (shareOf == null ? "" : "Percentage of ") + function.Caption(source.Source, parameter, weight?.Source);
+        var bytes = section.InsertPayload(part, placement, new(caption, slot), 2, percentage: shareOf != null);
+        if (added.Count > 0)
         {
-            if ((long)bytes.Length + definition.Length > ContentsCodec.MaxPayloadSize)
+            if (bytes.Length + added.Sum(d => (long)d.Length) > ContentsCodec.MaxPayloadSize)
                 throw new InvalidDataException("The summary exceeds the report design size limit.");
-            BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(countOffset), (ushort)((definitions.Length + 1) ^ 0x0101));
-            bytes = [..bytes.AsSpan(0, appendOffset), ..definition, ..bytes.AsSpan(appendOffset)];
+            BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(countOffset), (ushort)((definitions.Length + added.Count) ^ 0x0101));
+            bytes = [..bytes.AsSpan(0, appendOffset), ..added.SelectMany(d => d), ..bytes.AsSpan(appendOffset)];
         }
         TextRecord.ValidateFrames(bytes);
         return ContentsCodec.Encode(bytes, part.Envelope);
+
+        // The slot of an equal definition that the report already has, or of a new one after the last.
+        int Slot(byte[] definition)
+        {
+            int existing = Array.FindIndex(definitions, r => part.Payload.AsSpan(r.StreamOffset, 8 + r.Data.Length).SequenceEqual(definition));
+            if (existing >= 0) return existing;
+            if (definitions.Length + added.Count >= ushort.MaxValue) throw new ArgumentException("The summary field pool is full.");
+            added.Add(definition);
+            return definitions.Length + added.Count - 1;
+        }
     }
 }

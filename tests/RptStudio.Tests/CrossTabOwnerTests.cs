@@ -95,6 +95,8 @@ public sealed class CrossTabOwnerTests
     [InlineData(1)]
     [InlineData(92)]
     [InlineData(127)]
+    [InlineData(140)]
+    [InlineData(246)]
     public async Task AGridCalculatesUnderItsOwnNumber(int number)
     {
         byte[] report = Renumber(number);
@@ -120,10 +122,12 @@ public sealed class CrossTabOwnerTests
     }
 
     [Theory]
-    [InlineData(10)]
-    [InlineData(19)]
-    [InlineData(255)]
-    public async Task AnUnknownOperationIsRefused(int operation)
+    [InlineData(10, "a correlation of")]
+    [InlineData(11, "a covariance of")]
+    [InlineData(12, "a weighted average of")]
+    [InlineData(19, "unsupported summary operation")]
+    [InlineData(255, "unsupported summary operation")]
+    public async Task AnOperationThatACrossTabCannotCalculateIsRefused(int operation, string message)
     {
         byte[] report = Edit(Renumber(92), (payload, records) =>
         {
@@ -136,10 +140,40 @@ public sealed class CrossTabOwnerTests
         });
         var doc = ReportDocument.Open(report);
         var preview = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, Rows, 0));
-        Assert.Contains("unsupported summary operation", preview.Message);
+        Assert.Contains(message, preview.Message);
         var print = await Assert.ThrowsAsync<InvalidDataException>(() => Print(report));
-        Assert.Contains("unsupported summary operation", print.Message);
+        Assert.Contains(message, print.Message);
     }
+
+    // After the summary's second field, a report saved by Crystal has the bytes 0, 0, 0, 1, 0, 0 or 0, 0, 0, 2, 0, 0 for a percentage.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task APercentageIsNamedAndNotPrintedAsASum(byte share)
+    {
+        byte[] report = Replace(Invoice, 127, record =>
+        {
+            Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
+            return NativeControlWriter.Frame(127, [..NativeControlWriter.Frame(126, [..body.AsSpan(0, body.Length - 4), 0, 0, 0, share, 0, 0]), ..record.Data.AsSpan(8 + body.Length)]);
+        });
+        var doc = ReportDocument.Open(report);
+        string description = Grid(doc).CrossTab!.Description;
+        Assert.True(description.Contains("Sum of invoice.amount_gross as a percentage", StringComparison.Ordinal), description);
+        var preview = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, Rows, 0));
+        Assert.Contains("as a percentage", preview.Message);
+        var print = await Assert.ThrowsAsync<InvalidDataException>(() => Print(report));
+        Assert.Contains("which total it divides by", print.Message);
+    }
+
+    // Rewrite the first record of one kind.
+    private static byte[] Replace(byte[] report, int tag, Func<TslvRecord, byte[]> rewrite) => NativeReportFixture.ReplaceContents(report, "", envelope =>
+    {
+        var payload = ContentsCodec.Decode(envelope);
+        var record = TslvReader.ReadAll(payload).First(r => r.Tag == tag);
+        byte[] result = [..payload.AsSpan(0, record.StreamOffset), ..rewrite(record), ..payload.AsSpan(record.StreamOffset + 8 + record.Data.Length)];
+        TextRecord.ValidateFrames(result);
+        return ContentsCodec.Encode(result, envelope);
+    });
 
     [Theory]
     [InlineData("one summary", "belongs to another object")]

@@ -90,6 +90,8 @@ internal sealed class TemplateGroup
     [DataMember] public bool CanEditOrder { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
+    [DataMember] public int Level { get; set; }
+    [DataMember] public string Label { get; set; } = "";
     [DataMember] public int HeaderSection { get; set; }
 }
 
@@ -101,6 +103,8 @@ internal sealed class TemplateGroupSummary
     [DataMember] public string Function { get; set; } = "";
     [DataMember(EmitDefaultValue = false)] public int? Parameter { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool WholeReport { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? PercentageOf { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? SecondaryField { get; set; }
 }
 
 [DataContract]

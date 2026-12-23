@@ -254,7 +254,16 @@ public sealed partial class ReportDocument
         var (part, layout) = WritableScope(request.GroupId[..request.GroupId.LastIndexOf(':')]);
         var target = !request.WholeReport ? part.SummaryTargets[group.Id] : part.ReportSummaryFooter is int footer ? (Level: -1, FooterSection: footer) :
             throw new ArgumentException("This report has no writable report footer for a total.");
-        return WriteContents(part, part.SummaryPool!.Insert(part, layout, target, request));
+        int? shareOf = null;
+        if (request.PercentageOf is { } whole)
+        {
+            if (request.WholeReport) throw new ArgumentException("A report total is always 100 percent of itself. Add the percentage to a group.");
+            if (whole == NewGroupSummary.Report) shareOf = 0;
+            // The stored number is one more than the level. Only a group outside this one in the same report encloses it.
+            else if (groups.TryGetValue(whole, out var outer) && layout.Groups.Any(g => g.Id == whole) && outer.Level < target.Level) shareOf = outer.Level + 1;
+            else throw new ArgumentException("Choose the report or a group outside this one for the total that the percentage divides by.");
+        }
+        return WriteContents(part, part.SummaryPool!.Insert(part, layout, target, request, shareOf));
     }
 
     /// <summary>Delete one native object from a writable section and return a new report revision.</summary>
@@ -270,6 +279,10 @@ public sealed partial class ReportDocument
                 throw new ArgumentException("The selected control is not in a writable section.");
             int? removedChild = control.Subdocument is int child && part.Controls.Count(c => c.Subdocument == child) == 1 ? child : null;
             var design = section.Delete(part, control, removedChild);
+            // The field list precedes the sections. A cross-tab that RptStudio wrote takes its own field entries with it.
+            if (obj.CrossTab is { } grid && NativeCrossTabLayout.Read(part, part.Controls.IndexOf(control), grid) is { } written)
+                return WriteContents(part, ContentsCodec.Encode(written.WithoutEntries(ContentsCodec.Decode(design),
+                    ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
             if (control.Embedding is int slot)
             {
                 return WriteContents(part, storage =>

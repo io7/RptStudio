@@ -274,16 +274,29 @@ export function createInspector({
     argument.step = "1";
     argument.required = true;
     argumentLabel.append(argumentCaption, argument);
+    const weightLabel = element("label", "Weight field"), weight = element("select");
+    for (const source of sources.filter(s => s.numeric)) weight.append(new Option(source.source, source.source));
+    weightLabel.append(weight);
+    // A percentage divides by the total for the whole report or for a group outside this one.
+    const showLabel = element("label", "Show as"), show = element("select");
+    show.append(new Option("Value", ""), new Option("Percentage of the report total", "Report"));
+    for (const outer of layout.groups.filter(g => g.level < group.level))
+      show.append(new Option("Percentage of the total for each " + outer.label, outer.id));
+    showLabel.append(show);
     const selected = () => layout.summaryFunctions[functionSelect.selectedIndex];
+    const percentage = () => !showLabel.hidden && show.value;
     const refreshFields = () => {
       const previous = field.value;
       field.replaceChildren();
       const fn = selected();
-      for (const source of sources.filter(s => s.numeric || !fn.numericOnly))
-        field.append(element("option", source.source));
+      for (const source of sources.filter(s => s.numeric || !fn.numericOnly || fn.textAndDates && s.textOrDate))
+        field.append(new Option(source.source, source.source));
       if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
-      const kind = fn.argument;
+      weightLabel.hidden = weight.disabled = fn.argument !== "Weight";
+      const kind = weight.disabled ? fn.argument : null;
       argumentLabel.hidden = argument.disabled = !kind;
+      showLabel.hidden = show.disabled = !fn.canBePercentage || !group.canAddSummary;
+      if (reportTotal) reportTotal.disabled = Boolean(percentage());
       argumentCaption.textContent = kind === "Rank" ? "Rank" : "Percentile (0–100)";
       if (kind && argument.dataset.kind !== kind) {
         argument.dataset.kind = kind;
@@ -292,8 +305,7 @@ export function createInspector({
         argument.value = kind === "Rank" ? "2" : "50";
       }
     };
-    functionSelect.onchange = refreshFields;
-    refreshFields();
+    functionSelect.onchange = show.onchange = refreshFields;
     operationLabel.append(functionSelect);
     fieldLabel.append(field);
     const addButton = (text, wholeReport) => {
@@ -301,17 +313,21 @@ export function createInspector({
       button.type = "button";
       button.onclick = () => {
         const fn = selected();
-        if (fn.argument && !argument.reportValidity()) return;
+        if (!argument.disabled && !argument.reportValidity()) return;
         const summary = {groupId:group.id, field:field.value, function:fn.name};
-        if (fn.argument) summary.parameter = Number(argument.value);
+        if (!argument.disabled) summary.parameter = Number(argument.value);
+        if (!weight.disabled) summary.secondaryField = weight.value;
         if (wholeReport) summary.wholeReport = true;
+        else if (percentage()) summary.percentageOf = percentage();
         operation(() => editorHost.insertSummary(summary));
       };
       return button;
     };
-    panel.append(operationLabel, fieldLabel, argumentLabel);
+    panel.append(operationLabel, fieldLabel, argumentLabel, weightLabel, showLabel);
     if (group.canAddSummary) panel.append(addButton("Add summary", false));
-    if (layout.canSummarizeReport) panel.append(addButton("Add report total", true));
+    const reportTotal = layout.canSummarizeReport ? addButton("Add report total", true) : null;
+    if (reportTotal) panel.append(reportTotal);
+    refreshFields();
     properties.append(panel);
   }
 

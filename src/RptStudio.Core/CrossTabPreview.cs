@@ -118,8 +118,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             if (lastBoundary || boundaryRow.ValueKind == JsonValueKind.Undefined) boundaryRow = row.Clone();
-            var y = Indexes(rows, depths.Rows, Axis(row, grid.Rows));
-            var x = Indexes(columns, depths.Columns, Axis(row, grid.Columns));
+            var y = Indexes(rows, depths.Rows, Axis(row, grid.Rows), grid.Rows);
+            var x = Indexes(columns, depths.Columns, Axis(row, grid.Columns), grid.Columns);
             if ((long)rows.Count * columns.Count * measureCount > 4096)
                 throw new ArgumentException("The preview exceeds 4,096 cells.");
             foreach (var measure in measures)
@@ -186,16 +186,21 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
     }
 
     // A record counts in its own row and in the subtotal of each outer level that has an inner one:
-    // with Region and City, in "North / Oslo" and in "North / Total".
-    private static int[] Indexes(SortedDictionary<Group, int> groups, Dictionary<int, int> depths, Group key)
+    // with Region and City, in "North / Oslo" and in "North / Total", unless Region leaves out its subtotal.
+    private static int[] Indexes(SortedDictionary<Group, int> groups, Dictionary<int, int> depths, Group key, IReadOnlyList<CrossTabAxis> axes)
     {
-        var indexes = new int[Math.Max(key.Depth, 1)];
-        for (int depth = key.Depth, i = 0; i < indexes.Length; depth--, i++)
+        List<int> indexes = [];
+        Add(key, key.Depth);
+        for (int depth = key.Depth - 1; depth > 0; depth--)
+            if (!axes[depth - 1].SuppressSubtotal) Add(key.Prefix(depth), depth);
+        return [..indexes];
+
+        void Add(Group group, int depth)
         {
-            indexes[i] = Index(groups, depth == key.Depth ? key : key.Prefix(depth));
-            depths[indexes[i]] = depth;
+            int index = Index(groups, group);
+            indexes.Add(index);
+            depths[index] = depth;
         }
-        return indexes;
     }
 
     private static List<(int? Index, string Label)> Labels(SortedDictionary<Group, int> groups, bool total, bool first)

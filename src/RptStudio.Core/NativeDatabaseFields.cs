@@ -10,6 +10,7 @@ internal sealed class NativeDatabaseFields
     internal sealed record StorageType(byte Type, ushort Width, int ByteLength)
     {
         public bool Scalar => Type is <= 11 or 15;
+        internal bool IsTextOrDate => Type is 9 or 11 or 15;
     }
     private sealed record Declaration(int Id, string Name, StorageType Storage, int Suffix);
     internal sealed record NewDeclaration(SchemaColumn Column, StorageType Type, int Suffix);

@@ -72,9 +72,10 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         return ContentsCodec.Encode(InsertPayload(part, control, field), part.Envelope);
     }
 
-    internal byte[] InsertPayload(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field? field, byte fieldKind = 0)
+    internal byte[] InsertPayload(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field? field, byte fieldKind = 0,
+        bool percentage = false)
     {
-        return AddRecords(part, control, NativeControlWriter.Write(control, field, fieldKind), field);
+        return AddRecords(part, control, NativeControlWriter.Write(control, field, fieldKind, percentage), field);
     }
 
     internal byte[] InsertPicture(ReportDefinitionPart part, NewControl control, NativePicture picture, int ordinal) =>
@@ -178,6 +179,7 @@ internal static class NativeControlWriter
     private static readonly PlainCaption BlankCaption = PlainCaption.Read(BlankBytes, Blank, 0, Blank.Count - 1, "", 1)!;
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
     private static readonly byte[] FieldFormatTail = TailAfterFormat(FieldFormat);
+    private static readonly byte[] PercentageFormatTail = PercentageTail(FieldFormatTail);
     internal static readonly byte[] SubreportFont = TslvReader.ReadAll(FieldFormat)
         .Where(r => r.Tag is 257 or 8 or 258).SelectMany(r => Frame(r.Tag, r.Data)).ToArray();
     private static readonly TslvRecord DefaultFormatRecord = ObjectFormatRecord(alignment: 0, canGrow: false);
@@ -208,6 +210,27 @@ internal static class NativeControlWriter
         return template.AsSpan(records[1].StreamOffset).ToArray();
     }
 
+    // The format of the percentages in twelve public reports saved by Crystal: the object's own number format
+    // instead of the system's, two decimals and a floating "%" after the number.
+    private static byte[] PercentageTail(byte[] tail) => TslvReader.ReadAll(tail).SelectMany(record =>
+    {
+        if (record.Tag is not (241 or 249)) return Frame(record.Tag, record.Data);
+        var inner = record.ParseChildren()[0];
+        byte[] data = [..inner.Data];
+        if (record.Tag == 241) data[3] = 0;
+        else
+        {
+            data[10] = 2;
+            data[13] = 3;
+            inner.ReadMutf8String(14, out int thousands);
+            inner.ReadMutf8String(14 + thousands, out int point);
+            int symbol = 14 + thousands + point;
+            inner.ReadMutf8String(symbol, out int size);
+            data = [..data.AsSpan(0, symbol), ..String("%"), ..data.AsSpan(symbol + size)];
+        }
+        return Frame(record.Tag, [..Frame(inner.Tag, data), ..record.Data.AsSpan(8 + inner.Data.Length)]);
+    }).ToArray();
+
     // The common format and border of a newly authored object, as a cross-tab wrapper carries them.
     internal static byte[] DefaultFormatAndBorder => [..DefaultFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data)];
 
@@ -222,7 +245,7 @@ internal static class NativeControlWriter
         return buffer.ToArray();
     }
 
-    public static byte[] Write(NewControl control, NativeDatabaseFields.Field? field = null, byte fieldKind = 0)
+    public static byte[] Write(NewControl control, NativeDatabaseFields.Field? field = null, byte fieldKind = 0, bool percentage = false)
     {
         var b = control.Bounds;
         var (common, placement) = Geometry(control);
@@ -253,7 +276,7 @@ internal static class NativeControlWriter
             result.Write(Frame(159, [..common, ..String(field.Source), fieldKind, ..slot, 0, 0, 0, 0, 0, 0, ..slot, fieldKind]));
             result.Write(placement);
             result.Write(DefaultFormat);
-            result.Write(FieldFormatTail);
+            result.Write(percentage ? PercentageFormatTail : FieldFormatTail);
             result.Write(Frame(160, []));
         }
         else

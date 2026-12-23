@@ -7,6 +7,9 @@ namespace RptStudio.Core;
 public sealed record CrossTabAxis(string Field, string? Period)
 {
     internal bool IsDate { get; init; }
+    /// <summary>Whether the grid leaves out the subtotal of each group of this level. A grid has no such subtotal at its
+    /// innermost level.</summary>
+    internal bool SuppressSubtotal { get; init; }
 }
 public sealed record CrossTabMeasure(string Field, string Function)
 {
@@ -169,7 +172,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
                     };
                 }
                 string? period = !date && rec.Data.Length >= end + 4 && rec.Data[end + 3] == 4 ? "Monthly" : null;
-                axis.Add(new(field, period) { IsDate = date });
+                axis.Add(new(field, period) { IsDate = date, SuppressSubtotal = SuppressesSubtotal(rec) });
             }
         }
         bool stored = summaryOrder.Count > 0 && summaryOrder.All(p => p.Summary != null);
@@ -202,14 +205,32 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             };
     }
 
-    // The grid object holds its own number after its name record and position.
-    // Only the one-byte form, up to 127, is known. Other forms are not decoded.
+    // Crystal's Suppress Subtotal is an Int16 after the two generated field names of a level. In the grids of public
+    // reports saved by Crystal it is 1 on row and column levels that hold an inner level, and, in one report, on a level
+    // whose inner level was removed. It is 0 on every other innermost level and on every group outside a grid.
+    private static bool SuppressesSubtotal(TslvRecord level)
+    {
+        if (level.Schema != 0x700) return false;
+        int at = 0;
+        if (NativeSummaryDefinition.ReadReference(level.Data, ref at) == null) return false;
+        at += 3;
+        if (level.ReadMutf8String(at, out int size) == null) return false;
+        at += size + 4;
+        if (level.ReadMutf8String(at, out size) == null) return false;
+        at += size;
+        if (NativeSummaryDefinition.ReadReference(level.Data, ref at) == null ||
+            NativeSummaryDefinition.ReadReference(level.Data, ref at) == null) return false;
+        return at + 6 <= level.Data.Length && level.ReadInt16BE(at + 4) != 0;
+    }
+
+    // The grid object holds its own number after its name record and position. It is one byte, also above 127: in 29
+    // grids of public reports saved by Crystal, with numbers from 8 to 246, it is the owner that their summaries name.
     private static int? GridNumber(TslvRecord grid)
     {
         if (!NativeDatabaseFields.Nested(grid.Data, 184, out var body) ||
             !NativeDatabaseFields.Nested(body, 158, out var header)) return null;
         var rest = body.AsSpan(8 + header.Length);
         // Each coordinate takes two bytes unless its high bit is set.
-        return rest.Length > 20 && rest[16] < 0x80 && rest[18] < 0x80 && rest[20] is > 0 and < 0x80 ? rest[20] : null;
+        return rest.Length > 20 && rest[16] < 0x80 && rest[18] < 0x80 && rest[20] > 0 ? rest[20] : null;
     }
 }

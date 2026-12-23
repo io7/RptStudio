@@ -63,6 +63,12 @@ internal sealed class NativeCrossTabLayout
                 { Type: 6, Width: 8, ByteLength: 8 } or { Type: 9, Width: 4, ByteLength: 4 } && f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0)
             .Select(f => NativeGroupField.Database(f) with { Intervals = [] }).ToArray();
 
+    internal static string PrintName(string column)
+    {
+        string name = Regex.Replace(column, "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
+        return name.Length > 0 && char.IsDigit(name[0]) ? "_" + name : name;
+    }
+
     // Print names a database field by its column alone, with every character other than an ASCII letter,
     // digit or underscore made an underscore, and keeps one field per name. A grid may use only a field
     // that has its print name to itself among all the report's declared columns, pictures and columns
@@ -73,11 +79,6 @@ internal sealed class NativeCrossTabLayout
     private static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part)
     {
         static string Column(string source) => source[(source.LastIndexOf('.') + 1)..];
-        static string PrintName(string column)
-        {
-            string name = Regex.Replace(column, "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
-            return name.Length > 0 && char.IsDigit(name[0]) ? "_" + name : name;
-        }
         var unique = part.DatabaseFields.Columns.GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return part.DatabaseFields.Declared.Where(f => f.NativeType != null && f.Source.Count(c => c == '.') == 1 &&
@@ -148,7 +149,7 @@ internal sealed class NativeCrossTabLayout
             throw new ArgumentException("Place a cross-tab in a report header or report footer.");
         var rows = Resolve(Choices(part), request.Rows, request.Columns, out var columns);
         var calculation = CrossTabCalculation.Find(request.Function) is { UsesRank: false, UsesPercentile: false } found ? found
-            : throw new ArgumentException("Choose a cross-tab calculation without a rank or percentile.");
+            : throw new ArgumentException(CrossTabCalculation.Refusal(request.Function, "Choose a cross-tab calculation without a rank or percentile."));
         var measure = Measure(part, request.Summarized, calculation);
         if (NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
             !pool.Consistent(NativeFieldPool.Formula) || !pool.Consistent(NativeFieldPool.Summary) ||
@@ -481,7 +482,7 @@ internal sealed class NativeCrossTabLayout
     }
 
     /// <summary>Write the grid again with the levels the Cross-Tab Expert holds. Returns the new payload.</summary>
-    internal byte[] Change(IReadOnlyDictionary<string, string> values)
+    internal byte[] Change(IReadOnlyDictionary<string, string> values, IReadOnlySet<int> linked)
     {
         var rowSlots = new string?[MaxLevels];
         var columnSlots = new string?[MaxLevels];
@@ -496,7 +497,7 @@ internal sealed class NativeCrossTabLayout
         {
             if (key == OperationKey)
                 calculation = CrossTabCalculation.Find(value) is { UsesRank: false, UsesPercentile: false } found ? found
-                    : throw new ArgumentException("Choose a cross-tab calculation without a rank or percentile.");
+                    : throw new ArgumentException(CrossTabCalculation.Refusal(value, "Choose a cross-tab calculation without a rank or percentile."));
             else if (key == FieldKey) summarized = value;
             else if (LevelIndex(key, out bool row, out int index)) (row ? rowSlots : columnSlots)[index] = value.Length == 0 ? null : value;
             else throw new ArgumentException("Choose an available cross-tab level.");
@@ -505,7 +506,7 @@ internal sealed class NativeCrossTabLayout
         var measure = Measure(part, summarized, calculation);
 
         // Keep the grid's own field entries, lowest slots first. A new level takes the next slot of its pool.
-        // A removed level gives up the highest slots, which must be the last entries of their pools.
+        // A removed level gives up the highest slots.
         var pool = NativeFieldPool.Locate(part.Payload, part.Records)!;
         var levels = Levels(plan).Select(l => l.Level).ToArray();
         int wanted = rows.Length + columns.Length;
@@ -540,11 +541,71 @@ internal sealed class NativeCrossTabLayout
             if (index < count) changes.Add((kind, index, entry));
             else appends.Add((kind, entry));
         }
-        changes.AddRange(droppedOrders.Select(s => (NativeFieldPool.Formula, s, (byte[]?)null)));
-        changes.AddRange(droppedNames.Select(s => (NativeFieldPool.GroupName, s, (byte[]?)null)));
         // Appends keep pool order: formulas before group names.
         appends = appends.OrderBy(a => a.Item1 == NativeFieldPool.Formula ? 0 : 1).ToList();
-        return NativeFieldPool.Locate(payload, part.Records)!.Edit(changes, appends);
+        payload = NativeFieldPool.Locate(payload, part.Records)!.Edit(changes, appends);
+        if (droppedOrders.Length + droppedNames.Length == 0) return payload;
+        return Retire(payload, droppedOrders, droppedNames, [], linked)
+            ?? throw new ArgumentException("RptStudio cannot remove this level: the fields after it in the report's field list are used in a way that it cannot renumber.");
+    }
+
+    /// <summary>
+    /// This design without the grid's own order formulas, group names and summary, once the grid itself is deleted. The
+    /// entries stay, unused, when another object uses one or when the later entries cannot be renumbered.
+    /// </summary>
+    internal byte[] WithoutEntries(byte[] payload, IReadOnlySet<int> linked)
+    {
+        if (SharedOutside()) return payload;
+        var levels = Levels(plan).Select(l => l.Level).ToArray();
+        return Retire(payload, levels.Select(l => l.OrderSlot).ToArray(), levels.Select(l => l.NameSlot).ToArray(), [plan.Value.Slot], linked) ?? payload;
+    }
+
+    private static readonly Regex GeneratedName = new(@"^(Group|Row|Column) #\d+ Name$", RegexOptions.CultureInvariant);
+
+    private byte[]? Retire(byte[] payload, int[] orders, int[] names, int[] summaries, IReadOnlySet<int> linked)
+    {
+        // A subreport link stores a formula's slot in the parent report, which this design does not hold.
+        if (orders.Length > 0 && linked.Any(slot => slot >= orders.Min())) return null;
+        var records = TslvReader.ReadAll(payload);
+        // A running total can keep a condition by its slot alone, with no name to find it by.
+        if (records.Where(r => r.Tag == 128).SelectMany(Triggers).Any(t => t.Name.Length == 0 && t.Slot != ushort.MaxValue &&
+            (t.Pool == 1 && orders.Any(o => t.Slot >= o) || t.Pool == 4 && names.Any(n => t.Slot >= n)))) return null;
+        var pool = NativeFieldPool.Locate(payload, records)!;
+        var measures = pool.Entries(NativeFieldPool.Summary).Select(e =>
+            NativeDatabaseFields.Nested(e.Data, 126, out var body) ? NativeSummaryDefinition.Read(body)?.Summarized.Name : null).ToArray();
+        // A placement names a summary by its caption, which names the summarized field.
+        bool Named(NativeFieldPool.Kind kind, int slot, string text) =>
+            kind == NativeFieldPool.Formula ? part.Formulas.ElementAtOrDefault(slot) is { } formula && text.TrimStart('@').Equals(formula.Name, StringComparison.OrdinalIgnoreCase) :
+            kind == NativeFieldPool.GroupName ? GeneratedName.IsMatch(text) :
+            measures.ElementAtOrDefault(slot) is { Length: > 0 } measure && text.Contains(measure, StringComparison.OrdinalIgnoreCase);
+        byte[]? result = pool.Retire(new Dictionary<NativeFieldPool.Kind, int[]>
+        {
+            [NativeFieldPool.Formula] = orders, [NativeFieldPool.GroupName] = names, [NativeFieldPool.Summary] = summaries
+        }, Named);
+        if (result == null) return null;
+        // Every formatting formula must still have the uses it had.
+        var after = NativeConditions.CountUses(TslvReader.ReadAll(result));
+        var expected = NativeConditions.CountUses(records).ToDictionary(u => u.Key - orders.Count(o => o < u.Key), u => u.Value);
+        return after.Count == expected.Count && after.All(u => expected.GetValueOrDefault(u.Key) == u.Value) ? result : null;
+    }
+
+    // The fields of a running total's reset and evaluate conditions, which follow its summary frame: a kind, then for a
+    // change of field (1) or a formula (3) the referenced field.
+    private static IEnumerable<NativeSummaryDefinition.Reference> Triggers(TslvRecord total)
+    {
+        if (!NativeDatabaseFields.Nested(total.Data, 126, out var body)) yield break;
+        int at = 8 + body.Length;
+        for (int n = 0; n < 2 && at < total.Data.Length; n++)
+        {
+            int kind = total.Data[at++];
+            if (kind is 1 or 3)
+            {
+                if (NativeSummaryDefinition.ReadReference(total.Data, ref at) is not { } reference) yield break;
+                yield return reference;
+            }
+            else if (kind == 2) at += 2;
+            else if (kind != 0) yield break;
+        }
     }
 
     // A change rewrites the grid's group names, order formulas and summary, and can remove some of them.
@@ -573,23 +634,6 @@ internal sealed class NativeCrossTabLayout
         // The grid's own summary entry is in the field list, outside the grid's records.
         int ownSummary = NativeFieldPool.Locate(part.Payload, part.Records)?.Entries(NativeFieldPool.Summary) is { } summaries &&
             (uint)summary < summaries.Count ? summaries[summary].StreamOffset : -1;
-        // A running total's reset and evaluate conditions follow its summary frame: a kind, then for a
-        // change of field (1) or a formula (3) the referenced field.
-        bool TriggerUses(byte[] data, int at)
-        {
-            for (int n = 0; n < 2 && at < data.Length; n++)
-            {
-                int kind = data[at++];
-                if (kind is 1 or 3)
-                {
-                    if (NativeSummaryDefinition.ReadReference(data, ref at) is not { } reference) return false;
-                    if (Uses(reference.Pool, reference.Slot) || Named(reference.Name, reference.Pool)) return true;
-                }
-                else if (kind == 2) at += 2;
-                else if (kind != 0) return false;
-            }
-            return false;
-        }
         bool Uses(byte pool, int slot) => pool == 1 && orders.Contains(slot) || pool == 4 && names.Contains(slot) || pool == 2 && slot == summary;
 
         foreach (var record in part.Records)
@@ -612,7 +656,7 @@ internal sealed class NativeCrossTabLayout
                     NativeSummaryDefinition.Read(body) is { } other &&
                     (Uses(other.Summarized.Pool, other.Summarized.Slot) || Uses(other.Secondary.Pool, other.Secondary.Slot) ||
                      Named(other.Summarized.Name, other.Summarized.Pool) || Named(other.Secondary.Name, other.Secondary.Pool) ||
-                     record.Tag == 128 && TriggerUses(record.Data, 8 + body.Length)))
+                     record.Tag == 128 && Triggers(record).Any(t => Uses(t.Pool, t.Slot) || Named(t.Name, t.Pool))))
                     return true;
             }
             else if (record.Tag == 41)
@@ -645,10 +689,7 @@ internal sealed class NativeCrossTabLayout
         dropped = [];
         if (wanted < kept.Count)
         {
-            var removed = kept.Skip(wanted).ToArray();
-            dropped = removed;
-            if (removed.Where((slot, i) => slot != count - removed.Length + i).Any())
-                throw new ArgumentException("RptStudio can remove this level only while the cross-tab's own fields are the last ones in the report's field list.");
+            dropped = kept.Skip(wanted).ToArray();
             kept = kept.Take(wanted).ToList();
         }
         for (int slot = count; kept.Count < wanted; slot++) kept.Add(slot);

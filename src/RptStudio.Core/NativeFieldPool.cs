@@ -123,6 +123,92 @@ internal sealed class NativeFieldPool
         return Checked(result);
     }
 
+    /// <summary>
+    /// Remove entries and move each later entry of their pools down, with every stored reference to it. Null when a
+    /// removed entry is still in use, or when a text that is not a name of the entry it would point at
+    /// (<paramref name="names"/>) is stored like a reference to one that moves: neither can be renumbered safely.
+    /// </summary>
+    internal byte[]? Retire(IReadOnlyDictionary<Kind, int[]> removed, Func<Kind, int, string, bool> names)
+    {
+        var kinds = removed.Where(r => r.Value.Length > 0).ToDictionary(r => r.Key.Pool, r => (Kind: r.Key, Slots: r.Value, Count: Count(r.Key)));
+        byte[] result = (byte[])payload.Clone(), masks = Masks();
+        // A formula's text is a string too, and its purpose and options follow it like a pool and a slot.
+        var texts = NativeFormula.Read(payload, records).Concat(NativeFormula.Read(payload, records, 335)).OfType<NativeFormula>()
+            .Select(f => f.TextStart - 4).ToHashSet();
+        foreach (var (reference, pool, slot, name) in AllReferences(payload))
+        {
+            if (texts.Contains(reference.At) || !kinds.TryGetValue(pool, out var entry) || slot >= entry.Count || slot < entry.Slots.Min()) continue;
+            bool named = names(entry.Kind, slot, name);
+            // Plain text can read as a reference under the mask of another record. It must not change.
+            if (masks.AsSpan(reference.At, reference.SlotAt + 2 - reference.At).IndexOfAnyExcept(reference.Mask) >= 0)
+            {
+                if (named) return null;
+                continue;
+            }
+            if (entry.Slots.Contains(slot))
+            {
+                if (named) return null;
+                continue;
+            }
+            if (!named) return null;
+            Renumber(result, [reference], slot - entry.Slots.Count(s => s < slot));
+        }
+        // The references are renumbered in place, so the records keep their offsets.
+        return new NativeFieldPool(result, records, manager, end, census)
+            .Edit(kinds.Values.SelectMany(k => k.Slots.Select(slot => (k.Kind, slot, (byte[]?)null))), []);
+    }
+
+    // The XOR mask of each byte: a record's data has its tag's low byte, and the data of a record nested in it both.
+    private byte[] Masks()
+    {
+        var masks = new byte[payload.Length];
+        for (int i = 0; i < records.Count; i++)
+        {
+            int stop = i + 1 < records.Count ? records[i + 1].StreamOffset : payload.Length;
+            Fill(stop - records[i].Data.Length, stop, (byte)records[i].Tag);
+        }
+        return masks;
+
+        void Fill(int from, int to, byte mask)
+        {
+            while (from < to)
+            {
+                int length = -1;
+                if (to - from >= 8 && ((payload[from] ^ mask) & 0xf8) == 0xf8 && payload[from + 2] == (0x07 ^ mask) && payload[from + 3] == mask)
+                    length = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(from + 4)) ^ mask * 0x01010101;
+                if (length >= 0 && length <= to - from - 8)
+                {
+                    masks.AsSpan(from, 8).Fill(mask);
+                    // The stored tag is already under this mask, so it is the mask of the data inside.
+                    Fill(from + 8, from + 8 + length, payload[from + 1]);
+                    from += 8 + length;
+                }
+                else masks[from++] = mask;
+            }
+        }
+    }
+
+    // Every stored String(name) + pool byte + u16 slot, whatever the name. The length's first bytes are zero, so they show
+    // the XOR mask. A value descriptor (tag 113) stores a name and then its type and width, which can look the same.
+    private static IEnumerable<(Reference Reference, byte Pool, int Slot, string Name)> AllReferences(byte[] payload)
+    {
+        for (int at = 0; at + 9 <= payload.Length; at++)
+        {
+            byte mask = payload[at];
+            if (payload[at + 1] != mask) continue;
+            int length = (payload[at + 2] ^ mask) << 8 | (payload[at + 3] ^ mask), nul = at + 3 + length, slotAt = nul + 2;
+            if (length < 2 || slotAt + 2 > payload.Length || payload[nul] != mask ||
+                at >= 8 && payload[at - 7] == mask && (payload[at - 8] ^ 0xf8 ^ 113) == mask) continue;
+            var text = new byte[length - 1];
+            for (int i = 0; i < text.Length; i++) text[i] = (byte)(payload[at + 4 + i] ^ mask);
+            if (text.Any(b => b < 0x20)) continue;
+            int slot = (payload[slotAt] ^ mask) << 8 | (payload[slotAt + 1] ^ mask), twin = slotAt + 8;
+            bool hasTwin = twin + 2 <= payload.Length && payload.AsSpan(slotAt + 2, 6).IndexOfAnyExcept(mask) < 0 &&
+                ((payload[twin] ^ mask) << 8 | (payload[twin + 1] ^ mask)) == slot;
+            yield return (new(at, slotAt, mask, hasTwin ? twin : null), (byte)(payload[nul + 1] ^ mask), slot, Encoding.UTF8.GetString(text));
+        }
+    }
+
     private void WriteCount(byte[] target, Kind kind, int count)
     {
         if (count is < 0 or > ushort.MaxValue) throw new ArgumentException("The field list cannot hold another field of this kind.");
