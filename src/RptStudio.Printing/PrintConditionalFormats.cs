@@ -348,19 +348,15 @@ internal static class PrintConditionalFormats
         // The converter leaves a suppressed picture out, with nothing for its formulas to change.
         internal string ApplyImages(ReportDefinition report, string scope, string rdl)
         {
-            var placed = report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>().ToArray();
-            if (!placed.Any(p => imageLinks.ContainsKey(p) || imageConditions.ContainsKey(p) || Looks.Marks(p))) return rdl;
-            // Two names can give one RDL name: "Logo A" and "Logo_A". Those that print stand in the RDL in the same order.
-            var pictures = placed.OrderBy(p => p.SuppressOverride == true).ToLookup(PictureName);
-            var seen = new Dictionary<string, int>();
+            var pictures = report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>()
+                .Where(p => imageLinks.ContainsKey(p) || imageConditions.ContainsKey(p) || Looks.Marks(p)).ToLookup(PictureName);
+            if (pictures.Count == 0) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             foreach (var image in doc.Descendants(doc.Root!.Name.Namespace + "Image").ToArray())
             {
                 string name = (string?)image.Attribute("Name") ?? "";
-                if (pictures[name].ToArray() is { Length: > 0 } sameName)
+                if (pictures[name].FirstOrDefault() is { } picture)
                 {
-                    seen[name] = seen.GetValueOrDefault(name) + 1;
-                    var picture = sameName[Math.Min(seen[name], sameName.Length) - 1];
                     if (imageLinks.TryGetValue(picture, out var address)) SetHyperlink(image, address);
                     if (imageConditions.TryGetValue(picture, out var conditions))
                     {
@@ -374,9 +370,12 @@ internal static class PrintConditionalFormats
                     Looks.FramePicture(copied, image, withoutRecords: true);
             }
             return doc.ToString(SaveOptions.DisableFormatting);
-
-            static string PictureName(ReportObject picture) => Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", picture.Name);
         }
+
+        // Two names can give one RDL name: "Logo A" and "Logo_A". Those pictures have another name during the conversion.
+        internal Dictionary<ReportObject, string> PictureNames { get; } = [];
+        internal string PictureName(ReportObject picture) => PictureNames.GetValueOrDefault(picture) ??
+            Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", picture.Name);
 
         private static void SetHyperlink(XElement item, string address)
         {
@@ -398,13 +397,6 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
-                    // A field placed more than once in a row has the token of its first placement in each cell.
-                    var own = target.Look is int shared && style.Parent is { Name.LocalName: "Textbox" } cell &&
-                        Looks.Placement(shared, cell) is { } placement ? Target(placement) : target;
-                    IReadOnlyList<PrintCondition> conditions = own == target ? target.Conditions :
-                        [.. target.Conditions.Where(c => c.Property != "VerticalAlignment"), .. own.Conditions.Where(c => c.Property == "VerticalAlignment")];
-                    var columns = own == target ? target.Columns.AsEnumerable() :
-                        target.Columns.Where(c => c.Key != "VerticalAlign").Concat(own.Columns.Where(c => c.Key == "VerticalAlign"));
                     bool hideEmptyCounter = false;
                     if (target.RecordNumber && style.Parent is { Name.LocalName: "Textbox" } number &&
                         number.Element(ns + "Value") is { Value.Length: 0 } counter)
@@ -422,11 +414,11 @@ internal static class PrintConditionalFormats
                     }
                     if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
                         literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
-                    if ((conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
+                    if ((target.Conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
                         (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
                     {
                         if (!Cells.TryGetValue(scope, out var sites)) Cells.Add(scope, sites = []);
-                        sites.Add(new(name, box.Element(ns + "Value")?.Value, conditions)
+                        sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions)
                         {
                             FormulaField = target.FormulaField,
                             RecordNumber = scope == "Report" && target.RecordNumber,
@@ -440,10 +432,10 @@ internal static class PrintConditionalFormats
                         neighbor.SetAttributeValue(PrintObjectFlow.NeighborKeep, neighborKeep ? "True" : "False");
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
-                    if (target.Look is int look && style.Parent is { Name.LocalName: "Textbox" } looked) Looks.Place(look, own.Look!.Value, looked, style);
+                    if (target.Look is int look && style.Parent is { Name.LocalName: "Textbox" } looked) Looks.Place(look, looked, style);
                     if (target.Hyperlink is string address && style.Parent is XElement linked && linked.Name.LocalName is "Textbox" or "Rectangle" or "Chart" or "Line")
                         SetHyperlink(linked, address);
-                    foreach (var (key, column) in columns)
+                    foreach (var (key, column) in target.Columns)
                     {
                         string expr = $"=Fields!{column}.Value";
                         if (key == "Suppress")
@@ -495,10 +487,10 @@ internal static class PrintConditionalFormats
                         string origBm = bm == null ? "\"\"" : ValueExpression(bm);
                         geomItem.SetElementValue(ns + "Bookmark", $"=\"{geometryPrefix}\" & {dxExpr} & \",\" & {dwExpr} & \",\" & {shExpr} & \"|\" & {origBm}");
                     }
-                    if (own.MaxLines > 0 && !(own.Look is int broken && Looks.LimitsLines(broken)) && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
+                    if (target.MaxLines > 0 && !(target.Look is int broken && Looks.LimitsLines(broken)) && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
                     {
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
-                        limits[limitedName] = own.MaxLines;
+                        limits[limitedName] = target.MaxLines;
                     }
                     if ((hideEmptyCounter || target.Suppressed || target.FormulaField is { Suppressed: true }) &&
                         style.Parent is { Name.LocalName: "Textbox" } hidden)

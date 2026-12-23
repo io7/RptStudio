@@ -83,6 +83,12 @@ internal sealed class ObjectLookReport
         return this;
     }
 
+    internal void Suppress(string name, string section, string property)
+    {
+        int band = Layout("").Sections.ToList().FindIndex(s => s.Name == section);
+        bytes = ReportDocument.Open(bytes).SetObjectFormat(new(property == "Suppress" ? new("", Find("", name).FormatIndex!.Value) : new("", Section: band), [new(property, "true")]));
+    }
+
     internal static object Row(int id, string name, string city) => new { CustomerID = id, CustomerName = name, CustomerCity = city, CustomerBalance = id };
 
     /// <summary>Two records, which print on a page each. Each has one line in its subreport "ByName" and one in "ByCity".</summary>

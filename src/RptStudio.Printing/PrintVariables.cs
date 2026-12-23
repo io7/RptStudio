@@ -318,8 +318,9 @@ internal sealed partial class PrintVariables
             var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             // A fixed subreport frame cuts the sections below it, with their pictures.
             string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
-            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? [])
-                .Where(image => rdl.Contains($"<Image Name=\"{image.Name}\"", StringComparison.Ordinal))).ToArray();
+            var pictures = formats?.Images.GetValueOrDefault(scope.Stem) ?? [];
+            var cut = pictures.Where(image => !rdl.Contains($"<Image Name=\"{image.Name}\"", StringComparison.Ordinal)).ToArray();
+            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(pictures.Except(cut)).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
@@ -346,7 +347,7 @@ internal sealed partial class PrintVariables
                 if (obj.StoredSuppression is { } suppression) rules = rules.Append(("Suppress", suppression));
                 foreach (var (property, source) in rules)
                     if (source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => rule.Name == obj.Name + "." + property) &&
-                        !sites.Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
+                        !sites.Concat(cut).Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
                         kept.Add((obj.Name + "." + property, source));
             }
             var keptChecks = FormulaEngine.CheckFormulas(kept.Select(rule => rule.Source).ToArray(), functions: scope.Layout.Functions);

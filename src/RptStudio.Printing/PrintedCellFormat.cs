@@ -277,7 +277,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
         var text = displayString ?? numberText ?? booleanText ?? temporalText ?? Text;
-        if (cell is PageText field && text != null) field.Text = looks?.FieldText(cell, text, style ?? cell.SI, metrics) ?? text;
+        if (cell is PageText field && text != null) field.Text = looks?.FieldText(cell, text, Sized(style ?? cell.SI), deltaWidth ?? 0, metrics) ?? text;
         if (text != null || style != null) looks?.Rebuild(cell);
         if (cell is PageTextHtml html && elementStyles != null)
         {
@@ -313,10 +313,17 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
         if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
     }
 
+    private StyleInfo Sized(StyleInfo style)
+    {
+        if (fontPoints is not double points) return style;
+        var sized = (StyleInfo)style.Clone();
+        sized.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
+        return sized;
+    }
+
     private void ApplyStyle(StyleInfo style)
     {
-        if (fontPoints is double points)
-            style.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
+        style.FontSize = Sized(style).FontSize;
         if (underline.HasValue || strikeout.HasValue)
             style.TextDecoration = (strikeout ?? style.TextDecoration == TextDecorationEnum.LineThrough) ? TextDecorationEnum.LineThrough :
                 (underline ?? style.TextDecoration == TextDecorationEnum.Underline) ? TextDecorationEnum.Underline : TextDecorationEnum.None;

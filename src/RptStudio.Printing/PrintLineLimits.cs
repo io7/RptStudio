@@ -111,9 +111,9 @@ internal sealed class PrintLineLimits : IDisposable
     }
 
     // For a value that replaces the text of an item on the page.
-    internal string LimitIndented(string text, string markup, int count, PageText item, StyleInfo style)
+    internal string LimitIndented(string text, string markup, int count, PageText item, float width, StyleInfo style)
     {
-        var html = new PageTextHtml(markup) { W = item.W, SI = style };
+        var html = new PageTextHtml(markup) { W = width, SI = style };
         SetWrapInset(html, WrapInset(item));
         if (item is PageTextHtml replaced) SetTabStops(html, TabStops(replaced));
         return LimitIndented(text, count, html);

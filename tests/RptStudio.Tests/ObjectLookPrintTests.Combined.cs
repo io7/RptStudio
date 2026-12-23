@@ -64,16 +64,36 @@ public sealed partial class ObjectLookPrintTests
     }
 
     // The converter gives a name without the characters that an RDL name cannot have, so two pictures can share one.
-    [Fact]
-    public async Task ASuppressedPictureKeepsItsLinkToItself()
+    [Theory]
+    [InlineData("Details", "Suppress")]
+    [InlineData("Report header", "SectionSuppress")]
+    [InlineData("Page header", "SectionSuppress")]
+    public async Task APictureThatDoesNotPrintKeepsItsLinkToItself(string section, string suppress)
     {
         var report = Create();
         PropertyEdit[] Link(string address) => [new("HyperlinkType", "0"), new("Hyperlink", "https://example.com/" + address)];
-        foreach (string name in new[] { "Logo A", "Logo_A" }) report.Add("", "Picture", name, (8000, 240, 900, 450));
-        report.SetIn("", "Logo A", [..Link("hidden"), new("Suppress", "true")]).SetIn("", "Logo_A", Link("shown"));
+        report.Add("", "Picture", "Logo A", (8000, 0, 900, 450), section: section);
+        report.Add("", "Picture", "Logo_A", (8000, 240, 900, 450));
+        report.SetIn("", "Logo A", Link("hidden")).SetIn("", "Logo_A", Link("shown"));
+        report.Suppress("Logo A", section, suppress);
         using var file = PdfDocument.Open(await report.PrintAsync());
         var links = file.GetPages().SelectMany(p => p.GetHyperlinks()).Select(l => l.Uri).Distinct();
         Assert.Equal(["https://example.com/shown"], links);
+    }
+
+    [Fact]
+    public async Task TwoPicturesWithOneRdlNameHaveTheirOwnFormulas()
+    {
+        var report = Create().Set("LookText", Rule("VerticalAlignment", "crBottomAligned", "crCenteredVertically", atPrint: true));
+        foreach (var (name, x) in new[] { ("Logo A", 8000), ("Logo_A", 9200) })
+        {
+            report.Add("", "Picture", name, (x, 240, 900, 450));
+            report.SetIn("", name, [..Box, new("BorderColor", Syntax: "Crystal", Formula: "WhilePrintingRecords; NumberVar seen; seen := 1; " + (x == 8000 ? "crRed" : "crBlue"))]);
+        }
+        var inks = Inks(await report.PrintAsync()).Where(i => i.Page == 1 && i.Stroke is "FF0000" or "0000FF").ToArray();
+        double middle = Margin + 9050 / 20d;
+        Assert.Equal(["FF0000"], inks.Where(i => i.Page == 1 && i.Right < middle).Select(i => i.Stroke).Distinct());
+        Assert.Equal(["0000FF"], inks.Where(i => i.Page == 1 && i.Left > middle).Select(i => i.Stroke).Distinct());
     }
 
     // A subreport over several pages prints the page header again on each of them.
@@ -143,7 +163,7 @@ public sealed partial class ObjectLookPrintTests
     {
         var report = Create();
         report.SetIn(report.Child, "LookPicture", [..Box, new("BackColor", "#FFFF00")]);
-        report.SetIn(report.Child, "LookPicture", Rule("DeltaX", "200", "0"));
+        report.SetIn(report.Child, "LookPicture", Rule("DeltaX", "200", "0"), Rule("TopLine", "crNoLine", "DefaultAttribute"));
         var data = System.Text.Json.JsonSerializer.SerializeToElement(new
         {
             rows = new[] { Row(1, "North", "Oslo"), Row(2, "South", "Voss") },
@@ -220,7 +240,18 @@ public sealed partial class ObjectLookPrintTests
         report.Add("", "Field", "Late", (8000, 240, 2500, 1200), binding: "@Seen", source: "Formula");
         report.SetIn("", "Late", new("CanGrow", "true"), new("LeftIndent", "100"), new("FirstIndent", "100"), new("MaxLines", "2"));
         var lines = Lines(await report.PrintAsync(Rows(("\nmore\nlast", "Oslo"), ("\nmore\nlast", "Voss"))));
-        Assert.Equal(["Row 1", "more", "Row 2", "more"], lines.Where(l => l.X > Margin + 8000 / 20d && l.Text is not ("City" or "Oslo" or "Voss")).OrderBy(l => l.Page).ThenBy(l => l.Y).Select(l => l.Text));
+        Assert.Equal(["Row 1", "more", "Row 2", "more"], Late(lines));
+        // The limit counts the lines at the width that a formula gives.
+        var data = Rows((" one two three four five six seven eight nine ten eleven twelve", "Oslo"));
+        string[] narrow = Late(Lines(await report.PrintAsync(data)));
+        report.SetIn("", "Late", new PropertyEdit("DeltaWidth", Syntax: "Crystal", Formula: "WhilePrintingRecords; NumberVar n := 1000; n"));
+        string[] widened = Late(Lines(await report.PrintAsync(data)));
+        report.SetIn("", "Late", new("DeltaWidth", Formula: ""), new("Width", "3500"));
+        Assert.Equal(2, narrow.Length);
+        Assert.NotEqual(narrow, widened);
+        Assert.Equal(Late(Lines(await report.PrintAsync(data))), widened);
+
+        static string[] Late(Line[] lines) => lines.Where(l => l.X > Margin + 8000 / 20d && l.Text is not ("City" or "Oslo" or "Voss")).OrderBy(l => l.Page).ThenBy(l => l.Y).Select(l => l.Text).ToArray();
     }
 
     // One placement has no lines, so its formulas have no columns. The other must not take its settings.

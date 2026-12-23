@@ -60,11 +60,11 @@ public sealed partial class ObjectLookPrintTests
     private static string Drawn(byte[] pdf)
     {
         var text = new StringBuilder();
-        foreach (var l in Lines(pdf)) text.AppendLine(FormattableString.Invariant($"{l.Page} {l.Text} {l.Degrees} {l.X:0.0} {l.Y:0.0} {l.EndX:0.0} {l.EndY:0.0}"));
-        foreach (var i in Inks(pdf)) text.AppendLine(FormattableString.Invariant($"{i.Page} {i.Left:0.0} {i.Top:0.0} {i.Right:0.0} {i.Bottom:0.0} {i.Stroke} {i.Fill}"));
+        foreach (var l in Lines(pdf)) text.Append(FormattableString.Invariant($"{l.Page} {l.Text} {l.Degrees} {l.X:0.0} {l.Y:0.0} {l.EndX:0.0} {l.EndY:0.0}")).Append('\n');
+        foreach (var i in Inks(pdf)) text.Append(FormattableString.Invariant($"{i.Page} {i.Left:0.0} {i.Top:0.0} {i.Right:0.0} {i.Bottom:0.0} {i.Stroke} {i.Fill}")).Append('\n');
         using var file = PdfDocument.Open(pdf);
         foreach (var page in file.GetPages())
-            foreach (var i in page.GetImages()) text.AppendLine(FormattableString.Invariant($"{page.Number} {i.BoundingBox.Left:0.0} {i.BoundingBox.Bottom:0.0} {i.BoundingBox.Width:0.0} {i.BoundingBox.Height:0.0}"));
+            foreach (var i in page.GetImages()) text.Append(FormattableString.Invariant($"{page.Number} {i.BoundingBox.Left:0.0} {i.BoundingBox.Bottom:0.0} {i.BoundingBox.Width:0.0} {i.BoundingBox.Height:0.0}")).Append('\n');
         return text.ToString();
     }
 
