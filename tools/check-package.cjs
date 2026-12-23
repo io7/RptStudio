@@ -3,19 +3,24 @@
 const {createHash} = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
 const OWN = ['Majorsilence.Crystal.Parser.dll', 'RptStudio.Core.dll', 'RptStudio.EditorHost.dll', 'RptStudio.Printing.dll'];
-const CODE = 'src/RptStudio.VSCode/', MANIFEST = 'src/RptStudio.VisualStudio/source.extension.vsixmanifest', NOTICES = 'THIRD-PARTY-NOTICES.md';
+const CODE = 'src/RptStudio.VSCode/', MANIFEST = 'src/RptStudio.VisualStudio/source.extension.vsixmanifest', NOTICES = 'THIRD-PARTY-NOTICES.md', READ_ME = 'extension/readme.md';
 // WebAssembly modules that a build embeds in an assembly.
 const EMBEDDED = {'RptStudio.Core.dll': 'src/RptStudio.Formulas/engine.wasm', 'RptStudio.Printing.dll': 'src/RptStudio.SavedRows/reader.wasm'};
 const ENGINE_TEXTS = {'THIRD-PARTY-LICENSES.txt': 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt', 'PRINTING-LICENSES.txt': 'src/RptStudio.Printing/PRINTING-LICENSES.txt'};
+// The notices of System.Data.Odbc come from its NuGet package. Calculate this value again when its version changes.
+const ODBC_NOTICES = {'10.0.16': '3f444ebe8821cd7f1ed6c574ac29fff8c5b13424da97f9b72894812b5c390d46'};
+// The platforms that src/RptStudio.VSCode/scripts/build.cjs keeps in the VS Code package.
+const PLATFORMS = ['unix', 'linux', 'linux-x64', 'linux-arm64', 'osx', 'osx-x64', 'osx-arm64', 'win', 'win-x64', 'win-arm64'];
 const EDITORS = {
   'VS Code': {
     engine: 'extension/engine/', workflow: 'VS Code editor', artifact: 'RptStudio-VSCode',
-    copies: {'extension/package.json': CODE + 'package.json', 'extension/LICENSE.txt': 'LICENSE', ['extension/' + NOTICES]: NOTICES},
-    generated: ['[Content_Types].xml', 'extension.vsixmanifest', 'extension/readme.md', ...['index.html', 'studio.js', 'studio.css', 'host.js'].map(name => 'extension/media/' + name)]
+    copies: {'extension/package.json': CODE + 'package.json', [READ_ME]: CODE + 'README.md', 'extension/LICENSE.txt': 'LICENSE', ['extension/' + NOTICES]: NOTICES},
+    generated: ['[Content_Types].xml', 'extension.vsixmanifest']
   },
   'Visual Studio': {
     engine: 'Engine/', workflow: 'Visual Studio editor', artifact: 'RptStudio-VisualStudio-x64',
@@ -78,7 +83,7 @@ function readSingleFile(program) {
   return files;
 }
 
-const identity = data => data.toString('utf8').match(/<Identity\b[^>]*\bVersion="([^"]+)"/)?.[1];
+const identity = (data, name) => data.toString('utf8').match(/<Identity\b[^>]*>/)?.[0].match(new RegExp(`\\b${name}="([^"]+)"`))?.[1];
 // Windows file information in an assembly: the key, padding and the value, all in UTF-16.
 const productVersion = data => data.toString('latin1').match(/P\0r\0o\0d\0u\0c\0t\0V\0e\0r\0s\0i\0o\0n\0(?:\0\0)+((?:[\x20-\x7e]\0)+)/)?.[1].replaceAll('\0', '');
 // A build path tells where someone built the file: a drive with folders, or a folder below a home or temporary folder.
@@ -94,15 +99,25 @@ function readSource(root) {
   const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'}).trimEnd();
   const read = name => fs.readFileSync(path.join(root, name));
   const problems = [];
-  const lock = json(read(CODE + 'package-lock.json'));
-  const versions = {'package.json': json(read(CODE + 'package.json')).version, 'package-lock.json': lock.version, 'package-lock.json packages': lock.packages[''].version,
-    'source.extension.vsixmanifest': identity(read(MANIFEST))};
+  const lock = json(read(CODE + 'package-lock.json')), extension = json(read(CODE + 'package.json')), manifest = read(MANIFEST);
+  const versions = {'package.json': extension.version, 'package-lock.json': lock.version, 'package-lock.json packages': lock.packages[''].version,
+    'source.extension.vsixmanifest': identity(manifest, 'Version')};
   const version = versions['package.json'];
   if (Object.values(versions).some(value => value !== version)) problems.push('The source has different versions: ' + Object.entries(versions).map(([name, value]) => name + ' ' + value).join(', ') + '.');
   const changed = git('status', '--porcelain', '--untracked-files=no', '--ignore-submodules=untracked');
   if (changed) problems.push('The checkout has changes that are not in the commit: ' + changed.split('\n').map(line => line.slice(3)).join(', ') + '.');
   return {root, read, version, problems, commit: git('rev-parse', 'HEAD'), parser: git('rev-parse', 'HEAD:vendor/majorsilence.crystal'),
-    sdk: json(read('global.json')).sdk.version, notices: text(read(NOTICES)), has: name => fs.existsSync(path.join(root, name))};
+    sdk: json(read('global.json')).sdk.version, notices: text(read(NOTICES)),
+    ids: {'VS Code': `${extension.publisher}.${extension.name}`, 'Visual Studio': `${identity(manifest, 'Publisher')}.${identity(manifest, 'Id')}`}};
+}
+
+// The design page of the VS Code editor. The build puts it together from several files, so the same script writes it again.
+function designPage(root) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rptstudio-page-'));
+  try {
+    execFileSync(process.execPath, [path.join(root, CODE, 'scripts/build.cjs'), folder], {stdio: ['ignore', 'ignore', 'inherit']});
+    return fs.readdirSync(folder).map(name => ['extension/media/' + name, text(fs.readFileSync(path.join(folder, name)))]);
+  } finally { fs.rmSync(folder, {recursive: true, force: true}); }
 }
 
 function noticedPackages(notices, editor) {
@@ -111,7 +126,7 @@ function noticedPackages(notices, editor) {
     .flatMap(cells => [...cells[3].matchAll(/`([^`]+)`/g)].map(match => match[1] + ' ' + cells[2]));
 }
 
-// The files that the libraries in RptStudio.EditorHost.deps.json bring into the engine folder.
+// The files that the libraries in RptStudio.EditorHost.deps.json bring into the engine folder. The list also names debug files.
 function dependencyFiles(deps) {
   const files = new Set();
   for (const library of Object.values(deps.targets[deps.runtimeTarget.name])) {
@@ -119,7 +134,7 @@ function dependencyFiles(deps) {
     for (const name of Object.keys(library.runtimeTargets ?? {})) files.add(name);
     for (const [name, {locale}] of Object.entries(library.resources ?? {})) files.add(locale + '/' + path.posix.basename(name));
   }
-  return files;
+  return new Set([...files].filter(name => !name.endsWith('.pdb')));
 }
 
 function checkPackage(name, data, source) {
@@ -140,20 +155,29 @@ function checkPackage(name, data, source) {
   // Texts and scripts that are copies of a file in the source.
   const same = {...copies};
   for (const [file, origin] of Object.entries(ENGINE_TEXTS)) same[folder + file] = origin;
-  for (const file of files.keys()) {
-    const script = file.match(/^extension\/([\w-]+\.js)$/)?.[1];
-    if (script && source.has(CODE + script)) same[file] = CODE + script;
+  if (editor === 'VS Code') {
+    for (const [, script] of source.read(CODE + '.vscodeignore').toString().matchAll(/^!([\w-]+\.js)\r?$/gm)) same['extension/' + script] = CODE + script;
+    for (const [file, content] of designPage(source.root)) {
+      known.add(file);
+      if (files.has(file) && text(files.get(file)) !== content) problems.push(`${file} differs from the page that this commit builds.`);
+    }
   }
+  // The packaging tool can change the targets of the links in the read-me.
+  const words = (file, data) => file === READ_ME ? text(data).replace(/\]\([^)]*\)/g, ']()') : text(data);
   for (const [file, origin] of Object.entries(same)) {
     known.add(file);
-    if (files.has(file) && text(files.get(file)) !== text(source.read(origin))) problems.push(`${file} differs from ${origin} in this commit.`);
+    if (files.has(file) && words(file, files.get(file)) !== words(file, source.read(origin))) problems.push(`${file} differs from ${origin} in this commit.`);
   }
   for (const file of known) if (!files.has(file)) problems.push(`${file} is missing from the package.`);
   for (const file of files.keys()) if (!known.has(file)) problems.push(`${file} does not belong in the package.`);
 
-  // Version.
-  const versions = {};
-  if (files.has('extension.vsixmanifest')) versions['extension.vsixmanifest'] = [identity(files.get('extension.vsixmanifest'))];
+  // Identity and version.
+  const versions = {}, installed = files.get('extension.vsixmanifest');
+  if (installed) {
+    versions['extension.vsixmanifest'] = [identity(installed, 'Version')];
+    const id = `${identity(installed, 'Publisher')}.${identity(installed, 'Id')}`;
+    if (id !== source.ids[editor]) problems.push(`extension.vsixmanifest installs ${id}, this commit has ${source.ids[editor]}.`);
+  }
   if (files.has('manifest.json')) versions['manifest.json'] = [json(files.get('manifest.json')).version];
   if (files.has('catalog.json')) versions['catalog.json'] = json(files.get('catalog.json')).packages.map(entry => entry.version);
   for (const [file, found] of Object.entries(versions)) for (const value of new Set(found))
@@ -175,7 +199,13 @@ function checkPackage(name, data, source) {
   for (const file of [depsFile, runtimeFile]) if (!engine.has(file)) throw new Error(`${file} is missing from the report engine.`);
   const deps = json(engine.get(depsFile)), expected = dependencyFiles(deps).add(depsFile).add(runtimeFile);
   for (const file of engine.keys()) if (!expected.has(file)) problems.push(`${file} is in the report engine, but no dependency brings it.`);
+  for (const file of expected) {
+    const platform = file.match(/^runtimes\/([^/]+)\//)?.[1];
+    if (!engine.has(file) && !own.has(file) && (!platform || PLATFORMS.includes(platform))) problems.push(`${file} is missing from the report engine.`);
+  }
   const dependencies = Object.entries(deps.libraries).filter(([, library]) => library.type === 'package').map(([key]) => key.split('/')).sort(([a], [b]) => byName(a, b));
+  const odbc = dependencies.find(([dependency]) => dependency === 'System.Data.Odbc')?.[1], odbcNotices = files.get(folder + 'ODBC-NOTICES.txt');
+  if (odbc && odbcNotices && hash(text(odbcNotices)) !== ODBC_NOTICES[odbc]) problems.push(`${folder}ODBC-NOTICES.txt is not the file of System.Data.Odbc ${odbc}.`);
   const shipped = dependencies.map(parts => parts.join(' ')), noticed = noticedPackages(source.notices, editor);
   for (const item of shipped) if (!noticed.includes(item)) problems.push(`${item} is in the package, but not in the NuGet table of ${NOTICES}.`);
   for (const item of noticed) if (!shipped.includes(item)) problems.push(`${NOTICES} lists ${item} for ${editor}, but the package does not hold it.`);
@@ -184,7 +214,7 @@ function checkPackage(name, data, source) {
   const roots = [source.root, source.root.replaceAll('\\', '/')].flatMap(root => [Buffer.from(root), Buffer.from(root, 'utf16le')]);
   const everything = new Map([...files, ...(editor === 'Visual Studio' ? engine : [])]);
   for (const [file, content] of everything) if (roots.some(root => content.includes(root))) problems.push(`${file} holds the path of this checkout, ${source.root}.`);
-  const ours = [...own].filter(([, content]) => content);
+  const ours = [...own, ...[depsFile, runtimeFile].map(file => [file, engine.get(file)])].filter(([, content]) => content);
   for (const [file, content] of files) {
     const script = file.startsWith('extension/') && !file.startsWith(folder) && !file.endsWith('.md');
     if (script || /^[^/]+\.(?:json|pkgdef|vsixmanifest)$/.test(file)) ours.push([file, content]);
@@ -224,13 +254,13 @@ function main(args) {
   const at = args.indexOf('--source');
   const root = at < 0 ? path.resolve(__dirname, '..') : path.resolve(args.splice(at, 2)[1]);
   if (!args.length) throw new Error('Usage: node tools/check-package.cjs [--source <checkout>] <package.vsix>...');
+  for (const file of args) fs.rmSync(file + '.record.json', {force: true});
   const source = readSource(root);
   let failed = false;
   for (const file of args) {
     const name = path.basename(file), target = file + '.record.json';
     let result;
     try {
-      fs.rmSync(target, {force: true});
       result = checkPackage(name, fs.readFileSync(file), source);
     } catch (error) { result = {problems: [error.message]}; }
     if (result.problems.length) {

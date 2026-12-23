@@ -13,7 +13,7 @@ Each editor has its own package. Two workflows build them for each pull request 
 
 1. Sign in to GitHub. Without an account you can see the runs, but not download from them.
 2. Open the [commits on `main`](https://github.com/io7/RptStudio/commits/main) and select the check mark beside the commit you want. The list shows both workflows.
-3. Open **Visual Studio editor**. All its jobs must be green. Under **Artifacts**, download the package.
+3. Open **Visual Studio editor**. No job may have failed. The job **invoice-handoff** runs for pull requests only, so it is skipped on `main`. Under **Artifacts**, download the package.
 4. Do the same for **VS Code editor**. The summary of each run names the other run and links to it.
 
 GitHub keeps the artifacts for 90 days. For an older commit, [build the packages from source](../README.md#edit-in-visual-studio-code). Commits that went to `main` before the workflows ran there have their packages in the run of their pull request.
@@ -41,7 +41,12 @@ To repeat the full check, clone the repository, check out the commit in the reco
 node tools/check-package.cjs RptStudio.vsix rptstudio-vscode.vsix
 ```
 
-It fails when the report engine comes from another commit, when a version differs, when a library has no notice, when a license text is missing or changed, or when the package holds a debug file, an unknown file or a path from the machine that built it.
+It fails in these cases:
+
+- The report engine, a script or the design page comes from another commit.
+- A version or the name of the extension differs from the source.
+- A library is missing or has no notice, or a license text is missing or changed.
+- The package holds a debug file, an unknown file, or a path from the machine that built it.
 
 ## 3. Install, upgrade or go back
 
@@ -110,7 +115,7 @@ The review can name charts, cross-tabs, summaries, search formulas and table lin
 | Print and export | **Print preview** and **Save PDF…** show the same pages. | PDF is the only export format. The editors do not print to a printer: print the PDF. |
 | Data | JSON rows, the rows saved in the report, a SQLite file, or one SQL Server table or view. | Up to 8 MiB of JSON and two million cells. SQL Server refresh stops above 10,000 rows. RptStudio never uses the connection saved in a report and never runs SQL from it. |
 | Parameters | Create and edit static parameters with one value, several values or ranges. Fill the list of values from SQLite, SQL Server or a CSV file, up to 10,000 values. | No dynamic lists and no list export. |
-| Formulas | Crystal and Basic syntax for formula fields, selections, formatting, page breaks and running-total conditions. **Check formula** gives the line and column of an error. | A record selection cannot read a value that comes later, such as a summary or a page number. |
+| Formulas | Crystal and Basic syntax for formula fields, formatting, page breaks and running-total conditions. Crystal syntax for record and group selections. **Check formula** gives the line and column of an error. | You cannot make a record selection read a value that comes later, such as a summary or a page number. |
 
 The browser editor is for small changes. It has no print preview and no PDF export.
 

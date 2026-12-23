@@ -14,13 +14,18 @@ const other = 'f'.repeat(40);
 const formulas = Buffer.from('\0asm formulas'), savedRows = Buffer.from('\0asm saved rows');
 const wide = text => Buffer.from(text, 'utf16le');
 const assembly = (version, ...extra) => Buffer.concat([Buffer.from('MZ'), wide('ProductVersion\0\0' + version + '\0'), ...extra]);
-const manifest = version => `<PackageManifest><Metadata><Identity Id="io7.RptStudio" Version="${version}" /></Metadata></PackageManifest>`;
+const manifest = (version, id = 'io7.RptStudio') => `<PackageManifest><Metadata><Identity Id="${id}" Version="${version}" Publisher="io7" /></Metadata></PackageManifest>`;
+// The design page holds a pattern and a web address that look like paths.
+const page = {'index.html': '<main>', 'studio.js': String.raw`const time = /^\d\d:\d\d:\d\d$/, page = 'https://example.com/home/page';`, 'studio.css': 'main {}', 'host.js': 'host();'};
 const notices = '# Notices\n\n| Editor | Version | NuGet packages |\n| --- | --- | --- |\n| Both | 1.2.3 | `Alpha`, `Alpha.Text` |\n| VS Code | 1.2.3 | `Alpha.Linux` |\n';
 const sources = {
   'LICENSE': 'MIT\n', 'THIRD-PARTY-NOTICES.md': notices, 'global.json': '{"sdk":{"version":"10.0.301"}}', '.gitignore': 'artifacts/\n',
   'src/RptStudio.Formulas/engine.wasm': formulas, 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt': 'crates\n',
   'src/RptStudio.SavedRows/reader.wasm': savedRows, 'src/RptStudio.Printing/PRINTING-LICENSES.txt': 'printing\n',
-  'src/RptStudio.VSCode/package.json': '{"name":"rptstudio","version":"0.3.9"}', 'src/RptStudio.VSCode/extension.js': 'run();\n',
+  'src/RptStudio.VSCode/package.json': '{"name":"rptstudio","publisher":"io7","version":"0.3.9"}', 'src/RptStudio.VSCode/extension.js': 'run();\n',
+  'src/RptStudio.VSCode/README.md': 'Read [the guide](docs/guide.md).\n', 'src/RptStudio.VSCode/document.js': 'open();\n', 'src/RptStudio.VSCode/webview.js': 'host();', 'src/RptStudio.VSCode/.vscodeignore': '**\n!package.json\n!extension.js\n!document.js\n!media/**\n',
+  // Like the real script: with a folder as argument it writes only the files of the design page.
+  'src/RptStudio.VSCode/scripts/build.cjs': `for (const [name, content] of Object.entries(${JSON.stringify(page)})) require('node:fs').writeFileSync(require('node:path').join(process.argv[2], name), content);`,
   'src/RptStudio.VSCode/package-lock.json': '{"version":"0.3.9","packages":{"":{"version":"0.3.9"}}}',
   'src/RptStudio.VisualStudio/source.extension.vsixmanifest': manifest('0.3.9')
 };
@@ -51,7 +56,9 @@ function dependencies(editor) {
     'RptStudio.Printing/1.0.0': {runtime: {'RptStudio.Printing.dll': {}}},
     'Majorsilence.Crystal.Parser/0.5.0': {runtime: {'Majorsilence.Crystal.Parser.dll': {}}}
   };
-  if (editor === 'code') target['Alpha.Linux/1.2.3'] = {runtimeTargets: {'runtimes/linux-x64/native/libalpha.so': {rid: 'linux-x64', assetType: 'native'}}};
+  if (editor === 'code') target['Alpha.Linux/1.2.3'] = {runtimeTargets: Object.fromEntries(
+    // The list names platforms that the package leaves out, and debug files.
+    ['linux-x64/native/libalpha.so', 'linux-riscv64/native/libalpha.so', 'win-x64/native/libalpha.pdb'].map(name => ['runtimes/' + name, {rid: name.split('/')[0], assetType: 'native'}]))};
   const libraries = Object.fromEntries(Object.keys(target).map(name => [name, {type: name.startsWith('Alpha') ? 'package' : 'project'}]));
   return {runtimeTarget: {name: 'net10'}, targets: {net10: target}, libraries};
 }
@@ -95,10 +102,10 @@ function singleFile(files) {
 function codePackage(commit, change = () => {}) {
   const engine = engineFiles(commit, 'code');
   const files = {
-    '[Content_Types].xml': '<Types />', 'extension.vsixmanifest': manifest('0.3.9'),
-    'extension/package.json': sources['src/RptStudio.VSCode/package.json'], 'extension/extension.js': 'run();\n', 'extension/readme.md': 'Read me',
+    '[Content_Types].xml': '<Types />', 'extension.vsixmanifest': manifest('0.3.9', 'rptstudio'),
+    'extension/package.json': sources['src/RptStudio.VSCode/package.json'], 'extension/extension.js': 'run();\n', 'extension/document.js': 'open();\n', 'extension/readme.md': 'Read [the guide](https://github.com/io7/RptStudio/blob/HEAD/docs/guide.md).\n',
     'extension/LICENSE.txt': 'MIT\n', 'extension/THIRD-PARTY-NOTICES.md': notices,
-    'extension/media/index.html': '', 'extension/media/studio.js': String.raw`const time = /^\d\d:\d\d:\d\d$/, page = 'https://example.com/home/page';`, 'extension/media/studio.css': '', 'extension/media/host.js': '',
+    ...Object.fromEntries(Object.entries(page).map(([name, content]) => ['extension/media/' + name, content])),
     'extension/engine/THIRD-PARTY-LICENSES.txt': 'crates\n', 'extension/engine/PRINTING-LICENSES.txt': 'printing\n', 'extension/engine/ODBC-NOTICES.txt': 'odbc\n'
   };
   change(files, engine);
@@ -210,6 +217,15 @@ for (const packageName of [code, studio]) {
   refuses(`an older saved-row reader in the ${editor} package`, packageName, (_, engine, {commit}) => { engine['RptStudio.Printing.dll'] = assembly('1.0.0+' + commit); }, /RptStudio\.Printing\.dll.*reader\.wasm/);
   refuses(`a ${editor} package without the parser`, packageName, (_, engine) => { delete engine['Majorsilence.Crystal.Parser.dll']; }, /Majorsilence\.Crystal\.Parser\.dll.*missing/);
   refuses(`another version in the ${editor} package`, packageName, files => { files['extension.vsixmanifest'] = manifest('0.3.8'); }, /0\.3\.8.*0\.3\.9/);
+  refuses(`another extension in the ${editor} package`, packageName, files => { files['extension.vsixmanifest'] = manifest('0.3.9', 'io7.Other'); }, /extension\.vsixmanifest.*io7\.Other/);
+  refuses(`a ${editor} package without a library`, packageName, (_, engine) => { delete engine['Alpha.dll']; }, /Alpha\.dll is missing/);
+  refuses(`a ${editor} package without a translation of a library`, packageName, (_, engine) => { delete engine['es/Alpha.resources.dll']; }, /es\/Alpha\.resources\.dll is missing/);
+  refuses(`a build path in the engine settings of the ${editor} package`, packageName, (_, engine) => {
+    engine['RptStudio.EditorHost.runtimeconfig.json'] = '{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"},"additionalProbingPaths":["/home/someone/.nuget/packages"]}}';
+  }, /runtimeconfig\.json.*\/home\/someone/);
+  refuses(`other ODBC notices in the ${editor} package`, packageName, (_, engine) => {
+    engine['RptStudio.EditorHost.deps.json'].libraries['System.Data.Odbc/10.0.16'] = {type: 'package'};
+  }, /ODBC-NOTICES\.txt.*System\.Data\.Odbc 10\.0\.16/);
   refuses(`a debug file in the ${editor} package`, packageName, (_, engine) => { engine['RptStudio.Core.pdb'] = 'BSJB'; }, /RptStudio\.Core\.pdb/);
   refuses(`a library that no dependency brings into the ${editor} package`, packageName, (_, engine) => { engine['Copied.dll'] = 'MZ'; }, /Copied\.dll/);
   refuses(`a dependency of the ${editor} package without a notice`, packageName, (_, engine) => {
@@ -236,6 +252,12 @@ refuses('a build path in the Visual Studio extension', studio, (files, _, {commi
   files['RptStudio.VisualStudio.dll'] = Buffer.concat([assembly('1.0.0+' + commit), Buffer.from('AD:\\a\\RptStudio\\RptStudio\\src\\RptStudio.VisualStudio.pdb\0')]);
 }, /RptStudio\.VisualStudio\.dll.*D:\\a\\RptStudio/);
 refuses('an extension script that differs from the source', code, files => { files['extension/extension.js'] = 'old();\n'; }, /extension\/extension\.js/);
+refuses('a VS Code package without a script', code, files => { delete files['extension/document.js']; }, /extension\/document\.js is missing/);
+refuses('a VS Code package without a library for one platform', code, (_, engine) => { delete engine['runtimes/linux-x64/native/libalpha.so']; }, /linux-x64\/native\/libalpha\.so is missing/);
+refuses('the debug file of a library', code, (_, engine) => { engine['runtimes/win-x64/native/libalpha.pdb'] = 'BSJB'; }, /libalpha\.pdb/);
+for (const name of Object.keys(page))
+  refuses(`an older ${name} in the VS Code package`, code, files => { files['extension/media/' + name] = 'old'; }, new RegExp('extension/media/' + name.replace('.', '\\.') + ' differs'));
+refuses('an older read-me in the VS Code package', code, files => { files['extension/readme.md'] = 'Read [the old guide](docs/guide.md).\n'; }, /extension\/readme\.md differs/);
 refuses('a test script in the VS Code package', code, files => { files['extension/test/desktop.cjs'] = ''; }, /extension\/test\/desktop\.cjs/);
 for (const place of ['/home/someone/reports/a.rpt', String.raw`C:\\Users\\someone\\a.rpt`, 'C:/Users/someone/a.rpt'])
   refuses(`the private path ${place} in an extension script`, code, files => { files['extension/media/studio.js'] = `const report = '${place}';`; }, /studio\.js.*someone/);
@@ -271,4 +293,13 @@ test('refuses a damaged package and a missing file', t => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, new RegExp(path.basename(name)));
   }
+});
+
+test('leaves no earlier record when the checkout cannot be read', t => {
+  const {root, commit} = checkout(t);
+  assert.equal(check(root, {[code]: codePackage(commit)}).exit, 0);
+  fs.rmSync(path.join(root, 'src/RptStudio.VSCode/package-lock.json'));
+  const result = check(root, {[code]: codePackage(commit)});
+  assert.equal(result.exit, 1, result.output);
+  assert.equal(result.record(code), undefined);
 });
