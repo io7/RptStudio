@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
@@ -139,6 +140,64 @@ public sealed class FixedSubreportTests
         var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
         Assert.Contains("M1", words);
         Assert.DoesNotContain("M2", words);
+    }
+
+    private static byte[] Rule(byte[] file, string name, string property, string formula)
+    {
+        var doc = ReportDocument.Open(file);
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+        return doc.SetObjectFormat(new(new("", index), [new(property, Formula: formula, Syntax: "Crystal")]));
+    }
+
+    // The editor refuses a name that another object has, but a report from elsewhere can hold one.
+    private static byte[] Namesake(byte[] file, string name, string other)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var doc = ReportDocument.Open(file);
+        var (part, _) = ((ReportDefinitionPart, ReportLayout))typeof(ReportDocument).GetMethod("WritableScope", hidden)!.Invoke(doc, [""])!;
+        var placement = part.Controls.Single(c => c.Name == name);
+        file = (byte[])typeof(ReportDocument).GetMethod("WriteContents", hidden, [typeof(ReportDefinitionPart), typeof(byte[])])!
+            .Invoke(doc, [part, placement.ObjectName!.Rename(part, placement.Start, other, field: false)])!;
+        Assert.Equal(2, ReportDocument.Open(file).Layout.Sections.SelectMany(s => s.Objects).Count(o => o.Name == other));
+        return file;
+    }
+
+    private static byte[] Picture(byte[] file, string section, string name)
+    {
+        var doc = ReportDocument.Open(file);
+        return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), "Picture", name, new(8000, 0, 400, 240))
+            { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+    }
+
+    // The cut picture comes first and sets nothing. The text beside it has the same name and calls a writer.
+    [Fact]
+    public async Task APictureThatTheBoxCutsDoesNotHideAFormulaOfItsNamesake()
+    {
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            child = ReportDocument.Open(child).SetScript(new("", "Writer", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; \"https://example.com\""));
+            child = Rule(Picture(child, "Details", "Mark"), "Mark", "Hyperlink", "\"https://example.com\"");
+            var doc = ReportDocument.Open(child);
+            child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Text", "Text", new(7000, 0, 900, 240), "Text"));
+            return Namesake(Rule(child, "Text", "Hyperlink", "{@Writer}"), "Text", "Mark");
+        });
+        report = Rule(report, "DetName", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n > 99");
+        Assert.Contains("@Mark.Hyperlink", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+    }
+
+    // The header prints its picture. The one with the same name and place in Details is cut, and would set a variable.
+    [Fact]
+    public async Task APictureThatTheBoxCutsIsNotTakenForItsNamesake()
+    {
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            child = Picture(Picture(child, "Report header", "Mark"), "Details", "Cut");
+            child = Rule(child, "Mark", "Suppress", "WhilePrintingRecords; NumberVar own; own := 1; False");
+            child = Rule(child, "Cut", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; False");
+            return Namesake(child, "Cut", "Mark");
+        });
+        report = Rule(report, "DetName", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n > 99");
+        Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
     }
 
     // A box that reaches past the subreport has the child converted again, at its full width.

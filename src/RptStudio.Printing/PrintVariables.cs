@@ -319,8 +319,8 @@ internal sealed partial class PrintVariables
             // A suppressed picture has no image here, nor has one outside the fixed frame of its subreport.
             string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
             bool HasImage(string name) => rdl.Contains($"<Image Name=\"{name}\"", StringComparison.Ordinal);
-            var missing = placed.OfType<ImageObject>().Where(p => !HasImage(formats?.PictureName(p) ?? RdlConverter.SubreportRdlName("", p.Name)))
-                .Select(p => (p.Name, p.Bounds)).ToHashSet();
+            var missing = scope.Definition.Sections.SelectMany((s, section) => s.Objects.OfType<ImageObject>()
+                .Where(p => !HasImage(formats?.PictureName(p) ?? RdlConverter.SubreportRdlName("", p.Name))).Select(p => (section, p.Name, p.Bounds))).ToHashSet();
             var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name))).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
@@ -343,14 +343,14 @@ internal sealed partial class PrintVariables
             // The format formulas that print preview leaves to the report. Only one that names a formula can call one.
             // One that hides or links a picture without an image does not run, so what it writes is missing too.
             var kept = new List<(string Name, ReportFormula Source, bool Unprinted)>();
-            foreach (var obj in scope.Layout.Sections.SelectMany(section => section.Objects))
+            foreach (var (section, obj) in scope.Layout.Sections.SelectMany(s => s.Objects, (s, o) => (s.FileIndex, o)))
             {
                 var rules = (obj.StoredFormatRules ?? []).Select(rule => (rule.Property, Source: rule.Expression));
                 if (obj.StoredSuppression is { } suppression) rules = rules.Append(("Suppress", suppression));
                 foreach (var (property, source) in rules)
                 {
-                    bool unprinted = property is "Suppress" or "Hyperlink" && missing.Contains((obj.Name, obj.Bounds));
-                    if ((unprinted || source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => rule.Name == obj.Name + "." + property)) &&
+                    bool unprinted = property is "Suppress" or "Hyperlink" && missing.Contains((section, obj.Name, obj.Bounds));
+                    if (unprinted || source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => !rule.Unprinted && rule.Name == obj.Name + "." + property) &&
                         !sites.Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
                         kept.Add((obj.Name + "." + property, source, unprinted));
                 }
