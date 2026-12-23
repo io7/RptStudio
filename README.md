@@ -194,7 +194,7 @@ Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomer
 
 Text compares the same way in a single value, a list, a range, a `Case` and a parameter. The report option **Database Server is Case-Insensitive** decides whether `ADA` equals `Ada`, and trailing spaces never count. The rule holds in record and group selection, formulas, conditional formats, running totals and cross-tabs, and it does not depend on the language of the computer. `InStr` and `StrCmp` tell upper and lower case apart unless you ask them not to.
 
-If a formula divides by zero, **Print preview** stops and names the formula and the row, for example `@Margin on row 2: Division by zero.` Test the divisor first, as in `If {order.cost} = 0 Then 0 Else {order.profit} / {order.cost}`. A start position below 1 or a negative length in `Mid`, `Left`, `Right` or `InStr` stops the print in the same way.
+If a formula divides by zero, **Print preview** stops and names the formula, for example `@Margin on row 2: Division by zero.` A formula that reads a total is named without a row. Test the divisor first, as in `If {order.cost} = 0 Then 0 Else {order.profit} / {order.cost}`. A start position below 1 or a negative length in `Mid`, `Left`, `Right` or `InStr` stops the print in the same way, unless the formula reads a total.
 
 ## Formula Workshop
 

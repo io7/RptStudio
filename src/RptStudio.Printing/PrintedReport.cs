@@ -110,7 +110,6 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading) : null;
         foreach (var (site, text) in civilText) (formatPlan ??= new()).Target(site).LiteralText = text;
         foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);
-        PrintDivisions.Mark(parsed.Report, layout, ref formatPlan);
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);

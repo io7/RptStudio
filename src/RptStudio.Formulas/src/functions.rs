@@ -499,6 +499,7 @@ impl Expansion<'_, '_> {
                 | op::GE
                 | op::LE
                 | op::IN
+                | op::LIKE
                 | op::STARTS_WITH
                 | op::CASE_EQ
                 | op::CASE_NE
@@ -508,14 +509,17 @@ impl Expansion<'_, '_> {
                 == ResultKind::String
         };
         let text_comparison = compares && (is_text(left) || is_text(right));
-        // The report engine also takes `%` for the remainder, whatever the divisor.
-        let zero_divisor = code == op::PERCENT
-            || matches!(code, op::SLASH | op::BACKSLASH | op::MOD)
-                && constant_value(right)
-                    .and_then(|v| v.as_number())
-                    .is_none_or(|n| n.round() == 0.0);
+        let literal_equality = matches!(code, op::EQ | op::NE) && (literal(left) || literal(right));
+        // Mod and \ round the divisor first.
+        let rounds = matches!(code, op::BACKSLASH | op::MOD);
+        let zero_divisor = (rounds || matches!(code, op::SLASH | op::PERCENT))
+            && constant_value(right)
+                .and_then(|v| v.as_number())
+                .is_none_or(|n| if rounds { n.round() } else { n } == 0.0);
         if let Some(bindings) = &mut self.bindings {
             bindings.text_comparison |= text_comparison;
+            bindings.literal_equality |= literal_equality;
+            bindings.excluded_text |= literal_equality && code == op::NE;
             bindings.zero_divisor |= zero_divisor;
         }
     }
@@ -935,7 +939,13 @@ impl Expansion<'_, '_> {
                 self.require_number(index)?;
                 self.check_element(element, value)?;
             }
-            NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
+            NodeKind::Unary { op, expr } => {
+                let negates = *op == op::NOT;
+                self.expand(expr, locals)?;
+                if let Some(bindings) = &mut self.bindings {
+                    bindings.excluded_text |= negates && bindings.literal_equality;
+                }
+            }
             NodeKind::Binary {
                 left,
                 op: comparison,
@@ -957,6 +967,10 @@ impl Expansion<'_, '_> {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
                 self.note_operation(*op, left, right);
+                if self.bindings.is_none() && empty_text_test(*op, left, right) {
+                    accept_null(node);
+                    return Ok(());
+                }
                 if *op == op::AMP {
                     self.format_concatenated_currency(left);
                     self.format_concatenated_currency(right);
@@ -1327,4 +1341,47 @@ fn monthly_date_text(arg: Node, kind: rpt_formula::ResultKind, sequence: usize) 
         span,
     );
     Node::new(NodeKind::Seq(vec![assign, converted]), span)
+}
+
+// `{field} = ""` and `{field} <> ""`, in either order.
+fn empty_text_test(code: u8, left: &Node, right: &Node) -> bool {
+    let field = |n: &Node| {
+        matches!(
+            n.kind,
+            NodeKind::Reference {
+                kind: RefKind::Field,
+                ..
+            }
+        )
+    };
+    let empty = |n: &Node| matches!(&n.kind, NodeKind::Str(text) if text.is_empty());
+    matches!(code, op::EQ | op::NE) && (field(left) && empty(right) || empty(left) && field(right))
+}
+
+// SP40 takes a null field for an empty text in this one test. Any other read of it ends the formula.
+fn accept_null(node: &mut Node) {
+    let span = node.span;
+    let test = std::mem::replace(node, Node::new(NodeKind::Empty, span));
+    let NodeKind::Binary { op, left, right } = &test.kind else {
+        return;
+    };
+    let field = if matches!(left.kind, NodeKind::Str(_)) { right } else { left };
+    let null = Node::new(
+        NodeKind::Call {
+            name: "IsNull".into(),
+            args: vec![(**field).clone()],
+        },
+        span,
+    );
+    let (left, op) = if *op == op::EQ {
+        (null, op::OR)
+    } else {
+        let expr = Box::new(null);
+        (Node::new(NodeKind::Unary { op: op::NOT, expr }, span), op::AND)
+    };
+    node.kind = NodeKind::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(test),
+    };
 }

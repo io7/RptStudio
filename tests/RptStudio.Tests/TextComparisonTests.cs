@@ -69,7 +69,7 @@ public sealed class TextComparisonTests
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
         try
         {
-            foreach (var (condition, expected) in new[] { ("{N} In [\"ADA\", \"IRIS\"]", 33), ("{N} In \"DAG\" To \"IRIS\"", 56), ("{N} = {?One}", 32), ("{N} > \"EVA\"", 32) })
+            foreach (var (condition, expected) in new[] { ("{N} In [\"ADA\", \"IRIS\"]", 33), ("{N} In \"DAG\" To \"IRIS\"", 56), ("{N} = {?One}", 32), ("{N} > \"EVA\"", 32), ("{N} = \"IRIS\"", 32), ("{N} Like \"IRIS*\"", 32) })
                 foreach (string place in Places) Assert.Equal((place, expected), (place, await SelectedAsync(place, condition, ignores: true)));
             var rows = Rows(["Aardal", "Zebra"]);
             Assert.Equal("K0", (await PrintAsync(Select(New, "{Crew.Name} < \"BERGEN\""), rows: rows)).Text);
@@ -129,6 +129,7 @@ public sealed class TextComparisonTests
     [Theory]
     [InlineData("If Count({Crew.Key}) > 0 And {Crew.Name} In [\"ADA\", \"IRIS\"] Then \"YES\" + {Crew.Key} Else \"NO\"", 33)]
     [InlineData("If {Crew.Name} = Maximum({Crew.Name}) Then \"YES\" + {Crew.Key} Else \"NO\"", 32)]
+    [InlineData("If Count({Crew.Key}) > 0 And {Crew.Name} In \"Ada, iris\" Then \"YES\" + {Crew.Key} Else \"NO\"", 1)]
     [InlineData("If RecordNumber > 0 And {Crew.Name} In [\"ADA\", \"IRIS\"] Then \"YES\" + {Crew.Key} Else \"NO\"", 33)]
     [InlineData("WhilePrintingRecords; If {Crew.Name} = {?One} Then \"YES\" + {Crew.Key} Else \"NO\"", 32)]
     [InlineData("If Count({Crew.Key}) > 0 And {Crew.Name} = {?One} Then\n' One name\nFormula = \"YES\" + {Crew.Key}\nElse\nFormula = \"NO\"\nEnd If", 32, "Basic")]
@@ -144,7 +145,8 @@ public sealed class TextComparisonTests
     [InlineData(" And {Crew.Name} >= \"a\"")]
     public async Task ALinkedSubreportFindsItsRecordsByTheRule(string more)
     {
-        var child = Select(Parameter(New, new() { Name = "Who", Type = "String" }), "{Crew.Name} = {?Who}" + more).SaveDesign(new());
+        var lines = Select(Parameter(New, new() { Name = "Who", Type = "String" }), "{Crew.Name} = {?Who}" + more);
+        var child = Formula(lines, "String", "If {Crew.Name} = {?Who} Then \"YES\" Else \"NO\"").SaveDesign(new());
         var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Who", TableColumnType.Text)])), "Details", "WhoField", "Lead.Who", null, 9000);
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200)) { Report = child, ReportName = "Lines.rpt" }));
         doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Who", "Lead.Who", "Add")]));
@@ -153,7 +155,7 @@ public sealed class TextComparisonTests
             rows = new[] { "ADA", "bea ", "nobody", "IRIS" }.Select(who => new Dictionary<string, object?> { ["Lead.Who"] = who }),
             subreports = new Dictionary<string, object?> { ["Lines"] = Rows() }
         }));
-        Assert.Equal(["ADA", "K0", "bea", "K1", "nobody", "IRIS", "K5"], text.Split('\n', ' '));
+        Assert.Equal(["ADA", "YES", "K0", "bea", "YES", "K1", "nobody", "IRIS", "YES", "K5"], text.Split('\n', ' '));
     }
 
     // Crystal ends a formula that reads a null field, so the record is not selected. The converter kept it for some forms.
@@ -161,10 +163,22 @@ public sealed class TextComparisonTests
     [InlineData("{Crew.Name} < \"BEA\"", "K0")]
     [InlineData("Not ({Crew.Name} In [\"ADA\", \"BEA\"])", "K2 K4")]
     [InlineData("{Crew.Name} <> {?One}", "K0 K1 K2 K4")]
+    [InlineData("{Crew.Name} <> \"IRIS\"", "K0 K1 K2 K4")]
+    [InlineData("Not ({Crew.Name} = \"IRIS\")", "K0 K1 K2 K4")]
+    [InlineData("Not ({Crew.Name} Like \"b*\")", "K0 K2 K4")]
     [InlineData("IsNull({Crew.Name}) Or {Crew.Name} In [\"ADA\", \"BEA\"]", "K0 K1 K3")]
     [InlineData("{Crew.Name} = \"\"", "K3")]
-    public async Task ARecordWithoutANameIsSelectedOnlyByATestForIt(string condition, string expected) =>
-        Assert.Equal(expected.Split(' '), (await PrintAsync(Select(New, condition), rows: Rows(["Ada", "Bea", "Cia", null, "Eva"]))).Text.Split('\n'));
+    [InlineData("{Crew.Name} = \"\" Or {Crew.Name} In [\"ADA\", \"BEA\"]", "K0 K1 K3")]
+    [InlineData("{Crew.Name} <> \"\" And {Crew.Name} In UpFrom \"BEA\"", "K1 K2 K4")]
+    public async Task ARecordWithoutANameIsSelectedOnlyByATestForIt(string condition, string expected)
+    {
+        var rows = Rows(["Ada", "Bea", "Cia", null, "Eva"]).ToArray();
+        Assert.Equal(expected.Split(' '), (await PrintAsync(Select(New, condition), rows: rows)).Text.Split('\n'));
+        if (!condition.Contains("\"\"", StringComparison.Ordinal)) return;
+        // The same test hides a section.
+        var shown = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        Assert.Equal(31 - Marked(string.Join(' ', expected)), Marked((await PrintAsync(shown, rows: rows)).Text));
+    }
 
     // An unanswered parameter still lets every record through, with its warning, also beside a list.
     [Theory]

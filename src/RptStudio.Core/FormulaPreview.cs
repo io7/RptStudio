@@ -128,7 +128,7 @@ internal static partial class FormulaEngine
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
         IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance, bool NumericText, bool ArrayOperation = false,
-        bool TextComparison = false, bool ZeroDivisor = false, string? ZeroDivision = null, bool ComputedPosition = false);
+        bool TextComparison = false, bool LiteralEquality = false, bool ExcludedText = false, bool ZeroDivisor = false, string? ZeroDivision = null, bool ComputedPosition = false);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,

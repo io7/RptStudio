@@ -95,10 +95,19 @@ internal static partial class PrintScripts
 
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
-    internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
+    // The formulas of a report that the formula engine evaluates for each record before the print.
+    internal sealed class RecordFormulaNames() : HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        // Those that are here only for a text comparison or a text position.
+        internal HashSet<string> Compared { get; } = new(StringComparer.OrdinalIgnoreCase);
+        // The formula engine finds a division by zero in these. The report engine still prints their value.
+        internal HashSet<string> Divided { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal static Dictionary<ReportDefinition, RecordFormulaNames> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
         Dictionary<ReportDefinition, HashSet<string>>? linkedRecords = null)
     {
-        var needsInterpreter = new Dictionary<ReportDefinition, HashSet<string>>();
+        var needsInterpreter = new Dictionary<ReportDefinition, RecordFormulaNames>();
         var visited = new HashSet<ReportDefinition>();
         Visit(report, layout);
         return needsInterpreter;
@@ -140,7 +149,7 @@ internal static partial class PrintScripts
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
             bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false) =>
-                NeedsOperations(check) || NeedsCrystalTypes(check, convertNulls, currencyResult);
+                NeedsTextRule(check) || NeedsCrystalTypes(check, convertNulls, currencyResult);
             bool NeedsCrystalTypes(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
             {
                 // Check the individual expression when only a subscript or typed concatenation enabled parsing.
@@ -159,7 +168,8 @@ internal static partial class PrintScripts
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var interpret = new RecordFormulaNames();
+                var divided = interpret.Divided;
                 var crystalTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var printOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -175,6 +185,7 @@ internal static partial class PrintScripts
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
+                    if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency")) crystalTypes.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
@@ -185,6 +196,7 @@ internal static partial class PrintScripts
                 // A caller needs every callee's context. Linked parameters are bound for each child invocation.
                 IncludeCallers(interpret);
                 IncludeCallers(crystalTypes);
+                IncludeCallers(divided);
                 IncludeCallers(printOnly);
                 interpret.ExceptWith(printOnly);
                 // Retrieval writes these values to the current row before ordinary formula projection.
@@ -203,6 +215,15 @@ internal static partial class PrintScripts
                 var bound = interpret.Where(childParameters.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (bound.Count > 0) linkedRecords?.Add(definition, bound);
                 interpret.ExceptWith(childParameters);
+                foreach (var context in new[] { interpret, printOnly, whileReading, childParameters }) divided.ExceptWith(context);
+                // A formula that nothing prints or reads needs no column of its own.
+                var read = Roots(definition, scope, selection);
+                foreach (var (name, users) in callers)
+                    if (users.Any(user => !interpret.Contains(user))) read.Add(name);
+                interpret.Compared.UnionWith(interpret.Where(name => !crystalTypes.Contains(name)));
+                interpret.ExceptWith(interpret.Compared.Where(name => !read.Contains(name)).ToArray());
+                interpret.Compared.IntersectWith(interpret);
+                divided.IntersectWith(read);
 
                 void IncludeCallers(HashSet<string> names)
                 {
@@ -225,7 +246,8 @@ internal static partial class PrintScripts
                     }
                     var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
                     if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
-                        (NeedsRecordInterpreter(filter) || references.Any(interpret.Contains)))
+                        // A null field ends the formula, also in {field} <> "text". The report engine's filter keeps that record.
+                        (NeedsRecordInterpreter(filter) || filter is { Error: null, ExcludedText: true } || references.Any(interpret.Contains)))
                     {
                         string name = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains) ? "RptStudioRecordSelection" : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
@@ -233,13 +255,24 @@ internal static partial class PrintScripts
                         string helper = "{@" + name + "}";
                         definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
+                        if (name.StartsWith(ReportEngineFormulas.ComparedSelection, StringComparison.Ordinal)) interpret.Compared.Add(name);
                     }
-                    else definition.RecordSelectionFormula = ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs);
+                    else
+                    {
+                        if (definition == report && !NeedsPrintContext(filter) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains)))
+                        {
+                            string name = ReportEngineFormulas.DividedSelection;
+                            while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
+                            definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
+                            divided.Add(name);
+                        }
+                        definition.RecordSelectionFormula = ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs);
+                    }
                 }
-                foreach (var field in fields.Where(f => printOnly.Contains(f.Name)))
+                foreach (var field in fields.Where(f => !interpret.Contains(f.Name) && !bound.Contains(f.Name)))
                     field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
                         : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
-                if (interpret.Count > 0) needsInterpreter.Add(definition, interpret);
+                if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
             foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
                 obj.SuppressFormula = ReportEngineFormulas.Write(obj.SuppressFormula!, scope.Inputs);
@@ -251,8 +284,33 @@ internal static partial class PrintScripts
 
     // The report engine orders text by the machine's culture, heeds case and trailing spaces in some forms and drops
     // others. It also prints the infinity sign for a division by zero and loses rows after an invalid text position.
-    internal static bool NeedsOperations(FormulaEngine.Check check) =>
-        check.Error == null && (check.TextComparison || check.ZeroDivisor || check.ComputedPosition);
+    internal static bool NeedsTextRule(FormulaEngine.Check check) =>
+        check.Error == null && (check.TextComparison || check.ComputedPosition ||
+            // The report engine takes the upper case of a field in the computer's language. In Turkish, that of i is not I.
+            check.LiteralEquality && CultureInfo.CurrentCulture.TextInfo.ToUpper('i') != 'I');
+
+    // The formulas that the report shows, groups, sorts, selects or formats by. The others matter only to a formula.
+    private static HashSet<string> Roots(ReportDefinition definition, ReportLayout scope, string selection)
+    {
+        var objects = definition.Sections.SelectMany(s => s.Objects).ToArray();
+        var designs = scope.Sections.SelectMany(s => s.Objects).ToArray();
+        var totals = scope.RunningTotalDefinitions;
+        var bindings = objects.OfType<FieldObject>().Select(o => o.FieldName)
+            .Concat(objects.OfType<CrossTabObject>().SelectMany(g => g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))))
+            .Concat(PrintData.Descendants(definition).SelectMany(s => s.Links.Keys))
+            .Concat(definition.Groups.Select(g => g.FieldName)).Concat(definition.SortFields.Select(s => s.FieldName))
+            .Concat(designs.SelectMany(o => o.Chart?.FormulaInputs ?? []))
+            .Concat(totals.SelectMany(t => new[] { t.Summarized, t.Secondary, t.Evaluate.Field, t.Reset.Field }).OfType<string>());
+        var texts = objects.OfType<TextObject>().Select(o => o.Text).Concat(objects.Select(o => o.SuppressFormula ?? ""))
+            .Concat(scope.Sections.SelectMany(s => s.StoredFormatRules ?? []).Concat(designs.SelectMany(o => o.StoredFormatRules ?? [])).Select(r => r.Expression.Text))
+            .Concat(designs.Select(o => o.StoredSuppression?.Text ?? "")).Concat(totals.SelectMany(t => new[] { t.Evaluate.Formula?.Text ?? "", t.Reset.Formula?.Text ?? "" }))
+            .Append(selection).Append(definition.RecordSelectionFormula ?? "").Append(definition.GroupSelectionFormula ?? "");
+        return bindings.Concat(texts.SelectMany(text => FormulaReference().Matches(text).Select(m => m.Groups[1].Value)))
+            .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    [GeneratedRegex("""\{(@[^}]*)\}""", RegexOptions.CultureInvariant)]
+    private static partial Regex FormulaReference();
 
     internal static bool MayNeedOperations(string source) => OperationToken().Matches(source).Any(m => m.Groups[1].Success);
 
@@ -260,7 +318,7 @@ internal static partial class PrintScripts
         OperationToken().Matches(source).Where(m => m.Groups[1].Value == "%").Select(m => m.Index);
 
     // Skip quoted literals, comments and field references, as for the scripts below.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|select|mid|left|right|instr|instrrev|strcmp)\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|like|select|mid|left|right|instr|instrrev|strcmp)\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OperationToken();
 

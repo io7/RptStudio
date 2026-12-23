@@ -25,6 +25,7 @@ pub use builtins::{is_print_state_special, is_record_nav};
 pub use context::{
     EmptyContext, EvalContext, EvalError, MapContext, NullTreatment, SpannedEvalError,
 };
+pub use lazy::is_summary_func;
 #[cfg(any(test, feature = "differential"))]
 pub use tree::Evaluator;
 pub use value::{format_number, Date, Time, Value};

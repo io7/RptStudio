@@ -86,8 +86,10 @@ pub(super) fn call(
         B::Round => {
             let places = opt_num(args, 1).unwrap_or(0.0) as i32;
             let scale = 10f64.powi(places);
-            // Half away from zero, like the engine (f64::round is half-away too).
-            map_numeric(name, args, 0, |n| (n * scale).round() / scale)
+            // Half away from zero, at the decimal digits as written: Round(1.005, 2) is 1.01, although
+            // the double is just below. A double keeps 15 significant digits of what was written.
+            let written = |n: f64| format!("{n:.14e}").parse().unwrap_or(n);
+            map_numeric(name, args, 0, |n| written(n * scale).round() / scale)
         }
         B::Remainder => {
             let (a, b) = (num_arg(name, args, 0)?, num_arg(name, args, 1)?);
@@ -223,6 +225,10 @@ mod tests {
         assert_eq!(num("Truncate(2.789, 2)"), 2.78);
         assert_eq!(num("Round(2.5)"), 3.0);
         assert_eq!(num("Round(2.345, 2)"), 2.35);
+        assert_eq!(num("Round(1.005, 2)"), 1.01);
+        assert_eq!(num("Round(-1.005, 2)"), -1.01);
+        assert_eq!(num("Round(1.00499, 2)"), 1.0);
+        assert_eq!(num("Round(1250, -2)"), 1300.0);
         assert_eq!(num("Floor(-2.3)"), -3.0);
         assert_eq!(num("Floor(7, 5)"), 5.0);
         assert_eq!(num("Ceiling(2.1)"), 3.0);

@@ -203,7 +203,7 @@ internal static class PrintConditionalFormats
         internal void MarkRecordError(FieldObject obj, string column) =>
             MarkRecordErrorExpression(obj, $"Fields!{column}.Value");
 
-        // The field's own value is the error, or an empty text.
+        // The field's own value is the error. The report engine also shows a text for a function that it lacks.
         internal void MarkRecordErrorValue(FieldObject obj)
         {
             MarkRecordErrorExpression(obj, "");
@@ -489,7 +489,7 @@ internal static class PrintConditionalFormats
                     if (target.RecordErrorExpression is string input && style.Parent is { Name.LocalName: "Textbox" } site)
                     {
                         if (target.RecordErrorValue && site.Element(ns + "Value") is { } own)
-                            input = $"IIf(({ValueExpression(own)}) = \"\", Nothing, {ValueExpression(own)})";
+                            input = $"IIf(InStr({ValueExpression(own)}, \"{PrintDivisions.Message}\") > 0, {ValueExpression(own)}, Nothing)";
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");
@@ -755,10 +755,10 @@ internal static class PrintConditionalFormats
         // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
         var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && PrintScripts.MayNeedOperations(r.Formula.Text)).ToArray();
         var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .Where(p => PrintScripts.NeedsOperations(p.Second)).Select(p => p.First.Id).ToHashSet();
-        // The parameters here are the main report's. A subreport has its own values for each placement.
-        var comparedSuppression = suppressions.Where(r => writtenSuppression.Contains(r.Id) && (mainReport ||
-            !PrintGroupSelection.Dependencies(r.Formula, layout.Formulas, layout.Functions).Any(c => c.References.Any(input => input.Name.StartsWith('?')))))
+            .Where(p => PrintScripts.NeedsTextRule(p.Second)).Select(p => p.First.Id).ToHashSet();
+        bool ReadsParameter(ReportFormula formula) => PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions)
+            .Any(check => check.References.Any(input => input.Name.StartsWith('?')));
+        var comparedSuppression = suppressions.Where(r => writtenSuppression.Contains(r.Id) && (mainReport || !ReadsParameter(r.Formula)))
             .Select(r => r.Id).ToHashSet();
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
@@ -992,6 +992,8 @@ internal static class PrintConditionalFormats
         {
             if (!answer.NativeError || answer.Error == null) return;
             var (section, name, rule) = ruleSites[key];
+            // The parameters here are the main report's. A subreport has its own values for each placement.
+            if (!mainReport && ReadsParameter(rule.Expression)) return;
             if (rule.Property == "SectionSuppress") rendererSuppression.Remove(key);
             if (!errorColumns.TryGetValue(section, out var column))
             {

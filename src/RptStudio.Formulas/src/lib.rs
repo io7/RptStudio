@@ -74,6 +74,8 @@ struct Bindings {
     array_operation: bool,
     text_comparison: bool,
     zero_divisor: bool,
+    literal_equality: bool,
+    excluded_text: bool,
     computed_position: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
@@ -1132,7 +1134,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -2187,5 +2189,108 @@ mod numeric_text_tests {
         let picture = "ToText(#1/31/2023#, \"x yyyy\")";
         assert_eq!(checked(picture, false), Json::Null);
         assert_eq!(record(picture, false), json!({"value": "x 2023"}));
+    }
+}
+
+#[cfg(test)]
+mod operation_tests {
+    use super::preview;
+    use serde_json::{Value as Json, json};
+
+    fn record(text: &str, basic: bool, ignore_case: bool) -> Json {
+        over(&json!({"crew.name": "iris  ", "crew.low": 0.0}), text, basic, ignore_case)
+    }
+
+    fn over(row: &Json, text: &str, basic: bool, ignore_case: bool) -> Json {
+        let request = json!({
+            "rows": [row],
+            "definitions": {},
+            "rules": [{"id": "case", "formula": {"text": text, "basic": basic}}],
+            "reportDate": "2026-01-01",
+            "preferInputs": false,
+            "ignoreCase": ignore_case
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        answer["results"][0]["case"].clone()
+    }
+
+    #[test]
+    fn text_follows_the_report_option_and_ignores_trailing_spaces() {
+        let null = json!({"crew.name": null});
+        for (text, answer) in [
+            ("{crew.name} = \"\"", json!(true)),
+            ("\"\" <> {crew.name}", json!(false)),
+            ("{crew.name} = \"\" Or {crew.name} In [\"ADA\"]", json!(true)),
+            ("{crew.name} In [\"ADA\"] Or {crew.name} = \"\"", Json::Null),
+        ] {
+            assert_eq!(over(&null, text, false, true)["value"], answer, "{text}");
+        }
+        for (text, ignoring, heeding) in [
+            ("{crew.name} = \"IRIS\"", true, false),
+            ("{crew.name} In [\"ADA\", \"IRIS\"]", true, false),
+            ("{crew.name} In [\"ada\", \"iris\"]", true, true),
+            ("{crew.name} In \"IRA\" To \"IRIS\"", true, false),
+            ("{crew.name} StartsWith \"IR\"", true, false),
+            ("{crew.name} Like \"IR*\"", true, false),
+            ("StrCmp({crew.name}, \"IRIS\") = 0", false, false),
+        ] {
+            assert_eq!(record(text, false, true), json!({"value": ignoring}), "{text}");
+            assert_eq!(record(text, false, false), json!({"value": heeding}), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_refused_operand_names_the_reason() {
+        let zero = "Division by zero.";
+        let start = "Start position is less than 1 or not an integer.";
+        let length = "String length is less than 0 or not an integer.";
+        for (text, error) in [
+            ("1 / {crew.low}", zero),
+            ("7 Mod 0.4", zero),
+            ("7 \\ 0.4", zero),
+            ("Mid(\"abc\", {crew.low})", start),
+            ("Mid(\"abc\", 1.5)", start),
+            ("Left(\"abc\", {crew.low} - 1)", length),
+        ] {
+            for (text, basic) in [(text.to_string(), false), (format!("Formula = {text}"), true)] {
+                assert_eq!(
+                    record(&text, basic, true),
+                    json!({"error": error, "nativeError": true}),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(record("7.5 Mod 2.5", false, true), json!({"value": 2.0}));
+        assert_eq!(record("1 / 0.4", false, true), json!({"value": 2.5}));
+        assert_eq!(record("30 % 40", false, true), json!({"value": 75.0}));
+    }
+
+    // The condition reaches a division only where the formula does.
+    #[test]
+    fn the_division_condition_follows_the_branches() {
+        let zero = |divisor: &str| format!("(Not IsNull({divisor}) And (({divisor}) = 0))");
+        for (text, basic, condition) in [
+            ("1 / {t.a}", false, json!(zero("{t.a}"))),
+            ("Formula = 1 / {t.a}", true, json!(zero("{t.a}"))),
+            ("If {t.a} = 0 Then 0 Else 1 / {t.a}", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And {}))", zero("{t.a}")))),
+            ("{t.a} > 0 And 1 / {t.a} > 2", false, json!(format!("(Not IsNull({{t.a}}) And (({{t.a}} > 0) And {}))", zero("{t.a}")))),
+            ("{@Margin} * 2", false, json!("\u{1}@Margin\u{1}")),
+            ("{t.a} / 0.4", false, Json::Null),
+            // A null field ends the formula before the division.
+            ("{t.b} / {t.a}", false, json!("(Not IsNull({t.b}) And Not IsNull({t.a}) And (({t.a}) = 0))")),
+            ("{t.a} / Sum({t.b})", false, json!("(Not IsNull({t.a}) And (Not IsNull(Sum({t.b})) And (Sum({t.b})) = 0))")),
+            ("Sum({t.b}) / {t.a}", false, json!(zero("{t.a}"))),
+            ("Switch({t.a} = 0, 7, True, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And ((True) And {})))", zero("{t.a}")))),
+            ("Choose({t.b}, 1, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}}) = 2 And {}))", zero("{t.a}")))),
+            ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
+        ] {
+            let request = json!({
+                "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+                "preferInputs": false, "types": {"t.a": 6},
+                "checks": [{"text": text, "basic": basic}],
+            });
+            let answer = preview(request.to_string().as_bytes()).expect("the check runs");
+            assert_eq!(answer["checks"][0]["zeroDivision"], condition, "{text}");
+        }
     }
 }
