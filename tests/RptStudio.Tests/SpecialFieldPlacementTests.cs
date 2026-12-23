@@ -353,6 +353,12 @@ public sealed class SpecialFieldPlacementTests
     [InlineData("Reference 1", "Reference C and more", "Reference 340")]
     [InlineData("Nr 100", "Nr C00\nLine 2", "Nr 34000")]
     [InlineData("11", "PC\nLine 2", "12340")]
+    [InlineData("Ref 125 5", "Ref C5 5\nLine 2", "Ref 3405 5")]
+    [InlineData("Ref 15", "Ref C 5", "Ref 340")]
+    [InlineData("Nr 10 0", "Nr C0 0\nLine 2", "Nr 3400 0")]
+    [InlineData("121 2026", "PC 2026\nLine 2", "12340 2026")]
+    [InlineData("11 12/x", "C1 P/x", "3401 12/x")]
+    [InlineData("15\n5", "C5 5\nLine 2", "15\n5")]
     [InlineData("Another text 1", "Page P", "Another text 1")]
     [InlineData("", "Page P", "")]
     public void OnlyTheNumbersOfAPageTextChange(string printed, string caption, string expected) =>
@@ -385,6 +391,7 @@ public sealed class SpecialFieldPlacementTests
     [InlineData("Modification Date", "Arial")]
     [InlineData("Print Date", "Courier New")]
     [InlineData("Modification Time", "Times New Roman")]
+    [InlineData("Print Time", "Verdana")]
     public void ATextInTwoFontsKeepsItsLinesBesideTheReportsClock(string source, string font)
     {
         var differ = new List<int>();
@@ -408,7 +415,7 @@ public sealed class SpecialFieldPlacementTests
             }
             if (Boxes(named: false) != Boxes(named: true)) differ.Add(width);
         }
-        Assert.True(differ.Count <= 1, string.Join(" ", differ));
+        Assert.Empty(differ);
     }
 
     [Theory]

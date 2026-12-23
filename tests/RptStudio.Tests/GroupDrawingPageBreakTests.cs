@@ -789,19 +789,23 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
-    public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowEndsTheDrawings()
+    public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowKeepsTheLocalDrawings()
     {
         // FullFooterCounter with the text under the fourth column made long and set to Can Grow,
         // printed with PVCount's rows (probe P-growfoot of the review of 7c674a5,
         // range-diff-and-print-regression/synth). The first cell's text box cannot grow, but the
-        // row can, so its printed height is not the converter's. SAP was not measured for a footer
-        // that can grow. The drawings end where FullFooterCounter's do, 9pt below the footer's
-        // printed top, and the second group starts below the grown footer.
+        // row can, so its printed height is not the converter's. Not SAP's output: SAP was not
+        // measured for a footer that can grow. Main prints each drawing at its local size, the
+        // guide at 84.1-91.1 and 266.4-273.4 (main 88656d1 and #136's head 7c674a5:
+        // verify-range-diff-and-print-regression-1/base-vs-head.txt), and so does this print:
+        // GroupFrame 3pt and the line and other boxes 7pt, where each header prints.
         var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter", growingText: 3), PvCountRows());
         Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
-        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
+        AssertLine(page, Guide, 72, (84.1, 91.1), (266.4, 273.4));
+        AssertBox(page, Frames[0].Rgb, Frames[0].Left, (84.1, 87.1), (266.4, 269.4));
+        foreach (var (rgb, left) in Frames.Skip(1)) AssertBox(page, rgb, left, (84.1, 91.1), (266.4, 273.4));
         Assert.Equal(["1.00", "2.00"], Counters(page));
     }
 

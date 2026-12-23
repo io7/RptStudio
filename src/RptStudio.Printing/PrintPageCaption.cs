@@ -2,47 +2,42 @@ namespace RptStudio.Printing;
 
 // Writes the final page number and page count into a text that joins them with other text. A line limit
 // keeps only the first lines of the text, so just the numbers change and the lines stay as they are.
-// The caption is the whole text with a mark for each number. A text that does not match it stays as
-// the engine printed it.
+// The caption is the whole text with a mark for each number. A text that does not match it, or that
+// allows more than one result, stays as the engine printed it.
 internal static class PrintPageCaption
 {
     internal static string Fill(string text, string caption, Func<char, string> value)
     {
-        // The lines of a limited text differ from the caption in their white space.
         int[] printed = Solid(text), whole = Solid(caption);
-        foreach (bool complete in new[] { true, false })
-        {
-            var numbers = new Stack<(int Start, int Length, char Mark)>();
-            if (!Match(0, 0)) continue;
-            // The last number was found first and lies at the bottom of the stack.
-            foreach (var (start, length, mark) in numbers.Reverse()) text = text[..start] + value(mark) + text[(start + length)..];
-            return text;
+        // The text ends where the caption ends, or between two of its words.
+        var results = Matches(0, 0).Where(m => m.End == whole.Length || m.End > 0 && whole[m.End] > whole[m.End - 1] + 1)
+            .Select(m => m.Numbers.Reverse().Aggregate(text, (t, n) => t[..n.Start] + value(n.Mark) + t[(n.Start + n.Length)..])).Distinct().ToArray();
+        return results is [var result] ? result : text;
 
-            bool Match(int i, int j)
+        IEnumerable<(int End, (int Start, int Length, char Mark)[] Numbers)> Matches(int i, int j)
+        {
+            for (; i < printed.Length && j < whole.Length; i++, j++)
             {
-                for (; i < printed.Length; i++, j++)
+                if (i > 0 && !SameSpace(i, j)) yield break;
+                char expected = caption[whole[j]];
+                if (expected is PrintVariables.PageMark or PrintVariables.CountMark)
                 {
-                    if (j == whole.Length) return false;
-                    char expected = caption[whole[j]];
-                    if (expected is PrintVariables.PageMark or PrintVariables.CountMark)
-                    {
-                        int digits = 0;
-                        while (printed[i] + digits < text.Length && char.IsAsciiDigit(text[printed[i] + digits])) digits++;
-                        for (; digits > 0; digits--)
-                            if (Match(i + digits, j + 1))
-                            {
-                                numbers.Push((printed[i], digits, expected));
-                                return true;
-                            }
-                        return false;
-                    }
-                    if (text[printed[i]] != expected) return false;
+                    int start = printed[i];
+                    for (int digits = 1; start + digits <= text.Length && char.IsAsciiDigit(text[start + digits - 1]); digits++)
+                        foreach (var (end, rest) in Matches(i + digits, j + 1)) yield return (end, [(start, digits, expected), .. rest]);
+                    yield break;
                 }
-                // A limited text ends between two words. That tells a number from a digit that follows it.
-                return j == whole.Length || !complete && (j == 0 || whole[j] > whole[j - 1] + 1);
+                if (text[printed[i]] != expected) yield break;
             }
+            if (i == printed.Length) yield return (j, []);
         }
-        return text;
+
+        // The lines of a limited text are joined by line breaks, also inside a word that is longer than a line.
+        bool SameSpace(int i, int j)
+        {
+            string space = text[(printed[i - 1] + 1)..printed[i]];
+            return whole[j] > whole[j - 1] + 1 ? space.Length > 0 : space.Length == 0 || space.Contains('\n');
+        }
     }
 
     private static int[] Solid(string text) => Enumerable.Range(0, text.Length).Where(i => !char.IsWhiteSpace(text[i])).ToArray();

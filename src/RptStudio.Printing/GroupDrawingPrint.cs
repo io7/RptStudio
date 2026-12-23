@@ -700,8 +700,8 @@ internal sealed partial class GroupDrawingPrint
     // review of a8a7a1f, fixes-vs-sap/sap: TwoColumnTotal, FullFooterCounter and
     // FullFooterCounterSpan), each with a text box in its first cell. A footer whose first cell
     // holds a picture is not measured; that SP40 draws to it as well is an inference.
-    // With growing set, a row with a cell that can grow gives its printed top: an empty cell or
-    // the text box of the first plain cell that cannot grow (PlainText).
+    // With growing set, an empty cell gives the printed top of a row that can grow. A cell that prints
+    // does not: in a band of the design height it would lose its place, fill and borders in the grown row.
     private static XElement? EndpointBand(XElement? band, XNamespace ns, int heightTwips, HashSet<string> formatted, out bool wrap,
         bool countedChild = false, bool growing = false)
     {
@@ -710,21 +710,13 @@ internal sealed partial class GroupDrawingPrint
         if (PositionedRow(row, ns) is { } rectangle) return rectangle;
         if (row is null || Twips(row, "Height") != heightTwips) return null;
         if (RowMark(row, ns, formatted, growing: growing) is { } mark) return mark;
-        if (Unsized(row) && (!growing || HoldsRegion(row))) return null;
+        if (Unsized(row)) return null;
         var item = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements()))
-            .FirstOrDefault(box => box?.Name == ns + "Textbox" && box.Element(ns + "Top") == null && box.Element(ns + "Height") == null &&
-                (!Unsized(row) || !Unsized(box) && PlainText(box, ns, formatted)));
+            .FirstOrDefault(box => box?.Name == ns + "Textbox" && box.Element(ns + "Top") == null && box.Element(ns + "Height") == null);
         wrap = item is not null;
         return item;
     }
-
-    // A cell's fill and borders follow the printed height of its row. In a band of the design height
-    // they would end too early, and a format or a print-time position would move only the text.
-    private static bool PlainText(XElement box, XNamespace ns, HashSet<string> formatted) =>
-        !formatted.Contains((string?)box.Attribute("Name") ?? "") && box.Element(ns + "Bookmark") == null && box.Element(ns + "Visibility") == null &&
-        box.Element(ns + "Style")?.Element(ns + "BackgroundColor") == null &&
-        box.Element(ns + "Style")?.Element(ns + "BorderStyle")?.Descendants().Any(side => !side.HasElements && side.Value != "None") != true;
 
     // A group footer printed as a row of two or more cells. Main extends drawings only to a
     // footer printed as one band or as one cell.
