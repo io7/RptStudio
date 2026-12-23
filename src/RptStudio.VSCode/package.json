@@ -73,7 +73,7 @@
     "build": "node scripts/build.cjs",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies --out ../../artifacts/rptstudio-vscode.vsix",
-    "test": "node --test test/document.test.cjs test/engine.test.cjs test/legacy-sections.test.cjs test/database-fields.test.cjs test/editor-history-parity.test.cjs test/print-ranges.test.cjs",
+    "test": "node --test test/document.test.cjs test/engine.test.cjs test/legacy-sections.test.cjs test/database-fields.test.cjs test/editor-history-parity.test.cjs test/print-ranges.test.cjs test/package-record.test.cjs",
     "test:desktop": "node test/components.cjs"
   },
   "devDependencies": {

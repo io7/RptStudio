@@ -12,7 +12,7 @@ if (!$msbuild) { throw 'Install Visual Studio or Build Tools with MSBuild.' }
 if ($LASTEXITCODE) { throw 'Could not publish the .NET 10 report engine.' }
 Copy-Item "$root/LICENSE" "$engine/LICENSE.txt" -Force
 
-& $msbuild "$project/RptStudio.VisualStudio.csproj" -restore '-t:Build;CreateVsixContainer' "-p:Configuration=$Configuration" -p:BuildVsix=true "-p:EnginePayload=$engine" -p:DeployExtension=false -v:minimal
+& $msbuild "$project/RptStudio.VisualStudio.csproj" -restore '-t:Build;CreateVsixContainer' "-p:Configuration=$Configuration" -p:BuildVsix=true "-p:EnginePayload=$engine" -p:DeployExtension=false -p:DebugType=None -v:minimal
 if ($LASTEXITCODE) { throw 'Could not build the Visual Studio extension.' }
 $vsix = Get-ChildItem "$project/bin/$Configuration" -Filter '*.vsix' -Recurse | Select-Object -First 1
 if (!$vsix) { throw 'The build produced no VSIX.' }

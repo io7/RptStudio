@@ -3,9 +3,9 @@ const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const dir = path.resolve(__dirname, '..');
 const root = path.resolve(dir, '../..');
-const media = path.join(dir, 'media');
+// With a folder as argument, the script writes only the files of the design page. tools/check-package.cjs compares them with a package.
+const media = process.argv[2] ? path.resolve(process.argv[2]) : path.join(dir, 'media');
 fs.mkdirSync(media, {recursive: true});
-fs.mkdirSync(path.join(root, 'artifacts'), {recursive: true});
 for (const name of ['index.html', 'studio.js', 'studio.css']) {
   fs.copyFileSync(path.join(root, 'src/RptStudio.Web/wwwroot', name), path.join(media, name));
 }
@@ -40,6 +40,8 @@ if (/^\s*import\s+/m.test(studioSource)) throw new Error('Unbundled import remai
 fs.writeFileSync(bundle, studioSource);
 fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));
+if (process.argv[2]) return;
+fs.mkdirSync(path.join(root, 'artifacts'), {recursive: true});
 for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.join(root, name), path.join(dir, name));
 const engine = path.join(dir, 'engine');
 fs.rmSync(engine, {recursive: true, force: true});
