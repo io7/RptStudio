@@ -18,8 +18,17 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
 
     internal Dictionary<string, int> Positions { get; } = [];
     internal string? PromptDefault { get; init; }
+    // A number prompt "Minimum" with this stored default, which RecordSelection may use as {?Minimum}.
+    internal double? PromptMinimum { get; init; }
+    internal string RecordSelection { get; init; } = "{Orders.Customer} > 0";
     internal SectionType? RecordNumberSection { get; init; }
     internal bool SumGross { get; init; }
+    // The field that SumGross summarizes: the Gross formula or the Amount column.
+    internal string SummaryTarget { get; init; } = "total";
+    // Store Customers ahead of Orders, although the link still runs from Orders.
+    internal bool CustomersFirst { get; init; }
+    // Read Customers from the same server as Orders. Crystal shows a link across servers as a left outer join.
+    internal bool OneServer { get; init; }
     internal (int Width, int Height)? HeaderLine { get; init; }
     internal int TitleLeft { get; init; } = 120;
     internal ushort FieldId(string name) => checked((ushort)ids[name]);
@@ -182,7 +191,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         {
             Definition("Summary", "grossSum", "", 6, 8);
             Pair("Report", 2);
-            Word(0); Ref("total"); Word(0); Zero(2);
+            Word(0); Ref(SummaryTarget); Mark("summary operation"); Word(0); Zero(2);
         }
         Int(grouped ? 1 : 0);
         if (grouped)
@@ -190,14 +199,20 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Definition("GroupName", "groupName", "", 11, 255);
             Int(0); Text("");
         }
-        Int(PromptDefault == null ? 0 : 1);
+        Int((PromptDefault == null ? 0 : 1) + (PromptMinimum == null ? 0 : 1));
         if (PromptDefault != null)
         {
             Definition("PromptingVar", "region", "Region", 11, 255);
             Word(1); Zero(5); Word(11);
             Word(PromptDefault.Length + 1); Text(PromptDefault);
         }
-        Formula("record", "Record Selection", "{Orders.Customer} > 0", 1, "key");
+        if (PromptMinimum is double minimum)
+        {
+            Definition("PromptingVar", "minimum", "Minimum", 6, 8);
+            Word(PromptDefault == null ? 1 : 2); Zero(5); Word(6);
+            Word(8); writer.Write(minimum * 100);
+        }
+        Formula("record", "Record Selection", RecordSelection, 1, PromptMinimum == null ? ["key"] : ["key", "minimum"]);
         Formula("condition", "Group Selection", "", 2);
         Formula("find", "Record Search", recordSearch, 3);
         Formula("findGroup", "Group Search", groupSearch, 4);
@@ -366,8 +381,9 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         }
         Tag(0x44, [5, 0, 0, 0, (byte)'b']); Tag(0, [0, 0, 1, 0, 0, 0, (byte)'T']);
         Tag(0x23, new byte[12]); Words(3, (ushort)(secondSource ? 2 : 1), 0);
+        if (secondSource && CustomersFirst) Table("Customers", OneServer ? "Store" : "Directory", "Rating", 4, 4);
         Table("Orders", "Store", "Amount", 6, 8);
-        if (secondSource) Table("Customers", "Directory", "Rating", 4, 4);
+        if (secondSource && !CustomersFirst) Table("Customers", OneServer ? "Store" : "Directory", "Rating", 4, 4);
         Words(13, (ushort)(secondSource ? 1 : 0));
         if (secondSource)
         {

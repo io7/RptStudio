@@ -282,6 +282,15 @@ internal static partial class LegacyRecords
                         else notices.Add(new(kindName, msg));
                         continue;
                     }
+                    if (obj.Kind == 1 && fm.OmittedSummaries.TryGetValue(obj.Field, out string? summary))
+                    {
+                        var p = obj.Placement;
+                        string msg = $"The converted report omits the field '{summary}' in {secName}. " +
+                            $"Original position and size in twips (left {p.Left}, top {p.Top}, width {p.Width}, height {p.Height}).";
+                        if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                        else notices.Add(new("Summary", msg));
+                        continue;
+                    }
                     emitted.Add(obj);
                 }
 
@@ -437,6 +446,8 @@ internal static partial class LegacyRecords
                         }
                         else
                         {
+                            if (fm.OmittedSummaries.TryGetValue(elem.Field, out string? summary))
+                                throw new InvalidDataException($"A text object shows the summary '{summary}', and RptStudio cannot read all of its inputs.");
                             if (!fm.FieldsByLegacyId.TryGetValue(elem.Field, out var fieldRef))
                                 throw new InvalidDataException("Embedded text field references an unknown field definition.");
                             byte[] slot = UInt16(fieldRef.Slot);
@@ -841,7 +852,8 @@ internal static partial class LegacyRecords
             foreach (int objId in section.Objects)
             {
                 var obj = objectsById[objId];
-                if (obj.Kind == 8 || obj.Kind == 7 && !charts[objId].Retained) continue;
+                if (obj.Kind == 8 || obj.Kind == 7 && !charts[objId].Retained ||
+                    obj.Kind == 1 && fm.OmittedSummaries.ContainsKey(obj.Field)) continue;
                 string stem = ObjectStem(obj, fm, groupByIndex);
                 int n = counts.GetValueOrDefault(stem) + 1;
                 counts[stem] = n;

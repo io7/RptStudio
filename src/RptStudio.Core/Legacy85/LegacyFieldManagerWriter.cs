@@ -27,6 +27,8 @@ internal sealed class LegacyFieldManagerWriter
     internal byte[]? PromptManagerStream { get; }
     internal IReadOnlyDictionary<int, FieldRef> FieldsByLegacyId { get; }
     internal int SortCount { get; }
+    // Summaries left out of the copy, by legacy ID, with the caption the review names.
+    internal IReadOnlyDictionary<int, string> OmittedSummaries { get; private init; } = new Dictionary<int, string>();
 
     // The grid's generated group names and order formulas, and its summary.
     internal sealed record GridFields(FieldRef RowName, FieldRef ColumnName, FieldRef RowOrder, FieldRef ColumnOrder, FieldRef Summary);
@@ -145,6 +147,7 @@ internal sealed class LegacyFieldManagerWriter
         // 4. Register Pool 3 (Summaries, tag 127 — pool byte is 2!)
         // A cross-tab summary (References[1] != 0) is kept only with its converted grid.
         var summaryEntries = new List<(int LegacyId, LegacyField Field, int GroupLevel, int TargetId)>();
+        var unread = new List<(int LegacyId, LegacyField Field, string Missing)>();
         foreach (int id in model.FieldPools[3])
         {
             var field = model.Fields[id];
@@ -154,6 +157,13 @@ internal sealed class LegacyFieldManagerWriter
             int gridId = field.References[1];
             int targetId = field.References[2];
             if (gridId != 0 && id != crossTab?.Summary) continue;
+            // The grammar reads one field and no number for a summary. Writing the
+            // calculation without its other input prints a value Crystal would not.
+            if (gridId == 0 && UnreadInput(field.Operation) is { } missing)
+            {
+                unread.Add((id, field, missing));
+                continue;
+            }
             int groupLevel = gridId != 0 ? -1 : model.Groups.TryGetValue(pairId, out var group) ? group.Index + 1 : 0;
             int slot = summaryEntries.Count;
             summaryEntries.Add((id, field, groupLevel, targetId));
@@ -206,6 +216,17 @@ internal sealed class LegacyFieldManagerWriter
                 : SummaryPrefix(entry.Field.Operation) + target.Name;
             byId[entry.LegacyId] = new(name, 2, i, entry.LegacyId, entry.Field);
         }
+        var omitted = new Dictionary<int, string>();
+        foreach (var (id, field, missing) in unread)
+        {
+            string caption = SummaryPrefix(field.Operation) +
+                (byId.TryGetValue(field.References![2], out var target) ? target.Name : "an unknown field");
+            omitted.Add(id, caption);
+            string msg = $"The converted report omits the summary '{caption}'. RptStudio cannot read its {missing} " +
+                "from the Crystal 8.5 file, and a calculation without it would print a wrong value.";
+            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+            else notices.Add(new("Summary", msg));
+        }
 
         // Emit Pool 0..5 records into the FieldManager block.
         using var fm = new MemoryStream();
@@ -238,12 +259,6 @@ internal sealed class LegacyFieldManagerWriter
         // Pool 3: Summaries (127)
         foreach (var (_, field, groupLevel, targetId) in summaryEntries)
         {
-            if (field.Operation is 10 or 11 or 12 or 14 or 15 or 16 or 18)
-            {
-                string msg = $"Summary operation {field.Operation} requires a second field or N parameter that Crystal 8.5 conversion does not yet preserve.";
-                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
-                else notices.Add(new("Summary", msg));
-            }
             var target = byId[targetId];
             // The grid editor stores counts as Int32 even when the old report
             // used a floating point or currency result for the summary.
@@ -322,7 +337,9 @@ internal sealed class LegacyFieldManagerWriter
         {
             if (!model.Fields.TryGetValue(id, out var search) || string.IsNullOrWhiteSpace(search.Source))
                 continue;
-            string msg = $"The converted report omits the search formula '{search.Name}'.";
+            // A supported report has no place for it: Crystal's own upgrades leave it out.
+            string msg = $"The converted report omits the search formula '{search.Name}'. It found records in the " +
+                $"Crystal 8.5 preview and never selected rows. Its text: {search.Source.Trim()}";
             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("SearchFormula", msg));
             else notices.Add(new("SearchFormula", msg));
         }
@@ -371,9 +388,20 @@ internal sealed class LegacyFieldManagerWriter
             sortCount)
         {
             CrossTabFields = crossTab == null ? null : new(gridNames[0].Name, gridNames[1].Name,
-                gridOrders[0].Order, gridOrders[1].Order, byId[crossTab.Summary])
+                gridOrders[0].Order, gridOrders[1].Order, byId[crossTab.Summary]),
+            OmittedSummaries = omitted
         };
     }
+
+    // The input that a Crystal 8.5 summary needs beyond its one field, or null.
+    // Neither is decoded from the archive (no stored example), so none is guessed.
+    private static string? UnreadInput(int operation) => operation switch
+    {
+        10 or 11 or 12 => "second field",
+        14 => "percentile",
+        15 or 16 or 18 => "N",
+        _ => null
+    };
 
     internal static HashSet<int> CollectReferencedFieldIds(LegacyModel model)
     {
