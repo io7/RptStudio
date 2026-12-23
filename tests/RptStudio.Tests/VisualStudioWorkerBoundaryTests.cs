@@ -175,6 +175,44 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.Equal("Formula checked.", Host.EngineJson.Deserialize<string>(result));
     }
 
+    // The Chart tool places a bar chart; the Chart Expert then sets its type and second value.
+    // The file reopens with both, as the other editor reads it.
+    [Fact]
+    public async Task AChartPlacedAndEditedWithVisualStudiosRequestsReopensWithItsTypeAndFields()
+    {
+        var doc = ChartAuthoringTests.Sales();
+        byte[] report = doc.SaveDesign(new());
+        int header = ChartAuthoringTests.Section(doc, "Report header");
+        byte[] placed = await Worker("edit-v1", report, Host.EngineJson.Serialize(new Host.TemplateWrite
+        {
+            Revision = doc.Layout.Revision!,
+            Insert = new() { Section = header, Kind = "Chart", Name = "Chart1", Bounds = new() { Left = 0, Top = 0, Width = 5760, Height = 2880 } }
+        }));
+        var layout = Host.EngineJson.Deserialize<Host.TemplateLayout>(await Worker("inspect", placed, null));
+        var chart = Assert.Single(layout.Sections[header].Objects, o => o.Kind == "Chart");
+        Assert.True(chart.HasChartExpert);
+        var target = new Host.TemplateFormatTarget { Index = chart.FormatIndex!.Value, ChartExpert = true };
+        var sheet = Host.EngineJson.Deserialize<Host.TemplatePropertySheet>(
+            await Worker("inspect-format", placed, Host.EngineJson.Serialize(target))).Properties.ToDictionary(p => p.Key);
+        Assert.Equal(("Bar", "choice"), (sheet["ChartType"].Value, sheet["ChartType"].Input));
+        Assert.Equal(("Sales.Quarter", "Data"), (sheet["ChartCategory"].Value, sheet["ChartCategory"].Tab));
+        Assert.Equal("Sales.Actual", sheet["ChartValue1"].Value);
+
+        byte[] edited = await Worker("edit-v1", placed, Host.EngineJson.Serialize(new Host.TemplateWrite
+        {
+            Revision = layout.Revision!,
+            SetObjectFormat = new()
+            {
+                Target = target,
+                Properties = [new() { Key = "ChartType", Value = "Doughnut" }, new() { Key = "ChartValue2", Value = "Sales.Planned" }]
+            }
+        }));
+        var stored = ReportDocument.Open(edited).Layout.Sections[header].Objects.Single(o => o.Kind == "Chart").Chart!;
+        Assert.Equal(("Doughnut", 4, 40), (stored.Type!.Name, stored.StyleCode, stored.Subtype));
+        Assert.Equal(["Sales.Actual", "Sales.Planned"], stored.Data!.Values.Select(v => v.Field.Name));
+        Assert.Equal(["Sales.Quarter"], stored.Data.Categories.Select(c => c.Name));
+    }
+
     [Theory]
     [InlineData("check-suppress")]
     [InlineData("check-format")]

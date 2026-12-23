@@ -29,7 +29,20 @@ public sealed partial class ReportDocument
             var sheet = InspectFormat(target with { ChartExpert = false });
             var chart = sheet.Properties.Where(p => p.Tab == "Chart").ToArray();
             if (!chart.Any(p => p.Key == "ChartFamily")) throw new ArgumentException("Select a chart to open the Chart Expert.");
-            return new(sheet.Name, chart.Select(p => p with { Tab = p.Key is "ChartFamily" or "ChartSubtype" ? "Type" : "Text" }).ToArray());
+            var (owner, scope) = WritableScope(target.Scope);
+            // Where RptStudio does not print its chart. An on-demand subreport of the main report opens
+            // as a report of its own.
+            var placements = Layout.Sections.SelectMany(s => s.Objects).Where(o => o.SubreportId == target.Scope).ToArray();
+            string? unprinted = null;
+            if (target.Scope.Length > 0 && !(placements.Length > 0 && placements.All(o => o.SubreportFormat?.OnDemand == true)))
+                unprinted = "in a subreport";
+            else if (scope.Sections.FirstOrDefault(s => s.Objects.Any(o => o.FormatIndex == target.Index))?.Name is not ("Report header" or "Report footer"))
+                unprinted = "in this section";
+            else if (!string.IsNullOrWhiteSpace(scope.GroupSelectionFormula) ||
+                scope.Groups.Any(g => g.Order.StartsWith("Top ", StringComparison.Ordinal) || g.Order.StartsWith("Bottom ", StringComparison.Ordinal)))
+                unprinted = "with a group selection";
+            return new(sheet.Name, ChartExpertRows(owner, owner.Controls[target.Index],
+                chart.Select(p => p with { Tab = p.Key is "ChartFamily" or "ChartSubtype" ? "Type" : "Text" }), target.Scope.Length == 0, unprinted).ToArray());
         }
         if (target.Group != null)
         {

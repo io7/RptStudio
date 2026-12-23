@@ -87,6 +87,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (footerReports.Contains(definition))
                 updated = updated.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
             updated = PrintChartText.Apply(layout, updated);
+            if (!ReferenceEquals(definition, report)) updated = PrintAuthoredChart.Apply(definition, updated, null, layout, null, subreport: true);
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
@@ -276,7 +277,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var charted = PrintChartPalette.NeedsSelection(printModel, layout)
                 ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);
+            var authored = PrintAuthoredChart.NeedsSelection(printModel, layout)
+                ? charted ?? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
+            printRdl = PrintAuthoredChart.Apply(printModel, printRdl, rows, layout, authored);
         }
+        else printRdl = PrintAuthoredChart.Apply(printModel, printRdl, null, layout, null);
 
         if (pagination.Patterns.NeedsRewrite)
         {

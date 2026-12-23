@@ -67,6 +67,7 @@ async function exercise(session) {
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
   if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
+  if (shard === 'chart') return testChartExpert(session, report);
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);

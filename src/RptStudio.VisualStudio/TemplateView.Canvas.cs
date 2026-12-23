@@ -32,6 +32,7 @@ internal sealed partial class TemplateView
     private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
     private readonly RadioButton selectTool = new();
     private readonly RadioButton subreportTool = new();
+    private readonly RadioButton chartTool = new();
     private readonly ComboBox subreportSource = new() { ItemsSource = new[] { "Existing report…", "New blank subreport" }, SelectedIndex = 0 };
     private readonly TextBox subreportName = new() { MinWidth = 105, MaxLength = 255, ToolTip = "Leave empty to use the placement name" };
     private readonly RadioButton fieldTool = new();
@@ -150,10 +151,10 @@ internal sealed partial class TemplateView
             naming.Visibility = insertKind == "Subreport" && subreportSource.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         }
         subreportSource.SelectionChanged += (_, _) => ShowSubreportOptions();
-        foreach (var name in new[] { "Select", "Text", "Line", "Diagonal", "Box", "Field", "Picture", "Subreport" })
+        foreach (var name in new[] { "Select", "Text", "Line", "Diagonal", "Box", "Field", "Picture", "Subreport", "Chart" })
         {
             var button = name switch { "Select" => selectTool, "Diagonal" => diagonalTool, "Field" => fieldTool,
-                "Subreport" => subreportTool, _ => new RadioButton() };
+                "Subreport" => subreportTool, "Chart" => chartTool, _ => new RadioButton() };
             button.SetResourceReference(StyleProperty, VsResourceKeys.ThemedDialogToggleButtonStyleKey);
             SetToolCaption(button, name == "Subreport" ? "S_ubreport" : "_" + name);
             button.Margin = new Thickness(0, 0, button == selectTool ? 10 : 4, 4);
@@ -178,6 +179,10 @@ internal sealed partial class TemplateView
         placementOptions.Children.Add(naming);
         selectTool.IsChecked = true;
     }
+
+    // A new chart is four inches wide and two high: a bar chart that the Chart Expert edits.
+    private const int ChartWidth = 5760, ChartHeight = 2880;
+    internal const string ChartToolTip = "Place a bar chart in the report header or footer, then choose its type and fields in the Chart Expert";
 
     private static void SetToolCaption(ButtonBase button, string mnemonic)
     {
@@ -215,8 +220,9 @@ internal sealed partial class TemplateView
         int left = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.X * CanvasMove.TwipsPerDip)));
         int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         int width = kind == "Subreport" ? Math.Max(1, Math.Min(ushort.MaxValue, current.WidthTwips - left))
+            : kind == "Chart" ? Math.Max(1, Math.Min(ChartWidth, current.WidthTwips - left))
             : kind == "Picture" ? 0 : drawing ? 720 : 1440;
-        int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : pictureField ? 1440 : drawing ? (kind == "Line" ? 0 : 360) : 240;
+        int height = kind == "Subreport" ? 600 : kind == "Chart" ? ChartHeight : kind == "Picture" ? 0 : pictureField ? 1440 : drawing ? (kind == "Line" ? 0 : 360) : 240;
         if (diagonal)
         {
             width = Math.Max(1, Math.Min(720, current.WidthTwips - left));

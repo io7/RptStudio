@@ -181,9 +181,11 @@ public sealed partial class ReportDocument
         if (change.Target.ChartExpert)
         {
             var sheet = InspectFormat(change.Target);
-            if (change.OtherSections != null || change.Properties.Any(e => e.ChangesFormula ||
-                !sheet.Properties.Any(p => p.Key == e.Key && p.Input == "text")))
-                throw new ArgumentException("Choose a writable chart title.");
+            // SetChartData checks the type and data settings against the sheet itself.
+            if (change.OtherSections != null || change.Properties.Any(e => e.ChangesFormula || !NativeChart.DataKeys.Contains(e.Key) &&
+                !sheet.Properties.Any(p => p.Key == e.Key && p.Input is "text" or "choice")))
+                throw new ArgumentException("Choose a writable chart setting.");
+            if (change.Properties.Any(e => NativeChart.DataKeys.Contains(e.Key))) return SetChartData(change, sheet);
         }
         if (change.Target is { Index: -1, Section: not null, Placement: null, Declaration: null, Group: null })
             return SetSectionProperties(change);
