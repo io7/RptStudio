@@ -60,9 +60,9 @@ public sealed class PictureInsertionTests
         var page = PrintedReport.ReadPage(result.Pdf, 1);
         Assert.Equal(1, page.Count);
         using var image = SKBitmap.Decode(page.Image);
-        // The blank report starts at a 12-pt margin. The stored placement adds 12 pt left and 6 pt top.
+        // The blank report prints with 18-pt margins. The stored placement adds 12 pt left and 6 pt top.
         double scale = image.Width / 612.0;
-        SKColor At(double x, double y) => image.GetPixel((int)((24 + x) * scale), (int)((18 + y) * scale));
+        SKColor At(double x, double y) => image.GetPixel((int)((30 + x) * scale), (int)((24 + y) * scale));
         Assert.Equal(new SKColor(216,31,40), At(18,9));
         Assert.Equal(new SKColor(24,151,64), At(54,9));
         Assert.Equal(new SKColor(26,83,197), At(18,27));

@@ -139,6 +139,7 @@ public sealed partial class ReportDocument
         var parsed = RptParser.Parse(design);
         if (!parsed.Success || parsed.Report is null || parsed.Report.Sections.Count == 0)
             throw new InvalidDataException("No supported report sections could be read.");
+        DefaultPageMargins.Apply(parsed);
         return new(bytes, part, ReportLayout.From(parsed.Report, part, readDefinitions));
     }
 
