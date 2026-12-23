@@ -480,7 +480,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     "Chart" when c.Chart is { } chart => string.Join("\n", new[] { chart.Family + " chart", chart.Subtitle,
                         chart.CategoryAxis, chart.ValueAxis }.Where(s => s.Length > 0)),
                     "Map" => c.Reference == null ? null : "Geographic field: " + c.Reference,
-                    "Picture" when picture?.DataUrl == null => "No supported cached picture.",
+                    "Picture" => picture == null ? $"It {PictureResource.NoPicture}." : picture.Detail,
                     "BLOB field" => "Print preview reads this picture from SQLite or from base64 PNG, JPEG or BMP data in the preview rows.", _ => null
                 } };
         }

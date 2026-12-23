@@ -72,11 +72,7 @@ internal sealed class NativePictureFormat
         var natural = control.DatabasePicture is { Width: > 0, Height: > 0 } blob ? (blob.Width, blob.Height, DpiX: 1440, DpiY: 1440)
             : control.Embedding is int index ? part.Pictures.GetValueOrDefault(index)?.Size : null;
         if (natural is not { } n) return null;
-        var records = part.Records.Skip(control.Start + 2).Take(control.End - control.Start - 2).Where(r => r.Tag == 9).Take(2).ToArray();
-        var rec = records.FirstOrDefault();
-        if (records.Length > 1 || rec != null && (rec.Schema != 0x0700 || rec.Data.Length != 32 ||
-            part.Payload[rec.StreamOffset] != 0xf8 || rec.Data.AsSpan(0, 8).ContainsAnyExcept((byte)0) ||
-            rec.Data.AsSpan(16).ContainsAnyExcept((byte)0))) return null;
+        if (!FindScale(part, control, out var rec)) return null;
         int? at = rec?.StreamOffset ?? InsertAt(part, control, 9);
         if (at == null) return null;
         byte[] bytes = rec?.Data ?? new byte[32];
@@ -88,6 +84,32 @@ internal sealed class NativePictureFormat
         }
         return new(rec, at.Value, bytes, MakeAxis(n.Width, n.DpiX, control.Bounds.Width, 8),
             MakeAxis(n.Height, n.DpiY, control.Bounds.Height, 12), control.Bounds);
+    }
+
+    // False for a record that this class does not understand. A picture without the record is fine.
+    private static bool FindScale(ReportDefinitionPart part, ControlRecord control, out TslvRecord? rec)
+    {
+        var records = part.Records.Skip(control.Start + 2).Take(control.End - control.Start - 2).Where(r => r.Tag == 9).Take(2).ToArray();
+        rec = records.FirstOrDefault();
+        return records.Length <= 1 && (rec == null || rec.Schema == 0x0700 && rec.Data.Length == 32 &&
+            part.Payload[rec.StreamOffset] == 0xf8 && !rec.Data.AsSpan(0, 8).ContainsAnyExcept((byte)0) &&
+            !rec.Data.AsSpan(16).ContainsAnyExcept((byte)0));
+    }
+
+    // RptStudio does not know the natural size of an OLE object. Its stored scale follows its size in proportion.
+    internal static void ResizeObject(ReportDefinitionPart part, ControlRecord control, byte[] payload, ObjectBounds after)
+    {
+        if (control.Embedding is not int slot || part.Pictures.GetValueOrDefault(slot)?.IsOle != true ||
+            !FindScale(part, control, out var rec) || rec == null) return;
+        void ResizeAxis(int at, int previous, int next)
+        {
+            int scale = rec.ReadInt32BE(at);
+            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous) return;
+            decimal changed = decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero);
+            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(rec.StreamOffset + 8 + at), (int)Math.Clamp(changed, 1, int.MaxValue) ^ 0x09090909);
+        }
+        ResizeAxis(8, control.Bounds.Width, after.Width);
+        ResizeAxis(12, control.Bounds.Height, after.Height);
     }
 
     internal void Resize(byte[] payload, ObjectBounds before, ObjectBounds after)

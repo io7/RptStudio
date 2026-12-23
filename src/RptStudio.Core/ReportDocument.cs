@@ -204,6 +204,8 @@ public sealed partial class ReportDocument
         }
         if (request.Report != null || request.ReportName != null || request.CreateSubreport)
             throw new ArgumentException("Only a subreport placement takes a report source.");
+        if (request.Kind is NativeOleObject.EmbeddedKind or NativeOleObject.LinkedKind)
+            throw new ArgumentException(NativeOleObject.InsertRefusal(request.Kind));
         if (request.Kind == "Chart" && request.Image == null) return InsertChart(part, layout, section, request);
         if (request.Chart != null) throw new ArgumentException("Only a chart placement takes chart fields.");
         if (request.Kind == "Picture")

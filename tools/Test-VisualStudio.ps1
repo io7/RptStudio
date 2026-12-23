@@ -613,6 +613,8 @@ EndGlobal
     Test-UpgradeCopy "$root/tests/fixtures/Legacy85Upgrade.rpt"
     . "$PSScriptRoot/Test-OlapGrid.ps1"
     Test-OlapGrid "$root/tests/fixtures/OlapGrid.rpt"
+    . "$PSScriptRoot/Test-OleObjects.ps1"
+    Test-OleObjects "$root/tests/fixtures/OleObjects.rpt"
     . "$PSScriptRoot/Test-FormulaGroup.ps1"
     Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     . "$PSScriptRoot/Test-InsertGroup.ps1"

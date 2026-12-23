@@ -205,7 +205,10 @@ internal sealed class ReportDefinitionPart
         {
             var wrapper = Records[control.Start];
             if (box.Width != control.Bounds.Width || box.Height != control.Bounds.Height)
-                NativePictureFormat.Read(this, control)?.Resize(bytes, control.Bounds, box);
+            {
+                if (NativePictureFormat.Read(this, control) is { } picture) picture.Resize(bytes, control.Bounds, box);
+                else NativePictureFormat.ResizeObject(this, control, bytes, box);
+            }
             if (control.SetBounds(bytes, wrapper, box) is { } resized)
                 replacements.Add(wrapper.StreamOffset, (wrapper.StreamOffset + 8 + wrapper.Data.Length, output => output.Write(resized)));
         }

@@ -36,8 +36,31 @@ internal static class NativeSubreport
         }
     }
 
+    private const int MaxStorageDepth = 64;
+
+    // A damaged directory can nest without end, or name the same sectors many times. Copying and deleting are
+    // recursive, so measure first. A sound file holds each 128-byte entry and each stream once.
+    internal static void CheckStorage(Storage document)
+    {
+        int entries = ReportDocument.MaxFileSize / 128;
+        long bytes = ReportDocument.MaxFileSize;
+        var pending = new Stack<(Storage Storage, int Depth)>();
+        pending.Push((document, 0));
+        while (pending.TryPop(out var item))
+        {
+            foreach (var entry in item.Storage.EnumerateEntries())
+            {
+                if (entry.Type != EntryType.Storage) bytes -= entry.Length;
+                if (--entries < 0 || bytes < 0 || item.Depth == MaxStorageDepth)
+                    throw new InvalidDataException("The report holds an object that is damaged or nested too deeply.");
+                if (entry.Type == EntryType.Storage) pending.Push((item.Storage.OpenStorage(entry.Name), item.Depth + 1));
+            }
+        }
+    }
+
     internal static void CopyStorage(Storage document, Storage embedded)
     {
+        CheckStorage(document);
         document.CopyTo(embedded);
         // CopyTo preserves the streams but leaves new storage metadata at its defaults.
         // Restore it after all entries exist. OLE pictures use the storage class to identify their bitmap format.
