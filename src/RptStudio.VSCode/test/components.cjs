@@ -1,12 +1,15 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
 const {testCanvas} = require('./authoring.cjs');
 const {testLinkedSubreport} = require('./linked-subreport.cjs');
 const {testSubreportNames} = require('./subreport-names.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
+const {testPrintJob} = require('./print-job.cjs');
+const {installPrintService} = require('./print-service.cjs');
 const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
@@ -47,7 +50,7 @@ const {testDatabaseFields} = require('./database-fields.cjs');
 const {testAlignObjects} = require('./align-objects.cjs');
 const {testKeyboardAndHistory} = require('./keyboard-history.cjs');
 
-const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
+const fixtures = ['PaperEdgePortrait.rpt','PaperEdgeLandscape.rpt','PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
@@ -59,6 +62,9 @@ const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCusto
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
 
+// Every desktop run on Linux and macOS gets the stand-in print service, so that no test can reach a printer.
+let service;
+
 async function exercise(session) {
   const {page, report:sample, openFile, closeFile, saveFile} = session;
   const workspace = path.dirname(sample);
@@ -68,6 +74,7 @@ async function exercise(session) {
   if (shard === 'align') return testAlignObjects(session, path.join(workspace, 'CustomerStatement.rpt'));
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
   if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
+  if (shard === 'printjob') return testPrintJob(session, workspace, service);
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
   if (shard === 'crosstab') return testCrossTabLevels(session, path.join(workspace, 'CrossTabSales.rpt'));
   if (shard === 'chart') return testChartExpert(session, report);
@@ -117,6 +124,7 @@ async function exercise(session) {
   await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));
   await testFormulaGroup(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
+  await testPrintJob(session, workspace, service);
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));
   await testLinkedPrinting(session,path.join(workspace,'ProductCatalog.rpt'),path.join(workspace,'LinkedProducts.json'));
   await testLinkedSubreport(session,path.join(workspace,'LinkedSubreport.rpt'),path.join(workspace,'LinkedSubreport.json'),path.join(workspace,'LinkSources.rpt'));
@@ -244,6 +252,11 @@ async function exercise(session) {
 }
 async function main() {
   const subreport = await getSavedSubreportFixture();
-  await smoke(exercise, [...fixtures,await getSavedRowsFixture(),subreport]);
+  const inputs = [...fixtures,await getSavedRowsFixture(),subreport];
+  if (process.platform === 'win32') return smoke(exercise, inputs);
+  service = await installPrintService(await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-print-service-')));
+  Object.assign(process.env, service.env);
+  try { await smoke(exercise, inputs); }
+  finally { await fs.rm(service.folder, {recursive:true,force:true}); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

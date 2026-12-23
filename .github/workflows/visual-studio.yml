@@ -23,6 +23,9 @@ jobs:
           name: RptStudio-VisualStudio-x64
           path: artifacts/RptStudio.vsix
           if-no-files-found: error
+      - name: Make print queues that write to a file
+        shell: powershell
+        run: ./tools/New-PrintQueues.ps1
       - name: Install and exercise the document editor
         shell: powershell
         run: |

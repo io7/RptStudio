@@ -36,7 +36,7 @@ for (const [statement, load] of bundledImports) {
 }
 if (/^\s*import\s+/m.test(studioSource)) throw new Error('Unbundled import remains in media/studio.js.');
 fs.writeFileSync(bundle, studioSource);
-fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
+fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-settings.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));
 for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.join(root, name), path.join(dir, name));
 const engine = path.join(dir, 'engine');

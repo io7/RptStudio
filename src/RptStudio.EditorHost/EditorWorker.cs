@@ -39,6 +39,8 @@ internal static class EditorWorker
         { "print-sqlite", PrintCommands.Sqlite },
         { "print-saved", PrintCommands.Saved },
         { "print-page", Sync(PrintCommands.Page) },
+        { "print-queues", Sync(PrintCommands.Queues) },
+        { "print-job", PrintCommands.Job },
         { "parameter-list", Sync(FileCommands.ParameterList) },
         { "commit-file", Sync(FileCommands.Commit) }
     };

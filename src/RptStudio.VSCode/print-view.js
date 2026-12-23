@@ -17,7 +17,8 @@ function createPrintPreview(request, closeSnapshot) {
     dialog.innerHTML = `<div class="print-toolbar">
       <button data-action="close">Return to design</button>
       <button data-action="previous">Previous page</button><span role="status" class="print-position"></span>
-      <button data-action="next">Next page</button><button data-action="export">Save PDF…</button></div>
+      <button data-action="next">Next page</button><button data-action="print">Print…</button><button data-action="export">Save PDF…</button>
+      <button data-action="cancel-print" hidden>Cancel printing</button></div>
       <details class="print-data"><summary>Preview data</summary>
         <label>JSON preview data<textarea rows="3" spellcheck="false">[]</textarea></label>
         <button data-action="load">Open JSON…</button><button data-action="apply">Apply data</button>
@@ -34,14 +35,14 @@ function createPrintPreview(request, closeSnapshot) {
     open = dialog;
     const item = selector => dialog.querySelector(selector);
     const button = name => item('[data-action="'+name+'"]');
-    const previous = button('previous'), next = button('next'), save = button('export');
+    const previous = button('previous'), next = button('next'), save = button('export'), print = button('print');
     const input = item('textarea'), message = item('.print-message'), position = item('.print-position');
     const image = item('img'), text = item('pre'), sheet = item('.print-sheet');
     const ranges = createRangeInputs(item('.print-ranges'));
-    let page = 0, count = 0, busy = false, generation = 0, refreshError;
+    let page = 0, count = 0, busy = false, printing = false, generation = 0, refreshError;
     function showMessage(note = '') {
       message.textContent = refreshError
-        ? ['Refresh failed. Refresh the main report before saving a PDF.',refreshError,note].filter(Boolean).join('\n')
+        ? ['Refresh failed. Refresh the main report before printing or saving a PDF.',refreshError,note].filter(Boolean).join('\n')
         : note;
     }
     function refreshFailed(error) {
@@ -85,8 +86,9 @@ function createPrintPreview(request, closeSnapshot) {
       busy = value;
       previous.disabled = busy || page <= 1;
       next.disabled = busy || page >= count;
-      save.disabled = busy || !page || !!refreshError;
+      save.disabled = print.disabled = busy || !page || !!refreshError;
       if (page) position.textContent = image.alt = (refreshError ? 'Previous preview · ' : '')+'Page '+page+' of '+count;
+      button('close').disabled = printing;
       button('apply').disabled = button('load').disabled = button('sqlite').disabled = button('sqlserver').disabled = button('saved').disabled = busy;
       for (const control of dialog.querySelectorAll('.print-tab-bar button, .print-links button, .print-ranges fieldset, .print-ranges button')) control.disabled = busy;
     }
@@ -193,6 +195,39 @@ function createPrintPreview(request, closeSnapshot) {
       try { await request('export'); } catch (error) { showMessage(error.message); }
       finally { state(false); }
     };
+    async function sendToPrinter() {
+      const settings = await choosePrintSettings(dialog, () => request('printers'), count);
+      if (!dialog.open || !settings) return;
+      printing = true; state(true);
+      const stop = button('cancel-print');
+      stop.hidden = false; stop.disabled = false; stop.focus();
+      showMessage('Printing on '+settings.printer+'…');
+      let failed = true;
+      try {
+        const outcome = await request('print-job',settings);
+        if (!outcome) return;
+        failed = outcome.state === 'problem';
+        showMessage(outcome.message);
+      } catch (error) { showMessage(error.message); }
+      finally {
+        printing = false; stop.hidden = true; state(false);
+        // After a failure the PDF is the next step.
+        if (dialog.open) (failed ? save : print).focus();
+      }
+    }
+    print.onclick = async () => {
+      print.disabled = true;
+      try { await sendToPrinter(); }
+      catch (error) { if (dialog.open) { showMessage(error.message); state(busy); save.focus(); } }
+      finally { if (dialog.open) state(busy); }
+    };
+    button('cancel-print').onclick = event => {
+      event.currentTarget.disabled = true;
+      showMessage('Cancelling the print job…');
+      void request('cancel-print');
+    };
+    // Escape must not hide a job that is on its way to the printer.
+    dialog.oncancel = event => { if (printing) event.preventDefault(); };
     button('close').onclick = () => dialog.close();
     dialog.onclose = () => {
       dialog.remove();

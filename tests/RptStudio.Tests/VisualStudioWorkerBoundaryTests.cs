@@ -21,9 +21,10 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
 
     public void Dispose() => Directory.Delete(folder, true);
 
-    // These four commands belong to the browser editor and VS Code. Visual Studio uses
-    // edit-v1 for design changes and commits the returned bytes to disk itself.
-    private static readonly string[] OtherClients = ["save", "save-design", "insert-control", "commit-file"];
+    // These five commands belong to the browser editor and VS Code. Visual Studio uses
+    // edit-v1 for design changes, commits the returned bytes to disk itself and lists
+    // the printers in the Windows print dialog.
+    private static readonly string[] OtherClients = ["save", "save-design", "insert-control", "commit-file", "print-queues"];
 
     private static string[] Inventory()
     {
@@ -81,10 +82,11 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
     }
 
     // For commands that would reach SQL Server or render, stop at the worker's reader with the desktop options.
-    private static async Task<EditorProtocol> Framed(byte[] file, byte[] request)
+    // A print job stops there too: a test must never reach a printer.
+    private static async Task<EditorProtocol> Framed(byte[] file, byte[] request, bool frameFile = false)
     {
         var input = new MemoryStream();
-        await Host.EngineTransport.WriteInputAsync(input, file, request, null);
+        await Host.EngineTransport.WriteInputAsync(input, file, request, null, frameFile);
         input.Position = 0;
         return new EditorProtocol(input, Stream.Null, JsonSerializerOptions.Default);
     }
@@ -349,6 +351,32 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.True(Host.EngineJson.Deserialize<bool>(output));
         Assert.True(File.Exists(target));
         Assert.NotEmpty(ReportDocument.Open(File.ReadAllBytes(target)).Layout.Revision ?? "");
+    }
+
+    [Theory]
+    [InlineData("print-job")]
+    public async Task APrintJobCarriesTheDialogsChoicesAndStopsWhenItsInputCloses(string command)
+    {
+        Assert.Equal(Host.EngineTransport.PrintJob, command);
+        byte[] settings = [0, 255, 62, 63, 1], pdf = [.. "%PDF-1.4"u8, 0, 255];
+        var protocol = await Framed(pdf, Host.EngineJson.Serialize(new Host.PrintJobRequest
+        {
+            Printer = @"\\server\Øst/Vest", Title = "Kunder på A4", Pages = "2-3", Copies = 2, Collate = true, FitToPage = true,
+            Settings = Convert.ToBase64String(settings)
+        }), frameFile: true);
+        var job = protocol.Request().Change<PrintJob>();
+        Assert.Equal((@"\\server\Øst/Vest", "Kunder på A4", "2-3", 2, true, true),
+            (job.Printer, job.Title, job.Pages, job.Copies, job.Collate, job.FitToPage));
+        Assert.Equal(settings, job.Settings);
+        Assert.Equal(pdf, protocol.PdfFrame());
+        using var stop = protocol.StopWhenInputCloses();
+        Assert.True(stop.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)));
+
+        var plain = (await Framed(pdf, Host.EngineJson.Serialize(new Host.PrintJobRequest { Printer = "Office", Title = "", Copies = 1 }), true))
+            .Request().Change<PrintJob>();
+        Assert.Equal((null, null, false, false), (plain.Pages, plain.Settings, plain.Collate, plain.FitToPage));
+        var outcome = Host.EngineJson.Deserialize<Host.PrintJobOutcome>(JsonSerializer.SerializeToUtf8Bytes(new PrintOutcome("problem", "Øverste skuff er tom.")));
+        Assert.Equal(("problem", "Øverste skuff er tom."), (outcome.State, outcome.Message));
     }
 
     [Theory]

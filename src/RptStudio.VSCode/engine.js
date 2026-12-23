@@ -3,9 +3,11 @@ const {spawn} = require('node:child_process');
 const path = require('node:path');
 const MAX_FILE = 16 * 1024 * 1024;
 const MAX_CLOCKS = 64 * 1024;
+const PRINT_TIMEOUT = 'The print job took too long and was stopped. Look in the print queue before you print again.';
 function run(command, file, request, token, newClocks) {
-  const maxInput = command === 'print-page' ? 32 * 1024 * 1024 : MAX_FILE;
-  if (file.length > maxInput) throw new Error(command === 'print-page' ? 'The printed PDF exceeds 32 MiB.' : 'Choose a report of 16 MiB or less.');
+  const printed = command === 'print-page' || command === 'print-job';
+  const maxInput = printed ? 32 * 1024 * 1024 : MAX_FILE;
+  if (file.length > maxInput) throw new Error(printed ? 'The printed PDF exceeds 32 MiB.' : 'Choose a report of 16 MiB or less.');
   if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
   const clocks = command === 'save-clocks' || command === 'preview-clocks';
   const origins = newClocks?.length ? Buffer.from(JSON.stringify(newClocks)) : Buffer.alloc(0);
@@ -27,8 +29,16 @@ function run(command, file, request, token, newClocks) {
       failure = new Error(message);
       child.kill();
     }
-    const timer = setTimeout(() => stop('The report engine timed out.'), 60000);
-    const cancellation = token?.onCancellationRequested(() => stop('Report operation cancelled.'));
+    // A print job can take minutes to draw. Its worker removes the job from the queue when its input closes,
+    // and then says how the job ended. Only a worker that does not answer is stopped.
+    const job = command === 'print-job';
+    let timer = setTimeout(() => stop(job ? PRINT_TIMEOUT : 'The report engine timed out.'), job ? 15 * 60000 : 60000);
+    const cancellation = token?.onCancellationRequested(() => {
+      if (!job) return stop('Report operation cancelled.');
+      clearTimeout(timer);
+      timer = setTimeout(() => stop(PRINT_TIMEOUT), 90000);
+      child.stdin.end();
+    });
     child.on('error', err => { failure ??= new Error(err.code === 'ENOENT' ? 'Install the .NET 10 runtime and make dotnet available on PATH.' : err.message); });
     child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err.message); });
     child.stdout.on('data', chunk => {
@@ -53,7 +63,10 @@ function run(command, file, request, token, newClocks) {
       const length = Buffer.alloc(4); length.writeUInt32LE(origins.length);
       child.stdin.write(length); if (origins.length) child.stdin.write(origins);
     }
-    child.stdin.end(file);
+    if (job) {
+      const length = Buffer.alloc(4); length.writeUInt32LE(file.length);
+      child.stdin.write(length); child.stdin.write(file);
+    } else child.stdin.end(file);
   });
 }
 module.exports = {run, MAX_FILE, MAX_CLOCKS};

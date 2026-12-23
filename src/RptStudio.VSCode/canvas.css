@@ -40,6 +40,15 @@ dialog.print-preview[open] { display: flex; flex-direction: column; gap: 6px; bo
 .print-links .print-subreport-link { position: absolute; border: 0; background: transparent; padding: 0; margin: 0; cursor: pointer; border-radius: 0; }
 .print-links .print-subreport-link:hover, .print-links .print-subreport-link:focus-visible { outline: 2px solid var(--vscode-focusBorder, Highlight); outline-offset: -2px; }
 .print-message, .print-text pre { white-space: pre-wrap; }
+.print-settings { width: min(26rem, 92vw); padding: 14px 16px; color: var(--vscode-editor-foreground, CanvasText); background: var(--vscode-editor-background, Canvas); border: 1px solid var(--vscode-panel-border, GrayText); }
+.print-settings form, .print-settings fieldset { display: grid; gap: 10px; }
+.print-settings h2 { margin: 0; font-size: 1.1em; }
+.print-settings label { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: 8px; }
+.print-settings fieldset { gap: 6px; margin: 0; padding: 8px 10px; border: 1px solid var(--vscode-panel-border, GrayText); }
+.print-settings fieldset label { grid-template-columns: auto minmax(0, 1fr); }
+.print-settings select, .print-settings input:not([type=radio]) { box-sizing: border-box; width: 100%; padding: 4px; color: var(--vscode-input-foreground, FieldText); background: var(--vscode-input-background, Field); border: 1px solid var(--vscode-input-border, GrayText); }
+.print-settings footer { display: flex; justify-content: flex-end; gap: 8px; }
+.print-settings [role=alert]:empty { display: none; }
 .print-text pre { overflow: auto; max-height: 14vh; margin: 4px 0; }
 
 .print-tables div { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 9rem; }

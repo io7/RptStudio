@@ -4,7 +4,7 @@ const {run} = require('./engine');
 const {writeReport, subreportRequest} = require('./document');
 
 function printPreview(doc, vscode, chooseSqlServer) {
-  let root, active, refreshing, pendingRefresh, revision = 0;
+  let root, active, refreshing, pendingRefresh, printing, revision = 0;
   const tabs = new Map();
   function openMain(tab) {
     root = active = tab;
@@ -24,6 +24,7 @@ function printPreview(doc, vscode, chooseSqlServer) {
       if (action === 'close') { root = active = undefined; tabs.clear(); }
       return root?.refreshError;
     }
+    if (action === 'cancel-print') { printing?.cancel(); return; }
     if (action === 'accept-refresh') {
       if (!pendingRefresh || value !== revision) throw new Error('This refresh is no longer available.');
       openMain(pendingRefresh);
@@ -120,6 +121,32 @@ function printPreview(doc, vscode, chooseSqlServer) {
       if (previous !== root && previous !== tab) { delete previous.pdf; delete previous.links; }
       Object.assign(tab,{pdf,links:links ?? [],warnings}); tabs.set(tab.id,tab); active = tab;
       return {...visiblePage(tab,page),warnings};
+    }
+    if (action === 'printers') return run('print-queues',Buffer.alloc(0));
+    if (action === 'print-job') {
+      if (root.refreshError) throw new Error('Refresh the main report before printing.');
+      if (printing) throw new Error('Wait for the job that is being printed.');
+      const {printer,pages,copies,fitToPage} = value ?? {};
+      if (typeof printer !== 'string' || typeof pages !== 'string' || !Number.isInteger(copies)) throw new Error('Choose a printer, pages and copies.');
+      const source = printing = new vscode.CancellationTokenSource();
+      const current = revision;
+      let outcome;
+      try {
+        outcome = await run('print-job',active.pdf,{printer,title:path.parse(doc.uri.fsPath).name,pages,copies,collate:true,fitToPage:fitToPage === true},source.token);
+      } catch (error) {
+        if (current === revision) throw error;
+        outcome = {state:'problem',message:error.message};
+      } finally {
+        printing = undefined;
+        source.dispose();
+      }
+      // The user may have left the preview. The result must still reach them.
+      if (current !== revision) {
+        const show = outcome.state === 'problem' ? vscode.window.showErrorMessage : vscode.window.showInformationMessage;
+        void show.call(vscode.window,outcome.message);
+        return;
+      }
+      return outcome;
     }
     if (action === 'export') {
       if (root.refreshError) throw new Error('Refresh the main report before saving a PDF.');

@@ -38,6 +38,10 @@ jobs:
       - name: Verify SQL Server tables, views and refresh limits
         if: runner.os == 'Windows' && matrix.shard == '1/2'
         run: node test/sql-server-worker.cjs
+      - name: Make print queues that write to a file
+        if: runner.os == 'Windows' && matrix.shard == '2/2'
+        shell: powershell
+        run: ../../tools/New-PrintQueues.ps1
       - if: runner.os == 'Linux'
         env:
           RPTSTUDIO_DESKTOP_SHARD: ${{ matrix.shard }}

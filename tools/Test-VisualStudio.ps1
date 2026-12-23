@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$InstallationPath,
     [switch]$InvoiceHandoffOnly,
-    [switch]$HandoffOnly
+    [switch]$HandoffOnly,
+    [switch]$PrintJobsOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -392,6 +393,8 @@ EndGlobal
     }
 
     . "$PSScriptRoot/Test-PrintPreview.ps1"
+    . "$PSScriptRoot/Test-PrintJob.ps1"
+    if ($PrintJobsOnly) { Test-PrintJob; return }
     if ($InvoiceHandoffOnly -or $HandoffOnly) {
         . "$PSScriptRoot/Test-Canvas.ps1"
         . "$PSScriptRoot/Test-InvoiceHandoff.ps1"
@@ -685,6 +688,7 @@ EndGlobal
     . "$PSScriptRoot/Test-DeleteControls.ps1"
     Test-DeleteControls "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
+    Test-PrintJob
     $aging = Join-Path $temp 'InvoiceAging.rpt'
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging
     Open-Report $aging -Designer

@@ -11,9 +11,14 @@ namespace RptStudio.VisualStudio;
 // One worker per command. Keep its streams, lifetime and limits independent of the editor's JSON types.
 internal static class EngineTransport
 {
+    internal const string PrintJob = "print-job";
+
     internal static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default,
         byte[]? clockOrigins = null)
     {
+        // Drawing a print job can take minutes. Its worker takes the job out of the queue when its input closes,
+        // and then says how the job ended. Only a worker that does not answer is stopped.
+        bool job = command == PrintJob;
         token.ThrowIfCancellationRequested();
         string folder = Path.GetDirectoryName(typeof(EngineTransport).Assembly.Location);
         var start = new ProcessStartInfo(Path.Combine(folder, "Engine", "RptStudio.EditorHost.exe"),
@@ -26,8 +31,14 @@ internal static class EngineTransport
             RedirectStandardError = true
         };
         using var process = Process.Start(start) ?? throw new IOException("Could not start the RptStudio report engine.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        using var timeout = job ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(job ? 15 * 60 : 60));
+        using var stop = job ? token.Register(() =>
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(90));
+            try { process.StandardInput.Close(); }
+            catch (IOException) { }
+        }) : default;
         using var registration = timeout.Token.Register(() =>
         {
             try { process.Kill(); }
@@ -41,9 +52,11 @@ internal static class EngineTransport
         var wait = Task.Run(() => process.WaitForExit());
         try
         {
-            using var input = process.StandardInput.BaseStream;
-            await WriteInputAsync(input, report, request, clockOrigins).ConfigureAwait(false);
+            var input = process.StandardInput.BaseStream;
+            await WriteInputAsync(input, report, request, clockOrigins, frameFile: job).ConfigureAwait(false);
+            if (!job) input.Close();
         }
+        catch (ObjectDisposedException) when (token.IsCancellationRequested) { }
         catch (IOException)
         {
             // An engine that rejects its input can close the pipe before the last write.
@@ -51,8 +64,9 @@ internal static class EngineTransport
             if (process.ExitCode == 0) throw;
         }
         await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        if (timeout.IsCancellationRequested) throw new IOException("The report engine timed out.");
+        if (!job) token.ThrowIfCancellationRequested();
+        if (timeout.IsCancellationRequested) throw new IOException(job
+            ? "The print job took too long and was stopped. Look in the print queue before you print again." : "The report engine timed out.");
         if (await readOutput.ConfigureAwait(false)) throw new InvalidDataException("The report engine output exceeded 64 MiB.");
         if (process.ExitCode != 0)
         {
@@ -64,11 +78,17 @@ internal static class EngineTransport
 
     // EditorProtocol reads a length for each present frame, then takes the remaining bytes as the file.
     // An empty frame still writes its length. A missing frame writes nothing.
-    internal static async Task WriteInputAsync(Stream input, byte[] report, byte[]? request, byte[]? clockOrigins)
+    // A print job frames the file too, because its input stays open.
+    internal static async Task WriteInputAsync(Stream input, byte[] report, byte[]? request, byte[]? clockOrigins, bool frameFile = false)
     {
         if (request != null) await WriteFrameAsync(input, request).ConfigureAwait(false);
         if (clockOrigins != null) await WriteFrameAsync(input, clockOrigins).ConfigureAwait(false);
-        await input.WriteAsync(report, 0, report.Length).ConfigureAwait(false);
+        if (frameFile)
+        {
+            await WriteFrameAsync(input, report).ConfigureAwait(false);
+            await input.FlushAsync().ConfigureAwait(false);
+        }
+        else await input.WriteAsync(report, 0, report.Length).ConfigureAwait(false);
     }
 
     private static async Task WriteFrameAsync(Stream input, byte[] frame)
