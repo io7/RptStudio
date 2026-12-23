@@ -254,14 +254,16 @@ function main(args) {
   const at = args.indexOf('--source');
   const root = at < 0 ? path.resolve(__dirname, '..') : path.resolve(args.splice(at, 2)[1]);
   if (!args.length) throw new Error('Usage: node tools/check-package.cjs [--source <checkout>] <package.vsix>...');
-  let source, unreadable, failed = false;
-  try { source = readSource(root); } catch (error) { unreadable = error; }
+  // Earlier records go first, so that none is left when the check stops.
+  const locked = new Map();
+  for (const file of args) try { fs.rmSync(file + '.record.json', {force: true}); } catch (error) { locked.set(file, error); }
+  const source = readSource(root);
+  let failed = false;
   for (const file of args) {
     const name = path.basename(file), target = file + '.record.json';
     let result;
     try {
-      fs.rmSync(target, {force: true});
-      if (unreadable) throw unreadable;
+      if (locked.has(file)) throw locked.get(file);
       result = checkPackage(name, fs.readFileSync(file), source);
     } catch (error) { result = {problems: [error.message]}; }
     if (result.problems.length) {

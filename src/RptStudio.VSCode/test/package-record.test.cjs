@@ -315,6 +315,17 @@ test('checks the next package when an earlier record cannot be removed', t => {
   assert.equal(result.record(studio), undefined);
 });
 
+test('leaves no earlier record when a result cannot be written', t => {
+  const {root, commit} = checkout(t);
+  assert.equal(check(root, {[studio]: studioPackage(commit)}).exit, 0);
+  const event = path.join(root, 'artifacts/event.json');
+  fs.writeFileSync(event, '{}');
+  // The summary is a folder, so the check stops after the first package.
+  const result = check(root, {[code]: codePackage(commit), [studio]: studioPackage(other)}, {GITHUB_RUN_ID: '55', GITHUB_EVENT_PATH: event, GITHUB_STEP_SUMMARY: root});
+  assert.equal(result.exit, 1, result.output);
+  assert.equal(result.record(studio), undefined);
+});
+
 test('does not start the build of a commit from before this check', t => {
   // Such a build script ignores the folder and builds the whole package.
   const {root, commit} = checkout(t, {'src/RptStudio.VSCode/scripts/build.cjs': "require('node:fs').writeFileSync(require('node:path').join(__dirname, '../../../artifacts/built'), '');"});
