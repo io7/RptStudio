@@ -160,7 +160,7 @@ internal sealed partial class PrintVariables
         var labels = body.Descendants(ns + "Textbox").Where(t => t.Element(ns + "Value")?.Value is ['=', ..] value &&
             value.Contains("Globals!TotalPages", StringComparison.Ordinal) &&
             !JoinedPages().Replace(value, "").Contains("Globals!TotalPages", StringComparison.Ordinal) &&
-            !Limited(t) && (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
+            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
         if (labels.Length == 0) return plan;
         plan ??= new PrintVariables();
         plan.pageLabel = "RptStudioPageLabel" + Guid.NewGuid().ToString("N");
@@ -175,16 +175,12 @@ internal sealed partial class PrintVariables
                 var style = label.Element(ns + "Style");
                 plan.pageCounts.Add((style?.Element(ns + "Format")?.Value, style?.Element(ns + "Language")?.Value));
             }
+            // The text with the numbers of the layout goes along, to tell a whole text from one that is cut.
             else label.SetElementValue(ns + "Bookmark", $"=\"{plan.pageLabel}|\" & " + JoinedPages().Replace(value[1..],
-                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {rest}");
+                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {value[1..]} & \"{EndMark}\" & {rest}");
         }
         main = doc.ToString(SaveOptions.DisableFormatting);
         return plan;
-
-        // A line limit cuts the text during the layout. Only a text that is one line anyway can change after it.
-        bool Limited(XElement box) => formats?.LimitsLines((string?)box.Attribute("Name") ?? "") == true &&
-            box.Element(ns + "Style")?.Element(ns + "Format")?.Value != "html" &&
-            box.Element(ns + "Value")!.Value is not ("=Globals!TotalPages" or "=\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages");
     }
 
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
@@ -1172,12 +1168,23 @@ internal sealed partial class PrintVariables
                 foreach (var text in pages[n].OfType<PageText>().Where(t => t.Bookmark?.StartsWith(pageLabel, StringComparison.Ordinal) == true))
                 {
                     int start = text.Bookmark.IndexOf('|', pageLabel.Length), end = text.Bookmark.IndexOf(EndMark);
-                    string index = text.Bookmark[pageLabel.Length..start], printed = text.Bookmark[(start + 1)..end];
+                    string index = text.Bookmark[pageLabel.Length..start], printed = text.Bookmark[(start + 1)..end], laidOut = "";
+                    if (index.Length == 0)
+                    {
+                        start = end;
+                        end = text.Bookmark.IndexOf(EndMark, start + 1);
+                        laidOut = text.Bookmark[(start + 1)..end];
+                    }
                     text.Bookmark = end + 1 < text.Bookmark.Length ? text.Bookmark[(end + 1)..] : null!;
                     if (string.IsNullOrEmpty(text.Text)) continue;
                     var (format, language) = index.Length == 0 ? default : pageCounts[int.Parse(index, CultureInfo.InvariantCulture)];
-                    text.Text = printed.Replace(PageMark.ToString(), label.Number.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                        .Replace(CountMark.ToString(), Format(JsonSerializer.SerializeToElement(label.Count), format, language), StringComparison.Ordinal);
+                    string Numbered(int number, string count) => printed.Replace(PageMark.ToString(), number.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                        .Replace(CountMark.ToString(), count, StringComparison.Ordinal);
+                    // The engine can have written its own page count since the layout. A text that a line limit
+                    // or a frame has cut stays as it is.
+                    if (index.Length == 0 && text.Text != laidOut && text.Text != Numbered(n + 1, pages.Count.ToString(CultureInfo.InvariantCulture)) &&
+                        printed != $"Page {PageMark} of {CountMark}") continue;
+                    text.Text = Numbered(label.Number, Format(JsonSerializer.SerializeToElement(label.Count), format, language));
                 }
             }
             if (scripts.Count == 0) return;

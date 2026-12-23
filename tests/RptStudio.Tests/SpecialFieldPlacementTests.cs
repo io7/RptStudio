@@ -360,39 +360,85 @@ public sealed class SpecialFieldPlacementTests
             .Select(w => Math.Round(w.BoundingBox.Bottom)).Distinct().Count());
     }
 
+    // A conditional Can Grow in a Details row prints a text cut to its frame, or in pieces of one line each.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACutOrDividedTextWithThePageCountPrintsEachLineOnce(bool own)
+    {
+        var document = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var name = document.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Binding == "customer.name");
+        int details = document.Layout.Sections.ToList().FindIndex(s => s.Objects.Contains(name));
+        // With one other field in the row, the text gets a table cell of its own.
+        byte[] report = document.InsertControl(new("", details, "Text", "Caption", new(name.Bounds.Left + name.Bounds.Width + 200, name.Bounds.Top, 2500, name.Bounds.Height), "Of {Total Page Count} pages\nAlpha\nBeta"));
+        while (ReportDocument.Open(report).Layout.Sections[details].Objects.FirstOrDefault(o => o.Name != "Caption" && o.Name != name.Name) is { } other)
+            report = ReportDocument.Open(report).DeleteControl(other.Id);
+        FormatTarget Target(string control) => new("", ReportDocument.Open(report).Layout.Sections[details].Objects.Single(o => o.Name == control).FormatIndex!.Value);
+        const string condition = "{customer.tier} = \"A\"";
+        report = ReportDocument.Open(report).SetObjectFormat(new(Target("Caption"), own ? [new("CanGrow", "false", condition, "Crystal")] : [new("CanGrow", "true"), new("KeepTogether", "false")]));
+        if (!own) report = ReportDocument.Open(report).SetObjectFormat(new(Target(name.Name), [new("CanGrow", "false", condition, "Crystal")]));
+        var rows = new System.Text.Json.Nodes.JsonArray(Enumerable.Range(0, 60).Select(i => (System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+            { ["customer.name"] = "Alder", ["customer.tier"] = i % 2 == 0 ? "A" : "B", ["customer.account_code"] = "C1", ["customer.customer_id"] = i, ["customer.credit_limit"] = 1 }).ToArray());
+        var pages = await Pages(report, new System.Text.Json.Nodes.JsonObject { ["rows"] = rows });
+        Assert.True(pages.Length > 1);
+        var words = pages.SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Equal((60, own ? 30 : 60, own ? 30 : 60), (words.Count(w => w == "pages"), words.Count(w => w == "Alpha"), words.Count(w => w == "Beta")));
+    }
+
     // The converter prints each line of such a text in its own font when the lines fit the box. It measures
     // them with the field names in the text.
     [Theory]
-    [InlineData("Print Date", "Arial")]
-    [InlineData("Print Time", "Arial")]
-    [InlineData("Modification Date", "Arial")]
-    [InlineData("Print Date", "Courier New")]
-    [InlineData("Modification Time", "Times New Roman")]
-    [InlineData("Print Time", "Verdana")]
-    public void ATextInTwoFontsKeepsItsLinesBesideTheReportsClock(string source, string font)
+    [InlineData("Print Date", "Arial", true, true)]
+    [InlineData("Print Time", "Arial", true, false)]
+    [InlineData("Modification Date", "Arial", false, true)]
+    [InlineData("Print Date", "Courier New", true, false)]
+    [InlineData("Modification Time", "Times New Roman", true, false)]
+    [InlineData("Print Time", "Verdana", false, true)]
+    [InlineData("Print Date", "Verdana", false, false)]
+    [InlineData("PRINT DATE", "Arial Rounded MT Bold", false, false)]
+    public void ATextInTwoFontsKeepsItsLinesBesideTheReportsClock(string source, string font, bool bold, bool printer)
     {
         var differ = new List<int>();
-        for (int width = 1500; width <= 6000; width += 50)
+        var boxes = new HashSet<int>();
+        for (int width = 1500; width <= 6000; width += 15)
         {
             var text = new Majorsilence.Crystal.Model.Objects.TextObject
             {
                 Name = "Head", Text = $"Statement {{{source}}}\nSecond line", Bounds = new(0, 0, width, 700),
                 Format = new() { FontName = font, FontSize = 10 },
-                Runs = [new($"Statement {{{source}}}\n", font, 12, true, false, false), new("Second line", "Arial", 9, false, false, false)]
+                // The converter measures a line in the font of its first run.
+                Runs = [new("Statement ", font, 12, true, false, false), new($"{{{source}}}\n", font, 12, bold, false, false), new("Second line", "Arial", 9, false, false, false)]
             };
-            var report = new ReportDefinition { Sections = [new Section { Type = SectionType.ReportHeader, HeightTwips = 700, Objects = [text] }] };
+            var report = new ReportDefinition { Sections = [new Section { Type = SectionType.ReportHeader, HeightTwips = 700, Objects = [text] }], PrinterName = printer ? "Printer" : null };
             var layout = new ReportLayout(9000, []) { Inputs = ReportDocument.Open(Sample("CustomerStatement.rpt")).Layout.Inputs };
             int Boxes(bool named)
             {
-                using var specials = new PrintSpecialFields([report]);
+                using var specials = new PrintSpecialFields(report, [report]);
                 if (named) specials.Mark(report, layout, new(2026, 12, 23));
                 string rdl = new Majorsilence.Crystal.Converter.RdlConverter().Convert(report);
                 Assert.Equal(named, !rdl.Contains("ExecutionTime", StringComparison.Ordinal));
                 return rdl.Split("<Textbox ").Length;
             }
-            if (Boxes(named: false) != Boxes(named: true)) differ.Add(width);
+            int plain = Boxes(named: false);
+            boxes.Add(plain);
+            if (plain != Boxes(named: true)) differ.Add(width);
         }
         Assert.Empty(differ);
+        Assert.Equal(2, boxes.Count);
+    }
+
+    [Fact]
+    public void ATextInTwoFontsWithoutHeightKeepsThePrint()
+    {
+        var text = new Majorsilence.Crystal.Model.Objects.TextObject
+        {
+            Name = "Flat", Text = "Printed {Print Date}\nSecond", Bounds = new(0, 0, 9000, 0), Format = new() { FontName = "Arial", FontSize = 10 },
+            Runs = [new("Printed {Print Date}\n", "Arial", 12, false, false, false), new("Second", "Arial", 9, false, false, false)]
+        };
+        var report = new ReportDefinition { Sections = [new Section { Type = SectionType.ReportHeader, HeightTwips = 300, Objects = [text] }] };
+        using var specials = new PrintSpecialFields(report, [report]);
+        specials.Mark(report, new ReportLayout(9000, []), new(2026, 12, 23));
+        Assert.DoesNotContain("{Print Date}", ((Majorsilence.Crystal.Model.Objects.TextObject)report.Sections[0].Objects[0]).Text);
     }
 
     // The converter keeps a page footer out of the table only when it knows that no field in it reads data.
@@ -406,7 +452,7 @@ public sealed class SpecialFieldPlacementTests
             Name = "Foot", Text = $"Printed {{{source}}}", Bounds = new(0, 0, 4000, 300), Format = new() { FontName = "Arial", FontSize = 10 }
         };
         var report = new ReportDefinition { Sections = [new Section { Type = SectionType.PageFooter, HeightTwips = 300, Objects = [text] }] };
-        using var specials = new PrintSpecialFields([report]);
+        using var specials = new PrintSpecialFields(report, [report]);
         specials.Mark(report, new ReportLayout(9000, []) { Inputs = ReportDocument.Open(Sample("CustomerStatement.rpt")).Layout.Inputs }, new(2026, 12, 23));
         string rdl = new Majorsilence.Crystal.Converter.RdlConverter().Convert(report);
         specials.Rewrite(ref rdl, []);

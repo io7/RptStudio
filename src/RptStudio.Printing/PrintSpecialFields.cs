@@ -28,6 +28,7 @@ internal sealed class PrintSpecialFields : IDisposable
     // The names and texts of all reports in the print. One pass replaces the temporary names in every one.
     private readonly HashSet<string> used;
     private readonly string[] texts;
+    private readonly RdlConverter converter = new();
     private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
 
     private const string RdlType = "RptStudio.Printing.PrintSpecialFields";
@@ -37,8 +38,9 @@ internal sealed class PrintSpecialFields : IDisposable
     // a year in the calendar of the print's culture.
     public static DateTime At(string moment) => DateTime.ParseExact(moment, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
-    internal PrintSpecialFields(IReadOnlyCollection<ReportDefinition> reports)
+    internal PrintSpecialFields(ReportDefinition main, IReadOnlyCollection<ReportDefinition> reports)
     {
+        PrinterBound(converter) = main.PrinterName != null;
         used = reports.SelectMany(r => r.Fields).SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         texts = reports.SelectMany(r => r.Sections).SelectMany(s => s.Objects).OfType<TextObject>().Select(t => t.Text).ToArray();
@@ -76,13 +78,16 @@ internal sealed class PrintSpecialFields : IDisposable
             {
                 if (section.Objects[i] is not TextObject text || !text.Text.Contains('{')) continue;
                 var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                bool? fits = null;
+                // The converter returns the text itself where it does not divide it, and nothing for one without height.
+                bool Fits() => fits ??= !ReferenceEquals(LinesByFont(converter, text).FirstOrDefault(), text);
                 var renamed = PrintRunningTotalNames.RenameFields(text, LongestName, source =>
                 {
                     if (!Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
                     string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
                     return names[source] = "@" + Add(report, source, Moment(source, layout, printed, format) ??
-                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(text, source));
+                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(source, Fits()));
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
@@ -114,35 +119,17 @@ internal sealed class PrintSpecialFields : IDisposable
         band.Objects[index] = replacement;
     }
 
-    // The converter measures a text with its field names to see whether a line fits its box. So a name in
-    // text has as many letters as the special field's own name and, with its mark @, the same width in the
-    // fonts that it stands in. Without the mark the converter would move a page footer into the table.
-    private string NameInText(TextObject text, string source)
+    // The converter prints each line of a text in its own font when the lines fit the box with the field names
+    // in them. So a name in text is narrower than the special field's own name where they fit, and wider where
+    // they do not. It keeps the mark of a formula. Without that a page footer would move into the table.
+    private string NameInText(string source, bool fits)
     {
-        var fonts = text.Runs.Where(r => r.Text.Contains("{" + source + "}", StringComparison.OrdinalIgnoreCase))
-            .Select(r => (Family: r.FontName ?? text.Format.FontName, r.Bold, r.Italic)).Distinct().ToArray();
+        string letters = fits ? "ijl" : "GMOQW";
         while (true)
         {
-            // The mark takes the place of a small letter.
-            char[] letters = source.Remove(1, 1).Select(Letter).ToArray();
-            double miss = Miss(letters);
-            for (int i = 0; miss > 0 && i < 2000; i++)
-            {
-                int at = Random.Shared.Next(letters.Length);
-                char known = letters[at];
-                letters[at] = Letter(known);
-                double next = Miss(letters);
-                if (next <= miss) miss = next;
-                else letters[at] = known;
-            }
-            string name = new(letters);
+            string name = string.Concat(source.Skip(1).Select(_ => letters[Random.Shared.Next(letters.Length)]));
             if (used.Add(name) && !texts.Any(t => t.Contains(name, StringComparison.OrdinalIgnoreCase))) return name;
         }
-
-        static char Letter(char like) => (char)((char.IsUpper(like) ? 'A' : 'a') + Random.Shared.Next(26));
-        // Every font in the converter's table has 2048 units in its em.
-        double Miss(char[] letters) => fonts.Sum(f => Math.Abs(
-            PrintNumberSpacing.Points(f.Family, 2048, f.Bold, f.Italic, "@" + new string(letters)) - PrintNumberSpacing.Points(f.Family, 2048, f.Bold, f.Italic, source) ?? 0));
     }
 
     private string Add(ReportDefinition report, string source, string? expression, string? name = null)
@@ -207,6 +194,11 @@ internal sealed class PrintSpecialFields : IDisposable
 
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SpecialFieldExpression")]
     private static extern string? Expression(RdlConverter? _, string source, string? comments, string? title);
+    // The text itself, or its lines as texts of their own.
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LinesByFont")]
+    private static extern IEnumerable<ReportObject> LinesByFont(RdlConverter converter, ReportObject text);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_printerBound")]
+    private static extern ref bool PrinterBound(RdlConverter converter);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]
     private static extern Func<string, string?> EmbeddedFormats(RdlConverter? _, TextObject text, ReportDefinition report);
 }
