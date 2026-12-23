@@ -149,24 +149,49 @@ public sealed class OleObjectTests
             Assert.Equal(Snapshot(original, "Embedding " + slot), Snapshot(saved, "Embedding " + slot));
     }
 
-    // In a damaged file, two objects can name the same sectors. Removing one must not change the other.
-    [Fact]
-    public void DeletingAnObjectLeavesSharedSectorsAlone()
+    // In a damaged file, two objects can name the same sectors. Removing one must not change the other, also when
+    // the sectors are zero already or the removed stream claims to be empty.
+    [Theory]
+    [InlineData("\u0002OlePres000", null)]
+    [InlineData("Zeros", null)]
+    [InlineData("Zeros", 0)]
+    public void DeletingAnObjectLeavesSharedSectorsAlone(string stream, int? length)
     {
-        byte[] report = Create(("First", s => Embedded(s, "Invented worksheet", Presentation(8, Dib(60, 60, (1, 2, 3))))),
-            ("Second", s => Embedded(s, "Invented worksheet", Presentation(8, Dib(60, 60, (4, 5, 6))))));
+        void Write(Storage storage, byte color)
+        {
+            Embedded(storage, "Invented worksheet", Presentation(8, Dib(60, 60, (color, 2, 3))));
+            Add(storage, "Zeros", new byte[8192]);
+        }
+        byte[] report = Create(("First", s => Write(s, 1)), ("Second", s => Write(s, 4)));
         int shared = 0;
-        ChangeEntry(report, "\u0002OlePres000", 1, (file, at) => shared = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(at + 116)));
-        report = ChangeEntry(report, "\u0002OlePres000", 0, (file, at) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 116), shared));
+        ChangeEntry(report, stream, 1, (file, at) => shared = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(at + 116)));
+        report = ChangeEntry(report, stream, 0, (file, at) =>
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 116), shared);
+            if (length is int claimed) BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 120), claimed);
+        });
         var doc = ReportDocument.Open(report);
-        Assert.Equal(doc.Layout.Pictures["1"].DataUrl, doc.Layout.Pictures["2"].DataUrl);
         foreach (string name in new[] { "First", "Second" })
         {
             string kept = name == "First" ? "Embedding 2" : "Embedding 1";
             byte[] saved = doc.DeleteControl(Find(doc, name).Id);
             Assert.Equal(Snapshot(report, kept), Snapshot(saved, kept));
-            Assert.Single(ReportDocument.Open(saved).Layout.Pictures);
+            var next = ReportDocument.Open(saved);
+            Assert.Single(next.Layout.Pictures);
+            // The next change can use every sector that is free by now.
+            byte[] later = next.InsertControl(new("", 0, "Picture", "Later", new(0, 0, 1440, 1440)) { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+            Assert.Equal(Snapshot(report, kept), Snapshot(later, kept));
         }
+    }
+
+    [Fact]
+    public void DeletingAnObjectFindsItsDataWhateverTheCaseOfItsName()
+    {
+        byte[] original = Create(("Sheet", s => Embedded(s, "Invented worksheet", null)));
+        byte[] wanted = System.Text.Encoding.Unicode.GetBytes("Embedding 1");
+        System.Text.Encoding.Unicode.GetBytes("EMBEDDING 1").CopyTo(original, original.AsSpan().IndexOf(wanted));
+        var doc = ReportDocument.Open(original);
+        Assert.Equal(-1, doc.DeleteControl(Find(doc, "Sheet").Id).AsSpan().IndexOf("Inert test content"u8));
     }
 
     [Theory]
@@ -363,12 +388,12 @@ public sealed class OleObjectTests
         Assert.Equal(dib, ReportDocument.Open(report).Layout.Pictures["1"].Bytes![14..]);
         Assert.Contains("prints the picture that the report stores", Assert.Single((await PrintedReport.RenderAsync(report, Rows)).Warnings));
 
-        // The icon does not stand in for a picture that cannot be drawn. It is used when there is nothing else.
+        // The icon does not stand in for a picture that cannot be drawn. It is used when it comes first.
         string? Shown(byte[] changed) => ReportDocument.Open(Create(("Plan", s => Linked(s, "Invented drawing", PlanFile, Presentation(3, changed), icon: true))))
             .Layout.Pictures["1"].DataUrl;
         Assert.NotNull(Shown(metafile));
         int blit = metafile.Length - 6 - dib.Length; // The bitmap is the end of the last record but one.
-        foreach (int at in new[] { 23, blit - (device ? 22 : 20), blit - 2, blit - 4, blit - 6, blit - 8, blit - 10, blit - 12, blit - 14, blit - 16, blit + 4, blit + 8 })
+        foreach (int at in new[] { 23, 24, blit - (device ? 22 : 20), blit - 2, blit - 4, blit - 6, blit - 8, blit - 10, blit - 12, blit - 14, blit - 16, blit + 4, blit + 8 })
         {
             byte[] changed = (byte[])metafile.Clone();
             changed[at]++;
@@ -377,6 +402,18 @@ public sealed class OleObjectTests
         for (int length = 0; length < metafile.Length; length += 7) Assert.Null(Shown(metafile[..length]));
         var icon = ReportDocument.Open(Create(("Plan", s => Linked(s, "Invented drawing", PlanFile, null, icon: true))));
         Assert.StartsWith("data:image/bmp;", icon.Layout.Pictures["1"].DataUrl);
+        var thumbnail = ReportDocument.Open(Create(("Plan", s =>
+        {
+            Linked(s, "Invented drawing", PlanFile, null, icon: true);
+            Add(s, "\u0002OlePres002", Presentation(3, [], aspect: 2));
+            Add(s, "\u0002OlePres003", Presentation(8, Dib(40, 20, (1, 2, 3))));
+        })));
+        Assert.Equal(icon.Layout.Pictures["1"].DataUrl, thumbnail.Layout.Pictures["1"].DataUrl);
+
+        // A picture that covers nothing draws nothing.
+        byte[] empty = Metafile(dib, device);
+        foreach (int at in new[] { 32, 33, blit - 6, blit - 5, blit - 14, blit - 13, blit + 4, blit + 5 }) empty[at] = 0;
+        Assert.Null(Shown(empty));
     }
 
     // xUnit writes out the arguments of every theory when it looks for tests, so the bytes are made in the test itself.
@@ -481,15 +518,18 @@ public sealed class OleObjectTests
     public void ALinkToARangeAnAnsiPathAndARelativePathAreReadable()
     {
         Assert.Equal(new string('x', 260) + "…", Source(Link(new string('x', 30_000))));
-        // The path of a relative one has its parent folders as text. Their number is stored as well.
-        byte[] ansi = FileMoniker(@"C:\Bøker.xls", unicode: false), relative = FileMoniker(@"..\..\Budget.xls");
-        relative[16] = 2;
+        // Crystal's reports have the number of parent folders. The published format has them in the path as well.
+        byte[] ansi = FileMoniker(@"C:\Bøker.xls", unicode: false), relative = FileMoniker("Budget.xls"), whole = FileMoniker(@"..\..\Budget.xls");
+        relative[16] = whole[16] = 2;
         byte[] item = [..new Guid("00000304-0000-0000-c000-000000000046").ToByteArray(), ..I32(2), .."!\0"u8, ..I32(12), .."Sheet1!R1C1\0"u8];
         byte[] range = [..new Guid("00000309-0000-0000-c000-000000000046").ToByteArray(), ..I32(2), ..ansi, ..item];
         byte[] Stream(byte[] first, byte[] second) => [..I32(0x02000001), ..I32(1), ..new byte[8], ..I32(0),
             ..I32(first.Length == 0 ? 0 : first.Length + 4), ..first, ..I32(second.Length == 0 ? 0 : second.Length + 4), ..second];
         Assert.Equal(@"C:\Bøker.xls!Sheet1!R1C1", Source(Stream(relative, range)));
         Assert.Equal(@"..\..\Budget.xls", Source(Stream(relative, [])));
+        Assert.Equal(@"..\..\Budget.xls", Source(Stream(whole, [])));
+        relative[17] = 0xff;
+        Assert.Equal(string.Concat(Enumerable.Repeat(@"..\", 87))[..260] + "…", Source(Stream(relative, [])));
         Assert.Null(Source(Stream([], [])));
         // A path that ends early keeps what came first, and other data after it is no path.
         Assert.Equal(@"C:\Bøker.xls", Source(Stream(ansi[..^4], [])));

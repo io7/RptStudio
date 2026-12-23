@@ -10,11 +10,12 @@ namespace RptStudio.Core;
 // It never starts a program, loads the object's class, opens the linked file or looks inside nested storages.
 //
 // Layouts: [MS-OLEDS] 2.3.3 (\1Ole), 2.3.4 (\2OlePres000) and 2.3.8 (\1CompObj), and [MS-OSHARED] 2.3.7.3,
-// 2.3.7.5 and 2.3.7.8 for the monikers that name a linked file. A linked object that Crystal 10.2 stored matches them.
+// 2.3.7.5 and 2.3.7.8 for the monikers that name a linked file. Linked objects that Crystal 10.2 and 14.0 stored match them.
 internal sealed record NativeOleObject(bool Linked, string? Type, string? Source)
 {
     private const int MaxLinkStream = 256 * 1024, MaxTypeStream = 4096, MaxPath = 32767, MaxShown = 260;
     private const int MaxPresentations = 8, MaxMonikers = 8;
+    private const int Content = 1; // The aspect that shows the object itself
     private static readonly Guid StandardLink = new("00000300-0000-0000-c000-000000000046");
     private static readonly Guid FileMoniker = new("00000303-0000-0000-c000-000000000046");
     private static readonly Guid ItemMoniker = new("00000304-0000-0000-c000-000000000046");
@@ -37,21 +38,20 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     }
 
     /// <summary>
-    /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file. An object can also
-    /// store an icon or a thumbnail. That stands in only when it has no picture of its content, drawable or not.
+    /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file. An object can store
+    /// its content, an icon and a thumbnail. The first one says which of them it shows, so another kind never stands in.
     /// </summary>
     internal static byte[]? Presentation(Storage storage, int maxSize, ref int read, out string? problem)
     {
         problem = null;
-        byte[]? other = null;
-        string? otherProblem = null;
+        int? shown = null;
         for (int i = 0; i < MaxPresentations; i++)
         {
             if (!storage.TryOpenStream(FormattableString.Invariant($"\u0002OlePres{i:000}"), out var stream)) continue;
             byte[] bytes;
             using (stream)
             {
-                if (stream.Length > maxSize - read) { problem ??= PictureResource.TooLarge; continue; }
+                if (stream.Length > maxSize - read) { shown ??= Content; problem ??= PictureResource.TooLarge; continue; }
                 bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
                 read += bytes.Length;
@@ -63,24 +63,20 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             if (marker is not (-1 or -2)) data.Take(marker);
             // The size of the target device counts its own four bytes.
             data.Take(data.Int32() - 4);
-            bool isContent = data.Int32() == 1;
+            int aspect = data.Int32();
+            if (data.Failed) aspect = Content;
+            shown ??= aspect;
+            if (aspect != shown) continue;
             data.Take(20); // Index, flags, a reserved field and the extent
             var picture = data.Take(data.Int32());
             if (data.Failed || picture.Length == 0) { problem ??= PictureResource.Damaged; continue; }
             var (bitmap, wrong) = Draw(format, picture);
-            if (!isContent)
-            {
-                other ??= bitmap;
-                otherProblem ??= wrong;
-                continue;
-            }
             problem ??= wrong;
             if (bitmap == null) continue;
             problem = null;
             return bitmap;
         }
-        if (problem == null && other == null) problem = otherProblem;
-        return problem == null ? other : null;
+        return null;
     }
 
     private static (byte[]? Bitmap, string? Problem) Draw(int format, ReadOnlySpan<byte> picture)
@@ -115,7 +111,8 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             if (data.Failed) return [];
             switch (function)
             {
-                case 0x0103 or 0x0107 or 0x0106 or 0x0104 or 0x0102 or 0x0201 or 0x0209: break; // Modes and colors
+                case 0x0103 when record.UInt16() == 8: break; // The mapping mode that fits the window to the object
+                case 0x0107 or 0x0106 or 0x0104 or 0x0102 or 0x0201 or 0x0209: break; // Other modes and colors
                 case 0x020b when found.IsEmpty: origin = record.Take(4); break;
                 case 0x020c when found.IsEmpty: extent = record.Take(4); break;
                 case 0x0b41 or 0x0f43 when found.IsEmpty && extent.Length == 4:
@@ -125,7 +122,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
                     var place = record.Take(4);
                     found = record.Rest;
                     // The whole picture has to fill the whole window, the same way up.
-                    if (from != 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
+                    if (from != 0 || width == 0 || height == 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
                         BinaryPrimitives.ReadInt32LittleEndian(found[4..]) != width ||
                         Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(found[8..])) != height) return [];
                     break;
@@ -155,8 +152,8 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         return file;
     }
 
-    // No stored report shows an embedded object. The only linked one has data in its link that the published format
-    // does not explain. RptStudio writes neither until every part of a stored one is understood.
+    // No stored report shows an embedded object. The two linked ones hold data of the Windows shell in their link that
+    // is not documented. RptStudio writes neither until every part of a stored one is understood.
     internal static string InsertRefusal(string kind) => $"RptStudio cannot insert {(kind == LinkedKind ? "a linked" : "an embedded")} OLE object. " +
         "It does not know every part of how Crystal stores one. Insert a picture of the object instead.";
     internal const string EmbeddedKind = "Embedded OLE object", LinkedKind = "Linked OLE object";
@@ -201,19 +198,22 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             return data.Failed ? null : delimiter + item;
         }
         if (type != FileMoniker) return null;
-        data.Take(2); // The number of parent folders, which the path also has as text
-        int length = data.Int32();
+        int parents = data.UInt16(), length = data.Int32();
         if (length > MaxPath) return null;
         string path = Ansi(data.Take(length));
         data.Take(24); // Server length, version and reserved fields
         if (data.Failed) return null;
-        // The Unicode path follows only when the first one cannot hold every character.
+        // A Unicode path can follow, and data of the Windows shell with another key.
         var name = new Cursor(data.Take(data.Int32()));
         int bytes = name.Int32();
         bool isPath = name.UInt16() == 3;
         var text = name.Take(bytes);
         if (isPath && text.Length > 0) path = Encoding.Unicode.GetString(text);
-        return path.Length == 0 ? null : path;
+        if (path.Length == 0) return null;
+        // [MS-OSHARED] says that the path starts with its parent folders. Two stored reports have only their number.
+        const string parent = @"..\";
+        return path.StartsWith(parent, StringComparison.Ordinal) ? path
+            : string.Concat(Enumerable.Repeat(parent, Math.Min(parents, MaxShown))) + path;
     }
 
     private static string? UserType(byte[] stream)
