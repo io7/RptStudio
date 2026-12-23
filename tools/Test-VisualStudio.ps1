@@ -74,6 +74,10 @@ public static class RptStudioTestAutomation {
         // Activate the real Windows file picker's IDOK command, including its filename validation.
         return PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1));
     }
+    public static bool CancelFileDialog(IntPtr dialog) {
+        // IDCANCEL, as the picker's Cancel button sends it.
+        return PostMessage(dialog, 0x0111, new IntPtr(2), GetDlgItem(dialog, 2));
+    }
     public static IntPtr FindFileDialog(Process process, string title) {
         foreach (ProcessThread thread in process.Threads) {
             IntPtr dialog = IntPtr.Zero;

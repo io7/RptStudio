@@ -212,6 +212,9 @@ internal sealed class NativeParameterRecord
         _ => throw new InvalidDataException("Unknown parameter type.")
     };
 
+    /// <summary>The number text that a list value reads back as after it is stored, times 100, as a double.</summary>
+    internal static string StoredNumber(string canonical) => Hundredths(double.Parse(canonical, Invariant) * 100);
+
     // List numbers are stored times 100. Show the shortest number that stores the same bytes again.
     private static string Hundredths(double stored)
     {

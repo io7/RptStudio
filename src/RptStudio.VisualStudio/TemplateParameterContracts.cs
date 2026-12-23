@@ -58,6 +58,43 @@ internal sealed class TemplateParameterInfo
     [DataMember] public int PlacedCount { get; set; }
 }
 
+// Where Fetch or Import takes a list of values (RptStudio.Printing.ParameterListSource): the text of a CSV file, a
+// SQLite table, or a SQL Server table or view. The connection lives in this request only. The report never holds it.
+[DataContract]
+internal sealed class TemplateParameterListSource
+{
+    [DataMember(EmitDefaultValue = false)] public string? Csv { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? FileName { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Sqlite { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Table { get; set; }
+    [DataMember(EmitDefaultValue = false)] public SqlServerDatabase? SqlServer { get; set; }
+    [DataMember(EmitDefaultValue = false)] public DatabaseTable? Object { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? ValueColumn { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? LabelColumn { get; set; }
+}
+
+// The dialog's rows as they are, Append or Replace, and the default value for the engine's message.
+[DataContract]
+internal sealed class TemplateParameterListRequest
+{
+    [DataMember] public string Type { get; set; } = "String";
+    [DataMember] public TemplateParameterValue[] Current { get; set; } = Array.Empty<TemplateParameterValue>();
+    [DataMember] public bool Replace { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? DefaultValue { get; set; }
+    [DataMember] public TemplateParameterListSource Source { get; set; } = new();
+    [DataMember(EmitDefaultValue = false)] public string? MinValue { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? MaxValue { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? MinLength { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? MaxLength { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateParameterListResult
+{
+    [DataMember] public TemplateParameterValue[] Values { get; set; } = Array.Empty<TemplateParameterValue>();
+    [DataMember] public string Message { get; set; } = "";
+}
+
 // One Field Explorer command: Create, Edit, Rename or Delete in one report scope.
 [DataContract]
 internal sealed class TemplateParameterChange

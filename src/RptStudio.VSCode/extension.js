@@ -7,6 +7,7 @@ const {Report} = require('./document');
 const {upgradeCopy} = require('./upgrade-copy');
 const {printPreview} = require('./print-preview');
 const {newReportFromSqlServer, chooseSqlServer} = require('./sql-server');
+const {fillParameterList} = require('./parameter-lists');
 const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const viewType = 'rptstudio.design';
 // The undo label of a Parameter Fields command, such as "Rename parameter field".
@@ -237,6 +238,11 @@ function activate(context) {
               : await doc.queryFormat('check-object-format', withMode(msg.format));
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }
+          else if (msg?.type === 'parameterList') {
+            // The list goes back to the dialog. The report changes only when the dialog's OK saves it.
+            const result = await fillParameterList(msg.kind, msg.request);
+            await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          }
           else if (msg?.type === 'checkScript') {
             if (msg.generation !== doc.generation) throw new Error('Reopen the workshop for the current report.');
             const result = await doc.checkScript(msg.script);
@@ -273,7 +279,7 @@ function activate(context) {
           }
         } catch (err) {
           if (Object.hasOwn(nativeCommands, msg?.type)) await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
-          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript' || msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript' || msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat' || msg?.type === 'parameterList') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         } finally {
           // Wait for the command to record a real change. A cancellation, rejection

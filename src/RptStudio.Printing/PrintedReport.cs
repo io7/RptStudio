@@ -86,6 +86,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts);
         NativeParameterPrompt.RequireAnswers(layout, overrides.Parameters.Keys.Select(n => "?" + n), PrintParameters.Uses(parsed.Report, layout));
+        string[] unlisted = [.. PrintListAnswers.Warnings(template, data, rangeEdits, prompts), .. PrintListAnswers.SubreportWarnings(parsed.Report, layout, data)];
         // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -113,7 +114,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
-        return result with { Warnings = [.. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. unlisted, .. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 

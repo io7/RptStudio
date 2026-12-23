@@ -37,7 +37,7 @@ public sealed class EditorWorkerTests
             Assert.Equal(2, result.Exit);
             Assert.Empty(result.Output);
             Assert.StartsWith("Unknown editor command or protocol version. Expected inspect, ", result.Error);
-            Assert.EndsWith("print-page or commit-file.", result.Error);
+            Assert.EndsWith("print-page, parameter-list or commit-file.", result.Error);
         }
     }
 
