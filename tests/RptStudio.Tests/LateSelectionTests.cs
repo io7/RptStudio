@@ -1,0 +1,92 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+// The editor refuses a selection that reads a running total or another value of the print. A later edit of a formula
+// that the selection uses has the same effect, and the print must not show the wrong records without a word.
+public sealed class LateSelectionTests
+{
+    private static ReportDocument Open(byte[] report) => ReportDocument.Open(report);
+
+    private static byte[] Script(byte[] report, string name, string text, string kind = "Formula field")
+    {
+        var old = Open(report).Layout.Scripts.SingleOrDefault(s => s.Name == name && s.Kind == kind);
+        return Open(report).SetScript(new("", name, "Crystal", kind == "Custom function" ? "Auto" : kind == "Formula field" ? "Number" : "Boolean", text) { Kind = kind, Ordinal = old?.Ordinal });
+    }
+
+    private static byte[] Report(string selection, string formula = "{@Amount} > 25")
+    {
+        byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]);
+        report = Open(report).InsertGroup(new("", "sales.city", "Ascending"));
+        report = Open(report).InsertRunningTotal(new("", "Run", "sales.amount", "Sum"));
+        report = Script(Script(report, "Inner", "{sales.amount}"), "Amount", "{@Inner}");
+        report = Script(report, "Late", "Function (NumberVar x) x", "Custom function");
+        report = Script(report, Open(report).Layout.Scripts.Single(s => s.Kind == selection).Name, formula, selection);
+        return Open(report).InsertControl(new("", Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Value", new(0, 0, 1500, 240)) { Binding = "sales.amount" });
+    }
+
+    private static async Task<(string Text, IReadOnlyList<string> Warnings)> Print(byte[] report)
+    {
+        var rows = new[] { ("A", 30), ("A", 10), ("B", 20) }.Select(r => new Dictionary<string, object> { ["sales.city"] = r.Item1, ["sales.amount"] = r.Item2 });
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+        return (Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ").Trim(), printed.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Amount", "{#Run}", "{@Amount}, which uses the running total {#Run}")]
+    [InlineData("Amount", "Sum({sales.amount})", "{@Amount}, which uses the summary Sum({sales.amount})")]
+    [InlineData("Amount", "Shared NumberVar s; s := s + {sales.amount}; s", "{@Amount}, which uses the shared variable s")]
+    [InlineData("Amount", "WhilePrintingRecords; {sales.amount}", "{@Amount}, which uses WhilePrintingRecords")]
+    [InlineData("Amount", "PageNumber * 20", "{@Amount}, which uses PageNumber")]
+    [InlineData("Amount", "If GroupName({sales.city}) = \"A\" Then 30 Else 0", "{@Amount}, which uses GroupName({sales.city})")]
+    [InlineData("Amount", "NumberVar g; g := g + {sales.amount}; g", "{@Amount}, which uses the global variable g")]
+    [InlineData("Amount", "If NextIsNull({sales.amount}) Then 30 Else 0", "{@Amount}, which uses the value of {sales.amount} in another record")]
+    [InlineData("Amount", "CurrentFieldValue", "{@Amount}, which uses CurrentFieldValue")]
+    [InlineData("Inner", "{#Run}", "{@Inner}, which uses the running total {#Run}")]
+    public async Task ThePrintNamesTheFormulaThatGivesTheRecordSelectionALateValue(string name, string text, string reads)
+    {
+        byte[] report = Report("Record selection");
+        var before = await Print(report);
+        Assert.Equal("A 30.00", before.Text);
+        Assert.Empty(before.Warnings);
+        var after = await Print(Script(report, name, text));
+        Assert.Contains($"The record selection reads {reads}. RptStudio selects the records before it knows that value, so this print can have the wrong records.", after.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Record selection")]
+    [InlineData("Group selection")]
+    public void ACustomFunctionIsNamedToo(string kind)
+    {
+        byte[] report = Script(Report(kind), "Inner", "Late({sales.amount})");
+        string? Late(byte[] file) => FormulaEvaluationTime.LateValue(Open(file).Layout, "{@Amount} > 25", kind == "Group selection");
+        Assert.Null(Late(report));
+        Assert.Equal("the custom function Late, which uses PageNumber", Late(Script(report, "Late", "Function (NumberVar x) x * PageNumber", "Custom function")));
+    }
+
+    // Values that the record selection has, or that RptStudio has calculated by then.
+    [Theory]
+    [InlineData("Record selection", "{sales.amount} + 1")]
+    [InlineData("Record selection", "Local NumberVar x := {sales.amount}; x")]
+    [InlineData("Record selection", "WhileReadingRecords; Global NumberVar g; g := g + {sales.amount}; g")]
+    [InlineData("Record selection", "// {#Run} and Sum({sales.amount})\n{sales.amount}")]
+    [InlineData("Group selection", "Local NumberVar x := {sales.amount}; x")]
+    [InlineData("Group selection", "If GroupName({sales.city}) = \"A\" Then 30 Else 0")]
+    public async Task ThePrintSaysNothingAboutAValueThatTheSelectionHas(string kind, string text) =>
+        Assert.Empty((await Print(Script(Report(kind), "Amount", text))).Warnings);
+
+    [Fact]
+    public async Task AWarningNamesTheSubreport()
+    {
+        byte[] child = Script(Report("Record selection"), "Amount", "{#Run}");
+        byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]);
+        report = Open(report).InsertControl(new("", Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Subreport", "Totals", new(0, 0, 5000, 1000)) { ReportName = "Totals.rpt", Report = child });
+        var rows = new[] { new Dictionary<string, object> { ["sales.city"] = "A", ["sales.amount"] = 30 } };
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows, subreports = new Dictionary<string, object> { ["Totals"] = rows } }));
+        Assert.Single(printed.Warnings, w => w.StartsWith("Subreport Totals (", StringComparison.Ordinal) && w.Contains("The record selection reads {@Amount}, which uses the running total {#Run}.", StringComparison.Ordinal));
+    }
+}
