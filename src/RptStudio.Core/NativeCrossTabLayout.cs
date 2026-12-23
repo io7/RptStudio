@@ -566,9 +566,10 @@ internal sealed class NativeCrossTabLayout
         // Every grid names its group names "Row #1 Name" and so on, and two grids can share a summary
         // caption, so only the order formula names, which carry the grid number, identify this grid by name.
         var links = levels.Select(l => OrderName(l.Row, plan.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // A name stands for one of the grid's order formulas only in a formula reference (pool 1): a
-        // database column can have the same name.
-        bool Named(string name, byte? pool) => pool is null or 1 && links.Contains(name.TrimStart('@'));
+        // A name stands for one of the grid's order formulas when it starts with "@", which print reads
+        // as a formula whatever pool is stored, or in a formula reference (pool 1). A database column
+        // can have the bare name.
+        bool Named(string name, byte? pool) => (name.StartsWith('@') || pool is null or 1) && links.Contains(name.TrimStart('@'));
         // The grid's own summary entry is in the field list, outside the grid's records.
         int ownSummary = NativeFieldPool.Locate(part.Payload, part.Records)?.Entries(NativeFieldPool.Summary) is { } summaries &&
             (uint)summary < summaries.Count ? summaries[summary].StreamOffset : -1;
