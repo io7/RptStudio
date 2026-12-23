@@ -47,7 +47,12 @@ function Send-TextKeys([int[]]$keys) {
     $walker = [Windows.Automation.TreeWalker]::RawViewWalker
     while ($window -and !$window.Current.NativeWindowHandle) { $window = $walker.GetParent($window) }
     if (!$window) { throw 'No native window contains the text.' }
-    foreach ($key in $keys) { [RptCrossTabKeys]::Press([IntPtr]$window.Current.NativeWindowHandle, $process.Id, $key) }
+    # WPF drops a letter that still waits when the next key arrives, so each key gets its turn. No keyboard is that fast.
+    foreach ($key in $keys) {
+        $before = (Get-TextPage).DocumentRange.GetText(-1)
+        [RptCrossTabKeys]::Press([IntPtr]$window.Current.NativeWindowHandle, $process.Id, $key)
+        Wait-For { (Get-TextPage).DocumentRange.GetText(-1) -cne $before } "key $key in the text" | Out-Null
+    }
 }
 
 function Set-TextToggle([string]$name) {

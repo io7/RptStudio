@@ -197,15 +197,18 @@ internal sealed class NativeTextContent
         }
     }
 
-    // The font formulas of a caption are stored in one of its literals and belong to the whole text. They go to another
-    // literal when that one is deleted.
+    // The font formulas of a caption are stored in its literals and belong to the whole text. Those of a deleted literal
+    // go to one that has none.
     private IReadOnlyList<TextContentParagraph> KeepCaptionFormulas(ReportDefinitionPart part, IReadOnlyList<TextContentParagraph> paragraphs)
     {
         if (Control.TextElements != null) return paragraphs;
         var conditional = Enumerable.Range(0, elements.Count).Where(i => Style(part, elements[i])!.Slots.Any(slot => slot.Ordinal >= 0)).ToArray();
-        if (conditional.Length == 0 || paragraphs.Any(p => p.Runs.Any(r => r.Element is int kept && conditional.Contains(kept)))) return paragraphs;
-        var heir = paragraphs.SelectMany(p => p.Runs).FirstOrDefault(r => r.Field == null);
-        return paragraphs.Select(p => p with { Runs = p.Runs.Select(r => ReferenceEquals(r, heir) ? r with { Element = conditional[0] } : r).ToArray() }).ToArray();
+        foreach (int lost in conditional.Where(i => !paragraphs.Any(p => p.Runs.Any(r => r.Element == i))).ToArray())
+        {
+            var heir = paragraphs.SelectMany(p => p.Runs).FirstOrDefault(r => r.Field == null && (r.Element is not int own || !conditional.Contains(own)));
+            paragraphs = paragraphs.Select(p => p with { Runs = p.Runs.Select(r => ReferenceEquals(r, heir) ? r with { Element = lost } : r).ToArray() }).ToArray();
+        }
+        return paragraphs;
     }
 
     // One run of an element keeps its conditional formulas. Another one, after a split or a copy, has the

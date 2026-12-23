@@ -228,7 +228,7 @@ internal sealed class TextObjectDraft
         var items = Items.Skip(start).Take(end - start).ToList();
         bool line = items[0].Mark;
         if (!line) items.Insert(0, new Item { Mark = true, Style = items[0].Style });
-        return new TemplateTextClip { Draft = id, StartsLine = line, Cut = cut, Paragraphs = Write(items) };
+        return new TemplateTextClip { Draft = id, StartsLine = line, Cut = cut, Paragraphs = Write(items, clip: true) };
     }
 
     // Text from this draft keeps its styles and its fields. From another text object, a field comes along only when
@@ -246,6 +246,7 @@ internal sealed class TextObjectDraft
             else
             {
                 item.Element = null;
+                item.Again = false;
                 if (item.Mark) item.Source = paragraph;
                 if (item.Field != null)
                 {
@@ -264,7 +265,8 @@ internal sealed class TextObjectDraft
 
     public TemplateTextParagraph[] Paragraphs() => Write(Items);
 
-    private static TemplateTextParagraph[] Write(IReadOnlyList<Item> items)
+    // In the report a copy without its original is the field. On the clipboard it stays a copy.
+    private static TemplateTextParagraph[] Write(IReadOnlyList<Item> items, bool clip = false)
     {
         var used = new HashSet<int>(items.Where(i => !i.Mark && i.Element.HasValue).Select(i => i.Element!.Value));
         var kept = new HashSet<int?>(items.Where(i => i.Field != null && !i.Again).Select(i => i.Element));
@@ -277,7 +279,7 @@ internal sealed class TextObjectDraft
             {
                 var first = items[i];
                 var run = new TemplateTextRun { Font = first.Style.Font, Color = first.Style.Color, Element = first.Element, Field = first.Field, FieldKind = first.Kind,
-                    Copy = first.Again && kept.Contains(first.Element) };
+                    Copy = first.Again && (clip || kept.Contains(first.Element)) };
                 runs.Add(run);
                 if (first.Field != null) { i++; continue; }
                 var text = new StringBuilder();

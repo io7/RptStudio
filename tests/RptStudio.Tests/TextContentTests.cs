@@ -315,6 +315,18 @@ public sealed class TextContentTests
         // Also when text from another object replaces all of it, or all but a new empty line.
         var second = ReportDocument.Open(Set(doc, "Letter", [Line(Literal("")), ..Inspect(doc, "Letter").Paragraphs]));
         Assert.Equal(Uses(file), Uses(Set(second, "Letter", Line(Literal("New")))));
+        // Two lines can each have a formula. Whichever is replaced leaves its own to the new one.
+        var both = ReportDocument.Open(NativeReportFixture.ReplaceContents(second.SaveDesign(new()), "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(payload);
+            var colors = records.Skip(ControlRecord.Read(payload, records, "").Single(c => c.Name == "Letter").Start).Where(r => r.Tag == 257).Take(2).ToArray();
+            byte[] Bytes(TslvRecord r) => payload[r.StreamOffset..(r.StreamOffset + 8 + r.Data.Length)];
+            return ContentsCodec.Encode([..payload[..colors[0].StreamOffset], ..Bytes(colors[1]), ..payload[(colors[0].StreamOffset + 8 + colors[0].Data.Length)..]], encoded);
+        }));
+        var two = Uses(both.SaveDesign(new()));
+        Assert.Equal(Uses(file).Values.Sum() + 1, two.Values.Sum());
+        foreach (var kept in Inspect(both, "Letter").Paragraphs) Assert.Equal(two, Uses(Set(both, "Letter", Line(Literal("New")), kept)));
         doc = ReportDocument.Open(Set(doc, "Letter", Line(Literal("New", Bold))));
         Assert.Equal(("crRed", Bold), (doc.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula, Named(doc, "Letter").Font));
     }
