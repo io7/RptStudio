@@ -160,7 +160,10 @@ public sealed class RunningTotalAuthoringTests
     [InlineData("Sum", "Entry.Item", null, null)]
     [InlineData("Median", "Entry.Branch", null, null)]
     [InlineData("Count", "Price", null, null)]
-    [InlineData("Count", "@Title", null, null)]
+    // A text formula has no sum; a formula that is set while the report prints is not offered.
+    [InlineData("Sum", "@Title", null, null)]
+    [InlineData("Count", "@Head", null, null)]
+    [InlineData("Count", "@Missing", null, null)]
     [InlineData("Count", "Entry.Amount", null, "Entry.Price")]
     [InlineData("Product", "Entry.Price", null, null)]
     [InlineData("WeightedAverage", "Entry.Price", null, "Entry.Item")]
@@ -276,8 +279,11 @@ public sealed class RunningTotalAuthoringTests
         const string field = "CReport_Models_Customer.CustomerCity";
         var request = new NewRunningTotal("", "Cities", field, "DistinctCount");
         Assert.Empty(doc.Layout.RunningTotals);
-        Assert.Null(child.Layout.RunningTotalOptions);
-        Assert.Throws<ArgumentException>(() => doc.InsertRunningTotal(request with { Scope = child.Id }));
+        // The subreport takes running totals of its own, stored as the main report stores them.
+        Assert.NotNull(child.Layout.RunningTotalOptions);
+        var inChild = ReportDocument.Open(doc.InsertRunningTotal(request with { Scope = child.Id }));
+        Assert.Empty(inChild.Layout.RunningTotals);
+        Assert.Equal("Cities", Assert.Single(Assert.Single(inChild.Layout.Subreports).Layout.RunningTotals).Name);
         var title = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Text1");
         var changes = new DesignChanges { Labels = { [title.Id] = "Cities served" } };
         var edit = new NativeEdit(doc.Layout.Revision!, changes, InsertRunningTotal: request);
@@ -488,7 +494,8 @@ public sealed class RunningTotalAuthoringTests
         var doc = ReportDocument.Open(Load("runningtotals/RtReset-placed"));
         var formulaRt = doc.Layout.RunningTotalDefinitions.First(t => t.Reset.Kind == 3);
         var entry = doc.Layout.RunningTotalEntries!.Single(e => e.Name == formulaRt.Name);
-        Assert.False(entry.CanEdit);
+        Assert.True(entry.CanEdit);
+        Assert.Equal(formulaRt.Reset.Formula!.Text, entry.Reset!.Formula);
         Assert.True(entry.CanDelete);
         var deleted = doc.SetRunningTotal(new("", "Delete", formulaRt.Name));
         var reopened = ReportDocument.Open(deleted);

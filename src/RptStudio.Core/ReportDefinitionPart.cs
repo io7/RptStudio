@@ -27,6 +27,8 @@ internal sealed class ReportDefinitionPart
     public int? ReportSummaryFooter { get; set; }
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<string, int> GroupIntervals { get; } = [];
+    // The interval each group of the report model groups by, by group id.
+    internal Dictionary<string, string> GroupConditions { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];
     public bool HasSavedRecords { get; init; }
     internal bool HasSubreportRepair { get; private init; }

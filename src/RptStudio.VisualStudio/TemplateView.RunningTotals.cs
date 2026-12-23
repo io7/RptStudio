@@ -134,7 +134,7 @@ internal sealed partial class TemplateView
         bool editing = existing != null;
         const string id = "RptStudioRunningTotal";
         var (window, content, ok, status) = ParameterDialog(ParameterOwner, editing ? "Edit Running Total" : "Create Running Total",
-            id, 460, 570, editing ? "Save" : "Create");
+            id, 460, 640, editing ? "Save" : "Create");
         var name = Named(new TextBox { MaxLength = 255, Text = existing?.Name ?? "", IsReadOnly = editing }, "Running total name", id + "Name");
         var field = Named(new ComboBox { ItemsSource = options.Sources, DisplayMemberPath = "Source" }, "Field to summarize", id + "Field");
         var operation = Named(new ComboBox(), "Type of summary", id + "Function");
@@ -156,6 +156,8 @@ internal sealed partial class TemplateView
         content.Children.Add(parameter);
         content.Children.Add(second);
 
+        // The formula item of a condition, with its text and syntax boxes.
+        var formulas = new Dictionary<ComboBox, (ComboBoxItem Item, TextBox Text, ComboBox Syntax)>();
         ComboBox Condition(string caption, string initial, TemplateRunningTotalWhen? initialWhen)
         {
             var choice = Named(new ComboBox(), caption, id + caption);
@@ -168,7 +170,8 @@ internal sealed partial class TemplateView
                 if (initialWhen?.Group == i + 1) selectedIndex = choice.Items.Count;
                 choice.Items.Add(item);
             }
-            foreach (var source in options.Sources)
+            // A change of a formula field is not offered.
+            foreach (var source in options.Sources.Where(s => !s.Source.StartsWith("@", StringComparison.Ordinal)))
             {
                 var item = new ComboBoxItem { Content = "On change of " + source.Source,
                     Tag = new TemplateRunningTotalWhen { Field = source.Source } };
@@ -176,9 +179,35 @@ internal sealed partial class TemplateView
                     selectedIndex = choice.Items.Count;
                 choice.Items.Add(item);
             }
+            // A condition formula returns True for each record that counts or starts the total over.
+            var formulaItem = new ComboBoxItem { Content = "Use a formula" };
+            if (initialWhen?.Formula != null) selectedIndex = choice.Items.Count;
+            choice.Items.Add(formulaItem);
             choice.SelectedIndex = selectedIndex;
-            choice.SelectionChanged += (_, _) => status("");
             Add("_" + caption, choice);
+            var text = Named(new TextBox
+            {
+                AcceptsReturn = true, MaxLength = 65534, MinLines = 2, MaxLines = 4, TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                Text = initialWhen?.Formula ?? ""
+            }, caption + " formula", id + caption + "Formula");
+            var syntax = Named(new ComboBox { ItemsSource = new[] { "Crystal", "Basic" } }, caption + " syntax", id + caption + "Syntax");
+            syntax.SelectedItem = initialWhen?.Syntax == "Basic" ? "Basic" : "Crystal";
+            var textLabel = ParameterLabel(caption + " formula", text);
+            var syntaxLabel = ParameterLabel(caption + " syntax", syntax);
+            content.Children.Add(textLabel);
+            content.Children.Add(text);
+            content.Children.Add(syntaxLabel);
+            content.Children.Add(syntax);
+            void Show()
+            {
+                var visibility = ReferenceEquals(choice.SelectedItem, formulaItem) ? Visibility.Visible : Visibility.Collapsed;
+                foreach (var element in new FrameworkElement[] { textLabel, text, syntaxLabel, syntax }) element.Visibility = visibility;
+            }
+            choice.SelectionChanged += (_, _) => { status(""); Show(); };
+            text.TextChanged += (_, _) => status("");
+            Show();
+            formulas[choice] = (formulaItem, text, syntax);
             return choice;
         }
         var evaluate = Condition("Evaluate", "For each record", existing?.Evaluate);
@@ -236,7 +265,10 @@ internal sealed partial class TemplateView
         {
             field.SelectedIndex = Math.Max(0, Array.FindIndex(options.Sources, s => s.Numeric));
         }
-        TemplateRunningTotalWhen? Read(ComboBox choice) => (choice.SelectedItem as ComboBoxItem)?.Tag as TemplateRunningTotalWhen;
+        TemplateRunningTotalWhen? Read(ComboBox choice) =>
+            formulas.TryGetValue(choice, out var formula) && ReferenceEquals(choice.SelectedItem, formula.Item)
+                ? new TemplateRunningTotalWhen { Formula = formula.Text.Text, Syntax = formula.Syntax.SelectedItem as string ?? "Crystal" }
+                : (choice.SelectedItem as ComboBoxItem)?.Tag as TemplateRunningTotalWhen;
         ok.Click += (_, _) =>
         {
             if (revision != RootLayout.Revision || scope != ParameterScope)

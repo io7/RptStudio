@@ -115,6 +115,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             bool canEditInterval = interval != null && intervals.Contains(interval) && c is { Ordinary: true, Order: 0 or 1 } &&
                 !formula && group.TopN == null;
             if (canEditInterval) part.GroupIntervals.Add(id, c!.Offset - 1);
+            part.GroupConditions[id] = group.Condition.ToString();
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
                 CanAddSummary = canPlace,

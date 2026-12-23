@@ -59,9 +59,8 @@ internal sealed class NativeRunningTotalAuthoring
         IReadOnlyList<LayoutGroup> groups)
     {
         string? problem = null;
-        if (part.Scope.Length != 0) problem = "Running totals can only be edited in the main report.";
         var pool = NativeFieldPool.Locate(part.Payload, part.Records);
-        if (pool == null) problem ??= "This report has no field list that RptStudio can update.";
+        if (pool == null) problem = "This report has no field list that RptStudio can update.";
         else if (!pool.Consistent(NativeFieldPool.RunningTotal)) problem ??= "The report's running total count does not match its running total fields.";
         var records = pool?.Entries(NativeFieldPool.RunningTotal) ?? [];
         if (problem == null && (records.Count != totals.Count || described.Count != totals.Count))
@@ -80,7 +79,7 @@ internal sealed class NativeRunningTotalAuthoring
             {
                 var native = totals[slot];
                 var desc = describedByName[native.Name];
-                var (canEdit, editProblem, evalWhen, resetWhen) = CheckEditable(native, desc, options, groups);
+                var (canEdit, editProblem, evalWhen, resetWhen) = CheckEditable(part, native, desc, options, groups);
                 items.Add(new(slot, records[slot], native, desc)
                 {
                     CanEdit = canEdit,
@@ -93,7 +92,7 @@ internal sealed class NativeRunningTotalAuthoring
         return new(part, layout, options, items, problem);
     }
 
-    private static (bool CanEdit, string? Problem, RunningTotalWhen? Evaluate, RunningTotalWhen? Reset) CheckEditable(
+    private static (bool CanEdit, string? Problem, RunningTotalWhen? Evaluate, RunningTotalWhen? Reset) CheckEditable(ReportDefinitionPart part,
         NativeRunningTotal native, LayoutRunningTotal desc, RunningTotalOptions? options, IReadOnlyList<LayoutGroup> groups)
     {
         if (options == null) return (false, "This report has no declared database fields for running total editing.", null, null);
@@ -107,26 +106,41 @@ internal sealed class NativeRunningTotalAuthoring
         if (function.Argument == "Percentile" && native.Parameter is not (>= 0 and <= 100) ||
             function.Argument == "Rank" && native.Parameter is not (>= 1 and <= ushort.MaxValue))
             return (false, "RptStudio cannot edit a running total with an out-of-range rank or percentile.", null, null);
-        if (!TryTrigger(native.Evaluate, options, groups, out var evalWhen) ||
-            !TryTrigger(native.Reset, options, groups, out var resetWhen))
-            return (false, "RptStudio cannot edit a running total that uses a condition formula or unavailable group/field trigger.", null, null);
+        if (!TryTrigger(part, native.Evaluate, options, groups, out var evalWhen) ||
+            !TryTrigger(part, native.Reset, options, groups, out var resetWhen))
+            return (false, "RptStudio cannot edit a running total whose condition formula, group or field it cannot read.", null, null);
+        // An edit rewrites or removes the condition formula by its slot.
+        if (new[] { native.Evaluate, native.Reset }.Any(t => t.Kind == 3 && ConditionUses(part, t.FormulaSlot) != 1))
+            return (false, "RptStudio cannot edit a running total whose condition formula another condition also uses.", null, null);
         return (true, null, evalWhen, resetWhen);
     }
 
-    private static bool TryTrigger(RunningTotalTrigger trigger, RunningTotalOptions options, IReadOnlyList<LayoutGroup> groups,
+    // The stored references to the condition formula in this slot.
+    private static int ConditionUses(ReportDefinitionPart part, int slot)
+    {
+        if (part.Formulas.ElementAtOrDefault(slot) is not { } formula) return 0;
+        byte[] payload = part.Payload.ToArray();
+        return NativeFieldPool.FindReferences(payload, "@" + formula.Name, NativeFieldPool.Formula.Pool, slot).Count +
+            NativeFieldPool.FindReferences(payload, formula.Name, NativeFieldPool.Formula.Pool, slot).Count;
+    }
+
+    private static bool TryTrigger(ReportDefinitionPart part, RunningTotalTrigger trigger, RunningTotalOptions options, IReadOnlyList<LayoutGroup> groups,
         out RunningTotalWhen? when)
     {
         when = null;
         switch (trigger.Kind)
         {
             case 0: return true;
+            case 3:
+                when = RunningTotalFormulas.Condition(part, trigger);
+                return when != null;
             case 1:
-                if (trigger.Field == null || !options.Sources.Any(s => s.Source == trigger.Field)) return false;
+                if (trigger.Field == null || trigger.Field.StartsWith('@') || !options.Sources.Any(s => s.Source == trigger.Field)) return false;
                 when = new(Field: trigger.Field);
                 return true;
             case 2:
                 if (trigger.Group is <= 0 or > ushort.MaxValue || trigger.Group > groups.Count ||
-                    groups[trigger.Group - 1].Id != ":g" + (trigger.Group - 1).ToString(CultureInfo.InvariantCulture))
+                    groups[trigger.Group - 1].Id != part.Scope + ":g" + (trigger.Group - 1).ToString(CultureInfo.InvariantCulture))
                     return false;
                 when = new(Group: trigger.Group);
                 return true;
@@ -232,7 +246,10 @@ internal sealed class NativeRunningTotalAuthoring
         return matches[0];
     }
 
-    internal byte[]? Edit(string name, NewRunningTotal request)
+    /// <summary>Checks an edit before anything is stored. Null when the request repeats the stored
+    /// definition: applying the displayed settings keeps the record, also an older one whose generic
+    /// Number header does not match its text or date result.</summary>
+    internal Item? Check(string name, NewRunningTotal request)
     {
         var item = Find(name);
         if (!item.CanEdit || options == null || layout == null)
@@ -240,18 +257,15 @@ internal sealed class NativeRunningTotalAuthoring
         string trimmed = request.Name?.Trim() ?? "";
         if (!string.Equals(trimmed, item.Native.Name, StringComparison.Ordinal))
             throw new ArgumentException("Use Rename to change the name of a running total.");
-        // Older definitions can carry a generic Number header even for text or date
-        // results. Applying the displayed settings must preserve the original record.
         var current = item.Described;
         if (request.Field == current.Field && request.Function == current.Function &&
             request.Parameter == current.Parameter && request.SecondaryField == current.SecondaryField &&
             request.Evaluate == item.Evaluate && request.Reset == item.Reset) return null;
 
-        byte[] frame = options.Encode(part, layout, request with { Name = item.Native.Name }, skipNameCheck: true, out var newType);
+        options.Encode(part, layout, request with { Name = item.Native.Name }, skipNameCheck: true, out var newType);
         // CheckEditable guarantees a declared source. Use the writer's result rule
         // for both definitions so a stale header cannot bypass the placement check.
-        var oldField = part.DatabaseFields.Resolve(current.Field);
-        var oldType = RunningTotalOptions.ResultType(item.Native.Operation, oldField.NativeType!);
+        var oldType = RunningTotalOptions.ResultType(item.Native.Operation, SourceType(current.Field));
         if (ReportScripts.ResultKind(oldType.Type) != ReportScripts.ResultKind(newType.Type))
         {
             var uses = Uses(item.Native.Name);
@@ -260,8 +274,24 @@ internal sealed class NativeRunningTotalAuthoring
             if (uses.Any(u => u.Placement))
                 throw new ArgumentException("Delete the placed running total fields before you change the running total result type.");
         }
+        return item;
+    }
+
+    private NativeDatabaseFields.StorageType SourceType(string source) =>
+        RunningTotalFormulas.Operand(part, source)?.Type ?? part.DatabaseFields.Resolve(source).NativeType!;
+
+    /// <summary>The design with the running total's record replaced. The caller has stored the
+    /// condition formulas the request names, at the slots given.</summary>
+    internal byte[] Edit(string name, NewRunningTotal request, int? resetSlot, int? evaluateSlot)
+    {
+        var item = Find(name);
+        if (options == null || layout == null) throw new ArgumentException(item.EditProblem ?? "This running total cannot be edited.");
+        byte[] frame = options.Encode(part, layout, request with { Name = item.Native.Name }, skipNameCheck: true, out _, resetSlot, evaluateSlot);
         return NativeFieldPool.Locate(part.Payload, part.Records)!.Replace(item.Record, frame);
     }
+
+    /// <summary>Removes the condition formulas at these slots that nothing names any more.</summary>
+    internal byte[] RetireConditions(IEnumerable<int> slots, IReadOnlySet<int> linked) => RemoveOrphanedFormulas(part.Payload.ToArray(), slots.Distinct(), linked);
 
     internal byte[]? Rename(string name, string newName)
     {
@@ -335,7 +365,7 @@ internal sealed class NativeRunningTotalAuthoring
         return NativeFieldPool.Frame(128, record128.Schema, new128);
     }
 
-    internal byte[] Delete(string name, IEnumerable<int>? removedHooks = null)
+    internal byte[] Delete(string name, IEnumerable<int>? removedHooks = null, IReadOnlySet<int>? linked = null)
     {
         var item = Find(name);
         var uses = Uses(item.Native.Name);
@@ -351,23 +381,37 @@ internal sealed class NativeRunningTotalAuthoring
         foreach (var (reference, slot) in later)
             NativeFieldPool.Renumber(payload, NativeFieldPool.FindReferences(payload, reference, NativeFieldPool.RunningTotal.Pool, slot), slot - 1);
         var formulasToRetire = (removedHooks ?? []).Concat(conditionSlots).Distinct().ToArray();
-        if (formulasToRetire.Length > 0) payload = RemoveOrphanedFormulas(payload, formulasToRetire);
+        if (formulasToRetire.Length > 0) payload = RemoveOrphanedFormulas(payload, formulasToRetire, linked ?? new HashSet<int>());
         return payload;
     }
 
-    private byte[] RemoveOrphanedFormulas(byte[] payload, IEnumerable<int> candidates)
+    // A formula that a subreport link names by slot keeps its slot. A formula before it is emptied
+    // rather than removed, so that the link's slot stays and the emptied formula reads nothing.
+    private byte[] RemoveOrphanedFormulas(byte[] payload, IEnumerable<int> candidates, IReadOnlySet<int> linked)
     {
         var kind = NativeFieldPool.Formula;
-        int count = NativeFieldPool.Locate(part.Payload, part.Records)!.Count(kind);
+        var stored = NativeFieldPool.Locate(part.Payload, part.Records)!;
+        int count = stored.Count(kind);
+        var entries = stored.Entries(kind);
         var removed = new HashSet<int>();
         IEnumerable<NativeFieldPool.Reference> References(NativeFormula formula) =>
             NativeFieldPool.FindReferences(payload, "@" + formula.Name, kind.Pool, formula.Ordinal)
                 .Concat(NativeFieldPool.FindReferences(payload, formula.Name, kind.Pool, formula.Ordinal));
         foreach (int slot in candidates.OrderDescending())
         {
-            if (slot >= count || part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 or 8 } formula || References(formula).Any()) continue;
+            // A slot whose pool entry is not this formula record is left as it is.
+            if (slot >= count || slot >= entries.Count || linked.Contains(slot) || part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 or 8 } formula ||
+                entries[slot].StreamOffset != formula.Wrapper.StreamOffset || References(formula).Any()) continue;
             var pool = NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!;
             if (!pool.Consistent(kind)) throw new ArgumentException("The report's formula count does not match its formula fields.");
+            if (linked.Any(kept => kept > slot))
+            {
+                if (formula.Text.Length == 0 && formula.Dependencies.Count == 0) continue;
+                using var empty = new MemoryStream();
+                formula.Write(empty, part.Payload, "", []);
+                payload = pool.Replace(pool.Entries(kind)[slot], empty.ToArray());
+                continue;
+            }
             payload = pool.Remove(kind, slot);
             removed.Add(slot);
         }

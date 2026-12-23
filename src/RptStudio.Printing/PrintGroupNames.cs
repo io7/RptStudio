@@ -72,21 +72,26 @@ internal static class PrintGroupNames
 
     // Read the same key the converted table groups on. For dates this is the start of the
     // interval, for a formula group it is the evaluated formula column of this report.
-    internal static string Expression(FormulaEngine.GroupField field, ReportDefinition report, XElement table)
+    // The report's groups that GroupName({field}) can name.
+    internal static (GroupDefinition Group, int Level)[] Matching(FormulaEngine.GroupField field, ReportDefinition report)
     {
-        var definitions = report.Groups;
         // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval.
         string period = field.Period.Replace(" ", "").Replace("/", "");
-        XNamespace ns = table.Name.Namespace;
-        var groups = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
-        var matching = definitions.Select((group, index) => (group, index)).Where(pair =>
+        return report.Groups.Select((group, index) => (group, index)).Where(pair =>
         {
             var g = pair.group;
             string qualified = g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName;
             return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(g.FieldName, StringComparison.OrdinalIgnoreCase)) &&
                 (period.Length == 0 || g.Condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
         }).ToArray();
-        if (matching.Length != 1 || matching[0].index >= groups.Length)
+    }
+
+    internal static string Expression(FormulaEngine.GroupField field, ReportDefinition report, XElement table)
+    {
+        XNamespace ns = table.Name.Namespace;
+        var groups = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
+        var matching = Matching(field, report);
+        if (matching.Length != 1 || matching[0].Level >= groups.Length)
             throw new NotSupportedException($"GroupName needs one report group matching {{{field.Name}}}" +
                 (field.Period.Length == 0 ? "." : $" with the '{field.Period}' interval."));
         var (definition, level) = matching[0];
