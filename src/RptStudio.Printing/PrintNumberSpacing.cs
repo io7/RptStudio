@@ -8,7 +8,8 @@ namespace RptStudio.Printing;
 
 internal static class PrintNumberSpacing
 {
-    private static readonly Func<string?, double, bool, bool, string, double?> Points =
+    // The converter's width of a text in a font family and size, bold or italic. Null for a font it has no table for.
+    internal static readonly Func<string?, double, bool, bool, string, double?> Points =
         typeof(Majorsilence.Crystal.Converter.RdlConverter).Assembly
             .GetType("Majorsilence.Crystal.Converter.TextWidths", true)!
             .GetMethod("Points", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!

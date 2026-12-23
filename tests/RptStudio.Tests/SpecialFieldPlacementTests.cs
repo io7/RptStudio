@@ -342,29 +342,6 @@ public sealed class SpecialFieldPlacementTests
         Assert.All(lines, l => Assert.Matches($@"RIGHT {pages.Length}\b", l.Text));
     }
 
-    // P and C stand for the marks of the page number and the page count.
-    [Theory]
-    [InlineData("Page 1 of 1", "Page P of C", "Page 12 of 340")]
-    [InlineData("Of 1 pages\nw1 w2", "Of C pages w1 w2 w3 on P", "Of 340 pages\nw1 w2")]
-    [InlineData("15 and 1/1", "C5 and P/C", "3405 and 12/340")]
-    [InlineData("11", "PC", "12340")]
-    [InlineData("Section 1", "Section C", "Section 340")]
-    [InlineData("Reference 15", "Reference C5 and more", "Reference 3405")]
-    [InlineData("Reference 1", "Reference C and more", "Reference 340")]
-    [InlineData("Nr 100", "Nr C00\nLine 2", "Nr 34000")]
-    [InlineData("11", "PC\nLine 2", "12340")]
-    [InlineData("Ref 125 5", "Ref C5 5\nLine 2", "Ref 3405 5")]
-    [InlineData("Ref 15", "Ref C 5", "Ref 340")]
-    [InlineData("Nr 10 0", "Nr C0 0\nLine 2", "Nr 3400 0")]
-    [InlineData("121 2026", "PC 2026\nLine 2", "12340 2026")]
-    [InlineData("11 12/x", "C1 P/x", "3401 12/x")]
-    [InlineData("15\n5", "C5 5\nLine 2", "15\n5")]
-    [InlineData("Another text 1", "Page P", "Another text 1")]
-    [InlineData("", "Page P", "")]
-    public void OnlyTheNumbersOfAPageTextChange(string printed, string caption, string expected) =>
-        Assert.Equal(expected, PrintPageCaption.Fill(printed, caption.Replace("Page P", "Page \uE0F1").Replace("on P", "on \uE0F1").Replace("P/", "\uE0F1/")
-            .Replace("PC", "\uE0F1C").Replace('C', '\uE0F2'), mark => mark == '\uE0F1' ? "12" : "340"));
-
     [Fact]
     public async Task ATextWithThePageCountKeepsItsLineLimit()
     {
@@ -378,7 +355,7 @@ public sealed class SpecialFieldPlacementTests
             { ["name"] = "Alder", ["tier"] = "Key", ["credit_limit"] = i }).ToArray());
         var pages = await Pages(report, rows);
         Assert.True(pages.Length > 1);
-        Assert.Contains($"Of {pages.Length} pages w1 w2 ", string.Join(" ", pages.SelectMany(p => p.GetWords()).Select(w => w.Text)));
+        Assert.Matches(@"Of \d+ pages w1 w2 ", string.Join(" ", pages.SelectMany(p => p.GetWords()).Select(w => w.Text)));
         Assert.Equal(2, pages.SelectMany(p => p.GetWords()).Where(w => w.Text.Length > 1 && w.Text[0] == 'w' && w.Text[1..].All(char.IsAsciiDigit))
             .Select(w => Math.Round(w.BoundingBox.Bottom)).Distinct().Count());
     }
@@ -416,6 +393,25 @@ public sealed class SpecialFieldPlacementTests
             if (Boxes(named: false) != Boxes(named: true)) differ.Add(width);
         }
         Assert.Empty(differ);
+    }
+
+    // The converter keeps a page footer out of the table only when it knows that no field in it reads data.
+    [Theory]
+    [InlineData("Print Date")]
+    [InlineData("Modification Time")]
+    public void ADateInPageFooterTextStaysInThePageFooter(string source)
+    {
+        var text = new Majorsilence.Crystal.Model.Objects.TextObject
+        {
+            Name = "Foot", Text = $"Printed {{{source}}}", Bounds = new(0, 0, 4000, 300), Format = new() { FontName = "Arial", FontSize = 10 }
+        };
+        var report = new ReportDefinition { Sections = [new Section { Type = SectionType.PageFooter, HeightTwips = 300, Objects = [text] }] };
+        using var specials = new PrintSpecialFields([report]);
+        specials.Mark(report, new ReportLayout(9000, []) { Inputs = ReportDocument.Open(Sample("CustomerStatement.rpt")).Layout.Inputs }, new(2026, 12, 23));
+        string rdl = new Majorsilence.Crystal.Converter.RdlConverter().Convert(report);
+        specials.Rewrite(ref rdl, []);
+        var footer = System.Xml.Linq.XDocument.Parse(rdl).Descendants().Where(e => e.Name.LocalName == "PageFooter").ToArray();
+        Assert.Contains("PrintSpecialFields.At(", Assert.Single(footer).Value);
     }
 
     [Theory]

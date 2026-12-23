@@ -136,8 +136,7 @@ internal sealed partial class PrintVariables
     // The number format and language of each total page count that stands alone.
     private readonly List<(string? Format, string? Language)> pageCounts = [];
     // Stand for the page number and the page count until the pages are complete.
-    internal const char PageMark = '\uE0F1', CountMark = '\uE0F2';
-    private const char EndMark = '\uE0F3';
+    private const char PageMark = '\uE0F1', CountMark = '\uE0F2', EndMark = '\uE0F3';
 
     // A page number or count that is the whole value or one part of a joined text.
     [GeneratedRegex(@"(?<=^=?|& |Replace\(CStr\()Globals!(?:TotalPages|PageNumber)(?=\)| &|$)")]
@@ -161,7 +160,7 @@ internal sealed partial class PrintVariables
         var labels = body.Descendants(ns + "Textbox").Where(t => t.Element(ns + "Value")?.Value is ['=', ..] value &&
             value.Contains("Globals!TotalPages", StringComparison.Ordinal) &&
             !JoinedPages().Replace(value, "").Contains("Globals!TotalPages", StringComparison.Ordinal) &&
-            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
+            !Limited(t) && (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
         if (labels.Length == 0) return plan;
         plan ??= new PrintVariables();
         plan.pageLabel = "RptStudioPageLabel" + Guid.NewGuid().ToString("N");
@@ -181,6 +180,11 @@ internal sealed partial class PrintVariables
         }
         main = doc.ToString(SaveOptions.DisableFormatting);
         return plan;
+
+        // A line limit cuts the text during the layout. Only a text that is one line anyway can change after it.
+        bool Limited(XElement box) => formats?.LimitsLines((string?)box.Attribute("Name") ?? "") == true &&
+            box.Element(ns + "Style")?.Element(ns + "Format")?.Value != "html" &&
+            box.Element(ns + "Value")!.Value is not ("=Globals!TotalPages" or "=\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages");
     }
 
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
@@ -1171,13 +1175,9 @@ internal sealed partial class PrintVariables
                     string index = text.Bookmark[pageLabel.Length..start], printed = text.Bookmark[(start + 1)..end];
                     text.Bookmark = end + 1 < text.Bookmark.Length ? text.Bookmark[(end + 1)..] : null!;
                     if (string.IsNullOrEmpty(text.Text)) continue;
-                    if (index.Length == 0)
-                    {
-                        text.Text = PrintPageCaption.Fill(text.Text, printed, mark => (mark == PageMark ? label.Number : label.Count).ToString(CultureInfo.InvariantCulture));
-                        continue;
-                    }
-                    var (format, language) = pageCounts[int.Parse(index, CultureInfo.InvariantCulture)];
-                    text.Text = Format(JsonSerializer.SerializeToElement(label.Count), format, language);
+                    var (format, language) = index.Length == 0 ? default : pageCounts[int.Parse(index, CultureInfo.InvariantCulture)];
+                    text.Text = printed.Replace(PageMark.ToString(), label.Number.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                        .Replace(CountMark.ToString(), Format(JsonSerializer.SerializeToElement(label.Count), format, language), StringComparison.Ordinal);
                 }
             }
             if (scripts.Count == 0) return;

@@ -263,6 +263,8 @@ internal static class PrintConditionalFormats
 
         private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
 
+        internal bool LimitsLines(string box) => lineLimits.TryGetValue("Report", out var limits) && limits.ContainsKey(box);
+
         internal bool HasLineLimits => StyleTokens.Values.Any(target => target.MaxLines > 0);
 
         internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";

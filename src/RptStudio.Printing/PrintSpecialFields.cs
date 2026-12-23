@@ -19,10 +19,7 @@ namespace RptStudio.Printing;
 // become a column. The same name gives it one.
 internal sealed class PrintSpecialFields : IDisposable
 {
-    private sealed record Alias(string Name, string Expression, bool CountsRecords)
-    {
-        internal string Field { get; } = RdlName(Name);
-    }
+    private sealed record Alias(string Name, string Expression, bool CountsRecords);
 
     private const int LongestName = 17; // Modification Date
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
@@ -31,7 +28,6 @@ internal sealed class PrintSpecialFields : IDisposable
     // The names and texts of all reports in the print. One pass replaces the temporary names in every one.
     private readonly HashSet<string> used;
     private readonly string[] texts;
-    private static string RdlName(string name) => RdlConverter.SubreportRdlName("", name);
     private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
 
     private const string RdlType = "RptStudio.Printing.PrintSpecialFields";
@@ -44,7 +40,7 @@ internal sealed class PrintSpecialFields : IDisposable
     internal PrintSpecialFields(IReadOnlyCollection<ReportDefinition> reports)
     {
         used = reports.SelectMany(r => r.Fields).SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
-            .Select(n => RdlName(n.TrimStart('@', '#', '?'))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         texts = reports.SelectMany(r => r.Sections).SelectMany(s => s.Objects).OfType<TextObject>().Select(t => t.Text).ToArray();
     }
 
@@ -85,8 +81,8 @@ internal sealed class PrintSpecialFields : IDisposable
                     if (!Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
                     string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
-                    return names[source] = Add(report, source, Moment(source, layout, printed, format) ??
-                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(source));
+                    return names[source] = "@" + Add(report, source, Moment(source, layout, printed, format) ??
+                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(text, source));
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
@@ -118,19 +114,35 @@ internal sealed class PrintSpecialFields : IDisposable
         band.Objects[index] = replacement;
     }
 
-    // The converter measures a text with its field names to see whether a line fits its box. The same letters
-    // in another order have the same width in every font.
-    private string NameInText(string source)
+    // The converter measures a text with its field names to see whether a line fits its box. So a name in
+    // text has as many letters as the special field's own name and, with its mark @, the same width in the
+    // fonts that it stands in. Without the mark the converter would move a page footer into the table.
+    private string NameInText(TextObject text, string source)
     {
-        char[] letters = source.ToCharArray();
+        var fonts = text.Runs.Where(r => r.Text.Contains("{" + source + "}", StringComparison.OrdinalIgnoreCase))
+            .Select(r => (Family: r.FontName ?? text.Format.FontName, r.Bold, r.Italic)).Distinct().ToArray();
         while (true)
         {
-            Random.Shared.Shuffle(letters);
+            // The mark takes the place of a small letter.
+            char[] letters = source.Remove(1, 1).Select(Letter).ToArray();
+            double miss = Miss(letters);
+            for (int i = 0; miss > 0 && i < 2000; i++)
+            {
+                int at = Random.Shared.Next(letters.Length);
+                char known = letters[at];
+                letters[at] = Letter(known);
+                double next = Miss(letters);
+                if (next <= miss) miss = next;
+                else letters[at] = known;
+            }
             string name = new(letters);
-            // The converter reads "Sum of name" as a total.
-            if (name.Trim() == name && !name.Contains("  ") && !name.Contains(" of ", StringComparison.OrdinalIgnoreCase) && !IsName(name) &&
-                !texts.Any(t => t.Contains(name, StringComparison.OrdinalIgnoreCase)) && used.Add(RdlName(name))) return name;
+            if (used.Add(name) && !texts.Any(t => t.Contains(name, StringComparison.OrdinalIgnoreCase))) return name;
         }
+
+        static char Letter(char like) => (char)((char.IsUpper(like) ? 'A' : 'a') + Random.Shared.Next(26));
+        // Every font in the converter's table has 2048 units in its em.
+        double Miss(char[] letters) => fonts.Sum(f => Math.Abs(
+            PrintNumberSpacing.Points(f.Family, 2048, f.Bold, f.Italic, "@" + new string(letters)) - PrintNumberSpacing.Points(f.Family, 2048, f.Bold, f.Italic, source) ?? 0));
     }
 
     private string Add(ReportDefinition report, string source, string? expression, string? name = null)
@@ -156,17 +168,17 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private string Rewrite(string rdl)
     {
-        if (!aliases.Any(a => rdl.Contains(a.Name, StringComparison.Ordinal) || rdl.Contains(a.Field, StringComparison.Ordinal))) return rdl;
+        if (!aliases.Any(a => rdl.Contains(a.Name, StringComparison.Ordinal))) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var ns = doc.Root!.Name.Namespace;
-        var names = aliases.Select(a => a.Field).ToHashSet(StringComparer.Ordinal);
+        var names = aliases.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
         doc.Descendants(ns + "Field").Where(f => names.Contains((string?)f.Attribute("Name") ?? "")).Remove();
         var counters = new HashSet<string>(StringComparer.Ordinal);
         foreach (var text in doc.DescendantNodes().OfType<XText>().ToArray())
             foreach (var alias in aliases)
             {
-                if (!text.Value.Contains(alias.Name, StringComparison.Ordinal) && !text.Value.Contains(alias.Field, StringComparison.Ordinal)) continue;
-                string field = "Fields!" + alias.Field + ".Value", literal = "(\"" + alias.Name + "\")", unread = "{" + alias.Name + "}";
+                if (!text.Value.Contains(alias.Name, StringComparison.Ordinal)) continue;
+                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Name + "\")", unread = "{@" + alias.Name + "}";
                 // The converter writes the text in some cells of a group footer as it stands, with the field's name in it.
                 if (text.Value.Contains(unread, StringComparison.Ordinal))
                 {
