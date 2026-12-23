@@ -35,7 +35,8 @@ public static partial class SqlServerReportSource
         if (selection?.Table is not { Columns.Length: >= 1 and <= 256 } table ||
             table.Columns.Any(c => c == null) || selection.Connection == null) throw MissingChoice();
         var layout = ReportDocument.Open(template).Layout;
-        if (layout.LegacyArchive != null || layout.HasOlapGrid || layout.Subreports.Count != 0)
+        if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
+        if (layout.LegacyArchive != null || layout.Subreports.Count != 0)
             throw new InvalidDataException("SQL Server preview supports a single table or view without subreports.");
         using var root = RootStorage.Open(new MemoryStream(template, writable: false));
         // Match opening the report. The stored stream fits in the template, while

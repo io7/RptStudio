@@ -17,14 +17,20 @@ internal static class PrintOlapGrids
     {
         foreach (var grid in layout.Sections.SelectMany(s => s.Objects).Where(o => o.Kind == "OLAP grid"))
         {
-            string where = (grid.Name.Length == 0 ? "An unnamed OLAP grid" : $"The OLAP grid \"{grid.Name}\"") +
-                (subreport == null ? "" : $" in subreport \"{subreport}\"");
+            string where = Where(grid.Name, subreport);
             yield return grid.OlapGrid is { } cube
                 ? $"{where} was not printed: RptStudio cannot read the cube values for {Axes(cube)}."
                 : $"{where} was not printed: its stored rows, columns and filters are incomplete.";
         }
         foreach (var child in layout.Subreports)
             foreach (var reason in Reasons(child.Layout, child.Name)) yield return reason;
+    }
+
+    private static string Where(string grid, string? subreport)
+    {
+        string where = grid.Length == 0 ? "An unnamed OLAP grid" : $"The OLAP grid \"{grid}\"";
+        if (subreport == null) return where;
+        return subreport.Length == 0 ? where + " in an unnamed subreport" : $"{where} in subreport \"{subreport}\"";
     }
 
     private static string Axes(OlapGridDefinition cube)

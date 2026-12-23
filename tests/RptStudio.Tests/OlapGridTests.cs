@@ -147,6 +147,28 @@ public sealed class OlapGridTests
             "RptStudio made no PDF rather than print a grid without its values.", error.Message);
     }
 
+    [Fact]
+    public void AGridInAnUnnamedSubreportSaysSo()
+    {
+        var report = ReportDocument.Open(ReplaceContents(ControlTests.Fixture(), "Subdocument 7", _ => StreamBytes(CreateSample())));
+        var child = Assert.Single(report.Layout.Subreports);
+        var layout = report.Layout with { Subreports = [child with { Name = "" }] };
+        Assert.Equal("The OLAP grid \"SalesCube\" in an unnamed subreport was not printed: RptStudio cannot read the cube values for " +
+            "its rows Sales region and columns Fiscal year → Quarter. RptStudio made no PDF rather than print a grid without its values.",
+            PrintOlapGrids.Refusal(layout));
+    }
+
+    [Fact]
+    public void SqlServerPreviewNamesTheGridAndWhatIsMissing()
+    {
+        var table = new SqlServerObject(77, "Sales West", "Entries", true, [new("Code", "Text", "nvarchar")], 1);
+        var selection = new SqlServerSelection(new SqlServerDatabase("example.invalid,1433", "Sample Books"), table, "Code");
+        var error = Assert.Throws<InvalidDataException>(() => SqlServerReportSource.VerifyReport(CreateSample(), selection));
+        Assert.Equal("The OLAP grid \"SalesCube\" was not printed: RptStudio cannot read the cube values for " +
+            "its rows Sales region and columns Fiscal year → Quarter. RptStudio made no PDF rather than print a grid without its values.",
+            error.Message);
+    }
+
     private static byte[] GridBytes(byte[] file)
     {
         var payload = Payload(file);
