@@ -180,6 +180,37 @@ public sealed class UserDefinedChartPrintTests
         Assert.Equal(rdl, Apply(Rows(day)));
     }
 
+    // Lettering that has no room is left to the engine's chart. Sizes are points.
+    [Theory]
+    [InlineData(1000, 216, 17, "Totals", 12, 6.8, 5.9, true)] // the key is as high as the plot
+    [InlineData(1000, 216, 22, "Totals", 12, 6.8, 5.9, false)]
+    [InlineData(106.75, 360, 1, "Ticket", 20, 6, 6, true)]
+    [InlineData(106.75, 360, 1, "Ticket totals", 20, 6, 6, false)] // fits in regular letters, not in bold
+    [InlineData(100, 150, 1, "Totals", 8, 2, 12, true)]
+    [InlineData(100, 150, 1, "Totals", 8, 2, 24, false)] // the zero would stand below the chart
+    public void AChartIsDrawnOnlyWhenItsLetteringHasRoom(double width, double height, int count, string title,
+        double titleSize, double keySize, double valueSize, bool drawn)
+    {
+        var chart = new ChartObject
+        {
+            Name = "Graph1", Bounds = new(0, 0, (int)(width * 20), (int)(height * 20)), Title = title, ShowLegend = true,
+            Palette = [.. Enumerable.Repeat("#A01010", count)], ColorByCategory = true,
+            TitleFont = new() { Name = "Arial", Bold = true, SizePt = titleSize }, LegendFont = new() { Name = "Arial", SizePt = keySize },
+            CategoryLabelFont = new() { Name = "Arial", SizePt = keySize }, ValueLabelFont = new() { Name = "Arial", SizePt = valueSize }
+        };
+        XNamespace ns = "urn:test";
+        var plot = new XElement(ns + "Chart", new XAttribute("Name", "Graph1"),
+            new XElement(ns + "Height", PrintChartShapes.Points(height)), new XElement(ns + "Width", PrintChartShapes.Points(width)));
+        var page = new XDocument(new XElement(ns + "ReportItems", plot));
+        var columns = Enumerable.Range(1, count).Select(i => (count == 1 ? "" : i.ToString("0000"), 5m)).ToArray();
+
+        Assert.Equal(drawn, PrintUserColumnChart.Replace(plot, chart, columns));
+        Assert.Equal(drawn ? "Rectangle" : "Chart", page.Root!.Elements().Single().Name.LocalName);
+        // Nothing stands outside the chart.
+        double Length(XElement item, string name) => double.Parse(item.Element(ns + name)!.Value[..^2], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.All(page.Descendants(ns + "Rectangle").Skip(1), item => Assert.InRange(Length(item, "Top"), 0, height - Length(item, "Height")));
+    }
+
     private static bool IsColumn(UglyToad.PdfPig.Core.PdfRectangle box) => box.Width > 60 && box.Width < 600 && box.Height > 5;
 
     private static UglyToad.PdfPig.Core.PdfRectangle[] Columns(Page page) => page.Paths
