@@ -29,6 +29,10 @@ internal sealed class NativeDatabaseFields
         pictures.TryGetValue(picture.Source, out var field) && field.Declaration == null && field.Slot == picture.Slot;
 
     private int countOffset, appendOffset;
+    private string[] columns = [];
+    // The column name of every declaration and of every schema column without one: the names that print
+    // can turn into dataset fields, also for the declarations that no editor list offers.
+    internal IReadOnlyList<string> Columns => columns;
     public string[] Sources => fields.Values.Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
     internal Field? FindForFormula(string source, bool allowPicture) =>
@@ -65,6 +69,7 @@ internal sealed class NativeDatabaseFields
         var byId = schema.ToLookup(c => c.Id);
         var bySource = schema.ToLookup(c => c.Source, StringComparer.OrdinalIgnoreCase);
         var slots = pool.ToLookup(d => d.Id);
+        catalog.columns = pool.Select(d => d.Name).Concat(schema.Where(c => !slots.Contains(c.Id)).Select(c => c.Name)).ToArray();
         var placements = controls.Where(c => c.BindingTailAt >= 0)
             .Select(c => (Source: c.Reference!, Slot: PlacedSlot(records[c.Start].Data)))
             .Where(p => p.Slot >= 0)

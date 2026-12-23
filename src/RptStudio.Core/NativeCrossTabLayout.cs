@@ -65,38 +65,39 @@ internal sealed class NativeCrossTabLayout
 
     // Print names a database field by its column alone, with every character other than an ASCII letter,
     // digit or underscore made an underscore, and keeps one field per name. A grid may use only a field
-    // that has its print name to itself among all the report's database fields, pictures and fields
-    // without an editable type included: "Area-ID" and "Area_ID", or Orders.Amount and Refunds.Amount,
+    // that has its print name to itself among all the report's declared columns, pictures and columns
+    // that RptStudio does not edit included: "Area-ID" and "Area_ID", or Orders.Amount and Refunds.Amount,
     // would share one value. A column that starts with a field prefix (@, ?, # or %) is left out, as
     // print reads such a name as a formula, parameter, running total or other field.
     private static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part)
     {
         static string Column(string source) => source[(source.LastIndexOf('.') + 1)..];
-        static string PrintName(string source)
+        static string PrintName(string column)
         {
-            string name = Regex.Replace(Column(source), "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
+            string name = Regex.Replace(column, "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
             return name.Length > 0 && char.IsDigit(name[0]) ? "_" + name : name;
         }
-        var unique = part.DatabaseFields.Sources.Concat(part.DatabaseFields.Pictures.Select(p => p.Source))
-            .Distinct(StringComparer.OrdinalIgnoreCase).GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
+        var unique = part.DatabaseFields.Columns.GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && unique.Contains(PrintName(f.Source)) &&
+        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && unique.Contains(PrintName(Column(f.Source))) &&
                 Column(f.Source) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    // The names of the report's formulas, read from the field list so that a formula the editors cannot
-    // read still counts, leaving out the entries at the given slots.
+    // The names of the report's formulas, leaving out the entries at the given slots: those the formula
+    // reader read, and those read from the field list entries, so that a formula the editors cannot
+    // read still counts.
     private static HashSet<string> FormulaNames(ReportDefinitionPart part, IEnumerable<int> except)
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool) return names;
         var skip = except.ToHashSet();
+        var names = part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Where(f => !skip.Contains(f.Ordinal))
+            .Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool) return names;
         var entries = pool.Entries(NativeFieldPool.Formula);
         for (int i = 0; i < entries.Count; i++)
             if (!skip.Contains(i) && NativeDatabaseFields.Nested(entries[i].Data, 118, out var body) &&
                 NativeDatabaseFields.Nested(body, 113, out var value) && new TslvRecord { Data = value }.ReadMutf8String(0, out _) is { } name)
-                names.Add(name);
+                names.Add(name.TrimStart('@'));
         return names;
     }
 
@@ -560,8 +561,9 @@ internal sealed class NativeCrossTabLayout
             return true;
         var orders = levels.Select(l => l.Level.OrderSlot).ToHashSet();
         var names = levels.Select(l => l.Level.NameSlot).ToHashSet();
-        var links = levels.SelectMany(l => new[] { "@" + OrderName(l.Row, plan.Grid, l.Index), Caption(l.Row, l.Index) })
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Every grid names its group names "Row #1 Name" and so on, and two grids can share a summary
+        // caption, so only the order formula names, which carry the grid number, identify this grid by name.
+        var links = levels.Select(l => "@" + OrderName(l.Row, plan.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         bool Uses(byte pool, int slot) => pool == 1 && orders.Contains(slot) || pool == 4 && names.Contains(slot) || pool == 2 && slot == summary;
 
         foreach (var record in part.Records)
@@ -581,8 +583,24 @@ internal sealed class NativeCrossTabLayout
                 if (record.ReadMutf8String(0, out int after) is { Length: > 0 } && after + 3 <= record.Data.Length &&
                     Uses(record.Data[after], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(after + 1)))) return true;
             }
-            else if (record.Tag == 262 && record.ReadMutf8String(2, out _) is { } link && links.Contains(link)) return true;
+            else if (record.Tag is 262 or 196)
+            {
+                // A subreport link (from byte 2) and a field embedded in a text (from byte 0) store a name,
+                // then the pool and slot. Print resolves an embedded field by its name.
+                int at = record.Tag == 262 ? 2 : 0;
+                if (record.ReadMutf8String(at, out int used) is { } name && (links.Contains(name) ||
+                        at + used + 3 <= record.Data.Length && Uses(record.Data[at + used], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(at + used + 1)))))
+                    return true;
+            }
         }
+        if (NativeFieldPool.Locate(part.Payload, part.Records) is { } fieldPool)
+            foreach (var (kind, entries) in new[] { (NativeFieldPool.Summary, fieldPool.Entries(NativeFieldPool.Summary)),
+                         (NativeFieldPool.RunningTotal, fieldPool.Entries(NativeFieldPool.RunningTotal)) })
+                for (int i = 0; i < entries.Count; i++)
+                    if (!(kind == NativeFieldPool.Summary && i == summary) && NativeDatabaseFields.Nested(entries[i].Data, 126, out var body) &&
+                        NativeSummaryDefinition.Read(body) is { } other &&
+                        (Uses(other.Summarized.Pool, other.Summarized.Slot) || Uses(other.Secondary.Pool, other.Secondary.Slot)))
+                        return true;
         if (part.Controls.Any(c => c.GridId != control.Id && (c.FormulaOrdinal is int f && orders.Contains(f) ||
                 c.SummarySlot == summary || c.GridField is { } g && Uses(g.Pool, g.Slot))) ||
             NativeConditions.CountUses(part.Records).Keys.Any(orders.Contains)) return true;
