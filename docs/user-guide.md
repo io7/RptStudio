@@ -102,7 +102,7 @@ An 8.5 file opens for reading only. To edit it, make a copy in the newer format.
 5. Compare the SHA-256 of the original with your note. It is the same.
 6. Print the copy with rows that you know, and compare the values with a print from Crystal Reports before you use it.
 
-The review can name charts, cross-tabs, summaries, search formulas and table links. It does not name a group sort that uses a summary: such a sort can disappear without a warning. On 0.3.271, the copies of 23 public 8.5 reports had the same page count and the same text as Crystal's own prints in all 46 comparisons. Positions, fonts and graphics were not part of that comparison, and upgraded charts and cross-tabs can print several points away from Crystal's position. Some 8.5 files open for reading but cannot be converted.
+The review can name charts, cross-tabs, summaries, search formulas and table links. It does not name a group sort that uses a summary: such a sort can disappear without a warning. On 0.3.271, the copies of 23 public 8.5 reports had the same page count and the same text as Crystal's own prints in all 46 comparisons. Positions, fonts and graphics were not part of that comparison. The three charts and the cross-tab in those copies print within one point of the copies that Crystal upgraded itself. Crystal draws the category labels of the original 8.5 charts smaller, so there the columns can be up to 6 points longer. Some 8.5 files open for reading but cannot be converted.
 
 ## 6. What the version supports
 
