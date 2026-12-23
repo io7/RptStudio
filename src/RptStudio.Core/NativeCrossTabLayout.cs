@@ -79,8 +79,8 @@ internal sealed class NativeCrossTabLayout
         }
         var unique = part.DatabaseFields.Columns.GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && unique.Contains(PrintName(Column(f.Source))) &&
-                Column(f.Source) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
+        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && unique.Contains(PrintName(f.Column ?? Column(f.Source))) &&
+                (f.Column ?? Column(f.Source)) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
@@ -563,7 +563,28 @@ internal sealed class NativeCrossTabLayout
         var names = levels.Select(l => l.Level.NameSlot).ToHashSet();
         // Every grid names its group names "Row #1 Name" and so on, and two grids can share a summary
         // caption, so only the order formula names, which carry the grid number, identify this grid by name.
-        var links = levels.Select(l => "@" + OrderName(l.Row, plan.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var links = levels.Select(l => OrderName(l.Row, plan.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool Named(string name) => links.Contains(name.TrimStart('@'));
+        // The grid's own summary entry is in the field list, outside the grid's records.
+        int ownSummary = NativeFieldPool.Locate(part.Payload, part.Records)?.Entries(NativeFieldPool.Summary) is { } summaries &&
+            (uint)summary < summaries.Count ? summaries[summary].StreamOffset : -1;
+        // A running total's reset and evaluate conditions follow its summary frame: a kind, then for a
+        // change of field (1) or a formula (3) the referenced field.
+        bool TriggerUses(byte[] data, int at)
+        {
+            for (int n = 0; n < 2 && at < data.Length; n++)
+            {
+                int kind = data[at++];
+                if (kind is 1 or 3)
+                {
+                    if (NativeSummaryDefinition.ReadReference(data, ref at) is not { } reference) return false;
+                    if (Uses(reference.Pool, reference.Slot) || Named(reference.Name)) return true;
+                }
+                else if (kind == 2) at += 2;
+                else if (kind != 0) return false;
+            }
+            return false;
+        }
         bool Uses(byte pool, int slot) => pool == 1 && orders.Contains(slot) || pool == 4 && names.Contains(slot) || pool == 2 && slot == summary;
 
         foreach (var record in part.Records)
@@ -578,6 +599,16 @@ internal sealed class NativeCrossTabLayout
             {
                 if (levels.Any(l => NativeCrossTabRow.UsesAxisSlot(record, l.Level.NameSlot, l.Level.OrderSlot))) return true;
             }
+            // Summaries and running totals, in the field list or inside a chart, that summarize one of the
+            // grid's fields; a running total can also reset or evaluate on one.
+            else if (record.Tag is 127 or 128)
+            {
+                if (record.StreamOffset != ownSummary && NativeDatabaseFields.Nested(record.Data, 126, out var body) &&
+                    NativeSummaryDefinition.Read(body) is { } other &&
+                    (Uses(other.Summarized.Pool, other.Summarized.Slot) || Uses(other.Secondary.Pool, other.Secondary.Slot) ||
+                     Named(other.Summarized.Name) || Named(other.Secondary.Name) || record.Tag == 128 && TriggerUses(record.Data, 8 + body.Length)))
+                    return true;
+            }
             else if (record.Tag == 41)
             {
                 if (record.ReadMutf8String(0, out int after) is { Length: > 0 } && after + 3 <= record.Data.Length &&
@@ -588,19 +619,11 @@ internal sealed class NativeCrossTabLayout
                 // A subreport link (from byte 2) and a field embedded in a text (from byte 0) store a name,
                 // then the pool and slot. Print resolves an embedded field by its name.
                 int at = record.Tag == 262 ? 2 : 0;
-                if (record.ReadMutf8String(at, out int used) is { } name && (links.Contains(name) ||
+                if (record.ReadMutf8String(at, out int used) is { } name && (Named(name) ||
                         at + used + 3 <= record.Data.Length && Uses(record.Data[at + used], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(at + used + 1)))))
                     return true;
             }
         }
-        if (NativeFieldPool.Locate(part.Payload, part.Records) is { } fieldPool)
-            foreach (var (kind, entries) in new[] { (NativeFieldPool.Summary, fieldPool.Entries(NativeFieldPool.Summary)),
-                         (NativeFieldPool.RunningTotal, fieldPool.Entries(NativeFieldPool.RunningTotal)) })
-                for (int i = 0; i < entries.Count; i++)
-                    if (!(kind == NativeFieldPool.Summary && i == summary) && NativeDatabaseFields.Nested(entries[i].Data, 126, out var body) &&
-                        NativeSummaryDefinition.Read(body) is { } other &&
-                        (Uses(other.Summarized.Pool, other.Summarized.Slot) || Uses(other.Secondary.Pool, other.Secondary.Slot)))
-                        return true;
         if (part.Controls.Any(c => c.GridId != control.Id && (c.FormulaOrdinal is int f && orders.Contains(f) ||
                 c.SummarySlot == summary || c.GridField is { } g && Uses(g.Pool, g.Slot))) ||
             NativeConditions.CountUses(part.Records).Keys.Any(orders.Contains)) return true;
