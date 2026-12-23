@@ -237,6 +237,31 @@ public sealed class ComputedOperandTests
         Assert.Contains((await PrintAsync(doc)).Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
     }
 
+    // A detail field shows the page header's later run of the formula that both call. Its own first run is the one that fails.
+    [Fact]
+    public async Task AValueThatTheHeaderRunsAgainStillStopsThePrint()
+    {
+        var doc = Open(New.SetScript(new("", "Share", "Crystal", "Number", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; 6 / (n - 1)")));
+        doc = Place(Open(doc.SetScript(new("", "Top", "Crystal", "Number", "WhilePrintingRecords; {@Share}"))), "Page header", "TopField", "@Top", "Formula", 6000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; {@Share}");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Equal("@Share: " + Zero, error.Message);
+    }
+
+    // The failed condition loses the divisor that the header set. That does not make the footer's value a division by zero.
+    [Fact]
+    public async Task AVariableLostWithAFailedConditionIsNotADivisionByZero()
+    {
+        var doc = Place(Open(New.SetScript(new("", "Setup", "Crystal", "Number", "WhilePrintingRecords; Shared NumberVar share := 2; share"))),
+            "Report header", "SetupField", "@Setup", "Formula", 6000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; Shared NumberVar share; 1 / share", section: "Report footer");
+        int key = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", key), [new("Suppress", "false", Formula: "WhilePrintingRecords; 1 / (RecordNumber - 2) > 5", Syntax: "Crystal")])));
+        // More records than one request holds.
+        var print = await PrintAsync(doc, rows: Rows(Enumerable.Repeat("Ada", 600)));
+        Assert.Contains(print.Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
+    }
+
     // The condition of an object fails on row 2, and the value in the footer does not.
     [Fact]
     public async Task AFailedConditionIsNotTheFailureOfAValue()
