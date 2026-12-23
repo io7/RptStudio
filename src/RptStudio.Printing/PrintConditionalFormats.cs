@@ -67,8 +67,13 @@ internal static class PrintConditionalFormats
 
     internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
-    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report) =>
-        RdlCulture.Convert(() => ObjectSuppress(obj, report));
+    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report)
+    {
+        string? source = obj.SuppressFormula;
+        if (source != null) obj.SuppressFormula = PrintFieldNames.Text(report, source);
+        try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)); }
+        finally { obj.SuppressFormula = source; }
+    }
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
@@ -301,9 +306,6 @@ internal static class PrintConditionalFormats
             obj.Format = obj.Format with { ForeColor = token };
             return target;
         }
-
-        // Found by the token, which stays in the format when another pass replaces the object.
-        internal bool Places(ReportObject obj) => StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target) && target.Look != null;
 
         private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
 

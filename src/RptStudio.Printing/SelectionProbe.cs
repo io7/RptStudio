@@ -155,7 +155,7 @@ internal static class SelectionProbe
                 {
                     string sourceName = sort.TableName.Length == 0 ? sort.FieldName : sort.TableName + "." + sort.FieldName;
                     var field = fields.FirstOrDefault(f => string.Equals((string?)f.Element(ns + "DataField"), sourceName, StringComparison.OrdinalIgnoreCase));
-                    string name = (string?)field?.Attribute("Name") ?? RdlConverter.SubreportRdlName("", sort.FieldName.TrimStart('@'));
+                    string name = (string?)field?.Attribute("Name") ?? PrintFieldNames.Own(grouped, sourceName) ?? RdlConverter.SubreportRdlName("", sort.FieldName.TrimStart('@'));
                     return new XElement(ns + "SortBy", new XElement(ns + "SortExpression", $"=Fields!{name}.Value"),
                         sort.Direction == SortDirection.Descending ? new XElement(ns + "Direction", "Descending") : null);
                 }));

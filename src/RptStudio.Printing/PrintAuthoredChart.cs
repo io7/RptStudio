@@ -149,7 +149,7 @@ internal static class PrintAuthoredChart
     {
         var named = rows.Columns.Cast<DataColumn>().Where(c => string.Equals(c.ColumnName, field, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (named is [var exact]) return exact;
-        var found = Source(set, rows, Stored(set, RdlConverter.SubreportRdlName("", NativeChart.Column(field))));
+        var found = Source(set, rows, Stored(set, PrintFieldNames.Own(report, field) ?? RdlConverter.SubreportRdlName("", NativeChart.Column(field))));
         if (found == null || !found.ColumnName.Contains('.') || string.Equals(found.ColumnName, field, StringComparison.OrdinalIgnoreCase))
             return found;
         return PlacedFieldBindings.PhysicalField(report, field) is { } physical &&

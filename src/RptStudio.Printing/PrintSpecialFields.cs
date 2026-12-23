@@ -46,7 +46,7 @@ internal sealed class PrintSpecialFields : IDisposable
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
 
-    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed, PrintConditionalFormats.Plan? formats = null)
+    internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed)
     {
         var taken = report.Fields.SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -70,11 +70,8 @@ internal sealed class PrintSpecialFields : IDisposable
         }
 
         // The converter gives the cells of one field the settings of the first, also for the record number.
-        bool Repeats(Section section, string source)
-        {
-            var same = section.Objects.OfType<FieldObject>().Where(f => f.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)).ToArray();
-            return same.Length > 1 && same.Any(f => formats?.Places(f) == true);
-        }
+        static bool Repeats(Section section, string source) =>
+            section.Objects.OfType<FieldObject>().Count(f => f.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)) > 1;
 
         bool Renamed(string source) => shared.Contains(source) || Moment(source, layout, printed, null) != null;
         // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.

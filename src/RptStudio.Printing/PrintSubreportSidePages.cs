@@ -53,7 +53,7 @@ internal sealed partial class PrintSubreportEdges
                     OmitConnections = true, Description = name, RowSentinel = true, Root = report,
                     BlankWithoutRows = placement.SuppressBlank, TrailingRoomTwips = placement.Format is { BorderBottom: not 0 } ? 40 : 0
                 };
-                children[name] = RdlCulture.Convert(() => converter.Convert(child, name + "_"));
+                children[name] = PrintFieldNames.ConvertReport(report, () => converter.Convert(child, name + "_"), child);
                 if (spillsToSideSheet) sideChildren.Add(name);
                 else clippedChildren.Add(name);
             }

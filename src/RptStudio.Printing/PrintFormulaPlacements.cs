@@ -16,7 +16,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
 {
     private readonly List<(Section Band, int Index, FieldObject Original)> objects = [];
     private readonly List<(ReportDefinition Report, ReportField Alias)> aliases = [];
-    private readonly List<(string Name, ReportField Field)> copies = [];
+    private readonly List<(string Name, ReportField Field, ReportDefinition Report)> copies = [];
     private readonly List<(ReportObject Picture, string Name)> renamed = [];
     // No report has a field of this name.
     private readonly string copyPrefix = "RptStudioPlacement" + Guid.NewGuid().ToString("N") + "x";
@@ -89,33 +89,17 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
             }
         }
 
-        if (formats == null) return;
-        var pictures = report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>().Where(p => p.Name.Length > 0).ToArray();
-        var known = pictures.Select(formats.PictureName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        int number = 0;
-        foreach (var picture in pictures)
-            if (!names.Add(formats.PictureName(picture)))
-            {
-                string name;
-                do { name = "RptStudioPicture" + (++number).ToString(CultureInfo.InvariantCulture); } while (!known.Add(name));
-                renamed.Add((picture, picture.Name));
-                SetName(picture, formats.PictureNames[picture] = name);
-            }
-
-        // A field that is turned, placed or indented in one place needs a cell of its own in each of them.
-        // PrintSpecialFields names the special fields, which can share the name of a column. A date or time of the
-        // print has the name of a formula by now (PlacedReportClocks) and is copied like one.
-        var plan = formats;
+        // The converter writes a simple Details row one column per field name: the second placement of a field has the
+        // font, color and settings of the first, and a parameter, which is no field of the data, has nothing at all.
+        // Such a placement needs a field of its own. PrintSpecialFields names the special fields, which can share the
+        // name of a column. A date or time of the print has the name of a formula by now (PlacedReportClocks).
         var originals = new Dictionary<FieldObject, FieldObject>();
         var specials = layout.Sections.SelectMany(s => s.Objects, (s, o) => (s.FileIndex, o.PlacedSpecial?.ModelIndex, o.PlacedSpecial?.Source)).Where(p => p.ModelIndex != null).ToHashSet();
         foreach (var (section, band) in report.Sections.Index().Where(s => s.Item.Type == SectionType.Details))
             foreach (var group in band.Objects.Select((obj, index) => (Field: obj as FieldObject, Index: index))
                 .Where(p => p.Field is { SummaryFunction: null } && !specials.Contains((section, p.Index, p.Field.FieldName)))
-                .GroupBy(p => p.Field!.FieldName.TrimStart('@', '#'), StringComparer.OrdinalIgnoreCase).Where(g => g.Skip(1).Any()).ToArray())
-            {
-                if (!group.Any(p => plan.Places(p.Field!))) continue;
-                foreach (var (placed, index) in group.OrderBy(p => p.Field!.Bounds.Left).Skip(1))
+                .GroupBy(p => p.Field!.FieldName.TrimStart('@', '#'), StringComparer.OrdinalIgnoreCase).ToArray())
+                foreach (var (placed, index) in group.OrderBy(p => p.Field!.Bounds.Left).Skip(group.Key.StartsWith('?') ? 0 : 1))
                 {
                     var field = placed!;
                     if (Copied(field.FieldName) is not var (source, copy)) continue;
@@ -129,6 +113,19 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                     };
                     originals.Add((FieldObject)band.Objects[index], field);
                 }
+
+        if (formats == null) return;
+        var pictures = report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>().Where(p => p.Name.Length > 0).ToArray();
+        var known = pictures.Select(formats.PictureName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int number = 0;
+        foreach (var picture in pictures)
+            if (!names.Add(formats.PictureName(picture)))
+            {
+                string name;
+                do { name = "RptStudioPicture" + (++number).ToString(CultureInfo.InvariantCulture); } while (!known.Add(name));
+                renamed.Add((picture, picture.Name));
+                SetName(picture, formats.PictureNames[picture] = name);
             }
 
         // Crystal evaluates numeric formatting hooks for a placed numeric field before applying its object's Suppress.
@@ -211,13 +208,12 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                 RunningTotalField f => new RunningTotalField { Name = name, Kind = f.Kind, DataType = f.DataType, SummarizedFieldName = f.SummarizedFieldName, Function = f.Function,
                     EvaluateOn = f.EvaluateOn, EvaluateCondition = f.EvaluateCondition, EvaluateGroup = f.EvaluateGroup,
                     ResetOn = f.ResetOn, ResetCondition = f.ResetCondition, ResetGroup = f.ResetGroup },
-                ParameterField f => new ParameterField { Name = name, Kind = f.Kind, PromptText = f.PromptText, DataType = f.DataType, DateOnly = f.DateOnly, Currency = f.Currency,
-                    AllowMultipleValues = f.AllowMultipleValues, DefaultValue = f.DefaultValue, PickListValues = f.PickListValues },
+                ParameterField f => new FormulaField { Name = name, ResultType = f.DataType, DateOnly = f.DateOnly, FormulaText = "{?" + f.Name.TrimStart('?') + "}" },
                 _ => null
             };
             if (field == null || copy == null) return null;
-            copies.Add((name, field));
-            string mark = field switch { FormulaField => "@", RunningTotalField => "#", ParameterField => "?", _ => "" };
+            copies.Add((name, field, report));
+            string mark = copy switch { FormulaField => "@", RunningTotalField => "#", _ => "" };
             return (mark + name, copy);
         }
     }
@@ -236,30 +232,31 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var ns = doc.Root!.Name.Namespace;
         static string Name(XElement item) => (string?)item.Attribute("Name") ?? "";
-        doc.Descendants().Where(e => (e.Name == ns + "Field" || e.Name == ns + "ReportParameter") && Name(e).StartsWith(copyPrefix, StringComparison.Ordinal)).Remove();
+        doc.Descendants().Where(e => e.Name == ns + "Field" && Name(e).StartsWith(copyPrefix, StringComparison.Ordinal)).Remove();
         var fields = doc.Descendants(ns + "Field").ToArray();
         var read = new Dictionary<string, string>();
         foreach (var text in doc.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains(copyPrefix, StringComparison.Ordinal)).ToArray())
-            text.Value = Regex.Replace(text.Value, $@"\b(Fields!|Parameters!)({copyPrefix}\d+)\b", match =>
+            text.Value = Regex.Replace(text.Value, $@"\bFields!({copyPrefix}\d+)\b", match =>
             {
-                string name = match.Groups[2].Value;
-                if (!read.TryGetValue(name, out string? field)) read.Add(name, field = Original(copies.Find(c => c.Name == name).Field));
-                return match.Groups[1].Value + field;
+                string name = match.Groups[1].Value;
+                if (!read.TryGetValue(name, out string? field)) read.Add(name, field = Original(copies.Find(c => c.Name == name)));
+                return field;
             });
         return doc.ToString(SaveOptions.DisableFormatting);
 
-        string Original(ReportField field)
+        string Original((string Name, ReportField Field, ReportDefinition Report) copy)
         {
-            if (field is ParameterField) return RdlConverter.SubreportRdlName("", FormulaTranspiler.StripSapParamWrapper(field.Name));
+            var field = copy.Field;
+            if (field is ParameterField parameter) return "Parameters!" + RdlConverter.ParameterRdlName(parameter);
             if (field is not DatabaseField column)
             {
-                string name = RdlConverter.SubreportRdlName("", field.Name);
-                return fields.Select(Name).FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name;
+                string name = PrintFieldNames.Own(copy.Report, (field is FormulaField ? "@" : "#") + field.Name.TrimStart('@', '#')) ?? RdlConverter.SubreportRdlName("", field.Name);
+                return "Fields!" + (fields.Select(Name).FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name);
             }
             string source = DataField(null, column);
             string stored = fields.Where(f => (string?)f.Element(ns + "DataField") == source).Select(Name).FirstOrDefault() ?? RdlConverter.SubreportRdlName("", column.ColumnName);
             // A report that converts nulls reads the column under another name.
-            return fields.Where(f => ((string?)f.Element(ns + "Value"))?.StartsWith($"=IIf(Fields!{stored}.Value <> Nothing,", StringComparison.Ordinal) == true).Select(Name).FirstOrDefault() ?? stored;
+            return "Fields!" + (fields.Where(f => ((string?)f.Element(ns + "Value"))?.StartsWith($"=IIf(Fields!{stored}.Value <> Nothing,", StringComparison.Ordinal) == true).Select(Name).FirstOrDefault() ?? stored);
         }
     }
 
