@@ -151,6 +151,20 @@ public sealed class FormulaEvaluationTimeTests
             Assert.Contains("cannot use PageNumber.", Assert.Throws<ArgumentException>(() => legacy.SetScript(Selection(legacy, "Record selection", text))).Message);
     }
 
+    [Fact]
+    public void AValueTheStoredSelectionReadThroughAnotherFormulaIsStillRefused()
+    {
+        // @Listed holds a Basic array named like the custom function Items, which RptStudio takes
+        // for a call. A real call of Items is new, though the stored selection seems to read it.
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Listed", "Basic", "Boolean", "Dim items(3) As Number\nitems(1) = {ledger.id}\nformula = items(1) > 0")));
+        doc = ReportDocument.Open(doc.SetScript(Selection(doc, "Record selection", "{@Listed}")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Items", "Crystal", "Boolean", "Function (NumberVar n) PageNumber > n") { Kind = "Custom function" }));
+        var kept = ReportDocument.Open(doc.SetScript(Selection(doc, "Record selection", "{ledger.id} > 0 And {@Listed}")));
+        Assert.Equal("{ledger.id} > 0 And {@Listed}", kept.Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+        var error = Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, "Record selection", "{@Listed} And Items(1)")));
+        Assert.Contains("cannot use the custom function Items, which uses PageNumber.", error.Message);
+    }
+
     // The selection as a report from Crystal stores it: through a formula field that reads the
     // summary only after the selection names it.
     private static byte[] StoreWithoutCheck(ReportDocument doc, string text)

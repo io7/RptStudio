@@ -129,36 +129,41 @@ internal static partial class FormulaEvaluationTime
         Known known, HashSet<string> visiting)
     {
         foreach (string own in Own(formula, check, allow)) yield return own;
-        var named = RunningTotalFormulas.Named(part);
-        foreach (var reference in check.References.Where(r => r.Name.StartsWith('@')))
+        foreach (string name in FormulaNames(check))
+            foreach (string inner in FormulaValues(part, name, allow, known, visiting)) yield return inner;
+        foreach (string inner in FunctionValues(check.Calls, allow, known, visiting)) yield return inner;
+    }
+
+    private static IEnumerable<string> FormulaNames(FormulaEngine.Check check) =>
+        check.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]);
+
+    // The unavailable values a called formula field reads, named by the formula that reads them.
+    private static IEnumerable<string> FormulaValues(ReportDefinitionPart part, string name, Allow allow, Known known, HashSet<string> visiting)
+    {
+        if (!RunningTotalFormulas.Named(part).TryGetValue(name, out var called) || !visiting.Add(name)) yield break;
+        var calledCheck = known.Formula(called);
+        if (Unchecked(calledCheck))
         {
-            string name = reference.Name[1..];
-            if (!named.TryGetValue(name, out var called) || !visiting.Add(name)) continue;
-            var calledCheck = known.Formula(called);
-            if (Unchecked(calledCheck))
-            {
-                yield return $"{{@{called.Name}}}, which is too large for RptStudio to check";
-                continue;
-            }
-            // A called formula with an error still names what it reads, as far as the engine read it.
-            if (calledCheck.Error != null && !allow.HasFlag(Allow.InvalidFormulas))
-            {
-                yield return $"{{@{called.Name}}}, which is not a valid formula";
-                continue;
-            }
-            foreach (string inner in Values(part, called.Expression, calledCheck, allow, known, visiting))
-                yield return inner.StartsWith("{@", StringComparison.Ordinal) || inner.StartsWith("the custom function", StringComparison.Ordinal)
-                    ? inner : $"{{@{called.Name}}}, which uses {inner}";
+            yield return $"{{@{called.Name}}}, which is too large for RptStudio to check";
+            yield break;
         }
-        foreach (string inner in FunctionValues(check, allow, known, visiting)) yield return inner;
+        // A called formula with an error still names what it reads, as far as the engine read it.
+        if (calledCheck.Error != null && !allow.HasFlag(Allow.InvalidFormulas))
+        {
+            yield return $"{{@{called.Name}}}, which is not a valid formula";
+            yield break;
+        }
+        foreach (string inner in Values(part, called.Expression, calledCheck, allow, known, visiting))
+            yield return inner.StartsWith("{@", StringComparison.Ordinal) || inner.StartsWith("the custom function", StringComparison.Ordinal)
+                ? inner : $"{{@{called.Name}}}, which uses {inner}";
     }
 
     // The unavailable values that the custom functions read, also through the functions they call.
     // The engine names a function's parameters and a Basic array as it names PageNumber or a call:
     // a parameter or an array named like one is taken for it, and the message names the function.
-    private static IEnumerable<string> FunctionValues(FormulaEngine.Check check, Allow allow, Known known, HashSet<string> visiting)
+    private static IEnumerable<string> FunctionValues(IEnumerable<string> calls, Allow allow, Known known, HashSet<string> visiting)
     {
-        foreach (string call in check.Calls)
+        foreach (string call in calls)
         {
             if (!visiting.Add("()" + call) || known.Function(call) is not var (function, functionCheck)) continue;
             if (Unchecked(functionCheck))
@@ -168,7 +173,7 @@ internal static partial class FormulaEvaluationTime
             }
             foreach (string inner in Own(function, functionCheck, allow))
                 yield return $"the custom function {function.FunctionName ?? call}, which uses {inner}";
-            foreach (string inner in FunctionValues(functionCheck, allow, known, visiting)) yield return inner;
+            foreach (string inner in FunctionValues(functionCheck.Calls, allow, known, visiting)) yield return inner;
         }
     }
 
@@ -227,16 +232,31 @@ internal static partial class FormulaEvaluationTime
     {
         var allow = original.Purpose == 2 ? Allow.Variables | Allow.Summaries | Allow.Groups | Allow.InvalidFormulas : Allow.Variables | Allow.InvalidFormulas;
         var known = new Known(part);
-        var values = Values(part, formula, check, allow, known, new(StringComparer.OrdinalIgnoreCase));
+        var values = Routes(part, formula, check, allow, known);
         if (!string.IsNullOrWhiteSpace(original.Text) && CheckAll(part, [original.Expression])[0] is { Error: null } stored)
         {
             // Crystal names ignore case: {#plain} is the {#Plain} the stored selection read.
-            var before = Values(part, original.Expression, stored, allow, known, new(StringComparer.OrdinalIgnoreCase)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            values = values.Where(v => !before.Contains(v));
+            var before = Routes(part, original.Expression, stored, allow, known).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            values = values.Where(v => !before.Contains(v.Key));
         }
-        if (values.FirstOrDefault() is not { } value) return;
+        if (values.FirstOrDefault() is not ({ } _, { } value)) return;
         if (original.Purpose == 1)
             throw new ArgumentException($"The record selection cannot use {value}. Records are selected while they are read, before that value is known.");
         throw new ArgumentException($"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.");
+    }
+
+    // Each unavailable value with the reference of the selection's own text that reaches it: a value
+    // the stored selection read through one formula or function is not taken as read through
+    // another. Each reference is followed on its own, so the order of the references does not matter.
+    private static IEnumerable<(string Key, string Message)> Routes(ReportDefinitionPart part, ReportFormula formula, FormulaEngine.Check check,
+        Allow allow, Known known)
+    {
+        foreach (string own in Own(formula, check, allow)) yield return (own, own);
+        foreach (string name in FormulaNames(check))
+            foreach (string inner in FormulaValues(part, name, allow, known, new(StringComparer.OrdinalIgnoreCase)))
+                yield return ("@" + name + " " + inner, inner);
+        foreach (string call in check.Calls)
+            foreach (string inner in FunctionValues([call], allow, known, new(StringComparer.OrdinalIgnoreCase)))
+                yield return ("()" + call + " " + inner, inner);
     }
 }
