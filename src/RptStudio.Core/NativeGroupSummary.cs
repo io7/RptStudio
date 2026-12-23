@@ -121,16 +121,18 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         var weight = Sources.SingleOrDefault(s => s.Source == request.SecondaryField);
         if (function.Argument == "Weight" ? weight is not { Numeric: true } : request.SecondaryField != null)
             throw new ArgumentException(function.Argument == "Weight" ? "Choose a number field for the weight." : "Only a weighted average takes a second field.");
-        // Print reads "Net-Amount" and "Net_Amount" of one table as the same field, and "@Rate" and "Rate" too.
-        static string PrintedAs(string field)
-        {
-            int column = field.IndexOf('.') + 1;
-            return field[..column] + NativeCrossTabLayout.PrintName(field[(field.Length > column + 1 && field[column] is '@' or '#' ? column + 1 : column)..]);
-        }
+        // Print reads "Net-Amount" and "Net_Amount" of one table as the same field, and does not find a column such as "@Rate".
+        static string Column(string field) => field[(field.IndexOf('.') + 1)..];
+        static string PrintedAs(string field) => field[..(field.IndexOf('.') + 1)] + NativeCrossTabLayout.PrintName(Column(field));
         if (shareOf != null || weight != null || !source.Numeric && function.TextAndDates)
-            foreach (var used in new[] { source, weight }.OfType<SummarySource>())
-                if (Sources.FirstOrDefault(s => s != used && PrintedAs(s.Source).Equals(PrintedAs(used.Source), StringComparison.OrdinalIgnoreCase)) is { } twin)
-                    throw new ArgumentException($"RptStudio cannot calculate this {(shareOf != null ? "percentage" : function.Name == "WeightedAverage" ? "weighted average" : function.Name.ToLowerInvariant())}: {used.Source} and {twin.Source} print under the same name.");
+            foreach (string used in new[] { source, weight }.OfType<SummarySource>().Select(s => s.Source))
+            {
+                string kind = shareOf != null ? "percentage" : weight != null ? "weighted average" : function.Name.ToLowerInvariant();
+                if (Column(used) is ['@' or '#' or '?' or '%', ..])
+                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: it does not print a column name such as {used}.");
+                if (part.DatabaseFields.Declared.FirstOrDefault(f => f.Source != used && PrintedAs(f.Source).Equals(PrintedAs(used), StringComparison.OrdinalIgnoreCase)) is { } twin)
+                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: {used} and {twin.Source} print under the same name.");
+            }
         int parameter = function.Check(request.Parameter);
         var measure = part.DatabaseFields.Resolve(source.Source);
         var added = new List<byte[]>();

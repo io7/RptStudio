@@ -86,7 +86,7 @@ internal sealed class NativeReportFields
                 if (Printed(summary, field) is { } printed)
                     result.printedSummaries.Add(slot, printed with
                     {
-                        Source = field?.Source ?? (summary.Summarized.Pool == 1 ? "@" + summary.Summarized.Name.TrimStart('@') : null),
+                        Source = field?.Source ?? (IsFormula(summary.Summarized) ? "@" + summary.Summarized.Name.TrimStart('@') : null),
                         // The entry ends in Int16 1 and the number of the group.
                         Owner = summaries[slot].Data is [.., 0, 1, var high, var low] ? high << 8 | low : null
                     });

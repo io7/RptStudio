@@ -21,7 +21,7 @@ public sealed class GroupPercentageTests
         ("South", "Delta", null, 2, null),
         ("South", "Gamma", 10, 4, "plum"), ("South", "Gamma", null, 1, "lime")
     ];
-    private const int WeightSlot = 3, ItemSlot = 4;
+    private const int AmountSlot = 2, WeightSlot = 3, ItemSlot = 4;
     private const string Share = "Percentage of Sum of sales.amount";
 
     private static byte[] TwoLevels()
@@ -347,6 +347,24 @@ public sealed class GroupPercentageTests
         }
     }
 
+    // A report footer without a field is laid out in another way: its texts would join in one line.
+    [Theory, InvariantCulture]
+    [InlineData("sales.missing", 9)]
+    [InlineData("sales.amount", AmountSlot)]
+    public async Task ASummaryThatIsNotCalculatedLeavesTheReportFooterAsItIs(string field, int slot)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] saved = doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 3600, 240)) { Binding = "sales.amount" });
+        saved = Stored(saved, 0, true, Share, 0, shareOf: 0, summarized: new(field, 0, slot));
+        foreach (var (name, top) in new[] { ("Grand", 600), ("Total", 1200) })
+            saved = ReportDocument.Open(saved).InsertControl(new("", footer, "Text", name, new(4000, top, 1400, 240)) { Text = name });
+        var print = await Print(saved, Rows(Sales));
+        string[] lines = Lines(PrintedReport.ReadPage(print.Pdf, 1).Text);
+        Assert.Equal(field == "sales.missing" ? ["Grand", "Total"] : ["100.00", "Grand", "Total"], lines[^(field == "sales.missing" ? 2 : 3)..]);
+        Assert.Equal(field == "sales.missing" ? 1 : 0, print.Warnings.Count);
+    }
+
     [Fact, InvariantCulture]
     public async Task AShareWhoseStoredFieldIsMissingIsNotTakenFromTheCaption()
     {
@@ -493,12 +511,14 @@ public sealed class GroupPercentageTests
         Assert.Contains("sales.Net_Amount and sales.Net-Amount print under the same name", error.Message, StringComparison.Ordinal);
 
         report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("Item-Code", TableColumnType.Text),
-            new("Item_Code", TableColumnType.Text), new("@Rate", TableColumnType.Number), new("Rate", TableColumnType.Number), new("weight", TableColumnType.Number)]);
+            new("Item_Code", TableColumnType.Text), new("@Rate", TableColumnType.Number), new("_Rate", TableColumnType.Number), new("weight", TableColumnType.Number)]);
         report = ReportDocument.Open(report).InsertGroup(new("", "sales.city", "Ascending"));
         error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Item-Code", "Maximum")));
         Assert.Contains("cannot calculate this maximum: sales.Item-Code and sales.Item_Code print under the same name", error.Message, StringComparison.Ordinal);
-        foreach (var (field, weight) in new[] { ("sales.@Rate", "sales.weight"), ("sales.Rate", "sales.weight"), ("sales.weight", "sales.@Rate") })
-            Assert.Contains("print under the same name", Assert.Throws<ArgumentException>(() =>
+        foreach (var (field, weight, reason) in new[] { ("sales.@Rate", "sales.weight", "does not print a column name such as sales.@Rate"),
+            ("sales.weight", "sales.@Rate", "does not print a column name such as sales.@Rate"),
+            ("sales._Rate", "sales.weight", "sales._Rate and sales.@Rate print under the same name") })
+            Assert.Contains(reason, Assert.Throws<ArgumentException>(() =>
                 Add(report, new(":g0", field, "WeightedAverage", SecondaryField: weight))).Message, StringComparison.Ordinal);
     }
 
