@@ -189,6 +189,44 @@ public sealed class ComputedOperandTests
         Assert.EndsWith("ecord selection on row 2: " + Zero, error.Message);
     }
 
+    // The records of an on-demand subreport count when someone opens it.
+    [Fact]
+    public async Task AnOnDemandSubreportDoesNotStopItsParent()
+    {
+        var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Who", TableColumnType.Text)])), "Details", "WhoField", "Lead.Who", null, 9000);
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200))
+            { Report = Select(New, "{Crew.Units} / {Crew.Low} > 0").SaveDesign(new()), ReportName = "Lines.rpt" }));
+        var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines");
+        byte[] file = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Lead.Who"] = "BEA" } }, subreports = new Dictionary<string, object?> { ["Lines"] = Rows() }
+        });
+        var link = Assert.Single((await RptStudio.Printing.PrintedReport.RenderAsync(file, data)).Links);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => RptStudio.Printing.SubreportPreview.RenderAsync(file, data, [link.Target]));
+        Assert.Equal("Record selection on row 2: " + Zero, error.Message);
+    }
+
+    // The running total Share is never zero. The formula Share is, on row 2.
+    [Fact]
+    public async Task ARunningTotalIsNotTheFormulaOfTheSameName()
+    {
+        var doc = Open(Open(New.InsertRunningTotal(new("", "Share", "Crew.Units", "Sum"))).SetScript(new("", "Share", "Crystal", "Number", "{Crew.Low}")));
+        var (text, _) = await PrintAsync(Formula(doc, "Number", "RecordNumber / {#Share}"));
+        Assert.Equal(["1.00", "0.67", "0.43", "0.27", "0.16", "0.10"], text.Split('\n').Select(line => line.Split(' ')[0]));
+    }
+
+    // The condition of an object fails on row 2, and the value in the footer does not.
+    [Fact]
+    public async Task AFailedConditionIsNotTheFailureOfAValue()
+    {
+        var doc = Open(New.SetScript(new("", "Ratio", "Crystal", "Number", "WhilePrintingRecords; 1 / (RecordNumber - 2)")));
+        doc = Formula(doc, "Number", "WhilePrintingRecords; {@Ratio} * 8", section: "Report footer");
+        int key = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", key), [new("Suppress", "false", Formula: "WhilePrintingRecords; {@Ratio} > 5", Syntax: "Crystal")])));
+        Assert.Contains((await PrintAsync(doc)).Warnings, w => w.Contains(Zero, StringComparison.Ordinal));
+    }
+
     // No record supplies an amount, so only a division among constants fails.
     [Fact]
     public async Task AReportWithoutRecordsReportsOnlyAConstantDivision()

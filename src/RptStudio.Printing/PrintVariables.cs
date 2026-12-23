@@ -1447,11 +1447,14 @@ internal sealed partial class PrintVariables
             JsonElement Result(int index) => index == StaticResult || Missing(index) ? DefaultAttribute : computed[index];
             if (failure != null)
             {
-                // A value that divides by zero, itself or in a formula it calls, stops the print. A format keeps its saved setting.
+                // The first result that is missing belongs to the formula that failed. A value that divides by zero there,
+                // itself or in a formula it calls, stops the print. A format keeps its saved setting.
+                var failed = cellsToFormat.SelectMany(cell => cell.Results.Where(Missing).Select(index => (Index: index, Site: placements[cell.Printed.Placement])))
+                    .OrderBy(result => result.Index).Take(1);
                 bool Divides(Placement site, int id) => scripts[id].Property is null or PrintTextElements.PrintedValue &&
                     (site.CallsByScript.GetValueOrDefault(id)?.Helpers ?? []).Select(h => h.Script).Append(id)
                         .Any(script => failure == "@" + scripts[script].Name + PrintDivisions.Message);
-                if (cellsToFormat.Any(cell => cell.Results.Where(Missing).Any(index => Divides(placements[cell.Printed.Placement], events[index].Script)))) DivisionError = failure;
+                if (failed.Any(result => Divides(result.Site, events[result.Index].Script))) DivisionError = failure;
                 // Count each format once per placement, even when a cell spans pages.
                 var dropped = cellsToFormat.SelectMany(cell => cell.Results).Where(Missing)
                     .ToLookup(index => oneSymbolScripts.GetValueOrDefault(events[index].Script));

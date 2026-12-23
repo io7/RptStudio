@@ -251,8 +251,9 @@ internal static partial class PrintScripts
                     if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         // A null field ends the formula, also in {field} <> "text". The report engine's filter keeps that record.
                         (NeedsRecordInterpreter(filter) || filter is { Error: null, ExcludedText: true } || references.Any(interpret.Contains) ||
-                            // Only the main report's own filter can be checked beside the report engine.
-                            definition != report && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains))))
+                            // Only the main report's own filter can be checked beside the report engine. An error in an
+                            // on-demand subreport waits until someone opens it.
+                            definition != report && PrintData.Descendants(report).Any(s => s.Report == definition && !s.OnDemand) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains))))
                     {
                         string name = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains) ? "RptStudioRecordSelection" : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
@@ -302,7 +303,8 @@ internal static partial class PrintScripts
         var totals = scope.RunningTotalDefinitions;
         var bindings = objects.OfType<FieldObject>().Select(o => o.FieldName)
             .Concat(objects.OfType<CrossTabObject>().SelectMany(g => g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))))
-            .Concat(objects.OfType<SubreportObject>().SelectMany(s => s.Links.Values)).Concat(objects.OfType<ImageObject>().Select(o => o.FieldName))
+            .Concat(objects.OfType<SubreportObject>().SelectMany(s => s.Links.Values.Append(s.OnDemandCaptionFormula ?? "")))
+            .Concat(designs.Select(o => o.PreviewTabCaptionField ?? "")).Concat(objects.OfType<ImageObject>().Select(o => o.FieldName))
             .Concat(objects.OfType<ChartObject>().SelectMany(c => c.CategoryFields.Append(c.SeriesField)))
             .Concat(definition.Groups.SelectMany(g => new[] { g.FieldName, g.TopN?.FieldName ?? "" })).Concat(definition.SortFields.Select(s => s.FieldName))
             .Concat(designs.SelectMany(o => o.Chart?.FormulaInputs ?? []))
@@ -310,7 +312,7 @@ internal static partial class PrintScripts
         var texts = objects.OfType<TextObject>().Select(o => o.Text).Concat(objects.Select(o => o.SuppressFormula ?? ""))
             .Concat(scope.Sections.SelectMany(s => s.StoredFormatRules ?? []).Concat(designs.SelectMany(o => o.StoredFormatRules ?? [])).Select(r => r.Expression.Text))
             .Concat(designs.Select(o => o.StoredSuppression?.Text ?? "")).Concat(totals.SelectMany(t => new[] { t.Evaluate.Formula?.Text ?? "", t.Reset.Formula?.Text ?? "" }))
-            .Concat(objects.OfType<SubreportObject>().Select(s => s.OnDemandCaptionFormula ?? "")).Concat(definition.Groups.Select(g => g.SortOrderFormula ?? ""))
+            .Concat(definition.Groups.Select(g => g.SortOrderFormula ?? ""))
             .Append(selection).Append(definition.RecordSelectionFormula ?? "").Append(definition.GroupSelectionFormula ?? "");
         return bindings.Concat(texts.SelectMany(text => FormulaReference().Matches(text).Select(m => m.Groups[1].Value)))
             .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);

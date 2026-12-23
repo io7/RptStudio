@@ -82,8 +82,10 @@ impl Source<'_> {
             NodeKind::Unary { expr, .. } => self.reads(expr, fields)?,
             NodeKind::Call { name, args } => match name.to_lowercase().as_str() {
                 "iif" | "switch" | "choose" => self.reads(args.first()?, fields)?,
-                // These read another record, and a null test reads no value.
-                "previous" | "next" | "groupname" => {}
+                // Another record can be missing or null, and the condition cannot tell.
+                "previous" | "next" => return None,
+                // A null group has a name, and a null test reads no value.
+                "groupname" => {}
                 name if name.ends_with("isnull") || summarizes(name, args) => {}
                 _ => {
                     for arg in args {

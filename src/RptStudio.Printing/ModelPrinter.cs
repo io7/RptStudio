@@ -154,6 +154,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         var names = PrintRunningTotalNames.Choose(printModel);
         var runningTotals = overrides.Data == null ? null : PrintRunningTotals.Plan(printModel, layout, names);
         PrintRunningTotalNames.Bind(printModel, names);
+        var totalNames = new Dictionary<ReportDefinition, Dictionary<string, string>?> { [printModel] = names };
         // Each embedded subreport computes its own running totals, for each instance it prints.
         var childTotals = new Dictionary<ReportDefinition, PrintRunningTotals>();
         foreach (var child in PrintData.Descendants(printModel).Select(s => s.Report).OfType<ReportDefinition>().Distinct())
@@ -162,6 +163,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (subreportData.Count > 0 && PrintRunningTotals.Plan(child, scopes?.GetValueOrDefault(child).Layout, childNames) is { } childPlan)
                 childTotals[child] = childPlan;
             PrintRunningTotalNames.Bind(child, childNames);
+            totalNames[child] = childNames;
         }
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
@@ -177,7 +179,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         statistics.Mark(definition, scope.Layout, ref formats);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
-                        divisions.Mark(definition, scope.Layout, definition == printModel, ref formats);
+                        divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));

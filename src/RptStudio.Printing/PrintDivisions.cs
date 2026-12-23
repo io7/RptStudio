@@ -18,7 +18,7 @@ internal sealed partial class PrintDivisions : IDisposable
 
     internal bool Active => markers.Count > 0;
 
-    internal void Mark(ReportDefinition report, ReportLayout layout, bool main, ref PrintConditionalFormats.Plan? formats)
+    internal void Mark(ReportDefinition report, ReportLayout layout, bool main, Dictionary<string, string>? totalNames, ref PrintConditionalFormats.Plan? formats)
     {
         if (!layout.Formulas.Values.Any(f => PrintScripts.MayNeedOperations(f.Text))) return;
         var placed = report.Sections.SelectMany(section => section.Objects.OfType<FieldObject>()
@@ -27,7 +27,9 @@ internal sealed partial class PrintDivisions : IDisposable
         if (placed.Count == 0) return;
 
         // A null field ends a formula, unless the formula or the report takes it as zero or an empty text.
-        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => report.ConvertDatabaseNulls ? p.Value with { DefaultValuesForNulls = true } : p.Value, StringComparer.OrdinalIgnoreCase);
+        // A running total has another name in the print when a column or a formula shares its own.
+        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
+            DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }, StringComparer.OrdinalIgnoreCase);
         var names = formulas.Keys.ToArray();
         var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);

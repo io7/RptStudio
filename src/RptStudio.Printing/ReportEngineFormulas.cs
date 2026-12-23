@@ -24,7 +24,8 @@ internal static partial class ReportEngineFormulas
         if (names == null || names.Compared.Count + names.Divided.Count == 0) return;
         var open = report.Fields.OfType<ParameterField>().Where(p => !answered(p)).Select(p => "?" + p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (open.Count == 0) return;
-        foreach (var field in report.Fields.OfType<FormulaField>().Where(f => names.Compared.Contains(f.Name) || f.Name.StartsWith(DividedSelection, StringComparison.Ordinal)).ToArray())
+        foreach (var field in report.Fields.OfType<FormulaField>().Where(f => names.Compared.Contains(f.Name) ||
+            names.Divided.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray())
         {
             var source = layout.Formulas.GetValueOrDefault(field.Name) ?? new(field.FormulaText);
             if (!PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).Any(check => check.References.Any(r => open.Contains(r.Name)))) continue;
