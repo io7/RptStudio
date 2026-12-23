@@ -184,18 +184,27 @@ public sealed class ChartAuthoringPrintTests
     // The axis of a very small value still has a step above zero, and a value that a decimal cannot
     // add up or leave room above is named.
     [Theory, InvariantCulture]
-    [InlineData("0.0000000000000000000000000001", "0.0000000000000000000000000001", null)]
-    [InlineData("0.00000000000000000000001", "0", null)]
-    [InlineData("400000000000000000000000000", "-400000000000000000000000000", null)]
-    [InlineData("60000000000000000000000000000", "60000000000000000000000000000", "Not printed: A value is too large for RptStudio to chart.")]
-    [InlineData("9000000000000000000000000000", "0", "Not printed: A value is too large for RptStudio to chart.")]
-    public async Task AVerySmallOrLargeValueDoesNotStopThePrint(string first, string second, string? note)
+    [InlineData("0.0000000000000000000000000001", "Q1", "0", "1E-26")]
+    [InlineData("0.00000000000000000000001", "Q1", "0", "2E-24")]
+    [InlineData("0.000000000004", "Q1", "0", "4E-12")]
+    [InlineData("0.00000000004", "Q1", "0", "0.00000000004")]
+    [InlineData("400000000000000000000000000", "Q2", "-400000000000000000000000000", "-400000000000000000000000000")]
+    [InlineData("900000000000000000000000000", "Q2", "900000000000000000000000000", "1000000000000000000000000000")]
+    [InlineData("60000000000000000000000000000", "Q1", "60000000000000000000000000000", null)]
+    [InlineData("9000000000000000000000000000", "Q1", "0", null)]
+    public async Task AVerySmallOrLargeValueDoesNotStopThePrint(string first, string quarter, string second, string? tick)
     {
         var doc = Placed("Bar", "Sales.Planned");
-        var data = JsonDocument.Parse($$"""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":{{first}}},{"Sales.Quarter":"Q1","Sales.Planned":{{second}}}]}""").RootElement;
-        string text = Text(await Print(doc, data));
-        if (note == null) Assert.DoesNotContain("Not printed", text);
-        else Assert.Contains(note, text);
+        var data = JsonDocument.Parse($$"""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":{{first}}},{"Sales.Quarter":"{{quarter}}","Sales.Planned":{{second}}}]}""").RootElement;
+        var page = await Print(doc, data);
+        if (tick == null)
+        {
+            Assert.Contains("Not printed: A value is too large for RptStudio to chart.", Text(page));
+            return;
+        }
+        Assert.DoesNotContain("Not printed", Text(page));
+        Assert.Contains(page.GetWords(), w => w.Text == tick);
+        Assert.Contains(page.Paths, p => p.IsFilled && Hex(p.FillColor) == Planned);
     }
 
     // RptStudio prints its charts in the main report. In an embedded copy a chart of two values,

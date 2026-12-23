@@ -45,7 +45,8 @@ INSERT INTO dbo.Entries (SequenceNo, Label, Credit, ReferenceNo, Sent, Posted, N
     $null = $command.ExecuteNonQuery()
     $command.CommandText = @'
 CREATE VIEW dbo.[Moments] AS
-SELECT SequenceNo, Sent AS [OnDate], CAST(Sent AS datetime) AS [Midnight], DATEADD(minute, SequenceNo, CAST(Sent AS datetime2)) AS [Later],
+SELECT SequenceNo, Sent AS [OnDate], CAST(Sent AS datetime2) AS [Midnight], CAST(Sent AS datetime) AS [Stamp], CAST(Sent AS smalldatetime) AS [Short],
+    DATEADD(minute, SequenceNo, CAST(Sent AS datetime2)) AS [Later],
     CAST(DATEADD(ms, 250, CAST(Sent AS datetime2(3))) AS datetime2(3)) AS [Fraction], CAST(DATEADD(minute, SequenceNo, 0) AS time) AS [Clock],
     TODATETIMEOFFSET(CAST(Sent AS datetime2), '+02:00') AS [Zoned]
 FROM dbo.Entries

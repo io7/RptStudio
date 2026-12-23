@@ -136,9 +136,8 @@ internal static class ReportScripts
         if (!function && original is { Purpose: 0 } && ResultKind(original.ResultCode) != result &&
             UsedBySubreportLink(part, original, root))
             throw new ArgumentException("This formula is used by a subreport link and cannot change its result type.");
-        if (!function && original is { Purpose: 0 } && Numeric(ResultKind(original.ResultCode)) && !Numeric(result) &&
-            RunningTotalOptions.NumberTotalOf(part, "@" + original.Name) is { } total)
-            throw new ArgumentException($"The running total {{#{total}}} calculates with this formula and needs a number. Change the running total first.");
+        if (original is { Purpose: 0 or 11 } && TotalWithoutNumber(part, original.Name, function ? null : result, functions) is { } total)
+            throw new ArgumentException($"The running total {{#{total}}} calculates with this {(function ? "function" : "formula")} and needs a number. Change the running total first.");
         var deps = new List<FormulaDependency>();
         var declarations = new List<byte[]>();
         int lastDb = -1;
@@ -201,7 +200,38 @@ internal static class ReportScripts
         return false;
     }
 
-    private static bool Numeric(int resultKind) => Types[resultKind] is "Number" or "Currency";
+    // The running total that calculates with a number today and would get another type after this edit. The edit can
+    // reach it through other formulas: a sum of @Copy, where @Copy is {@Net}. A sum of a text prints zero.
+    private static string? TotalWithoutNumber(ReportDefinitionPart part, string name, int? result, Dictionary<string, ReportFormula> functions)
+    {
+        var sums = RunningTotalOptions.NumberFields(part).Where(s => s.Field.StartsWith('@')).ToArray();
+        if (sums.Length == 0) return null;
+        var formulas = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0).GroupBy(f => "@" + f.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var before = Kinds(Functions(part), null);
+        var after = Kinds(functions, result);
+        return sums.FirstOrDefault(s => Numeric(before.GetValueOrDefault(s.Field)) && after.GetValueOrDefault(s.Field) is not 0 and var kind && !Numeric(kind)).Total;
+
+        static bool Numeric(int kind) => kind is 1 or 2;
+
+        Dictionary<string, int> Kinds(Dictionary<string, ReportFormula> callees, int? edited)
+        {
+            var kinds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (field, kind) in part.ScriptTypes) kinds[field] = kind;
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (edited is int changed && visited.Add("@" + name)) kinds["@" + name] = changed;
+            foreach (var sum in sums) Visit(sum.Field);
+            return kinds;
+
+            void Visit(string field)
+            {
+                if (!formulas.TryGetValue(field, out var formula) || !visited.Add(field)) return;
+                foreach (var dependency in formula.Dependencies.Where(d => d.Name.StartsWith('@'))) Visit(dependency.Name);
+                var check = FormulaEngine.CheckFormulas([formula.Expression], kinds, callees)[0];
+                if (check.Error == null && check.ResultKind != 0) kinds[field] = check.ResultKind;
+            }
+        }
+    }
 
     private static bool UsedBySubreportLink(ReportDefinitionPart part, NativeFormula formula, ReportDefinitionPart? root)
     {

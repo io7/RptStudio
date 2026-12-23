@@ -53,6 +53,9 @@ public sealed class ChartAuthoringTests
     [InlineData("Year:Integer Amount:Number", "Year", "Amount")]
     [InlineData("Amount:Number Year:Integer", "Year", "Amount")]
     [InlineData("Year:Integer Region:Text Amount:Decimal", "Region", "Amount")]
+    [InlineData("AccountId:Integer Region:Text Revenue:Decimal", "Region", "Revenue")]
+    [InlineData("AccountId:Integer Revenue:Number", "AccountId", "Revenue")]
+    [InlineData("Actual:Number Planned:Number Year:Integer", "Year", "Actual")]
     [InlineData("Planned:Number Actual:Number", "Planned", "Actual")]
     [InlineData("Year:Integer Week:Integer", "Year", "Week")]
     public void ANewChartFindsItsOwnFields(string columns, string category, string value)

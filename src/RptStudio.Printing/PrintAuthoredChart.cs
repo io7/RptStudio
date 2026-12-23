@@ -144,8 +144,8 @@ internal static class PrintAuthoredChart
                 list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
         }
         catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
-        // No stack is higher than all values together. The axis needs room above it in a decimal.
-        if (series.SelectMany(s => s.Values).Sum(v => Math.Abs((double)(v ?? 0))) > MostValue)
+        // A stack is as high as its category's values together, and the axis and a pie's total need room in a decimal.
+        if (Enumerable.Range(0, list.Length).Any(c => series.Sum(s => Math.Abs((double)(s.Values[c] ?? 0))) > MostValue))
             return (Data.Empty, "A value is too large for RptStudio to chart.");
         return (new(list.Select(g => g.Label).ToArray(), series, uncategorised), null);
     }
@@ -367,7 +367,9 @@ internal static class PrintAuthoredChart
         var ends = bands.Cast<(decimal From, decimal To)?>().Where(b => b != null).SelectMany(b => new[] { b!.Value.From, b.Value.To }).ToArray();
         var (low, high, step) = type.Percent ? (0m, 100m, 20m) : Scale(ends.DefaultIfEmpty(0).Min(), ends.DefaultIfEmpty(0).Max());
         int divisions = (int)((high - low) / step);
-        string Tick(decimal v) => v.ToString("0.############", CultureInfo.InvariantCulture) + (type.Percent ? "%" : "");
+        // Twelve decimal places do not tell the ticks of a smaller step apart.
+        string format = step < 0.000000000001m ? "0.###E+0" : "0.############";
+        string Tick(decimal v) => (v == 0 ? "0" : v.ToString(format, CultureInfo.InvariantCulture)) + (type.Percent ? "%" : "");
         double labelSize = labelFont.SizePt!.Value, valueSize = valueFont.SizePt!.Value;
         if (definition.ValueAxis.Length > 0)
         {

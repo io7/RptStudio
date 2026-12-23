@@ -73,7 +73,7 @@ async function exercise(folder) {
   const dates = await create('Moments','SequenceNo');
   const moments = JSON.parse((await dates.print()).refreshedData).tables.Moments;
   assert.deepEqual(moments.map(r => r.Midnight),['2026-10-07T00:00:00',null,'2026-10-09T00:00:00']);
-  for (const column of ['OnDate','Midnight','Later','Fraction','Clock','Zoned']) {
+  for (const column of ['OnDate','Midnight','Stamp','Short','Later','Fraction','Clock','Zoned']) {
     const list = await run('parameter-list',Buffer.alloc(0),{type:'String',current:[],replace:false,
       source:{sqlServer:connection,object:dates.selection.table,valueColumn:column}});
     assert.deepEqual(list.values.map(v => v.value),[...new Set(moments.map(r => r[column]).filter(v => v != null))].sort(),column);
