@@ -83,7 +83,13 @@ internal sealed class NativeReportFields
                 if (!NativeDatabaseFields.Nested(summaries[slot].Data, 126, out var body) || NativeSummaryDefinition.Read(body) is not { } summary) continue;
                 var field = Declared(summary.Summarized);
                 if (field != null) result.summarySources.Add(slot, field.Source);
-                if (Printed(summary, field) is { } printed) result.printedSummaries.Add(slot, printed);
+                if (Printed(summary, field) is { } printed)
+                    result.printedSummaries.Add(slot, printed with
+                    {
+                        Source = field?.Source ?? (summary.Summarized.Pool == 1 ? "@" + summary.Summarized.Name.TrimStart('@') : null),
+                        // The entry ends in Int16 1 and the number of the group.
+                        Owner = summaries[slot].Data is [.., 0, 1, var high, var low] ? high << 8 | low : null
+                    });
             }
         }
         if (part.Controls.Any(c => c.GridField.HasValue))
@@ -118,7 +124,8 @@ internal sealed class NativeReportFields
             bool ranked = CrossTabCalculation.Find(summary.Operation) is { Code: >= 13 } calculation && field is { NativeType.Type: <= 7 } &&
                 CrossTabStatistics.Supports(new("", calculation.Function) { Parameter = summary.Parameter });
             if (summary.ShareOf is int share)
-                return summary.Operation <= 9 || ranked ? new(summary.Operation, summary.Parameter, share)
+                return summary.Operation is <= 6 or 9 || summary.Operation is 7 or 8 && field != null || ranked
+                    ? new(summary.Operation, summary.Parameter, share)
                     : new(summary.Operation, Problem: "RptStudio calculates its percentage only from a number field of the database.");
             return field != null && (summary.Operation is 7 or 8 || ranked) ? new(summary.Operation, summary.Parameter) : null;
         }

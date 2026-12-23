@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -26,7 +27,20 @@ internal static class PrintGroupStatistics
     static PrintGroupStatistics() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintGroupStatistics));
 
     // The summaries of one print that are calculated here, by the style token that marks each placement.
-    private static readonly ConditionalWeakTable<PrintConditionalFormats.Plan, Dictionary<string, PrintedSummary>> Marked = new();
+    private sealed class Marks(List<string> warnings)
+    {
+        internal Dictionary<string, (PrintedSummary Summary, string Place)> Placements { get; } = [];
+
+        // Leave the placement blank and name it.
+        internal string Blank(string place, string problem)
+        {
+            string warning = $"Not printed: {place}. {problem}";
+            if (!warnings.Contains(warning)) warnings.Add(warning);
+            return "Nothing";
+        }
+    }
+
+    private static readonly ConditionalWeakTable<PrintConditionalFormats.Plan, Marks> Marked = new();
 
     // The upstream parser splits a caption at its first period. For a summary it does not know, the words before
     // the table stay attached to DatabaseField.TableName. Restore the real table name.
@@ -49,19 +63,20 @@ internal static class PrintGroupStatistics
             if (!SupportsPopulationSection(section.Type)) continue;
             foreach (var obj in band.Objects)
             {
-                if (obj.PrintedSummary is not var (summary, _) || obj.PlacedSummary is not (string source, int modelIndex)) continue;
+                if (obj.PrintedSummary is not var (summary, modelIndex) || summary.Source is not { } source) continue;
                 int dot = source.IndexOf('.');
-                if (dot <= 0 || dot >= source.Length - 1) continue;
-                string table = source[..dot], column = source[(dot + 1)..];
-                // No stored example shows the caption of a two-field summary. Take the first field from the
-                // definition, in case the caption goes on to name the second one.
-                if (summary.TwoFields && modelIndex >= 0 && modelIndex < objects.Count && objects[modelIndex] is FieldObject named &&
-                    !named.FieldName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase))
-                    objects[modelIndex] = new FieldObject
-                    {
-                        Name = named.Name, FieldName = column, Bounds = named.Bounds, Format = named.Format,
-                        SuppressFormula = named.SuppressFormula, SuppressOverride = named.SuppressOverride
-                    };
+                bool formula = source.StartsWith('@');
+                if (!formula && (dot <= 0 || dot >= source.Length - 1)) continue;
+                string column = formula ? source : source[(dot + 1)..];
+                // The definition names the field. A caption can still name another one, or, for a calculation that the
+                // parser does not know, keep the words before the field.
+                if (modelIndex >= 0 && modelIndex < objects.Count && objects[modelIndex] is FieldObject placed &&
+                    !placed.FieldName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase))
+                    objects[modelIndex] = Copy(placed, column, placed.SummaryFunction, placed.PercentageOfGroupLevel, placed.SuppressOverride);
+                foreach (string? input in new[] { formula ? null : source, summary.Second })
+                    if (input != null) NameTable(input);
+                if (formula) continue;
+                string table = source[..dot];
                 foreach (var db in report.Fields.OfType<DatabaseField>())
                     if (string.Equals(db.ColumnName.TrimEnd(), column, StringComparison.OrdinalIgnoreCase) &&
                         db.TableName.EndsWith(" " + table, StringComparison.OrdinalIgnoreCase) &&
@@ -69,6 +84,33 @@ internal static class PrintGroupStatistics
                         db.TableName = table;
             }
         }
+
+        // When two tables have the column and nothing else reads it, the parsed field has no table.
+        void NameTable(string source)
+        {
+            int dot = source.IndexOf('.');
+            var fields = report.Fields.OfType<DatabaseField>().Where(f =>
+                f.ColumnName.TrimEnd().Equals(source[(dot + 1)..], StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (dot > 0 && fields.All(f => !f.TableName.Equals(source[..dot], StringComparison.OrdinalIgnoreCase)) &&
+                fields.FirstOrDefault(f => f.TableName.Length == 0) is { } unnamed) unnamed.TableName = source[..dot];
+        }
+    }
+
+    private static FieldObject Copy(FieldObject field, string name, AggregateFunction? function, int? shareOfLevel, bool? suppress) => new()
+    {
+        Name = field.Name, FieldName = name, SummaryFunction = function, PercentageOfGroupLevel = shareOfLevel,
+        Bounds = field.Bounds, Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = suppress
+    };
+
+    // Print names a dataset field by its column, with other characters than letters, digits and "_" made "_".
+    private static bool SharesPrintName(ReportDefinition report, string source)
+    {
+        int dot = source.IndexOf('.');
+        if (dot <= 0) return false;
+        string table = source[..dot], column = source[(dot + 1)..], name = RdlConverter.SubreportRdlName("", column);
+        return report.Fields.OfType<DatabaseField>().Any(f => f.TableName.Equals(table, StringComparison.OrdinalIgnoreCase) &&
+            !f.ColumnName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase) &&
+            RdlConverter.SubreportRdlName("", f.ColumnName.TrimEnd()).Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
     internal sealed class Scope : IDisposable
@@ -88,31 +130,31 @@ internal static class PrintGroupStatistics
                     if (obj.PrintedSummary is not var (summary, modelIndex) ||
                         modelIndex < 0 || modelIndex >= section.Objects.Count ||
                         section.Objects[modelIndex] is not FieldObject original) continue;
-                    if (summary.ShareOf is int share && share >= 1 + (section.Type is SectionType.GroupHeader or SectionType.GroupFooter ? section.GroupLevel : 0))
-                        summary = summary with { Problem = "It divides by the total of a group that does not enclose it." };
-                    if (summary.Second is { } second && !report.Fields.OfType<DatabaseField>().Any(f =>
-                        string.Equals(f.TableName + "." + f.ColumnName, second, StringComparison.OrdinalIgnoreCase)))
-                        summary = summary with { Problem = $"The print has no column for its second field {second}." };
-                    if (summary.Problem != null)
-                        warnings.Add($"Not printed: {obj.Detail} in {band.Name}. {summary.Problem}");
+                    int group = section.Type is SectionType.GroupHeader or SectionType.GroupFooter ? section.GroupLevel + 1 : 0;
+                    string? problem = summary.Problem;
+                    if (problem == null && (summary.TwoFields || summary.ShareOf != null))
+                    {
+                        if (summary.Owner is int owner && owner != group) problem = "It is stored as the summary of another group.";
+                        else if (summary.ShareOf is int share && share > group) problem = "It divides by the total of a group that does not enclose it.";
+                        else if (new[] { summary.Source, summary.Second }.OfType<string>().FirstOrDefault(f => SharesPrintName(report, f)) is { } shared)
+                            problem = $"Another field of the report prints under the same name as {shared}.";
+                    }
+                    string place = $"{obj.Detail} in {band.Name}";
+                    replacements.Add((section, modelIndex, original));
+                    if (problem != null)
+                    {
+                        warnings.Add($"Not printed: {place}. {problem}");
+                        section.Objects[modelIndex] = Copy(original, original.FieldName.TrimEnd(), original.SummaryFunction, original.PercentageOfGroupLevel, suppress: true);
+                        continue;
+                    }
                     var target = (formats ??= new()).Target(original);
                     if (summary is { Operation: 7 or 8, ShareOf: null }) target.PopulationStatistic = true;
-                    else Marked.GetOrCreateValue(formats)[original.Format.ForeColor!] = summary;
-                    bool percentage = summary is { ShareOf: not null, Problem: null };
-                    section.Objects[modelIndex] = new FieldObject
-                    {
-                        Name = original.Name,
-                        // The stored Nth largest caption ends with a space.
-                        FieldName = original.FieldName.TrimEnd(),
-                        SummaryFunction = percentage ? AggregateFunction.Percentage :
-                            summary.Operation == 8 ? AggregateFunction.StandardDeviation : AggregateFunction.Variance,
-                        PercentageOfGroupLevel = percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null,
-                        Bounds = original.Bounds,
-                        Format = original.Format,
-                        SuppressFormula = original.SuppressFormula,
-                        SuppressOverride = original.SuppressOverride
-                    };
-                    replacements.Add((section, modelIndex, original));
+                    else Marked.GetValue(formats, _ => new(warnings)).Placements[original.Format.ForeColor!] = (summary, place);
+                    bool percentage = summary.ShareOf != null;
+                    // The stored Nth largest caption ends with a space.
+                    section.Objects[modelIndex] = Copy(original, original.FieldName.TrimEnd(),
+                        percentage ? AggregateFunction.Percentage : summary.Operation == 8 ? AggregateFunction.StandardDeviation : AggregateFunction.Variance,
+                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, original.SuppressOverride);
                 }
             }
         }
@@ -145,18 +187,21 @@ internal static class PrintGroupStatistics
             if (!match.Success && !percentage.Success || value.Ancestors(ns + "Matrix").Any()) continue;
             var style = value.Parent?.Element(ns + "Style");
             string? color = style?.Element(ns + "Color")?.Value;
-            var summary = color == null ? null : marked?.Where(p => color.Contains(p.Key, StringComparison.Ordinal))
-                .Select(p => p.Value).FirstOrDefault();
+            var (summary, place) = color == null || marked == null ? default : marked.Placements
+                .Where(p => color.Contains(p.Key, StringComparison.Ordinal)).Select(p => p.Value).FirstOrDefault();
             string newExpr;
             if (percentage.Success)
             {
-                if (summary is not { ShareOf: not null }) continue;
-                string field = percentage.Groups[1].Value, scope = percentage.Groups[2].Value;
-                newExpr = $"{RdlType}.{nameof(CalculateShare)}({Calculation(summary, field, null)}, {Calculation(summary, field, scope)})";
+                if (summary?.ShareOf is not int share) continue;
+                string field = percentage.Groups[1].Value;
+                newExpr = TotalScope(value, share, percentage.Groups[2].Value) is { } scope
+                    ? $"{RdlType}.{nameof(CalculateShare)}({Calculation(summary, field, null)}, {Calculation(summary, field, scope)})"
+                    : marked!.Blank(place, "The printed page does not keep it inside the group whose total it divides by.");
             }
-            else if (summary is { Problem: not null }) newExpr = "Nothing";
             else if (summary is { TwoFields: true })
-                newExpr = FormattableString.Invariant($"{RdlType}.{nameof(CalculatePair)}({summary.Operation}, Aggregate({match.Groups[2].Value}), Aggregate({SecondField(value, summary.Second!)}))");
+                newExpr = SecondField(value, summary.Second!) is { } second
+                    ? FormattableString.Invariant($"{RdlType}.{nameof(CalculatePair)}({summary.Operation}, Aggregate({match.Groups[2].Value}), Aggregate({second}))")
+                    : marked!.Blank(place, $"The print has no column for its second field {summary.Second}.");
             else
             {
                 bool deviation = match.Groups[1].Value == "StDev", population = formats?.IsPopulationStatistic(color) == true;
@@ -192,9 +237,20 @@ internal static class PrintGroupStatistics
         };
     }
 
+    // The converter reaches some footer cells without their group and then divides by the report. The stored number
+    // decides: 0 is the report, n the n-th group, which must be a group of the table that holds the cell.
+    private static string? TotalScope(XElement value, int shareOf, string report)
+    {
+        if (shareOf == 0) return report.StartsWith("DataSet", StringComparison.Ordinal) ? report : "DataSet1";
+        XNamespace ns = value.Name.Namespace;
+        string group = FormattableString.Invariant($"Group{shareOf}");
+        return value.Ancestors(ns + "Table").Any(t => t.Elements(ns + "TableGroups").Elements(ns + "TableGroup").Elements(ns + "Grouping")
+            .Any(g => (string?)g.Attribute("Name") == group)) ? group : null;
+    }
+
     // The dataset column of a two-field summary's second input. When the report converts database nulls, the
     // visible column wraps the stored one, as for the first input.
-    private static string SecondField(XElement value, string source)
+    private static string? SecondField(XElement value, string source)
     {
         XNamespace ns = value.Name.Namespace;
         string? name = value.Ancestors().Select(a => a.Element(ns + "DataSetName")?.Value).FirstOrDefault(n => n != null);
@@ -202,8 +258,7 @@ internal static class PrintGroupStatistics
         var set = sets.FirstOrDefault(d => (string?)d.Attribute("Name") == name) ?? sets.FirstOrDefault();
         var fields = set?.Element(ns + "Fields")?.Elements(ns + "Field").ToArray() ?? [];
         var stored = fields.FirstOrDefault(f => string.Equals((string?)f.Element(ns + "DataField"), source, StringComparison.OrdinalIgnoreCase));
-        if (stored?.Attribute("Name")?.Value is not { } column)
-            throw new InvalidDataException($"Cannot match the second field of a summary to '{source}'.");
+        if (stored?.Attribute("Name")?.Value is not { } column) return null;
         var visible = fields.FirstOrDefault(f => f.Element(ns + "Value")?.Value.StartsWith($"=IIf(Fields!{column}.Value", StringComparison.Ordinal) == true ||
             f.Element(ns + "Value")?.Value.StartsWith($"=IIf(IsNothing(Fields!{column}.Value)", StringComparison.Ordinal) == true);
         return $"Fields!{visible?.Attribute("Name")?.Value ?? column}.Value";
@@ -250,6 +305,12 @@ internal static class PrintGroupStatistics
     {
         if (values is not IList first || others is not IList second || first.Count != second.Count)
             throw new InvalidDataException("Cannot read the summary rows.");
+        // Weights that add up to zero have no average. Binary fractions such as 0.1 + 0.2 - 0.3 leave a remainder.
+        if (operation == 12)
+        {
+            var weights = Enumerable.Range(0, first.Count).Where(i => Number(first[i]) != null).Select(i => Number(second[i])).OfType<double>().ToArray();
+            if (weights.All(w => Math.Abs(w) < 1e15) && weights.Sum(w => (decimal)w) == 0) return null;
+        }
         var total = new RunningTotalAccumulator(operation, 0, RunningTotalAccumulator.Output.Value, new(ignoreCase: false));
         for (int i = 0; i < first.Count; i++) total.Add(Number(first[i]), Number(second[i]));
         return total.Result();

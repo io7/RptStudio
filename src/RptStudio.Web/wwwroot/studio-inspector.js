@@ -278,7 +278,7 @@ export function createInspector({
     const showLabel = element("label", "Show as"), show = element("select");
     show.append(new Option("Value", ""), new Option("Percentage of the report total", "Report"));
     for (const outer of layout.groups.filter(g => g.level < group.level))
-      show.append(new Option("Percentage of the total for each " + outer.field, outer.id));
+      show.append(new Option("Percentage of the total for each " + outer.label, outer.id));
     showLabel.append(show);
     const selected = () => layout.summaryFunctions[functionSelect.selectedIndex];
     const percentage = () => !showLabel.hidden && show.value;

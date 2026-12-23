@@ -131,11 +131,17 @@ internal sealed class NativeFieldPool
     internal byte[]? Retire(IReadOnlyDictionary<Kind, int[]> removed, Func<Kind, int, string, bool> names)
     {
         var kinds = removed.Where(r => r.Value.Length > 0).ToDictionary(r => r.Key.Pool, r => (Kind: r.Key, Slots: r.Value, Count: Count(r.Key)));
-        byte[] result = (byte[])payload.Clone();
+        byte[] result = (byte[])payload.Clone(), masks = Masks();
         foreach (var (reference, pool, slot, name) in AllReferences(payload))
         {
             if (!kinds.TryGetValue(pool, out var entry) || slot >= entry.Count || slot < entry.Slots.Min()) continue;
             bool named = names(entry.Kind, slot, name);
+            // Plain text can read as a reference under the mask of another record. It must not change.
+            if (masks.AsSpan(reference.At, reference.SlotAt + 2 - reference.At).IndexOfAnyExcept(reference.Mask) >= 0)
+            {
+                if (named) return null;
+                continue;
+            }
             if (entry.Slots.Contains(slot))
             {
                 if (named) return null;
@@ -147,6 +153,36 @@ internal sealed class NativeFieldPool
         // The references are renumbered in place, so the records keep their offsets.
         return new NativeFieldPool(result, records, manager, end, census)
             .Edit(kinds.Values.SelectMany(k => k.Slots.Select(slot => (k.Kind, slot, (byte[]?)null))), []);
+    }
+
+    // The XOR mask of each byte: a record's data has its tag's low byte, and the data of a record nested in it both.
+    private byte[] Masks()
+    {
+        var masks = new byte[payload.Length];
+        for (int i = 0; i < records.Count; i++)
+        {
+            int stop = i + 1 < records.Count ? records[i + 1].StreamOffset : payload.Length;
+            Fill(stop - records[i].Data.Length, stop, (byte)records[i].Tag);
+        }
+        return masks;
+
+        void Fill(int from, int to, byte mask)
+        {
+            while (from < to)
+            {
+                int length = -1;
+                if (to - from >= 8 && ((payload[from] ^ mask) & 0xf8) == 0xf8 && payload[from + 2] == (0x07 ^ mask) && payload[from + 3] == mask)
+                    length = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(from + 4)) ^ mask * 0x01010101;
+                if (length >= 0 && length <= to - from - 8)
+                {
+                    masks.AsSpan(from, 8).Fill(mask);
+                    // The stored tag is already under this mask, so it is the mask of the data inside.
+                    Fill(from + 8, from + 8 + length, payload[from + 1]);
+                    from += 8 + length;
+                }
+                else masks[from++] = mask;
+            }
+        }
     }
 
     // Every stored String(name) + pool byte + u16 slot, whatever the name. The length's first bytes are zero, so they show

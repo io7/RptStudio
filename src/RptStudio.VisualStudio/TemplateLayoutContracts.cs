@@ -91,6 +91,7 @@ internal sealed class TemplateGroup
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
     [DataMember] public int Level { get; set; }
+    [DataMember] public string Label { get; set; } = "";
     [DataMember] public int HeaderSection { get; set; }
 }
 

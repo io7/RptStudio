@@ -407,6 +407,34 @@ public sealed class CrossTabLevelTests
         Assert.Equal(["Sales.Channel", "Sales.City"], Grid(Change(doc, ("RowLevel1", "Sales.Channel"))).CrossTab!.Rows.Select(a => a.Field));
     }
 
+    // Under the mask of another record, the text "0002V0102" reads as a reference to the formula F in slot 2, the
+    // first after a one-level grid's own. It must stay as it is, so the grid leaves its entries.
+    [Fact]
+    public void ATextThatLooksLikeAReferenceIsNotChanged()
+    {
+        var doc = Insert(["Sales.Region"], ["Sales.Year"]);
+        doc = ReportDocument.Open(doc.SetScript(new("", "F", "Crystal", "Number", "1")));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        doc = ReportDocument.Open(doc.InsertControl(new("", footer, "Text", "Code", new(0, 0, 2000, 240)) { Text = "0002V0102" }));
+        doc = ReportDocument.Open(doc.InsertControl(new("", footer, "Field", "Value", new(0, 300, 2000, 240)) { BindingKind = "Formula", Binding = "@F" }));
+        var deleted = ReportDocument.Open(doc.DeleteControl(Grid(doc).Id));
+        Assert.Equal("0002V0102", Named(deleted, "Code").Text);
+        Assert.Equal("@F", Named(deleted, "Value").Binding);
+        Assert.DoesNotContain(deleted.Layout.Sections.SelectMany(s => s.Objects), o => o.CrossTab != null);
+    }
+
+    // A formula's text is followed by its purpose, which for a group selection is the number of the summary pool.
+    [Fact]
+    public void AGroupSelectionDoesNotKeepADeletedGridsEntries()
+    {
+        var doc = Insert(["Sales.Region"], ["Sales.Year"]);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "Sum({Sales.Amount}) > 0") { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var deleted = ReportDocument.Open(doc.DeleteControl(Grid(doc).Id));
+        Assert.DoesNotContain(deleted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.Equal("Sum({Sales.Amount}) > 0", deleted.Layout.Scripts.Single(s => s.Kind == "Group selection").Text);
+    }
+
     // Crystal's Cross-Tab Expert has these calculations. No stored example shows how a cross-tab keeps them.
     [Theory]
     [InlineData("Percentage", "a percentage")]

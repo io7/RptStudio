@@ -9,6 +9,9 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     public bool CanAddSummary { get; init; }
     /// <summary>0 for the outermost group. A summary can be a percentage of the total for a group with a lower level.</summary>
     public int Level { get; init; }
+    /// <summary>The field, with the date interval, and with the group's number when another group has the same two.</summary>
+    public string Label => NativeGroupOrder.Label(Field, Interval, SharesLabel ? Level : null);
+    internal bool SharesLabel { get; init; }
     public bool CanEditInterval { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Interval { get; init; }
@@ -33,9 +36,26 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         if (SortOffset is int offset) bytes[offset] = (byte)(41 ^ code);
     }
 
+    internal static string Label(string field, string? interval, int? level) => field +
+        (interval == null ? "" : $" ({interval.ToLowerInvariant()})") + (level is int n ? FormattableString.Invariant($", group {n + 1}") : "");
+
+    /// <summary>Each group's label by its level, and whether another group has the same field and interval.</summary>
+    internal static Dictionary<int, (string Text, bool Shared)> Labels(ReportDefinition report)
+    {
+        var fields = report.Groups.DistinctBy(g => g.Level).ToDictionary(g => g.Level, g =>
+            (Field: g.TableName.Length > 0 ? g.TableName + "." + g.FieldName : g.FieldName,
+                Interval: g.Condition == GroupCondition.EachValue ? null : g.Condition.ToString()));
+        return fields.ToDictionary(f => f.Key, f =>
+        {
+            bool shared = fields.Values.Count(other => other == f.Value) > 1;
+            return (Label(f.Value.Field, f.Value.Interval, shared ? f.Key : null), shared);
+        });
+    }
+
     internal static LayoutGroup[] Describe(ReportDefinition report, ReportDefinitionPart part, Section[] sections, LayoutSection[] bands)
     {
         if (report.Groups.Count == 0) return [];
+        var labels = Labels(report);
         var conditions = new List<Condition>();
         var sorts = new List<RecordSort>();
         var unqualifiedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -120,7 +140,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             part.GroupConditions[id] = group.Condition.ToString();
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
-                CanAddSummary = canPlace, Level = group.Level,
+                CanAddSummary = canPlace, Level = group.Level, SharesLabel = labels[group.Level].Shared,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null
             };
         }).ToArray();

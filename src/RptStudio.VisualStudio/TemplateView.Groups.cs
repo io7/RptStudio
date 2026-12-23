@@ -137,7 +137,7 @@ internal sealed partial class TemplateView
             summaryOptions.IsEnabled = !readOnly && !showingPreview;
             summaryShow.ItemsSource = new[] { new SummaryDisplay("Value", null), new SummaryDisplay("Percentage of the report total", "Report") }
                 .Concat(current.Groups.Where(g => g.Level < group.Level)
-                    .Select(g => new SummaryDisplay("Percentage of the total for each " + g.Field, g.Id))).ToArray();
+                    .Select(g => new SummaryDisplay("Percentage of the total for each " + g.Label, g.Id))).ToArray();
             summaryShow.SelectedIndex = 0;
             summaryFunction.ItemsSource = current.SummaryFunctions;
             summaryFunction.SelectedIndex = 0;

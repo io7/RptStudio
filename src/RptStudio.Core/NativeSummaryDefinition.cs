@@ -9,6 +9,10 @@ namespace RptStudio.Core;
 internal sealed record PrintedSummary(byte Operation, int Parameter = 0, int? ShareOf = null, string? Second = null, string? Problem = null)
 {
     internal bool TwoFields => Operation is 10 or 11 or 12;
+    /// <summary>The summarized database field or @formula, which a caption can misname.</summary>
+    internal string? Source { get; init; }
+    /// <summary>The number of the group that the summary is stored for, 0 the whole report.</summary>
+    internal int? Owner { get; init; }
 }
 
 // Tag 126 is shared by ordinary summaries (127) and running totals (128).

@@ -42,9 +42,10 @@ public sealed class GroupPercentageTests
 
     // A summary as Crystal would store it, for those that RptStudio reads but does not write.
     private static byte[] Stored(byte[] bytes, int level, bool whole, string caption, byte operation, string field = "sales.amount",
-        int? shareOf = null, (string Name, int Slot)? second = null, NativeDatabaseFields.StorageType? result = null)
+        int? shareOf = null, (string Name, int Slot)? second = null, NativeDatabaseFields.StorageType? result = null,
+        NativeSummaryDefinition.Reference? summarized = null, int? owner = null)
     {
-        bytes = Add(bytes, new(":g" + level, field, "Count", WholeReport: whole));
+        bytes = Add(bytes, new(":g" + level, field, "DistinctCount", WholeReport: whole));
         return ReplaceContents(bytes, "", envelope =>
         {
             byte[] payload = ContentsCodec.Decode(envelope);
@@ -53,8 +54,10 @@ public sealed class GroupPercentageTests
             Assert.True(NativeDatabaseFields.Nested(stored.Data, 126, out var body));
             var definition = NativeSummaryDefinition.Read(body)! with { Operation = operation, ShareOf = shareOf };
             if (second is var (name, slot)) definition = definition with { Secondary = new(name, 0, slot) };
-            byte[] summary = Frame(127, [..definition.Encode(result ?? new(6, 8, 8)), ..stored.Data.AsSpan(stored.Data.Length - 4)]);
-            var placed = records.Single(r => r.Tag == 159 && Caption(r) == "Count of " + field);
+            if (summarized != null) definition = definition with { Summarized = summarized };
+            byte[] tail = owner is int number ? [0, 1, ..UInt16(number)] : stored.Data[^4..];
+            byte[] summary = Frame(127, [..definition.Encode(result ?? new(6, 8, 8)), ..tail]);
+            var placed = records.Single(r => r.Tag == 159 && Caption(r) == "DistinctCount of " + field);
             int at = 8 + placed.ParseChildren()[0].Data.Length;
             placed.ReadMutf8String(at, out int size);
             byte[] control = Frame(159, [..placed.Data.AsSpan(0, at), ..String(caption), ..placed.Data.AsSpan(at + size)]);
@@ -226,6 +229,9 @@ public sealed class GroupPercentageTests
         var print = await Print(saved, Rows([("North", "Alpha", 4, 1, null), ("North", "Alpha", 10, 3, null), ("North", "Alpha", 100, null, null),
             ("North", "Beta", 7, 2, null), ("North", "Beta", 9, -2, null)]));
         Assert.Equal(["North", "Alpha", "8.50", "Beta"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        // 0.1 + 0.2 - 0.3 is zero, although binary fractions leave a remainder.
+        print = await Print(saved, Rows([("North", "Alpha", 1, 0.1m, null), ("North", "Alpha", 2, 0.2m, null), ("North", "Alpha", 3, -0.3m, null)]));
+        Assert.Equal(["North", "Alpha"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
     }
 
     [Fact]
@@ -243,11 +249,133 @@ public sealed class GroupPercentageTests
         Assert.Contains("divides by the total of a group that does not enclose it", Assert.Single(print.Warnings));
         Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
 
+        // Every stored example is placed in the group that it is stored for.
+        byte[] moved = Stored(TwoLevels(), 1, false, Share, 0, shareOf: 0, owner: 1);
+        print = await Print(moved, Rows(Sales));
+        Assert.Contains("stored as the summary of another group", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
         byte[] weighted = Stored(TwoLevels(), 1, false, "Weighted average of sales.amount", 12, second: ("sales.weight", WeightSlot));
         var rows = Rows(Sales);
         foreach (var row in rows) row.Remove("sales.weight");
         print = await Print(weighted, rows);
         Assert.Contains("no column for sales.weight", Assert.Single(print.Warnings));
+    }
+
+    // With only the city in Details, the converter reaches the footer's cell without its group and divides by the report.
+    [Theory, InvariantCulture]
+    [InlineData("sales.city")]
+    [InlineData("sales.amount")]
+    public async Task TheShareOfAnOuterGroupDoesNotDependOnTheDetails(string source)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] saved = doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 2000, 240)) { Binding = source });
+        saved = Add(saved, new(":g1", "sales.amount", "Sum", PercentageOf: ":g0"));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(["70.59%", "29.41%", "0.00%", "100.00%"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text).Where(n => n.EndsWith('%')));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task TheDefinitionDecidesWhenTheCaptionNamesAnotherCalculationOrField()
+    {
+        string[] shares = ["44.44", "18.52", "0.00", "37.04"];
+        foreach (var (caption, shareOf, second, expected) in new (string, int?, (string, int)?, string[])[]
+        {
+            ("Count of sales.amount", null, ("sales.weight", WeightSlot), ["5.75", "5.00", "10.00"]),
+            ("Sum of sales.amount", 0, null, shares),
+            ("Percentage of Sum of sales.weight", 0, null, shares)
+        })
+        {
+            byte[] saved = Stored(TwoLevels(), 1, false, caption, second == null ? (byte)0 : (byte)12, shareOf: shareOf, second: second);
+            var print = await Print(saved, Rows(Sales));
+            Assert.Empty(print.Warnings);
+            Assert.Equal(expected, Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text).Select(n => n.TrimEnd('%')));
+        }
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ASummaryOfAFormulaPrintsItsValueOrNothing()
+    {
+        // The formula gives 5, 5, 17; 11; 21 where there is an amount: 59 together.
+        byte[] formula = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2 + 1"));
+        var payload = Payload(formula);
+        var reference = new NativeSummaryDefinition.Reference("@Double", 1,
+            NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Formula) - 1);
+        var rows = Rows(Sales.Where(s => s.Amount != null));
+        async Task<PrintedReport> Stores(string caption, byte operation, int? shareOf, (string, int)? second = null) =>
+            await Print(Stored(formula, 1, false, caption, operation, shareOf: shareOf, second: second, summarized: reference), rows);
+
+        var print = await Stores("Percentage of Sum of @Double", 0, 0);
+        Assert.Equal(["45.76", "18.64", "35.59"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        // The parser does not know these calculations of a formula. Their captions must not print in their place.
+        foreach (var (caption, operation, share, second, reason) in new (string, byte, int?, (string, int)?, string)[]
+        {
+            ("Weighted average of @Double", 12, null, ("sales.weight", WeightSlot), "only from two number fields"),
+            ("Percentage of Median of @Double", 13, 0, null, "only from a number field"),
+            ("Percentage of Population Standard Deviation of @Double", 8, 0, null, "only from a number field")
+        })
+        {
+            print = await Stores(caption, operation, share, second);
+            Assert.Contains(reason, Assert.Single(print.Warnings));
+            Assert.Equal(["North", "Alpha", "Beta", "South", "Gamma"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        }
+    }
+
+    // Both tables have the weight's column, and nothing else in the report reads it.
+    [Theory, InvariantCulture]
+    [InlineData("cat_group.parent_id", "1.25")]
+    [InlineData("cat_class.parent_id", "1.75")]
+    public async Task TheWeightComesFromItsOwnTable(string weight, string expected)
+    {
+        byte[] saved = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt"));
+        int details = ReportDocument.Open(saved).Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        // Placing a field declares it. The declaration stays when the placement goes.
+        saved = ReportDocument.Open(saved).InsertControl(new("", details, "Field", "Weight", new(0, 500, 1400, 240)) { Binding = weight });
+        var doc = ReportDocument.Open(saved);
+        saved = doc.DeleteControl(doc.Layout.Sections[details].Objects.Single(o => o.Name == "Weight").Id);
+        doc = ReportDocument.Open(saved);
+        var group = doc.Layout.Groups.Single(g => g.Field == "cat_class.name");
+        var payload = Payload(saved);
+        var declared = NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!.Count(NativeFieldPool.Database) - 1;
+        saved = Stored(saved, group.Level, false, "Weighted average of product.product_id", 12, "product.product_id", second: (weight, declared));
+
+        // Products 1 and 2 weigh 3 and 1 in one table, and 1 and 3 in the other.
+        Dictionary<string, object> Row(int product, int inGroup, int inClass) => doc.Layout.DatabaseFields.ToDictionary(f => f, f => (object)(f switch
+        {
+            "product.product_id" => product, "cat_group.parent_id" => inGroup, "cat_class.parent_id" => inClass,
+            _ => f.EndsWith("_id", StringComparison.Ordinal) || f.EndsWith("price", StringComparison.Ordinal) ? 1 : "x"
+        }));
+        var print = await Print(saved, new[] { Row(1, 3, 1), Row(2, 1, 3) });
+        Assert.DoesNotContain(print.Warnings, w => w.StartsWith("Not printed", StringComparison.Ordinal));
+        Assert.Contains(expected, Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact]
+    public void AShareOfAFieldThatPrintsUnderAnotherFieldsNameIsRefused()
+    {
+        byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("Net-Amount", TableColumnType.Number),
+            new("Net_Amount", TableColumnType.Number)]);
+        report = ReportDocument.Open(report).InsertGroup(new("", "sales.city", "Ascending"));
+        var error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Net_Amount", "Sum", PercentageOf: "Report")));
+        Assert.Contains("sales.Net_Amount and sales.Net-Amount print under the same name", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EachTotalHasItsOwnNameWhenGroupsShareAField()
+    {
+        const string Month = "carrier_scorecard.period_month";
+        byte[] report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));
+        foreach (string interval in new[] { "Annually", "Monthly" })
+            report = ReportDocument.Open(report).InsertGroup(new("", Month, "Ascending") { Interval = interval });
+        report = ReportDocument.Open(report).InsertGroup(new("", "service_level.code", "Ascending"));
+        var groups = ReportDocument.Open(report).Layout.Groups;
+        Assert.Equal(["carrier.name", Month + " (annually)", Month + " (monthly)", "service_level.code"], groups.Select(g => g.Label));
+        foreach (string total in new[] { ":g1", ":g2" }) report = Add(report, new(":g3", "carrier_scorecard.claims_count", "Sum", PercentageOf: total));
+        var details = ReportDocument.Open(report).Layout.Sections.SelectMany(s => s.Objects).Select(o => o.Detail).OfType<string>().ToArray();
+        foreach (string interval in new[] { "annually", "monthly" })
+            Assert.Single(details, $"Percentage of Sum of carrier_scorecard.claims_count · Share of the total for each {Month} ({interval})");
     }
 
     [Theory, InvariantCulture]

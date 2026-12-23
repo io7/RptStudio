@@ -107,6 +107,10 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
             throw new ArgumentException("Choose a supported summary function and a compatible report field.");
         if (shareOf != null && !function.CanBePercentage)
             throw new ArgumentException($"RptStudio adds a percentage only of a sum: no report saved by Crystal shows how a percentage of the {function.Label.ToLowerInvariant()} is stored.");
+        // Print reads "Net-Amount" and "Net_Amount" of one table as the same field.
+        static string PrintedAs(string field) => field[..(field.IndexOf('.') + 1)] + NativeCrossTabLayout.PrintName(field[(field.IndexOf('.') + 1)..]);
+        if (shareOf != null && Sources.FirstOrDefault(s => s != source && PrintedAs(s.Source).Equals(PrintedAs(source.Source), StringComparison.OrdinalIgnoreCase)) is { } twin)
+            throw new ArgumentException($"RptStudio cannot calculate this percentage: {source.Source} and {twin.Source} print under the same name.");
         int parameter = function.Check(request.Parameter);
         var measure = part.DatabaseFields.Resolve(source.Source);
         var added = new List<byte[]>();
