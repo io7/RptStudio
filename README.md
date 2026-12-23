@@ -66,7 +66,7 @@ Open http://127.0.0.1:5188 in your browser. The editor opens the included custom
 
 Use **Open report…** to try your own file. **Layout preview** hides the design guides. Database fields appear as placeholders.
 
-Select an **OLAP grid** in the outline to inspect its row and column levels, filter dimensions, selected members and data cell definitions. You can edit nearby headings and save the native report. Print preview explains when a report needs cube values that RptStudio cannot display.
+Select an **OLAP grid** in the outline to inspect its row and column levels, filter dimensions, selected members and data cell definitions. You can edit nearby headings and save the native report. Print preview cannot display cube values yet: it makes no PDF and names each grid, its subreport and what is missing.
 
 ## Use a SQL Server table or view
 

@@ -201,8 +201,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }
-    internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
-        Subreports.Any(s => s.Layout.HasOlapGrid);
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, bool readDefinitions) =>
         From(report, part, NativeLinkParameter.UniqueIds(part), null, readDefinitions ? NativeParameterAuthoring.LinkedIds(part) : null);
