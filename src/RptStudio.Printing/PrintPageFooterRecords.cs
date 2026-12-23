@@ -26,6 +26,8 @@ internal sealed partial class PrintPageFooterRecords
 
     // Between the tooltip and the bookmark of a copy.
     private const char PartEnd = '\uE0F6';
+    // A longer page number expression is not repeated in the page header.
+    private const int MaxHeaderExpression = 32_768;
 
     internal bool Active => plan != null;
 
@@ -201,12 +203,23 @@ internal sealed partial class PrintPageFooterRecords
         bool Calculated(string expression, int depth, Func<string, int, bool> test) => depth <= 8 && FieldReference().Matches(expression)
             .Any(match => fields.TryGetValue(match.Groups[1].Value, out var calculated) && calculated != null && test(calculated, depth + 1));
 
-        // A page header has no fields, so a calculated field gives its expression there.
-        string WithoutFields(string expression, int depth) => FieldValue().Replace(expression, match =>
+        // A page header has no fields, so a calculated field gives its expression there. Null when the
+        // result is too long: formulas that call each other several times multiply.
+        string? WithoutFields(string expression, int depth)
         {
-            if (depth > 8 || !fields.TryGetValue(match.Groups[1].Value, out var calculated) || calculated == null) return match.Value;
-            return calculated.StartsWith('=') ? $"({WithoutFields(calculated[1..], depth + 1)})" : $"\"{calculated.Replace("\"", "\"\"")}\"";
-        });
+            int length = expression.Length;
+            string result = FieldValue().Replace(expression, match =>
+            {
+                // A quoted text that looks like a field stays as it is.
+                if (length > MaxHeaderExpression || !match.Groups[1].Success ||
+                    !fields.TryGetValue(match.Groups[1].Value, out var calculated) || calculated == null) return match.Value;
+                string? value = !calculated.StartsWith('=') ? $"\"{calculated.Replace("\"", "\"\"")}\""
+                    : depth < 8 ? WithoutFields(calculated[1..], depth + 1) : null;
+                length = value == null ? int.MaxValue : length + value.Length;
+                return $"({value})";
+            });
+            return length > MaxHeaderExpression ? null : result;
+        }
 
         string Expression(XElement item, string name) => item.Element(ns + name)?.Value is { } text && text.StartsWith('=') ? text : "";
 
@@ -278,23 +291,28 @@ internal sealed partial class PrintPageFooterRecords
             var header = xml.Element(ns + "PageHeader");
             if (header?.Element(ns + "ReportItems")?.HasElements == true &&
                 (header.Element(ns + "PrintOnFirstPage")?.Value != "true" || header.Element(ns + "PrintOnLastPage")?.Value != "true")) return false;
+            var copies = new List<XElement>();
+            foreach (var (id, box) in numbers)
+            {
+                var number = next.PageNumbers[id];
+                string? text = number.Text ? WithoutFields(box.Element(ns + "Value")!.Value, 0) : "", bookmark = number.Bookmark ? WithoutFields(Expression(box, "Bookmark"), 0) : "";
+                if (text == null || bookmark == null) return false;
+                var copy = Unseen(box, "P" + Number(id), number.Bookmark ? $"({bookmark[1..]})" : null);
+                copy.Element(ns + "Action")?.Remove();
+                copy.SetElementValue(ns + "Value", text);
+                foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements && e.Value.StartsWith('=')).ToArray() ?? [])
+                {
+                    if (!Reads(style.Value, 0) && !Summarizes(style.Value) && WithoutFields(style.Value, 0) is { } plain) style.Value = plain;
+                    else style.Remove();
+                }
+                copies.Add(copy);
+            }
             if (header == null) xml.Add(header = new XElement(ns + "PageHeader", new XElement(ns + "Height", "0pt")));
             header.SetElementValue(ns + "PrintOnFirstPage", "true");
             header.SetElementValue(ns + "PrintOnLastPage", "true");
             var inside = header.Element(ns + "ReportItems");
             if (inside == null) header.Add(inside = new XElement(ns + "ReportItems"));
-            foreach (var (id, box) in numbers)
-            {
-                var copy = Unseen(box, "P" + Number(id), next.PageNumbers[id].Bookmark ? $"({WithoutFields(Expression(box, "Bookmark"), 0)[1..]})" : null);
-                copy.Element(ns + "Action")?.Remove();
-                copy.SetElementValue(ns + "Value", next.PageNumbers[id].Text ? WithoutFields(box.Element(ns + "Value")!.Value, 0) : "");
-                foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements && e.Value.StartsWith('=')).ToArray() ?? [])
-                {
-                    if (Reads(style.Value, 0) || Summarizes(style.Value)) style.Remove();
-                    else style.Value = WithoutFields(style.Value, 0);
-                }
-                inside.Add(copy);
-            }
+            inside.Add(copies);
             return true;
         }
     }
@@ -351,7 +369,12 @@ internal sealed partial class PrintPageFooterRecords
                 Show(id, copy, section, target);
                 if (copy is PageText text && current.PageNumbers.TryGetValue(id, out var parts) && numbers[target].TryGetValue(id, out var number))
                 {
-                    if (parts.Text) text.Text = number.Text;
+                    if (parts.Text)
+                    {
+                        text.Text = number.Text;
+                        // The copy holds the runs that the engine measured on its own page.
+                        if (text is PageTextHtml html) html.Reset();
+                    }
                     if (parts.Bookmark) text.Bookmark = number.Bookmark;
                 }
                 items.Add(copy);
@@ -484,7 +507,7 @@ internal sealed partial class PrintPageFooterRecords
     [GeneratedRegex(@"Fields!\s*([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase)]
     private static partial Regex FieldReference();
 
-    [GeneratedRegex(@"Fields!\s*([A-Za-z_][A-Za-z0-9_]*)\.Value\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"""[^""]*""|Fields!\s*([A-Za-z_][A-Za-z0-9_]*)\.Value\b", RegexOptions.IgnoreCase)]
     private static partial Regex FieldValue();
 
     [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|First|Last|RunningValue|RowNumber|Previous|Next|StDev|StDevP|Var|VarP|Aggregate)\s*\(", RegexOptions.IgnoreCase)]

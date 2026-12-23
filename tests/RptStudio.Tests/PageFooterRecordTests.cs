@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -94,14 +95,22 @@ public sealed class PageFooterRecordTests
     [Theory]
     // SP40 saved this text in the details, with the same formula twice. Here it prints in the page footer,
     // below a field. The page number of the first page comes from a copy in the page header, which has no fields.
-    [InlineData("WhilePrintingRecords; PageNumber", "1.00", "2.00")]
-    [InlineData("WhilePrintingRecords; {customer.customer_id}", "1.00", "2.00")]
-    [InlineData("PageNumber", "1.00", "2.00")]
-    public async Task ABreakKeepsATextObjectWithAFormulaInside(string formula, string first, string second)
+    [InlineData("WhilePrintingRecords; PageNumber", false)]
+    [InlineData("WhilePrintingRecords; {customer.customer_id}", false)]
+    [InlineData("PageNumber", false)]
+    // Without the conditional colour of the second formula, and with a height that grows.
+    [InlineData("PageNumber", true)]
+    public async Task ABreakKeepsATextObjectWithAFormulaInside(string formula, bool plain)
     {
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt"));
         var script = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "SelectedSequence");
         bytes = ReportDocument.Open(bytes).SetScript(new("", script.Name, "Crystal", "Number", formula) { Ordinal = script.Ordinal });
+        if (plain)
+        {
+            int index = ReportDocument.Open(bytes).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe").FormatIndex!.Value;
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index) { TextElement = 3 }, [new("FontColor", Formula: "")]));
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index), [new("CanGrow", "true")]));
+        }
         bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, "Page footer"), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
         bytes = Break(bytes, "Details", "NewPageAfter", "Not OnLastRecord");
         var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
@@ -121,8 +130,27 @@ public sealed class PageFooterRecordTests
         };
         var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, layout, rows);
         Assert.Empty(warnings);
-        Assert.Equal([$"1 SEQLEFT {first} SEQMIDDLE {first} SEQEND", $"2 SEQLEFT {second} SEQMIDDLE {second} SEQEND"],
+        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND"],
             lines.Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ABreakKeepsTheOwnPageNumberInAGrowingTextInTwoFonts()
+    {
+        // The engine lays out such a text when it measures it, on the page that the copy comes from.
+        byte[] bytes = Break(Report("field", 0), "Details", "NewPageAfter", "Not OnLastRecord");
+        var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
+        var footer = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        footer.HeightTwips = 900;
+        footer.Objects.Add(new TextObject
+        {
+            Name = "Mixed", Bounds = new(0, 400, 4000, 300), Text = "Side {Page Number}", Format = new() { FontName = "Arial", FontSize = 9, CanGrow = true },
+            Runs = [new("Side ", "Arial", 9, true, false, false), new("{Page Number}", "Arial", 9, false, true, false)]
+        });
+        var rows = new JsonObject { ["rows"] = JsonNode.Parse(Rows(3).GetRawText()) };
+        var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, ReportDocument.Open(bytes).Layout, rows);
+        Assert.Empty(warnings);
+        Assert.Equal(["1 Side 1", "2 Side 2", "3 Side 3"], lines.Where(l => l.Contains("Side", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -332,21 +360,44 @@ public sealed class PageFooterRecordTests
     {
         // PrintVariables and PrintCaptionDecorations find their marks at the start of a bookmark.
         const string mark = "\"Label|\" & Globals!PageNumber";
+        var copy = Assert.Single(HeaderCopies("=\"Side \" & Globals!PageNumber", "=" + mark));
+        Assert.EndsWith($"|\" & ({mark})", copy.Element("Bookmark")!.Value);
+    }
+
+    [Fact]
+    public void APageNumberCopyWritesOutFormulasButNotAQuotedText()
+    {
+        var copy = Assert.Single(HeaderCopies("=\"See Fields!Side.Value \"\"on\"\" \" & Fields!Side.Value & Fields!Note.Value", null,
+            ("Side", "=IIf(Globals!PageNumber = 1, \"First\", \"Later\")"), ("Note", "a \"b\"")));
+        Assert.Equal("=\"See Fields!Side.Value \"\"on\"\" \" & (IIf(Globals!PageNumber = 1, \"First\", \"Later\")) & (\"a \"\"b\"\"\")", copy.Element("Value")!.Value);
+    }
+
+    [Fact]
+    public void FormulasThatMultiplyAreNotWrittenOut()
+    {
+        // Eight levels, each with the one before it five times, would give 390,625 copies of the first.
+        var levels = Enumerable.Range(1, 8).Select(i => ($"L{i}", "=" + string.Join(" & ", Enumerable.Repeat($"Fields!L{i - 1}.Value", 5))));
+        Assert.Empty(HeaderCopies("=Fields!L7.Value", null, [("L0", "=CStr(Globals!PageNumber)"), .. levels]));
+    }
+
+    // The copies that the pass makes in the page header of a label with this value and bookmark.
+    private static XElement[] HeaderCopies(string value, string? bookmark, params (string Name, string Value)[] formulas)
+    {
         XElement Cell(params XElement[] items) => new("TableRow", new XElement("Height", "12pt"), new XElement("TableCells", new XElement("TableCell", new XElement("ReportItems", items))));
         XElement Box(string name, string value) => new("Textbox", new XAttribute("Name", name), new XElement("Value", value));
-        var label = Box("Label", "=\"Side \" & Globals!PageNumber");
-        label.Add(new XElement("Bookmark", "=" + mark));
+        var label = Box("Label", value);
+        if (bookmark != null) label.Add(new XElement("Bookmark", bookmark));
         var rdl = new XElement("Report",
             new XElement("DataSets", new XElement("DataSet", new XAttribute("Name", "DataSet1"), new XElement("Fields",
-                new XElement("Field", new XAttribute("Name", "Amount"), new XElement("DataField", "Amount"))))),
+                new XElement("Field", new XAttribute("Name", "Amount"), new XElement("DataField", "Amount")),
+                formulas.Select(f => new XElement("Field", new XAttribute("Name", f.Name), new XElement("Value", f.Value)))))),
             new XElement("Body", new XElement("ReportItems", new XElement("Table", new XAttribute("Name", "Table1"),
                 new XElement("Custom", new XElement("FooterRowsAtBottomOfPage", "2")), new XElement("DataSetName", "DataSet1"),
                 new XElement("TableColumns", new XElement("TableColumn", new XElement("Width", "100pt"))),
                 new XElement("Details", new XElement("TableRows", Cell(Box("Row", "=Fields!Amount.Value")),
                     Cell(new XElement("Rectangle", new XAttribute("Name", "Break"), new XElement("PageBreakAtEnd", "true"))))),
                 new XElement("Footer", new XElement("TableRows", Cell(label), Cell(Box("Amount", "=Fields!Amount.Value"))))))));
-        var copy = Assert.Single(XElement.Parse(new PrintPageFooterRecords().Rewrite(rdl.ToString())).Element("PageHeader")!.Descendants("Textbox"));
-        Assert.EndsWith($"|\" & ({mark})", copy.Element("Bookmark")!.Value);
+        return XElement.Parse(new PrintPageFooterRecords().Rewrite(rdl.ToString())).Elements("PageHeader").Descendants("Textbox").ToArray();
     }
 
     // The amount beside the label in each page's footer.
