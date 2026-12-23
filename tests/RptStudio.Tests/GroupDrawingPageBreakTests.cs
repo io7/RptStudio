@@ -53,6 +53,21 @@ public sealed class GroupDrawingPageBreakTests
         AssertPieces(pdf.GetPage(3), (52.1, 85.1));
     }
 
+    // Not measured in Crystal. The frames follow the groups as they do in ascending order.
+    [Theory]
+    [InlineData("Separate")]
+    [InlineData("Together")]
+    public async Task GroupsInSpecifiedOrderKeepTheirFrames(string others)
+    {
+        var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawingsSpan.rpt"));
+        report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named(others, GroupOrderPrintTests.Group("Others first", "Equal", "Strategic")));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(("Key", 75), ("Strategic", 40)))).Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 586.1), (594.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 85.1));
+    }
+
     [Fact]
     public async Task AFooterPrintedAloneOnTheNextPageGetsAPieceFromTheBodyTop()
     {

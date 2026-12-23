@@ -93,7 +93,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();
-        var namedGroups = PrintGroupOrders.Begin(parsed.Report, layout, overrides, scripts);
+        var namedGroups = PrintGroupOrders.Begin(parsed.Report, layout, overrides, scripts, reading);
         var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText) : [];
         orderWarnings = [.. orderWarnings, .. PrintGroupOrders.Finish(namedGroups)];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);

@@ -74,9 +74,22 @@ internal static partial class PrintGroupOrders
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
         {
             if (sub.Report == null) continue;
-            var values = new Dictionary<string, object?>(placement.Values, StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, value) in sub.ParameterValueOverrides) values[name] = value;
-            Place(sub.Report, new(values, [.. placement.Linked.Except(sub.ParameterValueOverrides.Keys, StringComparer.OrdinalIgnoreCase), .. sub.Links.Keys]), all);
+            var child = new Placement(new(placement.Values, StringComparer.OrdinalIgnoreCase), new(placement.Linked, StringComparer.OrdinalIgnoreCase));
+            foreach (var (link, source) in sub.Links)
+            {
+                string name = link.TrimStart('?');
+                // A link to a parameter gives the subreport one value for the whole print.
+                if (!source.StartsWith('?') || placement.Linked.Contains(source[1..])) child.Linked.Add(name);
+                else Set(name, placement.Values.GetValueOrDefault(source[1..]));
+            }
+            foreach (var (name, value) in sub.ParameterValueOverrides) Set(name, value);
+            Place(sub.Report, child, all);
+
+            void Set(string name, object? value)
+            {
+                child.Values[name] = value;
+                child.Linked.Remove(name);
+            }
         }
     }
 
@@ -90,7 +103,7 @@ internal static partial class PrintGroupOrders
         if (checks.Any(c => FormulaDependencies.UsesRecord(c) || FormulaDependencies.UsesPage(c)) || checks.SelectMany(c => c.Variables).Any(v => v.Scope == 0))
             return (null, "reads a value that is not known before the report prints.");
         var used = checks.SelectMany(c => c.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (used.FirstOrDefault(name => placements.Any(p => p.Linked.Contains(name, StringComparer.OrdinalIgnoreCase))) is { } link)
+        if (used.FirstOrDefault(name => placements.Any(p => p.Linked.Contains(name))) is { } link)
             return (null, $"reads {{?{link}}}, which the main report sets for each record.");
 
         // The print converts a single number, text or Boolean to the type of its parameter. Dates and times are bound as they
@@ -138,10 +151,11 @@ internal static partial class PrintGroupOrders
         RepeatGroupHeader = group.RepeatGroupHeader, KeepTogether = group.KeepTogether, TopN = group.TopN
     };
 
-    internal sealed record Pending(ReportDefinition Report, ReportLayout Layout, IReadOnlyCollection<DataTable> Tables, int Index, GroupDefinition Original, string Name, string Rank, string? Value, int Count, bool Discard, bool Separate);
+    internal sealed record Pending(ReportDefinition Report, ReportLayout Layout, IReadOnlyCollection<DataTable> Tables, int Index, GroupDefinition Original, string Name, string Rank, string? Value, int Count, bool Discard, bool Separate, string? Problem = null);
 
     /// <summary>Adds the formulas that find each record's named group. The record formulas compute them with the others.</summary>
-    internal static List<Pending> Begin(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<ReportDefinition, HashSet<string>> scripts)
+    internal static List<Pending> Begin(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<ReportDefinition, HashSet<string>> scripts,
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var pending = new List<Pending>();
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
@@ -162,7 +176,18 @@ internal static partial class PrintGroupOrders
                 string Choose(Func<int, string> take, string others) => $"If IsNull({field}) Then {others}\n" +
                     string.Concat(conditions.Select((c, n) => $"Else If ({c}\n) Then {take(n)}\n")) + $"Else {others}";
                 string others = separate ? text ? field : $"ToText({field})" : Quote(details.OthersName ?? "");
-                string name = Add("Name", "String", Choose(n => Quote(named[n].Name), others));
+                string names = Choose(n => Quote(named[n].Name), others);
+                // A subreport gets its parameter values, and the formulas that read while it gets its records, when it prints.
+                var whileReading = reading?.GetValueOrDefault(scope.Layout)?.Columns.Values;
+                if (ReadTimeFormulas.ReadsPerChildInvocation(report, definition) && PrintGroupSelection.Dependencies(new(names), scope.Layout.Formulas, scope.Layout.Functions)
+                    .SelectMany(c => c.References).Any(r => r.Name.StartsWith('?') || whileReading?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true))
+                {
+                    pending.Add(new(definition, scope.Layout, scope.Tables, i, group, "", "", null, 0, false, false,
+                        "its named groups need a value that the main report gives the subreport."));
+                    definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
+                    continue;
+                }
+                string name = Add("Name", "String", names);
                 string rank = Add("Rank", "Int32", Choose(n => (n + 1).ToString(CultureInfo.InvariantCulture), (conditions.Count + 1).ToString(CultureInfo.InvariantCulture)));
                 string? value = separate && !text ? Add("Value", Kinds[type], $"If {{@{rank}}} > {conditions.Count} Then {field}") : null;
                 pending.Add(new(definition, scope.Layout, scope.Tables, i, group, name, rank, value, conditions.Count, details.Others == "Discard", separate));
@@ -176,8 +201,8 @@ internal static partial class PrintGroupOrders
                     string helper = $"RptStudioGroup{i + 1}{part}";
                     while (definition.Fields.Any(f => f.Name.TrimStart('@').Equals(helper, StringComparison.OrdinalIgnoreCase))) helper += "_";
                     definition.Fields.Add(new FormulaField { Name = helper, FormulaText = formula, ResultType = result });
-                    if (!scripts.TryGetValue(definition, out var names)) scripts.Add(definition, names = new(StringComparer.OrdinalIgnoreCase));
-                    names.Add(helper);
+                    if (!scripts.TryGetValue(definition, out var computed)) scripts.Add(definition, computed = new(StringComparer.OrdinalIgnoreCase));
+                    computed.Add(helper);
                     return helper;
                 }
             }
@@ -196,12 +221,13 @@ internal static partial class PrintGroupOrders
         var warnings = new List<string>();
         foreach (var item in pending)
         {
+            string? problem = item.Problem;
             string? Column(string name) => item.Report.Fields.OfType<FormulaField>().First(f => f.Name == name).FormulaText is ['{', .. var column, '}'] &&
                 column.IndexOfAny(['{', '}']) < 0 ? column : null;
-            if (Column(item.Name) is not { } name || Column(item.Rank) is not { } rank || item.Value != null && Column(item.Value) == null)
+            if (problem != null || Column(item.Name) is not { } name || Column(item.Rank) is not { } rank || item.Value != null && Column(item.Value) == null)
             {
                 item.Report.Groups[item.Index] = Copy(item.Original, item.Original.TableName, item.Original.FieldName, GroupSortOrder.Ascending);
-                warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in ascending order: RptStudio cannot evaluate the conditions of its named groups.");
+                warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in ascending order: {problem ?? "RptStudio cannot evaluate the conditions of its named groups."}");
                 continue;
             }
             var group = Copy(item.Original, "", name, GroupSortOrder.Ascending, GroupCondition.EachValue);
@@ -289,6 +315,14 @@ internal static partial class PrintGroupOrders
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "IntervalStart")]
     private static extern string IntervalStart(RdlConverter? _, string field, GroupCondition condition);
 
+    /// <summary>The name of a group in a text or a chart. A number or a date that keeps its own group is named as in an ordinary group.</summary>
+    internal static string Caption(GroupDefinition group)
+    {
+        string name = PrintGroupNames.Caption(null, group);
+        if (For(group) is not { Own: { } own } named) return name;
+        return $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, IIf(IsNothing(Fields!{named.Value}.Value), \"\", CStr({PrintGroupNames.Caption(null, own)})), {name})";
+    }
+
     /// <summary>Breaks and sorts the converted groups on their ranks instead of their names.</summary>
     internal static string Rewrite(ReportDefinition report, string rdl)
     {
@@ -296,6 +330,8 @@ internal static partial class PrintGroupOrders
         if (groups.Length == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
+        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => RdlConverter.SubreportRdlName("", o.Name))
+            .SelectMany(n => new[] { n, n + "_NoRows" }).ToHashSet(StringComparer.Ordinal);
         foreach (var (group, index, named) in groups)
         {
             string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value", value = $"Fields!{named.Value}.Value";
@@ -308,7 +344,8 @@ internal static partial class PrintGroupOrders
             var charts = document.Descendants(ns + "Chart").Where(c => c.Descendants(ns + "GroupExpression").Any(e => e.Value == "=" + name)).ToArray();
             foreach (var grouping in charts.SelectMany(c => c.Descendants(ns + "Grouping")).Where(g => g.Descendants(ns + "GroupExpression").Any(e => e.Value == "=" + name)))
             {
-                // The label stays the name, which a value that keeps its own group can share with a named group.
+                // Two bars can have one label: a value that keeps its own group can share it with a named group.
+                foreach (var label in grouping.Parent!.Elements(ns + "Label").Where(l => l.Value == "=" + name)) label.Value = "=" + Caption(group);
                 grouping.Element(ns + "GroupExpressions")!.ReplaceNodes(keys.Select(k => new XElement(ns + "GroupExpression", "=" + k)));
                 grouping.ElementsAfterSelf(ns + "Sorting").Remove();
                 grouping.AddAfterSelf(new XElement(ns + "Sorting", keys.Select(k => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", "=" + k)))));
@@ -323,6 +360,8 @@ internal static partial class PrintGroupOrders
                     new XElement(ns + "FilterValues", new XElement(ns + "FilterValue", "=" + named.Count.ToString(CultureInfo.InvariantCulture)))));
             }
             if (named.Own == null) continue;
+            foreach (var text in document.Descendants(ns + "Textbox").Where(b => texts.Contains((string?)b.Attribute("Name") ?? "")).Elements(ns + "Value"))
+                if (text.Value != "=" + name) text.Value = text.Value.Replace(name, Caption(group), StringComparison.Ordinal);
             string own = PrintGroupNames.Caption(null, named.Own);
             // A number or a date that keeps its own group prints in the format of the placed group name, like an ordinary group.
             foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == "=" + name))
