@@ -635,7 +635,7 @@ internal static class PrintConditionalFormats
             if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check))
                 printedValues.Add(namedFields[i], namedChecks[i]);
         }
-        PrintTextElements.KeepWhole(report, layout, lines, printedValues.ContainsKey);
+        plan.TextElements.KeepWhole(report, layout, lines, printedValues.ContainsKey);
 
         foreach (var layoutSection in layout.Sections)
         {
@@ -676,10 +676,10 @@ internal static class PrintConditionalFormats
                     staticDetailsShadows.Add(modelObj);
                 if (PrintDisplayFormats.TargetFor(layoutObj) is { } displayTarget)
                     displayFields.Add(modelObj, displayTarget);
-                if (modelObj is TextObject source && layoutObj.PrintedElements != null && (PrintTextElements.NeedsFormatting(layoutObj) ||
-                    lostRuns.Contains(source) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
+                if (modelObj is TextObject source && (lostRuns.Contains(source) ? layoutObj.LostElements : layoutObj.PrintedElements) is { } elements &&
+                    (PrintTextElements.NeedsFormatting(layoutObj) || lostRuns.Contains(source) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
-                    foreach (var style in plan.TextElements.Add(layout, layoutObj, lines, source))
+                    foreach (var style in plan.TextElements.Add(layout, layoutObj, elements, lines, source))
                     {
                         if (PrintTextElements.NamedField(style.Element) is { } name && printedValues.TryGetValue(name, out var check))
                         {

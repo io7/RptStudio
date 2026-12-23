@@ -7,13 +7,14 @@ const {paragraphs, scenarios} = require('../../../tests/fixtures/text-draft-scen
 
 const load = async () => (await import(pathToFileURL(path.resolve(__dirname, '../../RptStudio.Web/wwwroot/text-object.js')).href)).createTextDraft;
 const show = lines => lines.map(line => line.source + ': ' + line.runs.map(run =>
-  (run.field == null ? run.text : '[' + run.field + ']') + (run.font.bold ? '*' : '') + (run.element == null ? '' : '#' + run.element)).join('|'));
+  (run.field == null ? run.text : '[' + run.field + ']') + (run.font.bold ? '*' : '') + (run.element == null ? '' : '#' + run.element) + (run.copy ? '~' : '')).join('|'));
 
 for (const {name, steps, expected} of scenarios) test('Edit Text Object: ' + name, async () => {
   const draft = (await load())(paragraphs);
-  for (const {at, type, typing, field, bold, undo, redo} of steps) {
+  for (const {at, type, typing, field, copy, bold, undo, redo} of steps) {
     if (type != null) draft.replace(...at, draft.textItems(type, at[0]), at, typing);
     if (field != null) draft.replace(...at, [{field, kind: 'Database', style: draft.at(at[0]).style}], at);
+    if (copy != null) draft.replace(...at, draft.items.slice(...copy).map(draft.again), at);
     if (bold != null) draft.format(...at, {bold}, at);
     for (let i = 0; i < (undo ?? 0); i++) assert.ok(draft.undo([1, 1]));
     for (let i = 0; i < (redo ?? 0); i++) assert.ok(draft.redo([1, 1]));

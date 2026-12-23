@@ -78,10 +78,11 @@ internal sealed class PrintTextLines
 
     // The engine breaks lines in HTML also in a box without wrapping. It also takes a smaller font on the
     // first line, which it draws lower, for a later line, and leaves it out of a box without room for that.
-    internal void Fit(XElement box, TextObject text)
+    // The converter wrote the box for text. The runs are those of styled, which is the same text or the one it stands for.
+    internal void Fit(XElement box, TextObject text, TextObject styled)
     {
         XNamespace ns = box.Name.Namespace;
-        if (box.Element(ns + "Style") is not { } style || text.Runs.Count < 2) return;
+        if (box.Element(ns + "Style") is not { } style || styled.Runs.Count < 2) return;
         double top = FirstLine(text) / 20.0;
         if (top != 0)
         {
@@ -90,8 +91,8 @@ internal sealed class PrintTextLines
         }
         // The room that the converter leaves holds a whole number of lines in the font of the box. Lines in several
         // fonts have no such number: each one that fits in the box prints.
-        if (!text.Format.CanGrow && MixesFonts(text) && Points("PaddingBottom") > -Points("PaddingTop")) Set("PaddingBottom", -Points("PaddingTop"));
-        if (text.Format.CanGrow || Pitch(FirstFont(text)) is not double pitch || !PrintFontSize.Points(box.Element(ns + "Height")?.Value, out var height)) return;
+        if (!text.Format.CanGrow && MixesFonts(styled) && Points("PaddingBottom") > -Points("PaddingTop")) Set("PaddingBottom", -Points("PaddingTop"));
+        if (text.Format.CanGrow || Pitch(FirstFont(styled)) is not double pitch || !PrintFontSize.Points(box.Element(ns + "Height")?.Value, out var height)) return;
         double room = height - Points("PaddingTop") - pitch * text.Format.LineSpacing;
         bool oneLine = OnOneLine(text);
         if (oneLine || Points("PaddingBottom") > room) Set("PaddingBottom", room);

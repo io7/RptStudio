@@ -33,10 +33,12 @@ internal sealed class TextObjectDraft
         public int? Source { get; set; }
         // The stored run that the item comes from. The report keeps what the editor does not show of it.
         public int? Element { get; set; }
+        // A field that was put in once more. It leaves its formulas with the one that is there already.
+        public bool Again { get; set; }
         public Style Style { get; set; } = null!;
         public bool IsText => !Mark && Field == null;
         public Item Copy(Style? style = null) =>
-            new() { Mark = Mark, Char = Char, Field = Field, Kind = Kind, Source = Source, Element = Element, Style = style ?? Style };
+            new() { Mark = Mark, Char = Char, Field = Field, Kind = Kind, Source = Source, Element = Element, Again = Again, Style = style ?? Style };
     }
 
     // Positions lie between the items. The first item is the mark of the first paragraph, so 1 is the start of the text.
@@ -59,11 +61,14 @@ internal sealed class TextObjectDraft
 
     private const int MaxSteps = 200;
     private readonly List<Step> done = new(), undone = new();
+    private readonly string id = Guid.NewGuid().ToString("N");
     private bool typing;
     public IReadOnlyList<Item> Items { get; private set; }
     public int End => Items.Count;
 
-    public TextObjectDraft(TemplateTextParagraph[] paragraphs)
+    public TextObjectDraft(TemplateTextParagraph[] paragraphs) => Items = Read(paragraphs);
+
+    private static List<Item> Read(TemplateTextParagraph[] paragraphs)
     {
         var items = new List<Item>();
         foreach (var paragraph in paragraphs)
@@ -77,7 +82,7 @@ internal sealed class TextObjectDraft
                 else items.AddRange(run.Text.Select(c => new Item { Char = c, Style = style, Element = run.Element }));
             }
         }
-        Items = items;
+        return items;
     }
 
     private void Change(IReadOnlyList<Item> next, Range selection, bool isTyping)
@@ -100,9 +105,11 @@ internal sealed class TextObjectDraft
     public int Replace(int start, int end, IReadOnlyList<Item> added, Range selection, bool isTyping = false)
     {
         var next = Items.Take(start).Concat(added).Concat(Items.Skip(end)).ToList();
-        // An empty line keeps the style of the text that was deleted from it.
         int mark = MarkBefore(start);
-        if (end > start && !Items[start].Mark && (mark + 1 >= next.Count || next[mark + 1].Mark))
+        // From the start of a line into a later one, only the later one is left. It keeps its alignment and indents.
+        if (mark == start - 1 && !IsLineEnd(end) && !added.Any(i => i.Mark) && Items.Skip(start).Take(end - start).LastOrDefault(i => i.Mark) is { } last) next[mark] = last;
+        // An empty line keeps the style of the text that was deleted from it.
+        else if (end > start && !Items[start].Mark && (mark + 1 >= next.Count || next[mark + 1].Mark))
         {
             next[mark] = Items[mark].Copy(Items[start].Style);
             next[mark].Element = Items[start].Field != null ? null : Items[start].Element;
@@ -124,10 +131,10 @@ internal sealed class TextObjectDraft
 
     public void Format(Range range, Func<Style, Style> change)
     {
-        int mark = MarkBefore(range.Start);
         Change(Items.Select((item, i) =>
         {
-            bool line = item.Mark && IsLineEnd(i + 1) && (i >= range.Start && i < range.End || range.IsEmpty && i == mark);
+            // The text of a line starts after its mark. An empty line has only the mark to hold a style.
+            bool line = item.Mark && IsLineEnd(i + 1) && i >= range.Start - 1 && i < range.End;
             return line || !item.Mark && i >= range.Start && i < range.End ? item.Copy(change(item.Style)) : item;
         }).ToList(), range, false);
     }
@@ -194,25 +201,76 @@ internal sealed class TextObjectDraft
         return step < 0 ? from + starts[starts.Length - 1] : starts.Length > 1 ? from + starts[1] : to;
     }
 
-    /// <summary>Takes over what an input method wrote in the box itself.</summary>
-    public void Adopt(IReadOnlyList<Item> items, Range selection) => Change(items, selection, true);
-
-    public TemplateTextParagraph[] Paragraphs()
+    /// <summary>Takes over what an input method wrote in the box itself, in the style that was chosen for it.</summary>
+    public void Adopt(IReadOnlyList<Item> items, Range selection, Style? style = null)
     {
-        var used = new HashSet<int>(Items.Where(i => !i.Mark && i.Element.HasValue).Select(i => i.Element!.Value));
-        var result = new List<TemplateTextParagraph>();
-        for (int i = 0; i < Items.Count;)
+        static bool Same(Item a, Item b) => a.Mark == b.Mark && a.Field == b.Field && a.Char == b.Char;
+        // The box does not know the styles of what it did not write.
+        int most = Math.Min(Items.Count, items.Count), start = 0, rest = 0;
+        while (start < most && Same(Items[start], items[start])) start++;
+        while (rest < most - start && Same(Items[Items.Count - 1 - rest], items[items.Count - 1 - rest])) rest++;
+        if (start == items.Count && start == Items.Count) return;
+        var written = items.Skip(start).Take(items.Count - start - rest).Select(i => style == null || !i.IsText ? i : new Item { Char = i.Char, Style = style });
+        Change(Items.Take(start).Concat(written).Concat(Items.Skip(Items.Count - rest)).ToList(), selection, true);
+    }
+
+    public TemplateTextClip Copy(int start, int end)
+    {
+        var items = Items.Skip(start).Take(end - start).ToList();
+        bool line = items[0].Mark;
+        if (!line) items.Insert(0, new Item { Mark = true, Style = items[0].Style });
+        return new TemplateTextClip { Draft = id, StartsLine = line, Paragraphs = Write(items) };
+    }
+
+    // Text from this draft keeps its styles and its fields. From another text object, a field comes along only when
+    // this report has it. It never becomes text.
+    public List<Item> Paste(TemplateTextClip clip, int position, TemplateFieldChoice[] fields, out List<string> missing)
+    {
+        missing = new List<string>();
+        int? paragraph = Items[MarkBefore(position)].Source;
+        var added = new List<Item>();
+        foreach (var item in Read(clip.Paragraphs).Skip(clip.StartsLine ? 0 : 1))
         {
-            var mark = Items[i++];
-            var runs = new List<TemplateTextRun>();
-            while (!IsLineEnd(i))
+            if (clip.Draft == id) item.Again = item.Field != null && item.Element != null;
+            else
             {
-                var first = Items[i];
-                var run = new TemplateTextRun { Font = first.Style.Font, Color = first.Style.Color, Element = first.Element, Field = first.Field, FieldKind = first.Kind };
+                item.Element = null;
+                if (item.Mark) item.Source = paragraph;
+                if (item.Field != null)
+                {
+                    if (fields.FirstOrDefault(f => f.Source == item.Field && (item.Kind == null || f.Kind == item.Kind)) is not { } choice)
+                    {
+                        if (!missing.Contains(item.Field)) missing.Add(item.Field);
+                        continue;
+                    }
+                    item.Kind = choice.Kind;
+                }
+            }
+            added.Add(item);
+        }
+        return added;
+    }
+
+    public TemplateTextParagraph[] Paragraphs() => Write(Items);
+
+    private static TemplateTextParagraph[] Write(IReadOnlyList<Item> items)
+    {
+        var used = new HashSet<int>(items.Where(i => !i.Mark && i.Element.HasValue).Select(i => i.Element!.Value));
+        var kept = new HashSet<int?>(items.Where(i => i.Field != null && !i.Again).Select(i => i.Element));
+        var result = new List<TemplateTextParagraph>();
+        for (int i = 0; i < items.Count;)
+        {
+            var mark = items[i++];
+            var runs = new List<TemplateTextRun>();
+            while (i < items.Count && !items[i].Mark)
+            {
+                var first = items[i];
+                var run = new TemplateTextRun { Font = first.Style.Font, Color = first.Style.Color, Element = first.Element, Field = first.Field, FieldKind = first.Kind,
+                    Copy = first.Again && kept.Contains(first.Element) };
                 runs.Add(run);
                 if (first.Field != null) { i++; continue; }
                 var text = new StringBuilder();
-                for (; !IsLineEnd(i) && Items[i].IsText && Items[i].Element == first.Element && Items[i].Style.SameAs(first.Style); i++) text.Append(Items[i].Char);
+                for (; i < items.Count && items[i].IsText && items[i].Element == first.Element && items[i].Style.SameAs(first.Style); i++) text.Append(items[i].Char);
                 run.Text = text.ToString();
             }
             if (runs.Count == 0)
@@ -224,5 +282,5 @@ internal sealed class TextObjectDraft
     }
 
     public static bool Same(TemplateTextParagraph[] a, TemplateTextParagraph[] b) => a.Length == b.Length && a.Zip(b, (x, y) => x.Source == y.Source && x.Runs.Length == y.Runs.Length &&
-        x.Runs.Zip(y.Runs, (r, s) => r.Text == s.Text && r.Element == s.Element && r.Field == s.Field && r.FieldKind == s.FieldKind && r.Color == s.Color && r.Font.SameAs(s.Font)).All(same => same)).All(same => same);
+        x.Runs.Zip(y.Runs, (r, s) => r.Text == s.Text && r.Element == s.Element && r.Field == s.Field && r.FieldKind == s.FieldKind && r.Copy == s.Copy && r.Color == s.Color && r.Font.SameAs(s.Font)).All(same => same)).All(same => same);
 }

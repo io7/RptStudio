@@ -279,7 +279,11 @@ async function openTextObject(obj, opener) {
   textEditor.endTextEdit("commit", false);
   const scope = byId("scope").value, revision = docs.get("").revision, target = {scope, index:obj.formatIndex};
   const fromOutline = opener === outlineItems.get(obj), fromInspector = opener?.id === "open-text-object";
-  const current = () => { if (docs.get("")?.revision !== revision) throw new Error("The report changed. Reopen Edit Text Object."); };
+  // Captions and other edits that wait for the next save do not change the revision.
+  const waiting = JSON.stringify(design());
+  const current = () => {
+    if (docs.get("")?.revision !== revision || JSON.stringify(design()) !== waiting) throw new Error("The report changed. Reopen Edit Text Object.");
+  };
   try {
     const model = editorHost ? await editorHost.inspectText(target)
       : await (await post("/api/inspect-text", state.file, design(), {target:JSON.stringify(target)})).json();

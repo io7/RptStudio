@@ -187,8 +187,6 @@ public sealed class TextContentTests
                 try { text = doc.InspectText(target); }
                 catch (ArgumentException e) { Assert.Contains("RptStudio keeps it as it is.", e.Message); refused++; continue; }
                 Assert.Equal(File.ReadAllBytes(path), doc.SetTextContent(new(scope, target.Index, text.Paragraphs)));
-                bool formula = obj.Editable && obj.FormatRules?.Any(r => r.Property.StartsWith("Font", StringComparison.Ordinal)) == true;
-                if (formula) continue;
                 var added = Line(Literal("Added ", Bold, "#00FF00"), Literal("text")) with { Source = 0 };
                 var saved = ReportDocument.Open(doc.SetTextContent(new(scope, target.Index, [..text.Paragraphs, added])));
                 var reread = saved.InspectText(target);
@@ -197,6 +195,10 @@ public sealed class TextContentTests
                 // Take it away again. Everything of the text object is as it was stored.
                 var restored = ReportDocument.Open(saved.SetTextContent(new(scope, target.Index, reread.Paragraphs.SkipLast(1).ToArray())));
                 Assert.Equal(NativeReportFixture.Payload(File.ReadAllBytes(path)), NativeReportFixture.Payload(restored.SaveDesign(new())));
+                // A copy of each field points to no formula of the report.
+                var fields = text.Paragraphs.SelectMany(p => p.Runs).Where(r => r.Field != null).Select(r => r with { Copy = true }).ToArray();
+                if (scope.Length == 0 && fields.Length > 0)
+                    Assert.Equal(Uses(File.ReadAllBytes(path)), Uses(doc.SetTextContent(new(scope, target.Index, [new(fields) { Source = 0 }, ..text.Paragraphs]))));
                 edited++;
             }
         }
@@ -296,19 +298,89 @@ public sealed class TextContentTests
         Assert.False(Named(doc, "Letter").Editable);
     }
 
-    // Crystal reads a font formula of a caption only from its one literal. Beside other runs it would stop without a word.
+    // Crystal prints a caption in its saved font, also when the file holds a font formula for it. The
+    // formula has no effect, so it does not stand in the way of a second style, and it stays stored.
     [Fact]
-    public void ACaptionWithAFontFormulaKeepsOneStyleUntilTheFormulaIsCleared()
+    public void ACaptionWithAFontFormulaTakesASecondStyleAndKeepsTheFormula()
     {
         var doc = Letter("First");
         var target = new FormatTarget("", Named(doc, "Letter").FormatIndex!.Value);
         doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("FontColor", Formula: "crRed")])));
-        var text = Inspect(doc, "Letter");
-        Assert.Contains("Clear it on the Font tab", Assert.Throws<ArgumentException>(() => Set(doc, "Letter", Line(Literal("a", Bold), Literal("b")))).Message);
-        var longer = ReportDocument.Open(Set(doc, "Letter", Edit(text, 0, runs => [runs[0] with { Text = "Longer" }])));
-        Assert.Equal("crRed", longer.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula);
-        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("FontColor", Formula: "")])));
-        Assert.Equal(["ab"], Shown(Inspect(ReportDocument.Open(Set(doc, "Letter", Line(Literal("a", Bold), Literal("b")))), "Letter")));
+        byte[] file = doc.SaveDesign(new());
+        var mixed = ReportDocument.Open(Set(doc, "Letter", Edit(Inspect(doc, "Letter"), 0, runs => [Literal("a", Bold), ..runs])));
+        Assert.Equal(["aFirst"], Shown(Inspect(mixed, "Letter")));
+        Assert.Equal(Uses(file), Uses(mixed.SaveDesign(new())));
+        doc = ReportDocument.Open(Set(mixed, "Letter", Edit(Inspect(mixed, "Letter"), 0, runs => runs.Skip(1))));
+        Assert.Equal("crRed", doc.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula);
+    }
+
+    private static Dictionary<int, int> Uses(byte[] file) => NativeConditions.CountUses(TslvReader.ReadAll(NativeReportFixture.Payload(file)));
+
+    [Fact]
+    public void ACopyLeavesTheFormulasWithTheFieldItWasMadeFrom()
+    {
+        // Give the first field a formula in its number format as well. The file refers to that formula twice now.
+        var file = NativeReportFixture.ReplaceContents(Mixed, "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(payload);
+            int field = records.FindIndex(ControlRecord.Read(payload, records, "").Single(c => c.Name == "SizeProbe").Start, r => r.Tag == 196);
+            TslvRecord Next(int tag) => records[records.FindIndex(field, r => r.Tag == tag)];
+            FormatProperties.Block Read(TslvRecord r) => FormatProperties.Block.Read(r, r.StreamOffset, 8 + r.Data.Length)!;
+            var formula = Read(Next(257)).Slots.First(slot => slot.Ordinal >= 0);
+            var number = Next(249);
+            return ContentsCodec.Encode([..payload[..number.StreamOffset], ..Read(number).SetHook(0, formula.Name, formula.Ordinal), ..payload[(number.StreamOffset + 8 + number.Data.Length)..]], encoded);
+        });
+        var doc = ReportDocument.Open(file);
+        Assert.Equal(2, Uses(file).Values.Max());
+        var before = Frames(file, "SizeProbe");
+        int First(List<TslvRecord> frames) => frames.FindIndex(r => r.Tag == 196);
+        int Last(List<TslvRecord> frames) => frames.FindLastIndex(r => r.Tag == 196);
+        string[] Stored(List<TslvRecord> frames, int at) => frames.Skip(at).TakeWhile(r => r.Tag != 197).Select(Bytes).ToArray();
+
+        // The copy stands before the original, as after a paste at the start of the line.
+        var copied = Set(doc, "SizeProbe", Edit(Inspect(doc, "SizeProbe"), 0, runs => [runs[1] with { Copy = true }, ..runs]));
+        Assert.Equal(Uses(file), Uses(copied));
+        var after = Frames(copied, "SizeProbe");
+        int original = after.FindIndex(First(after) + 1, r => r.Tag == 196);
+        Assert.Equal(Stored(before, First(before)), Stored(after, original));
+        // The copy has the same fixed format.
+        Assert.Equal(Stored(before, First(before)).Length, Stored(after, First(after)).Length);
+        var saved = ReportDocument.Open(copied);
+        string[] Values(ReportDocument report, int element) => report.InspectFormat(new("", Named(report, "SizeProbe").FormatIndex!.Value) { TextElement = element })
+            .Properties.Select(p => p.Key + "=" + p.Value).ToArray();
+        Assert.Equal(Values(doc, 1), Values(saved, 0));
+
+        // Without the original, the copy is the field. It takes the formulas along.
+        var moved = Set(doc, "SizeProbe", Edit(Inspect(doc, "SizeProbe"), 0, runs => [runs[1] with { Copy = true }, runs[0], ..runs.Skip(2)]));
+        Assert.Equal(Stored(before, First(before)), Stored(Frames(moved, "SizeProbe"), First(Frames(moved, "SizeProbe"))));
+        Assert.Equal(Uses(file), Uses(moved));
+    }
+
+    [Fact]
+    public void AnEmptyRunBesideAnotherOneIsKept()
+    {
+        // No stored report has one. The editors would drop it, so they leave such a text alone.
+        var file = NativeReportFixture.ReplaceContents(Set(Letter(), "Letter", Invented), "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(payload);
+            var last = records.Last(r => r.Tag == 194);
+            int end = records[records.FindIndex(records.IndexOf(last), r => r.Tag == 195) + 1].StreamOffset;
+            var empty = new MemoryStream();
+            TextRecord.AtString(payload, last, 0, "", caption: true)!.Write(empty, payload, "");
+            int style = records[records.IndexOf(last) + 1].StreamOffset;
+            return ContentsCodec.Encode([..payload[..end], ..empty.ToArray(), ..payload[style..end], ..payload[end..]], encoded);
+        });
+        Assert.Contains("RptStudio keeps it as it is.", Assert.Throws<ArgumentException>(() => Inspect(ReportDocument.Open(file), "Letter")).Message);
+    }
+
+    // The caption editor takes 2,048 characters, a text object more.
+    [Fact]
+    public void ALongTextShowsTheColorOfEachLine()
+    {
+        var doc = ReportDocument.Open(Set(Letter(), "Letter", Line(Literal("Overdue", color: "#FF0000")), Line(Literal(new string('a', 3000)))));
+        Assert.Equal(["#FF0000", "#000000"], Named(doc, "Letter").CaptionLines!.Select(l => l.Color!));
     }
 
     [Fact]

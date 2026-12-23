@@ -15,7 +15,7 @@ public sealed class TextObjectDraftTests
     private static TextObjectDraft Draft() => new(EngineJson.Deserialize<TemplateTextParagraph[]>(JsonSerializer.SerializeToUtf8Bytes(
         Fixture.GetProperty("paragraphs").Deserialize<TextContentParagraph[]>(JsonSerializerOptions.Web), JsonSerializerOptions.Default)));
     private static string[] Show(TemplateTextParagraph[] lines) => lines.Select(line => line.Source + ": " + string.Join("|", line.Runs.Select(run =>
-        (run.Field == null ? run.Text : "[" + run.Field + "]") + (run.Font.Bold ? "*" : "") + (run.Element == null ? "" : "#" + run.Element)))).ToArray();
+        (run.Field == null ? run.Text : "[" + run.Field + "]") + (run.Font.Bold ? "*" : "") + (run.Element == null ? "" : "#" + run.Element) + (run.Copy ? "~" : "")))).ToArray();
 
     [Theory, MemberData(nameof(Scenarios))]
     public void TheDraftGivesTheSameTextAsTheWebEditors(string name)
@@ -29,11 +29,52 @@ public sealed class TextObjectDraftTests
                 draft.Replace(at.Start, at.End, draft.TextItems(typed.GetString()!, at.Start), at, step.TryGetProperty("typing", out _));
             if (step.TryGetProperty("field", out var field))
                 draft.Replace(at.Start, at.End, [new() { Field = field.GetString(), Kind = "Database", Style = draft.StyleAt(at.Start) }], at);
+            if (step.TryGetProperty("copy", out var copy))
+                draft.Replace(at.Start, at.End, draft.Paste(Clip(draft.Copy(copy[0].GetInt32(), copy[1].GetInt32())), at.Start, [], out _), at);
             if (step.TryGetProperty("bold", out var bold)) draft.Format(at, style => style.With(bold: bold.GetBoolean()));
             if (step.TryGetProperty("undo", out var undo)) for (int i = 0; i < undo.GetInt32(); i++) Assert.NotNull(draft.Undo(new(1, 1)));
             if (step.TryGetProperty("redo", out var redo)) for (int i = 0; i < redo.GetInt32(); i++) Assert.NotNull(draft.Redo(new(1, 1)));
         }
         Assert.Equal(scenario.GetProperty("expected").EnumerateArray().Select(e => e.GetString()), Show(draft.Paragraphs()));
+    }
+
+    // What the clipboard keeps, also for another Visual Studio.
+    private static TemplateTextClip Clip(TemplateTextClip clip) => EngineJson.Deserialize<TemplateTextClip>(EngineJson.Serialize(clip));
+
+    [Fact]
+    public void AFieldCopiedToAnotherTextStaysAFieldOrStaysOut()
+    {
+        var from = Draft();
+        var to = Draft();
+        to.Replace(1, to.End, [], new(1, to.End));
+        var clip = Clip(from.Copy(3, from.End));
+        Assert.Empty(to.Paste(Clip(from.Copy(6, 7)), 1, [], out var missing));
+        Assert.Equal(["customer.name"], missing);
+        TemplateFieldChoice[] fields = [new() { Kind = "Database", Source = "customer.name" }, new() { Kind = "Formula", Source = "@Limit" }];
+        to.Replace(1, 1, to.Paste(clip, 1, fields, out missing), new(1, 1));
+        Assert.Empty(missing);
+        // The other text has its own stored runs, so nothing points to those of the first.
+        Assert.Equal(["0: ar *|[customer.name]|, terms:", "0: [@Limit]"], Show(to.Paragraphs()));
+        Assert.Equal(["Database", "Formula"], to.Paragraphs().SelectMany(p => p.Runs).Where(r => r.Field != null).Select(r => r.FieldKind));
+    }
+
+    // An input method writes in the box itself and can replace its text while it does.
+    [Fact]
+    public void TextOfAnInputMethodIsOneStepInTheChosenStyle()
+    {
+        var draft = Draft();
+        var red = draft.StyleAt(9).With(color: "#FF0000");
+        foreach (string text in new[] { "a", "ab", "\u3042" })
+        {
+            var box = Draft().Items.ToList();
+            box.InsertRange(9, text.Select(c => new TextObjectDraft.Item { Char = c, Style = draft.StyleAt(9) }));
+            draft.Adopt(box, new(9, 9), red);
+        }
+        Assert.Equal(["0: Dear *#0|[customer.name]#1|, #2|\u3042|terms:#2", "1: [@Limit]#3"], Show(draft.Paragraphs()));
+        Assert.Equal("#FF0000", draft.Paragraphs()[0].Runs[3].Color);
+        Assert.NotNull(draft.Undo(new(1, 1)));
+        Assert.Null(draft.Undo(new(1, 1)));
+        Assert.Equal(Show(Draft().Paragraphs()), Show(draft.Paragraphs()));
     }
 
     [Fact]

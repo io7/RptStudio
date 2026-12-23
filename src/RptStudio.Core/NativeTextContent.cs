@@ -12,7 +12,6 @@ internal sealed class NativeTextContent
 {
     internal const int MaxLength = 16 * 1024;
     private const int MaxRuns = 2000;
-    private static readonly HashSet<string> FontKeys = ["FontName", "FontStyle", "FontSize", "Underline", "Strikeout", "FontColor"];
     // The kinds of field that a stored report shows inside text. None shows a parameter or a running total there.
     private static readonly string[] FieldKinds = ["Database", "Formula", "Group name", "Special"];
     private readonly List<NativeTextElement> elements;
@@ -42,7 +41,8 @@ internal sealed class NativeTextContent
         bool complete = spans[^1].End == records[control.End].StreamOffset && spans.TrueForAll(s => s.Known) &&
             spans.Zip(spans.Skip(1)).All(pair => pair.First.End == pair.Second.Start) &&
             records.Skip(first).Take(control.End - first).All(r => r.Schema == 0x700) &&
-            Enumerable.Range(0, spans.Count).All(i => elements.Any(e => e.Paragraph == i)) &&
+            elements.ToLookup(e => e.Paragraph) is var lines && Enumerable.Range(0, spans.Count).All(i => lines[i].Any() &&
+                (lines[i].Count() == 1 || lines[i].All(e => e.Text.Length > 0))) &&
             elements.All(e => Style(part, e) != null) &&
             // Some early authored one-line headings leave their count at zero.
             control.ParagraphCount is int count && (count == spans.Count || count == 0 && spans.Count == 1);
@@ -55,23 +55,20 @@ internal sealed class NativeTextContent
     internal static bool CanEdit(ReportDefinitionPart part, ControlRecord control) =>
         control is { Kind: "Text", GridId: null, ParagraphCount: not null } && part.WritableSections.ContainsKey(control.Section);
 
+    // The lines of a text with one literal in each paragraph. The text can be longer than the caption editor takes.
     internal static IReadOnlyList<LayoutTextElement>? CaptionLines(ReportDefinitionPart part, ControlRecord control)
     {
-        if (control.Caption is not { Count: > 1 } || control.GridId != null ||
+        if (control is not { Kind: "Text", GridId: null, TextElements: null, ParagraphCount: not (null or 1) } ||
             NativeTextElement.ReadAll(part.Payload, part.Records, control.Start, control.End, control.Id) is not var (elements, _)) return null;
         var lines = elements.Select(e => e.Describe(part, control.Id)).ToArray();
         return lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font)).Distinct().Count() > 1 ? lines : null;
     }
 
     // The converter prints the lines of a caption in their own fonts, but not in their own color or strikethrough.
-    // A formula on the font of the caption sets every line. A caption with a typed {name} prints as before: as the
-    // value of that field, in the style of one line.
-    internal static bool PrintsLinesApart(LayoutObject obj) => obj.CaptionLines is { } lines && !lines.Any(l => l.Text.Contains('{')) &&
-        lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font.Strikeout)).Distinct().Count() > 1 &&
-        obj.StoredFormatRules?.Any(r => FontKeys.Contains(r.Property)) != true;
-
-    private static bool HasFontFormula(ReportDefinitionPart part, ControlRecord control) =>
-        part.ObjectFormatRules.GetValueOrDefault(control)?.Any(r => FontKeys.Contains(r.Property)) == true;
+    // In some boxes it also gives every line the font of one of them (always). A caption with a typed {name}
+    // prints as before: as the value of that field, in the style of one line.
+    internal static bool PrintsLinesApart(LayoutObject obj, bool always = false) => obj.CaptionLines is { } lines && !lines.Any(l => l.Text.Contains('{')) &&
+        (always || lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font.Strikeout)).Distinct().Count() > 1);
 
     internal static IReadOnlyList<ReportFieldChoice> Fields(ReportDefinitionPart part, LayoutSection? section) =>
         part.DatabaseFields.Sources.Select(source => new ReportFieldChoice("Database", source))
@@ -123,7 +120,7 @@ internal sealed class NativeTextContent
                 if (run.Field == null && runs.LastOrDefault() is { Field: null } last && (run.Text.Length == 0 || last.Text.Length == 0 ||
                     run.Font == last.Font && run.Color == last.Color && (run.Element == last.Element || run.Element == null || last.Element == null)))
                 {
-                    var kept = run.Text.Length == 0 ? last : last.Text.Length == 0 ? run : last with { Element = last.Element ?? run.Element };
+                    var kept = run.Text.Length == 0 ? last : last.Text.Length == 0 ? run : last with { Element = last.Element ?? run.Element, Copy = last.Copy && run.Copy };
                     runs[^1] = kept with { Text = last.Text + run.Text };
                 }
                 else runs.Add(run);
@@ -150,7 +147,7 @@ internal sealed class NativeTextContent
             throw new ArgumentException("Use printable characters in the text, and start a new line for each paragraph.");
         if (stored == null || run.Font != stored.Face.Format) run.Font.Validate();
         // A run always has the text that the parser shows for its field, whatever the request says.
-        return run with { Text = run.Field == null ? run.Text : "{" + run.Field + "}", Color = (run.Color ?? "#000000").ToUpperInvariant() };
+        return run with { Text = run.Field == null ? run.Text : "{" + run.Field + "}", Color = (run.Color ?? "#000000").ToUpperInvariant(), Copy = run.Copy && stored != null };
     }
 
     internal bool Matches(IReadOnlyList<TextContentParagraph> paragraphs) => paragraphs.Count == Paragraphs.Count &&
@@ -158,11 +155,6 @@ internal sealed class NativeTextContent
 
     internal byte[] Write(ReportDefinitionPart part, IReadOnlyList<TextContentParagraph> paragraphs, LayoutSection? section)
     {
-        // The font formulas of a caption in one style are stored in its first literal and set the whole object.
-        // Beside another run Crystal ignores them, so they would stop working without a word.
-        if (Control.Caption != null && HasFontFormula(part, Control) &&
-            (paragraphs[0].Runs[0].Element != 0 || paragraphs.Any(p => p.Runs is not [{ Field: null }])))
-            throw new ArgumentException("A conditional formula sets the font of this whole text. Clear it on the Font tab of Format Object before you mix styles or insert a field.");
         byte[] payload = part.Payload;
         if (paragraphs.Count != spans.Count)
         {
@@ -171,14 +163,16 @@ internal sealed class NativeTextContent
         }
         using var output = new MemoryStream();
         output.Write(payload, 0, spans[0].Start);
-        var used = new HashSet<int>();
+        // Each element belongs to one run: the first that is no copy, or a copy when the original is gone.
+        var owners = paragraphs.SelectMany(p => p.Runs).Where(r => r.Element != null).GroupBy(r => r.Element)
+            .Select(runs => runs.FirstOrDefault(r => !r.Copy) ?? runs.First()).ToHashSet(ReferenceEqualityComparer.Instance);
         foreach (var paragraph in paragraphs)
         {
             var span = spans[paragraph.Source!.Value];
             output.Write(payload, span.Start, span.Open - span.Start);
             foreach (var run in paragraph.Runs)
             {
-                if (run.Element is int index) WriteStored(output, part, elements[index], run, used.Add(index));
+                if (run.Element is int index) WriteStored(output, part, elements[index], run, owners.Contains(run));
                 else
                 {
                     output.Write(run.Field == null ? NativeControlWriter.LiteralRun(run.Text) : Embedded(run));
@@ -202,23 +196,45 @@ internal sealed class NativeTextContent
         }
     }
 
-    // The first run of an element keeps its conditional formulas. A second one, after a split or a copy,
-    // has the same fixed style and format without them: no stored object refers to one formula twice.
-    private static void WriteStored(Stream output, ReportDefinitionPart part, NativeTextElement element, TextContentRun run, bool first)
+    // One run of an element keeps its conditional formulas. Another one, after a split or a copy, has the
+    // same fixed style and format without them: no stored object refers to one formula twice.
+    private static void WriteStored(Stream output, ReportDefinitionPart part, NativeTextElement element, TextContentRun run, bool owner)
     {
         var payload = part.Payload;
         int start = element.Run.StreamOffset, style = element.FontColor.StreamOffset;
         if (run.Field == null && run.Text != element.Text)
             TextRecord.AtString(payload, element.Run, 0, "", caption: true, MaxLength)!.Write(output, payload, run.Text);
         else output.Write(payload, start, style - start);
-        if (first && run.Font == element.Face.Format && run.Color == Color(part, element))
+        if (owner && run.Font == element.Face.Format && run.Color == Color(part, element))
         {
             output.Write(payload, style, element.End - style);
             return;
         }
         int end = element.Face.Face.End;
-        WriteStyle(output, payload[style..end], run, first);
-        output.Write(payload, end, element.End - end);
+        WriteStyle(output, payload[style..end], run, owner);
+        if (owner) output.Write(payload, end, element.End - end);
+        else WriteFixedFormat(output, payload[end..element.End]);
+    }
+
+    // The number, date or other format of an embedded field, without its conditional formulas.
+    private static void WriteFixedFormat(Stream output, byte[] source)
+    {
+        var records = TslvReader.ReadAll(source);
+        for (int i = 0; i < records.Count; i++)
+        {
+            var record = records[i];
+            int end = i + 1 < records.Count ? records[i + 1].StreamOffset : source.Length;
+            byte[]? changed = null;
+            if (record.Tag is 239 or 241 or 243 or 245 or 247 or 249 or 251)
+            {
+                if (record.Schema != 0x700 || Block.Read(record, 0, end - record.StreamOffset) is not { } block ||
+                    (block.Slots.Count == 0 ? block.Prefix : block.Slots[^1].End) != record.Data.Length)
+                    throw new ArgumentException("RptStudio cannot copy this field, because its format has a part that RptStudio does not know. Insert the field again instead.");
+                changed = block.WithoutConditions();
+            }
+            if (changed != null) output.Write(changed);
+            else output.Write(source, record.StreamOffset, end - record.StreamOffset);
+        }
     }
 
     // The color record (257) and the font record (8), with the run's own values in the stored form.

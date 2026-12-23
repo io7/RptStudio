@@ -62,6 +62,11 @@ async function writeText(options, file) {
   await size.fill('300');
   await dialog(view).getByRole('button', {name: 'OK', exact: true}).click();
   assert.equal(await dialog(view).getByRole('alert').textContent(), 'Use a size from 1 to 255 points, in steps of 0.05.');
+  await size.click();
+  await page.keyboard.press(modifier + '+a');
+  await page.keyboard.type('1e');
+  await dialog(view).getByRole('button', {name: 'OK', exact: true}).click();
+  assert.equal(await dialog(view).count(), 1, 'OK took a size that is no number');
   await text(view).focus();
   assert.equal(await size.inputValue(), '10');
   await press(modifier + '+Home');

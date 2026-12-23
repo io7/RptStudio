@@ -15,6 +15,8 @@ public sealed record TextContentRun(string Text, ReportFont Font)
     public string? Field { get; init; }
     /// <summary>Where a new field comes from: Database, Formula, Special or Group name. A stored field has none.</summary>
     public string? FieldKind { get; init; }
+    /// <summary>A second placing of a stored field. The conditional formulas stay with the first one.</summary>
+    public bool Copy { get; init; }
 }
 
 /// <summary>Source is the stored paragraph whose alignment, indents and line spacing this one has.</summary>

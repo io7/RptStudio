@@ -20,6 +20,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<LayoutTextElement>? CaptionLines { get; init; }
     internal IReadOnlyList<LayoutTextElement>? PrintedElements => TextElements ?? (NativeTextContent.PrintsLinesApart(this) ? CaptionLines : null);
+    /// <summary>The runs to print where the converter alone gives them the font of another one.</summary>
+    internal IReadOnlyList<LayoutTextElement>? LostElements => TextElements ?? (NativeTextContent.PrintsLinesApart(this, always: true) ? CaptionLines : null);
     /// <summary>Edit Text Object can change the styles and the fields inside this text.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CanFormatText { get; init; }

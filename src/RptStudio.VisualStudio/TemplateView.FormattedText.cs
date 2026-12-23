@@ -11,6 +11,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Shell;
@@ -51,12 +52,15 @@ internal sealed partial class TemplateView
         if (selected is not { FormatIndex: int index } obj) return;
         openingText = true;
         string? revision = RootLayout.Revision;
+        // Captions and other edits that wait for the next save do not change the revision.
+        byte[] waiting = EngineJson.Serialize(edits);
+        bool Changed() => RootLayout.Revision != revision || !waiting.SequenceEqual(EngineJson.Serialize(edits));
         var target = new TemplateTextTarget { Scope = Selection.Scope, Index = index };
         try
         {
             var model = await inspectText(target);
-            if (RootLayout.Revision != revision || !ReferenceEquals(selected, obj) || target.Scope != Selection.Scope || !CanFormatText(obj)) return;
-            var dialog = new TextObjectDialog(Window.GetWindow(this) ?? Application.Current.MainWindow, model, paragraphs => RootLayout.Revision != revision
+            if (Changed() || !ReferenceEquals(selected, obj) || target.Scope != Selection.Scope || !CanFormatText(obj)) return;
+            var dialog = new TextObjectDialog(Window.GetWindow(this) ?? Application.Current.MainWindow, model, paragraphs => Changed()
                 ? "The report changed. Reopen Edit Text Object."
                 : setTextContent(new TemplateTextContent { Scope = target.Scope, Index = index, Paragraphs = paragraphs }));
             if (dialog.Show()) FocusOutline();
@@ -70,8 +74,6 @@ internal sealed partial class TemplateView
         private const string ClipboardFormat = "RptStudio.TextObject";
         private static readonly (string Kind, string Caption)[] FieldGroups =
             [("Database", "Database Fields"), ("Formula", "Formula Fields"), ("Group name", "Group Name Fields"), ("Special", "Special Fields")];
-        // The items that this process copied last. The clipboard holds only their number and the plain text.
-        private static (string Id, TextObjectDraft Draft, Item[] Items)? copied;
 
         private readonly Window window;
         private readonly TextObjectDraft draft;
@@ -91,7 +93,9 @@ internal sealed partial class TemplateView
             IsInactiveSelectionHighlightEnabled = true };
         private Range selection;
         private Style? pending;
-        private bool rendering, refreshing;
+        private bool rendering, refreshing, composing;
+        // Shows the text in its style once an input method is done with the box.
+        private readonly DispatcherTimer written = new(DispatcherPriority.Input) { Interval = TimeSpan.Zero };
 
         internal TextObjectDialog(Window? owner, TemplateTextEditor model, Func<TemplateTextParagraph[], string?> apply)
         {
@@ -204,8 +208,21 @@ internal sealed partial class TemplateView
             AutomationProperties.SetAutomationId(page, "RptStudioTextPage");
             shell.Children.Add(page);
 
+            TextCompositionManager.AddPreviewTextInputStartHandler(page, (_, e) => composing = e.TextComposition is FrameworkTextComposition);
+            written.Tick += (_, _) =>
+            {
+                written.Stop();
+                if (!composing && window.IsVisible) Render();
+            };
             page.PreviewTextInput += (_, e) =>
             {
+                // An input method writes in the box itself; see TakeNativeText.
+                if (e.TextComposition is FrameworkTextComposition)
+                {
+                    composing = false;
+                    written.Start();
+                    return;
+                }
                 if (e.Text.Length == 0 || e.Text.All(char.IsControl)) return;
                 e.Handled = true;
                 Type(e.Text);
@@ -301,6 +318,10 @@ internal sealed partial class TemplateView
         }
 
         private static int Length(Inline inline) => inline is Run run ? run.Text.Length : 1;
+        private static int Length(FlowDocument document) => document.Blocks.OfType<Paragraph>().Sum(line => 1 + Inlines(line.Inlines).Sum(Length));
+
+        // The box can put what an input method writes in a span of its own.
+        private static IEnumerable<Inline> Inlines(InlineCollection inlines) => inlines.SelectMany(i => i is Span span ? Inlines(span.Inlines) : new[] { i });
 
         // Between a position of the draft and a place in the document. Both have the same lines, runs and fields.
         private TextPointer PointerAt(int position)
@@ -312,7 +333,7 @@ internal sealed partial class TemplateView
                 last = line;
                 at++;
                 if (position <= at) return line.ContentStart;
-                foreach (var inline in line.Inlines)
+                foreach (var inline in Inlines(line.Inlines))
                 {
                     int length = Length(inline);
                     if (position <= at + length)
@@ -331,10 +352,10 @@ internal sealed partial class TemplateView
                 at++;
                 if (pointer.CompareTo(line.ElementEnd) > 0)
                 {
-                    at += line.Inlines.Sum(Length);
+                    at += Inlines(line.Inlines).Sum(Length);
                     continue;
                 }
-                foreach (var inline in line.Inlines)
+                foreach (var inline in Inlines(line.Inlines))
                 {
                     if (pointer.CompareTo(inline.ElementEnd) >= 0) { at += Length(inline); continue; }
                     return inline is Run run && pointer.CompareTo(run.ContentStart) > 0
@@ -354,8 +375,12 @@ internal sealed partial class TemplateView
             var read = page.CaretPosition.CompareTo(end) < 0 ? new Range(to, from) : new Range(from, to);
             if (read.Anchor == selection.Anchor && read.Focus == selection.Focus) return;
             selection = read;
-            pending = null;
-            draft.Pause();
+            // The caret also moves while an input method writes. That is one step in the chosen style.
+            if (!composing && Length(page.Document) == draft.End)
+            {
+                pending = null;
+                draft.Pause();
+            }
             ShowStyle();
         }
 
@@ -369,7 +394,7 @@ internal sealed partial class TemplateView
             {
                 var mark = line.Tag as Item ?? items.LastOrDefault(i => i.Mark) ?? draft.Items[0];
                 items.Add(mark.Copy());
-                foreach (var inline in line.Inlines)
+                foreach (var inline in Inlines(line.Inlines))
                 {
                     if (inline is InlineUIContainer { Tag: Item chip }) { items.Add(chip); continue; }
                     if (inline is not Run run) continue;
@@ -378,7 +403,7 @@ internal sealed partial class TemplateView
                         if (!char.IsControl(c) || c == '\t') items.Add(new Item { Char = c, Style = near.Style, Element = near.Field != null ? null : near.Element });
                 }
             }
-            if (items.Count > 0) draft.Adopt(items, selection);
+            if (items.Count > 0) draft.Adopt(items, selection, pending);
         }
 
         private IReadOnlyList<Style> Styles() => selection.IsEmpty && pending != null ? new[] { pending } : draft.Styles(selection);
@@ -527,7 +552,8 @@ internal sealed partial class TemplateView
         private void OnCanExecute(object sender, CanExecuteRoutedEventArgs e)
         {
             if (e.Command != ApplicationCommands.Cut && e.Command != ApplicationCommands.Copy && e.Command != ApplicationCommands.Paste) return;
-            e.CanExecute = e.Command == ApplicationCommands.Paste ? Clipboard.ContainsText() : !selection.IsEmpty;
+            // Another program can hold the clipboard, so Paste looks into it only when it runs.
+            e.CanExecute = e.Command == ApplicationCommands.Paste || !selection.IsEmpty;
             e.Handled = true;
         }
 
@@ -545,51 +571,33 @@ internal sealed partial class TemplateView
 
         private bool Copy()
         {
-            string id = Guid.NewGuid().ToString("N");
             var data = new DataObject();
             data.SetData(DataFormats.UnicodeText, draft.Text(selection.Start, selection.End));
-            data.SetData(ClipboardFormat, id);
+            data.SetData(ClipboardFormat, Convert.ToBase64String(EngineJson.Serialize(draft.Copy(selection.Start, selection.End))));
             try { Clipboard.SetDataObject(data, true); }
             catch (System.Runtime.InteropServices.COMException) { ShowStatus("Another program uses the clipboard. Try again."); return false; }
-            copied = (id, draft, draft.Items.Skip(selection.Start).Take(selection.End - selection.Start).ToArray());
             return true;
         }
 
         private void Paste()
         {
-            string? id, text;
-            try { (id, text) = (Clipboard.GetData(ClipboardFormat) as string, Clipboard.GetText()); }
+            string? copied, text;
+            try { (copied, text) = (Clipboard.GetData(ClipboardFormat) as string, Clipboard.GetText()); }
             catch (System.Runtime.InteropServices.COMException) { ShowStatus("Another program uses the clipboard. Try again."); return; }
-            if (copied is not { } source || source.Id != id)
+            if (copied == null)
             {
                 if (text.Length > 0) Put(selection.Start, selection.End, draft.TextItems(text, selection.Start, pending));
                 return;
             }
-            // Text from this dialog keeps its styles and its fields. From another text object, a field comes along only
-            // when this report has it. It never becomes text.
-            var missing = new List<string>();
-            int? paragraph = draft.Items[draft.MarkBefore(selection.Start)].Source;
-            var added = new List<Item>();
-            foreach (var item in source.Items)
+            TemplateTextClip clip;
+            try { clip = EngineJson.Deserialize<TemplateTextClip>(Convert.FromBase64String(copied)); }
+            catch (Exception e) when (e is FormatException or System.Runtime.Serialization.SerializationException)
             {
-                var copy = item.Copy();
-                if (!ReferenceEquals(source.Draft, draft))
-                {
-                    copy.Element = null;
-                    if (item.Mark) copy.Source = paragraph;
-                    if (item.Field != null)
-                    {
-                        if (model.Fields.FirstOrDefault(f => f.Source == item.Field && (item.Kind == null || f.Kind == item.Kind)) is not { } choice)
-                        {
-                            if (!missing.Contains(item.Field)) missing.Add(item.Field);
-                            continue;
-                        }
-                        copy.Kind = choice.Kind;
-                    }
-                }
-                added.Add(copy);
+                ShowStatus("Another version of RptStudio copied this text. Copy it again.");
+                return;
             }
-            Put(selection.Start, selection.End, added);
+            var added = draft.Paste(clip, selection.Start, model.Fields, out var missing);
+            if (added.Count > 0) Put(selection.Start, selection.End, added);
             if (missing.Count > 0) ShowStatus("Not pasted, because this report cannot insert it: " + string.Join(", ", missing) + ".");
         }
 

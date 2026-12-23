@@ -190,4 +190,88 @@ public sealed class TextContentPrintTests
         using var pdf = await Print(Set(Letter(600), Line(Literal("Type {customer.name} for ", Bold), Field("Database", "customer.name"))), "Ada");
         Assert.Equal("Type {customer.name} for Ada", Lines(Words(pdf))[0]);
     }
+
+    // An empty result prints the static sections from a copy that the converter makes of each text.
+    [Fact]
+    public async Task AnEmptyResultPrintsTheSameText()
+    {
+        var doc = Letter(600);
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+        doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Top", new(200, 0, 4000, 600), "x")));
+        using var pdf = await Print(TextContentTests.Set(doc, "Top", Line(Literal("Type {customer.name} ", Bold, "#FF0000"), Literal("for: "), Field("Database", "customer.name"))));
+        var words = Words(pdf);
+        Assert.Equal("Type {customer.name} for:", Lines(words)[0]);
+        Assert.Equal((1d, 0d, 0d), words[0].Color);
+    }
+
+    // A formula on one run keeps the converter from dividing the text. All its lines still fit.
+    [Fact]
+    public async Task AFontFormulaBesideSeveralSizesLosesNoLine()
+    {
+        var big = Arial with { Size = 18 };
+        var doc = ReportDocument.Open(Set(Letter(1400), Line(Literal("Notice", big)), Line(Field("Database", "customer.name")), Line(Literal("Small")), Line(Literal("Next to last")), Line(Literal("End"))));
+        var file = doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value) { TextElement = 1 }, [new("FontColor", Formula: "crRed")]));
+        using var pdf = await Print(file, "Ada");
+        Assert.Equal(["Notice", "Ada", "Small", "Next to last", "End", "Next"], Lines(Words(pdf)));
+        Assert.Equal((1d, 0d, 0d), Words(pdf)[1].Color);
+    }
+
+    // The converter keeps a text with a border in one box.
+    private static byte[] Bordered(byte[] file)
+    {
+        var doc = ReportDocument.Open(file);
+        return doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new("LeftLine", "1")]));
+    }
+
+    [Fact]
+    public async Task ALineOfACaptionKeepsItsFontInABoxOfOneLine()
+    {
+        using var pdf = await Print(Bordered(Set(Letter(260), Line(Literal("Total due", Bold)), Line(Literal("Not shown")))), "Ada");
+        var words = Words(pdf);
+        Assert.Equal(["Total due", "Next"], Lines(words));
+        Assert.True(IsBold(words[0]));
+    }
+
+    [Fact]
+    public async Task ACaptionWithABorderAndSeveralSizesLosesNoLine()
+    {
+        using var pdf = await Print(Bordered(Set(Letter(1400), Line(Literal("Notice", Arial with { Size = 18 })), Line(Literal("Small")), Line(Literal("Next to last")), Line(Literal("Last but one")), Line(Literal("End")))), "Ada");
+        Assert.Equal(["Notice", "Small", "Next to last", "Last but one", "End", "Next"], Lines(Words(pdf)));
+    }
+
+    // The converter divides this text into two boxes. The second has two decorations, which the engine draws one by one.
+    [Fact]
+    public async Task ALineInAnotherSizeKeepsBothItsDecorations()
+    {
+        var both = Arial with { Underline = true, Strikeout = true };
+        async Task<int> Strokes(ReportFont font)
+        {
+            using var pdf = await Print(Set(Letter(1200), Line(Literal("Notice", Arial with { Size = 18 }), Literal("!", Arial with { Size = 18 }, "#FF0000")), Line(Literal("Withdrawn", font))), "Ada");
+            var word = pdf.GetPage(1).GetWords().Single(w => w.Text == "Withdrawn");
+            // Marks through or under the letters, none over them.
+            var marks = pdf.GetPage(1).Paths.Select(p => p.GetBoundingRectangle()).OfType<UglyToad.PdfPig.Core.PdfRectangle>()
+                .Where(r => r.Left < word.BoundingBox.Right && r.Right > word.BoundingBox.Left && Math.Abs(r.Bottom - word.BoundingBox.Bottom) < 14).ToArray();
+            Assert.All(marks, r => Assert.True(r.Top < word.BoundingBox.Top - 0.5, $"{r} over {word.BoundingBox}"));
+            return marks.Length;
+        }
+        Assert.Equal((0, 2), (await Strokes(Arial), await Strokes(both)));
+    }
+
+    // The converter leaves out the lines under a full box. The last one that prints keeps its own indent.
+    [Fact]
+    public async Task ALineAtTheFootOfAFullBoxKeepsItsIndent()
+    {
+        // The first paragraph of this text is centered and the second indented. The box is 52.5 points high.
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "MixedTextParagraphs.rpt")));
+        TextContentRun Of(string text, double size, string color = "#000000") => Literal(text, Arial with { Size = size }, color);
+        async Task<double> Left(params TextContentParagraph[] below)
+        {
+            var file = TextContentTests.Set(doc, "SizeProbe", [Line(Of("One", 18), Of("more", 18, "#FF0000")) with { Source = 0 }, Line(Of("Two", 24)) with { Source = 0 },
+                Line(Of("Indented", 10)) with { Source = 1 }, Line(Of("Out", 10)) with { Source = 0 }, ..below]);
+            var rows = new[] { new Dictionary<string, object> { ["customer.account_code"] = "A1" } };
+            using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new { rows }))).Pdf);
+            return Words(pdf).Single(w => w.Text == "Indented").Left;
+        }
+        Assert.Equal(await Left(), await Left(Line(Of("Out too", 9)) with { Source = 0 }), 1);
+    }
 }

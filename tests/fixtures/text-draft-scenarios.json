@@ -36,6 +36,16 @@
     {"name": "typing is one step", "steps": [{"type": "a", "at": [15, 15], "typing": true}, {"type": "b", "at": [16, 16], "typing": true}, {"undo": 1}],
       "expected": ["0: Dear *#0|[customer.name]#1|, terms:#2", "1: [@Limit]#3"]},
     {"name": "control characters are left out", "steps": [{"type": "a\u0001\u0085\u2028b\tc", "at": [15, 15]}],
-      "expected": ["0: Dear *#0|[customer.name]#1|, terms:ab\tc#2", "1: [@Limit]#3"]}
+      "expected": ["0: Dear *#0|[customer.name]#1|, terms:ab\tc#2", "1: [@Limit]#3"]},
+    {"name": "delete a whole line", "steps": [{"type": "", "at": [1, 16]}],
+      "expected": ["1: [@Limit]#3"]},
+    {"name": "delete from inside a line", "steps": [{"type": "", "at": [3, 16]}],
+      "expected": ["0: De*#0|[@Limit]#3"]},
+    {"name": "bold off with an empty first line", "steps": [{"type": "\n", "at": [1, 1]}, {"bold": false, "at": [1, 18]}],
+      "expected": ["0: ", "0: Dear #0|[customer.name]#1|, terms:#2", "1: [@Limit]#3"]},
+    {"name": "copy a field to a place before it", "steps": [{"copy": [6, 7], "at": [1, 1]}],
+      "expected": ["0: [customer.name]#1~|Dear *#0|[customer.name]#1|, terms:#2", "1: [@Limit]#3"]},
+    {"name": "move a field", "steps": [{"copy": [6, 7], "at": [1, 1]}, {"type": "", "at": [7, 8]}],
+      "expected": ["0: [customer.name]#1|Dear *#0|, terms:#2", "1: [@Limit]#3"]}
   ]
 }

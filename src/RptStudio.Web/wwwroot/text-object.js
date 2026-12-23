@@ -44,9 +44,11 @@ export function createTextDraft(paragraphs) {
 
   function replace(start, end, added, selection, isTyping) {
     const next = [...items.slice(0, start), ...added, ...items.slice(end)];
+    const mark = markBefore(start), removed = items[start], lastMark = items.slice(start, end).findLast(item => item.mark);
+    // From the start of a line into a later one, only the later one is left. It keeps its alignment and indents.
+    if (mark === start - 1 && lastMark && items[end] && !items[end].mark && !added.some(item => item.mark)) next[mark] = lastMark;
     // An empty line keeps the style of the text that was deleted from it.
-    const mark = markBefore(start), removed = items[start];
-    if (end > start && !removed.mark && (!next[mark + 1] || next[mark + 1].mark))
+    else if (end > start && !removed.mark && (!next[mark + 1] || next[mark + 1].mark))
       next[mark] = {...items[mark], style:removed.style, element:removed.field != null ? undefined : removed.element};
     change(next, selection, isTyping);
     return start + added.length;
@@ -64,11 +66,13 @@ export function createTextDraft(paragraphs) {
         ? [{mark:true, source, style:style ?? near.style}] : [...Array(c.length).keys()].map(i => ({char:c[i], style:style ?? near.style, element})));
     },
     styled,
+    // An item to put in once more. A field leaves its formulas with the one that is there already.
+    again(item) { return {...item, style:styled(item.style.font, item.style.color), ...(item.field != null && item.element != null ? {copy:true} : {})}; },
     restyle(style, changes) { return styled({...style.font, ...changes}, changes.color ?? style.color); },
     format(start, end, changes, selection) {
-      const mark = markBefore(start);
       change(items.map((item, i) => {
-        const line = item.mark && (i >= start && i < end || start === end && i === mark) && (!items[i + 1] || items[i + 1].mark);
+        // The text of a line starts after its mark. An empty line has only the mark to hold a style.
+        const line = item.mark && i >= start - 1 && i < Math.max(start, end) && (!items[i + 1] || items[i + 1].mark);
         return line || !item.mark && i >= start && i < end ? {...item, style:this.restyle(item.style, changes)} : item;
       }), selection);
     },
@@ -91,6 +95,7 @@ export function createTextDraft(paragraphs) {
     },
     paragraphs() {
       const used = new Set(items.filter(item => !item.mark).map(item => item.element));
+      const kept = new Set(items.filter(item => item.field != null && !item.copy).map(item => item.element));
       const result = [];
       let last;
       for (const item of items) {
@@ -101,6 +106,7 @@ export function createTextDraft(paragraphs) {
         if (item.field != null) {
           run.text = ""; run.field = item.field;
           if (item.kind != null) run.fieldKind = item.kind;
+          if (item.copy && kept.has(item.element)) run.copy = true;
           runs.push(run); last = undefined;
         } else if (last && last.style === item.style && last.element === item.element) runs.at(-1).text += item.char;
         else { run.text = item.char; runs.push(run); last = item; }
@@ -309,8 +315,8 @@ export function showTextObjectEditor({model, families, apply, restoreFocus}) {
   }
   function toggle(key) { setStyle({[key]:!selectedStyles().every(style => style.font[key])}); }
   function setSize() {
-    if (!size.value) { refresh(); return true; }
     if (!size.checkValidity()) { status.textContent = "Use a size from 1 to 255 points, in steps of 0.05."; return false; }
+    if (!size.value) { refresh(); return true; }
     if (!selectedStyles().every(style => style.font.size === Number(size.value))) setStyle({size:Number(size.value)});
     status.textContent = "";
     return true;
@@ -412,15 +418,15 @@ export function showTextObjectEditor({model, families, apply, restoreFocus}) {
     const {id:from, items} = JSON.parse(copied), missing = new Set();
     const {source} = draft.items.slice(0, start).findLast(item => item.mark);
     const added = items.flatMap(item => {
+      if (from === id) return draft.again(item);
       const style = draft.styled(item.style.font, item.style.color);
-      if (from === id) return {...item, style};
       if (item.mark) return {mark:true, source, style};
       if (item.char != null) return {char:item.char, style};
       const choice = model.fields.find(f => f.source === item.field && (item.kind == null || f.kind === item.kind));
       if (!choice) { missing.add(item.field); return []; }
       return {field:choice.source, kind:choice.kind, style};
     });
-    put(start, end, added);
+    if (added.length) put(start, end, added);
     if (missing.size) status.textContent = "Not pasted, because this report cannot insert it: " + [...missing].join(", ") + ".";
   });
   page.addEventListener("dragstart", event => event.preventDefault());

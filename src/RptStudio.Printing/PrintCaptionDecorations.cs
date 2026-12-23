@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Reporting.Rdl;
@@ -8,8 +9,10 @@ using UglyToad.PdfPig;
 
 namespace RptStudio.Printing;
 
-internal sealed class PrintCaptionDecorations
+internal sealed partial class PrintCaptionDecorations
 {
+    [GeneratedRegex(@"^(.+)_Line\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex LineOfText();
     private const string Tag = "RptStudioStrike";
     internal const string MarkStart = "=\"" + Tag;
     private readonly string prefix = Tag + Guid.NewGuid().ToString("N");
@@ -30,7 +33,8 @@ internal sealed class PrintCaptionDecorations
         foreach (var box in doc.Descendants(ns + "Textbox"))
         {
             string name = (string?)box.Attribute("Name") ?? "";
-            bool perRun = mixed.Contains(name);
+            // The converter divides a text with lines in several fonts: Text1, Text1_Line2.
+            bool perRun = mixed.Contains(name) || LineOfText().Match(name) is { Success: true } line && mixed.Contains(line.Groups[1].Value);
             if (!perRun && !names.Contains(name)) continue;
             var bookmark = box.Element(ns + "Bookmark")?.Value;
             var original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";

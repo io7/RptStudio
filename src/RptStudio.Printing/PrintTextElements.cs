@@ -118,6 +118,8 @@ internal sealed class PrintTextElements
 
     private sealed record Styled(ElementStyle[] Elements, PrintTextLines Lines);
     private readonly Dictionary<ReportLayout, Dictionary<string, Styled>> scopes = new(ReferenceEqualityComparer.Instance);
+    // The texts of KeepWhole, each with the one that still has its runs.
+    private readonly Dictionary<TextObject, TextObject> whole = new(ReferenceEqualityComparer.Instance);
     internal bool HasObjects => scopes.Count != 0;
     // The converter prints a typed {name} as the value of that field. Beside other runs it is text.
     internal static bool NeedsFormatting(LayoutObject obj) => obj.PrintedElements?.Any(e => e.Font.Strikeout || e.FontRules.Count != 0 || !e.IsField && e.Text.Contains('{') ||
@@ -126,12 +128,12 @@ internal sealed class PrintTextElements
     internal static string? NamedField(LayoutTextElement element) =>
         element.IsField && element.Text.StartsWith("{@", StringComparison.Ordinal) && element.Text.EndsWith('}') ? element.Text[2..^1] : null;
 
-    internal ElementStyle[] Add(ReportLayout layout, LayoutObject obj, PrintTextLines lines, TextObject source)
+    internal ElementStyle[] Add(ReportLayout layout, LayoutObject obj, IReadOnlyList<LayoutTextElement> elements, PrintTextLines lines, TextObject source)
     {
         if (!scopes.TryGetValue(layout, out var names)) scopes.Add(layout, names = new(StringComparer.Ordinal));
         string name = RdlConverter.SubreportRdlName("", obj.Name);
         var pieces = Divide(lines, source).ToArray();
-        var styles = obj.PrintedElements!.Select(e =>
+        var styles = elements.Select(e =>
         {
             var piece = pieces.LastOrDefault(p => p.First <= e.Paragraph);
             return new ElementStyle(e) { LineHeight = font => lines.LineHeight(piece.Text ?? source, e.Paragraph - piece.First, font) };
@@ -153,7 +155,7 @@ internal sealed class PrintTextElements
 
     // A formula on a run, or a value from the time of the print, belongs to one box. Give such a text one font, so
     // that the converter does not divide it. Its runs still print in their own.
-    internal static void KeepWhole(ReportDefinition report, ReportLayout layout, PrintTextLines lines, Func<string, bool> atPrint)
+    internal void KeepWhole(ReportDefinition report, ReportLayout layout, PrintTextLines lines, Func<string, bool> atPrint)
     {
         var names = layout.Sections.SelectMany(s => s.Objects)
             .Where(o => o.TextElements?.Any(e => e.FontRules.Count > 0 || NamedField(e) is { } name && atPrint(name)) == true)
@@ -162,12 +164,16 @@ internal sealed class PrintTextElements
         foreach (var section in report.Sections)
             for (int i = 0; i < section.Objects.Count; i++)
                 if (section.Objects[i] is TextObject text && names.Contains(text.Name) && lines.Pieces(text) is { Length: > 1 } pieces)
-                    section.Objects[i] = new TextObject
+                {
+                    var one = new TextObject
                     {
                         Name = text.Name, Bounds = text.Bounds, Text = text.Text, Paragraphs = text.Paragraphs,
                         Format = pieces[0].Format, FieldFormats = text.FieldFormats, FieldNumberFormats = text.FieldNumberFormats,
                         SuppressOverride = text.SuppressOverride, SuppressFormula = text.SuppressFormula
                     };
+                    section.Objects[i] = one;
+                    whole.Add(one, text);
+                }
     }
 
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
@@ -202,7 +208,8 @@ internal sealed class PrintTextElements
             for (int i = 0; i < pieces.Length; i++)
             {
                 var (piece, first) = pieces[i];
-                int next = i + 1 < pieces.Length ? pieces[i + 1].First : int.MaxValue;
+                // The converter leaves out the lines under a box that is full.
+                int next = pieces.Length == 1 ? int.MaxValue : first + piece.Text.Count(c => c == '\n') + 1;
                 var own = styled.Elements.Where(e => e.Element.Paragraph >= first && e.Element.Paragraph < next).ToArray();
                 if (own.Length > 0) Write(RdlConverter.SubreportRdlName("", piece.Name), piece, first, own, styled.Lines, format);
             }
@@ -213,7 +220,7 @@ internal sealed class PrintTextElements
         {
             if (boxes[name].ToArray() is not [var box] || box.Element(ns + "Value") is not { } value) return;
             var expression = new List<string>();
-            var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
+            var empty = boxes[name + "_NoRows"].ToArray() is [var copy] ? copy : null;
             var emptyValue = empty?.Element(ns + "Value");
             var emptyStyle = empty?.Element(ns + "Style");
             List<string>? emptyExpression = emptyValue == null || emptyStyle == null ? null : [];
@@ -278,12 +285,13 @@ internal sealed class PrintTextElements
             var style = box.Element(ns + "Style");
             if (style == null) box.Add(style = new XElement(ns + "Style"));
             style.SetElementValue(ns + "Format", "html");
-            lines.Fit(box, source);
+            var runsOf = whole.GetValueOrDefault(source, source);
+            lines.Fit(box, source, runsOf);
             if (emptyExpression != null)
             {
                 emptyValue!.Value = "=" + string.Join(" & ", emptyExpression);
                 emptyStyle!.SetElementValue(ns + "Format", "html");
-                lines.Fit(empty!, source);
+                lines.Fit(empty!, source, runsOf);
             }
         }
     }
