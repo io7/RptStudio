@@ -7,6 +7,8 @@ namespace RptStudio.Core;
 internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeType, bool Multiple, bool Discrete, bool Range, bool Optional)
 {
     internal bool CanReadSaved { get; init; } = true;
+    /// <summary>The static list's values when the parameter refuses custom values, in the dialog's invariant text; otherwise null.</summary>
+    internal IReadOnlyList<string>? Choices { get; init; }
     internal bool NeedsInterpreter => Multiple || !Range && NativeType is 7 or 9 or 10 or 15;
 
     internal void CheckSingleShape(JsonElement input)

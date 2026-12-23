@@ -282,6 +282,15 @@ internal static partial class LegacyRecords
                         else notices.Add(new(kindName, msg));
                         continue;
                     }
+                    if (obj.Kind == 1 && fm.OmittedSummaries.TryGetValue(obj.Field, out string? summary))
+                    {
+                        var p = obj.Placement;
+                        string msg = $"The converted report omits the field '{summary}' in {secName}. " +
+                            $"Original position and size in twips (left {p.Left}, top {p.Top}, width {p.Width}, height {p.Height}).";
+                        if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                        else notices.Add(new("Summary", msg));
+                        continue;
+                    }
                     emitted.Add(obj);
                 }
 
@@ -418,6 +427,9 @@ internal static partial class LegacyRecords
                 output.Write(pos190);
                 output.Write(fmt253);
                 output.Write(border237);
+                var elements = obj.Paragraphs.SelectMany(p => p.Elements).ToArray();
+                bool Visible(LegacyElement e) => e.Text != null ? !string.IsNullOrWhiteSpace(e.Text) : !fm.OmittedSummaries.ContainsKey(e.Field);
+                int position = -1;
                 foreach (var para in obj.Paragraphs)
                 {
                     output.Write(Frame(192, [
@@ -429,10 +441,25 @@ internal static partial class LegacyRecords
                     ]));
                     foreach (var elem in para.Elements)
                     {
-                        if (elem.Text != null)
+                        position++;
+                        // The text around a left-out summary stays; the summary becomes an empty run. It keeps
+                        // its own face and size, which set the height of its line. The print takes the whole
+                        // object's colour from its last run, so it takes the colour of the nearest visible element.
+                        string? kept = elem.Text;
+                        var font = elem.Font;
+                        if (kept == null && fm.OmittedSummaries.TryGetValue(elem.Field, out string? summary))
                         {
-                            output.Write(Frame(194, [.. String(elem.Text), .. Int32(0)]));
-                            WriteFontTriple(output, elem.Font, scaleForText: true, name, mode, notices, losses);
+                            string msg = $"The converted report omits the summary '{summary}' from the text object '{name}'.";
+                            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                            else notices.Add(new("Summary", msg));
+                            kept = "";
+                            if ((elements[..position].LastOrDefault(Visible) ?? elements[(position + 1)..].FirstOrDefault(Visible)) is { } donor)
+                                font = font with { Color = donor.Font.Color };
+                        }
+                        if (kept != null)
+                        {
+                            output.Write(Frame(194, [.. String(kept), .. Int32(0)]));
+                            WriteFontTriple(output, font, scaleForText: true, name, mode, notices, losses);
                             output.Write(Frame(195, []));
                         }
                         else
@@ -637,9 +664,10 @@ internal static partial class LegacyRecords
         byte[] EncodeHook(int id)
         {
             if (id == 0) return NoField;
-            if (fm.FieldsByLegacyId.TryGetValue(id, out var field))
+            // A summary that the copy leaves out is still a known field that is not a formula.
+            if (fm.FieldsByLegacyId.TryGetValue(id, out var field) || fm.OmittedSummaries.ContainsKey(id))
             {
-                if (field.Pool == 1 && field.Field.Operation == 6) return field.Encode();
+                if (field is { Pool: 1, Field.Operation: 6 }) return field.Encode();
                 if (mode == LegacyConvertMode.Upgrade)
                 {
                     if (!losses.Any(l => l.Kind == "UnresolvedFormat"))
@@ -841,7 +869,8 @@ internal static partial class LegacyRecords
             foreach (int objId in section.Objects)
             {
                 var obj = objectsById[objId];
-                if (obj.Kind == 8 || obj.Kind == 7 && !charts[objId].Retained) continue;
+                if (obj.Kind == 8 || obj.Kind == 7 && !charts[objId].Retained ||
+                    obj.Kind == 1 && fm.OmittedSummaries.ContainsKey(obj.Field)) continue;
                 string stem = ObjectStem(obj, fm, groupByIndex);
                 int n = counts.GetValueOrDefault(stem) + 1;
                 counts[stem] = n;

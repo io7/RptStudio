@@ -50,6 +50,7 @@ internal sealed partial class PrintRunningTotals
         internal object?[] Values { get; set; } = [];
     }
 
+    private readonly ReportDefinition report;
     private readonly ReportLayout layout;
     private readonly List<Total> totals;
     // The totals the plan cannot compute, with their dataset field and what stops them. They
@@ -74,8 +75,8 @@ internal sealed partial class PrintRunningTotals
     private IDictionary? boundParameters;
     private readonly string prefix = "RptStudioRunningTotal" + Guid.NewGuid().ToString("N") + "|";
 
-    private PrintRunningTotals(ReportLayout layout, List<Total> totals, List<(string, string, string)> skipped, bool ignoreCase) =>
-        (this.layout, this.totals, this.skipped, comparer) = (layout, totals, skipped, new ValueComparer(ignoreCase));
+    private PrintRunningTotals(ReportDefinition report, ReportLayout layout, List<Total> totals, List<(string, string, string)> skipped, bool ignoreCase) =>
+        (this.report, this.layout, this.totals, this.skipped, comparer) = (report, layout, totals, skipped, new ValueComparer(ignoreCase));
 
     /// <summary>Whether a page footer prints a running total that the page pass sets.</summary>
     internal bool HasPageFooters => pageFooterTotals.Count > 0 || pageFooterExpressions.Count > 0;
@@ -135,7 +136,7 @@ internal sealed partial class PrintRunningTotals
             });
         }
         if (totals.Count == 0 && skipped.Count == 0) return null;
-        var plan = new PrintRunningTotals(layout, totals, skipped, report.CaseInsensitiveStrings);
+        var plan = new PrintRunningTotals(report, layout, totals, skipped, report.CaseInsensitiveStrings);
         plan.SetFormats(report);
         return plan;
 
@@ -226,19 +227,14 @@ internal sealed partial class PrintRunningTotals
         };
     }
 
-    /// <summary>
-    /// The rows with a column for each running total, holding its value after each printed
-    /// record. Totals whose inputs cannot be evaluated here keep the converter's expression.
-    /// </summary>
-    internal async Task<DataTable> ApplyAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings)
+    // The formulas the totals read, with the neighboring records and group names they need. They
+    // depend on the design only, so an embedded subreport finds them once for all its instances.
+    private sealed record Reading(List<Total> Usable, List<FormulaEngine.Rule> Rules,
+        HashSet<FormulaEngine.AdjacentField> Neighbors, HashSet<FormulaEngine.GroupField> Names);
+    private Reading? instances;
+
+    private Reading Read(XDocument source, List<string> warnings)
     {
-        computed.Clear();
-        resultRows = null;
-        printOrder = [];
-        boundParameters = null;
-        if (data.Rows.Count == 0) return data;
-        var source = XDocument.Parse(rdl);
         var shown = Shown(source);
         foreach (var (name, field, problem) in skipped.Where(s => shown.Contains(s.Field)))
             warnings.Add($"#{name}: print preview cannot compute this running total from {problem}.");
@@ -253,6 +249,8 @@ internal sealed partial class PrintRunningTotals
         {
             var reads = Reads(total).ToArray();
             string? problem = null;
+            var ownNeighbors = new List<FormulaEngine.AdjacentField>();
+            var ownNames = new List<FormulaEngine.GroupField>();
             foreach (var formula in reads)
             {
                 foreach (var check in PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions))
@@ -262,8 +260,12 @@ internal sealed partial class PrintRunningTotals
                         problem = "a value that is set while the report prints";
                     else if (check.References.Any(r => r.Name.StartsWith('#') || r.Summary != null))
                         problem = "another running total or a summary";
-                    foreach (var neighbor in check.Adjacent) neighbors.Add(neighbor);
-                    foreach (var name in check.Groups) names.Add(name);
+                    // The order of the printed records is read once for all totals: a group name
+                    // that names no group of the report would stop it for every total.
+                    if (check.Groups.FirstOrDefault(name => PrintGroupNames.Matching(name, report).Length != 1) is { } unknown)
+                        problem = $"GroupName({{{unknown.Name}}}), which names no single group of the report";
+                    ownNeighbors.AddRange(check.Adjacent);
+                    ownNames.AddRange(check.Groups);
                 }
             }
             if (problem != null)
@@ -271,21 +273,33 @@ internal sealed partial class PrintRunningTotals
                 warnings.Add($"#{total.Native.Name}: print preview cannot compute this running total from {problem}.");
                 continue;
             }
+            // Crystal adds 0 for a formula that gives another type, which prints as a total of nothing.
+            foreach (string name in new[] { (total.Zero, total.Native.Summarized), (total.SecondZero, total.Native.Secondary) }
+                .Where(f => f.Item1 && f.Item2.StartsWith('@')).Select(f => f.Item2).Distinct(StringComparer.OrdinalIgnoreCase))
+                warnings.Add($"#{total.Native.Name}: {{{name}}} gives another type than a number. This running total reads each value that is not a number as 0.");
+            // A total that is not computed asks nothing of the records the others read.
+            neighbors.UnionWith(ownNeighbors);
+            names.UnionWith(ownNames);
             foreach (var formula in reads) rules.TryAdd(Key(formula), new(Key(formula), formula));
             usable.Add(total);
         }
-        if (usable.Count == 0) return data;
+        return new(usable, rules.Values.ToList(), neighbors, names);
+    }
 
+    // Each usable total's value after each printed record, in print order, or null for a total that
+    // met a value it cannot read. Null when the rows' print order cannot be followed.
+    private async Task<(int[] Order, object?[]?[] Values)?> ComputeAsync(Reading reading, ReportDefinition report, string rdl,
+        DataTable data, IDictionary? bound, IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings)
+    {
         SelectionProbe.GroupRow?[] groups;
-        try { groups = await SelectionProbe.GroupRowsAsync(report, rdl, data, bound, names.ToArray()); }
+        try { groups = await SelectionProbe.GroupRowsAsync(report, rdl, data, bound, reading.Names.ToArray()); }
         catch (Exception e) when (e is NotSupportedException or InvalidDataException)
         {
             warnings.Add("Running totals: print preview could not follow the report's printed record order.");
-            return data;
+            return null;
         }
         var order = Enumerable.Range(0, groups.Length).Where(i => groups[i] != null).OrderBy(i => groups[i]!.RecordNumber).ToArray();
-        if (order.Length == 0) return data;
-
+        if (order.Length == 0) return (order, new object?[]?[reading.Usable.Count]);
         var inputs = order.Select(index => ReadRow(data.Rows[index], data, parameters)).ToArray();
         for (int i = 0; i < order.Length; ++i)
         {
@@ -293,9 +307,46 @@ internal sealed partial class PrintRunningTotals
             foreach (var (name, value) in row.Names) inputs[i][name] = value;
             inputs[i][PrintGroupNumbers.Input] = row.Levels.Length == 0 ? 0 : row.Levels[^1];
         }
-        BindNeighbors(neighbors, inputs, clock);
+        BindNeighbors(reading.Neighbors, inputs, clock);
 
-        var answers = Evaluate(rules.Values.ToList(), inputs, clock);
+        var answers = Evaluate(reading.Rules, inputs, clock);
+        var values = new object?[]?[reading.Usable.Count];
+        for (int t = 0; t < reading.Usable.Count; ++t)
+        {
+            var total = reading.Usable[t];
+            var computedValues = Run(total, answers, order.Length, groups, order, comparer, out bool unread, out string? compared);
+            // A value the total cannot read would make every later value wrong.
+            if (unread)
+            {
+                warnings.Add($"#{total.Native.Name}: print preview cannot compute this running total from a value it cannot read or a formula that fails.");
+                continue;
+            }
+            // The total is computed, but a change of its number field was told from text.
+            if (compared != null)
+                warnings.Add($"#{total.Native.Name}: print preview tells when {{{compared}}} changes by comparing text that does not read as a number.");
+            values[t] = computedValues;
+        }
+        return (order, values);
+    }
+
+    /// <summary>
+    /// The rows with a column for each running total, holding its value after each printed
+    /// record. Totals whose inputs cannot be evaluated here keep the converter's expression.
+    /// </summary>
+    internal async Task<DataTable> ApplyAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
+        IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings)
+    {
+        computed.Clear();
+        resultRows = null;
+        printOrder = [];
+        boundParameters = null;
+        if (data.Rows.Count == 0) return data;
+        var source = XDocument.Parse(rdl);
+        var reading = Read(source, warnings);
+        if (reading.Usable.Count == 0) return data;
+        if (await ComputeAsync(reading, report, rdl, data, bound, parameters, clock, warnings) is not var (order, values) || order.Length == 0)
+            return data;
+
         var result = data.Copy();
         var used = result.Columns.Cast<DataColumn>().Select(c => c.ColumnName)
             .Concat(source.Descendants(source.Root!.Name.Namespace + "Field").Select(f => (string?)f.Attribute("Name") ?? ""))
@@ -308,21 +359,13 @@ internal sealed partial class PrintRunningTotals
             result.Columns.Add(column, type);
             return column;
         }
-        foreach (var total in usable)
+        for (int t = 0; t < reading.Usable.Count; ++t)
         {
-            var values = Run(total, answers, order.Length, groups, order, comparer, out bool unread, out string? compared);
-            // A value the total cannot read would make every later value wrong, so the total
-            // keeps the converter's expression.
-            if (unread)
-            {
-                warnings.Add($"#{total.Native.Name}: print preview cannot compute this running total from a value it cannot read or a formula that fails.");
-                continue;
-            }
-            // The total is computed, but a change of its number field was told from text.
-            if (compared != null)
-                warnings.Add($"#{total.Native.Name}: print preview tells when {{{compared}}} changes by comparing text that does not read as a number.");
+            // A total that met a value it cannot read keeps the converter's expression.
+            if (values[t] is not { } totalValues) continue;
+            var total = reading.Usable[t];
             total.Column = NewColumn(ColumnType(total.Result));
-            total.Values = values;
+            total.Values = totalValues;
             for (int i = 0; i < order.Length; ++i)
                 result.Rows[order[i]][total.Column] = total.Values[i] ?? DBNull.Value;
             computed.Add(total);
@@ -332,6 +375,79 @@ internal sealed partial class PrintRunningTotals
         resultRows = result;
         printOrder = order;
         boundParameters = bound;
+        return result;
+    }
+
+    /// <summary>
+    /// An embedded subreport prints once for each placement and parent record, each time from the
+    /// rows its own selection keeps, and each time its running totals start from nothing. Before it
+    /// prints, each total it can compute gets a column of its own; <see cref="FillAsync"/> fills the
+    /// columns for each instance, and <see cref="Rewrite"/> points the subreport's totals at them.
+    /// False when the subreport prints no total this pass can compute.
+    /// </summary>
+    internal bool PrepareInstances(string rdl, List<string> warnings)
+    {
+        var source = XDocument.Parse(rdl);
+        instances = Read(source, warnings);
+        computed.Clear();
+        recordColumn = null;
+        if (instances.Usable.Count == 0) return false;
+        // The printed order of each instance's records is read from the subreport's table and its
+        // groups. Without them the totals keep the converter's expression, as before.
+        XNamespace ns = source.Root!.Name.Namespace;
+        var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
+        int levels = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").Count() ?? 0;
+        if (table == null || levels != report.Groups.Count) return false;
+        var used = source.Descendants(source.Root!.Name.Namespace + "Field").Select(f => (string?)f.Attribute("Name") ?? "")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int next = 0;
+        foreach (var total in instances.Usable)
+        {
+            string column;
+            do column = "RptStudioRunningTotal" + (++next).ToString(CultureInfo.InvariantCulture); while (!used.Add(column));
+            total.Column = column;
+            computed.Add(total);
+        }
+        return true;
+    }
+
+    /// <summary>One instance's rows with the column of each total <see cref="PrepareInstances"/> chose.
+    /// A total that meets a value it cannot read warns. It keeps the converter's expression when the
+    /// subreport's rows are filled before its definition is written; an instance that a link fills
+    /// while the report prints shows it blank.</summary>
+    internal async Task<DataTable> FillAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
+        IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings)
+    {
+        if (instances is not { Usable.Count: > 0 } reading) return data;
+        var result = data.Copy();
+        foreach (var total in reading.Usable)
+            if (!result.Columns.Contains(total.Column)) result.Columns.Add(total.Column, ColumnType(total.Result));
+        if (data.Rows.Count == 0) return result;
+        // Each instance meets the same problems: warn once.
+        var found = new List<string>();
+        var computedValues = await ComputeAsync(reading, report, rdl, data, bound, parameters, clock, found);
+        lock (warnings)
+            foreach (var warning in found)
+                if (!warnings.Contains(warning)) warnings.Add(warning);
+        // A total that fails keeps the converter's expression where the subreport's definition is
+        // still to be written: rows that a placement selects alone come before it.
+        if (computedValues is not var (order, values))
+        {
+            lock (computed) computed.RemoveAll(reading.Usable.Contains);
+            return result;
+        }
+        // An instance whose records the subreport's selection all leaves out prints no total.
+        if (order.Length == 0) return result;
+        for (int t = 0; t < reading.Usable.Count; ++t)
+        {
+            if (values[t] is not { } totalValues)
+            {
+                lock (computed) computed.Remove(reading.Usable[t]);
+                continue;
+            }
+            for (int i = 0; i < order.Length; ++i)
+                result.Rows[order[i]][reading.Usable[t].Column] = totalValues[i] ?? DBNull.Value;
+        }
         return result;
     }
 
@@ -416,9 +532,28 @@ internal sealed partial class PrintRunningTotals
     {
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
         var result = new Dictionary<string, FormulaEngine.Answer>[inputs.Length];
-        foreach (var batch in Enumerable.Range(0, inputs.Length).Chunk(64))
+        var serialized = inputs.Select(input => JsonSerializer.SerializeToElement(input)).ToArray();
+        // At most 64 records and about 1 MiB of record text in each request, well under the engine's 4 MiB.
+        const int MaxRows = 64, MaxBytes = 1024 * 1024;
+        var batches = new List<int[]>();
+        var current = new List<int>();
+        long size = 0;
+        for (int pos = 0; pos < inputs.Length; ++pos)
         {
-            var rows = batch.Select(pos => JsonSerializer.SerializeToElement(inputs[pos])).ToArray();
+            long rowSize = serialized[pos].GetRawText().Length;
+            if (current.Count > 0 && (current.Count == MaxRows || size + rowSize > MaxBytes))
+            {
+                batches.Add([.. current]);
+                current.Clear();
+                size = 0;
+            }
+            current.Add(pos);
+            size += rowSize;
+        }
+        if (current.Count > 0) batches.Add([.. current]);
+        foreach (var batch in batches)
+        {
+            var rows = batch.Select(pos => serialized[pos]).ToArray();
             var positions = batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, inputs.Length)).ToArray();
             var answers = FormulaEngine.EvaluateRows(rows, layout.Formulas, rules, clock, false, declared, layout.Functions,
                 groupSelection: true, recordPositions: positions, selections: layout.Selections, inputs: layout.Inputs);

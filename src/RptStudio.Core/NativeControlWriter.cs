@@ -14,6 +14,10 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
     public string? ReportName { get; init; }
     public bool CreateSubreport { get; init; }
     public bool AllowDiagonalLines { get; init; }
+    /// <summary>Extended mode: the later section a new diagonal line ends in, and its bottom there.</summary>
+    public int? EndSection { get; init; }
+    public int? EndBottomTwips { get; init; }
+    public NewChart? Chart { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
@@ -79,10 +83,36 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
     internal byte[] InsertDatabasePicture(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field field, int cache) =>
         ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.DatabasePicture(control, field, cache), field), part.Envelope);
 
+    internal byte[] InsertChart(ReportDefinitionPart part, NewControl control, byte[] body)
+    {
+        NativeChart.CheckOrder(part, End);
+        return AddRecords(part, control, NativeControlWriter.Chart(control, body), null);
+    }
+
     internal byte[] InsertSubreport(ReportDefinitionPart part, NewControl control, int ordinal)
     {
         var payload = AddRecords(part, control, NativeControlWriter.Subreport(control, ordinal), null);
         return ContentsCodec.Encode(NativeSubreportDirectory.For(part).Add(payload, ordinal), part.Envelope);
+    }
+
+    // A cross-tab also adds field-pool entries, so the caller encodes the payload.
+    internal byte[] AddGrid(ReportDefinitionPart part, NewControl control, byte[] records) => AddRecords(part, control, records, null);
+
+    // Replace the records [start, end) of one object in this section. The object count stays; the section
+    // grows when the new records reach below it.
+    internal byte[] ReplaceObject(byte[] payload, int start, int end, byte[] records, int bottom)
+    {
+        if (start < Header + 8 || end > End || end <= start)
+            throw new ArgumentException("The selected control lies outside its writable section.");
+        byte[] bytes = [..payload.AsSpan(0, start), ..records, ..payload.AsSpan(end)];
+        if (bytes.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The edit exceeds the report design size limit.");
+        var header = bytes.AsSpan(Header, 8);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        int height = BinaryPrimitives.ReadInt32BigEndian(header);
+        if (Math.Abs((long)height) < bottom) BinaryPrimitives.WriteInt32BigEndian(header, height < 0 ? -bottom : bottom);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        TextRecord.ValidateFrames(bytes);
+        return bytes;
     }
 
     private byte[] AddRecords(ReportDefinitionPart part, NewControl control, byte[] records, NativeDatabaseFields.Field? field)
@@ -178,6 +208,9 @@ internal static class NativeControlWriter
         return template.AsSpan(records[1].StreamOffset).ToArray();
     }
 
+    // The common format and border of a newly authored object, as a cross-tab wrapper carries them.
+    internal static byte[] DefaultFormatAndBorder => [..DefaultFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data)];
+
     internal static TslvRecord PictureFormatTemplate(int tag) =>
         tag == 253 ? DefaultFormatRecord : Blank.Single(r => r.Tag == tag);
 
@@ -247,7 +280,17 @@ internal static class NativeControlWriter
         return result.ToArray();
     }
 
-    private static (byte[] Header, byte[] Placement) Geometry(NewControl control)
+    // A chart: the 180 wrapper with its drawing header and the size of its preview in twips,
+    // then the placement, format and border every object has, the chart's own records and 181.
+    internal static byte[] Chart(NewControl control, byte[] body)
+    {
+        var (header, position) = Geometry(control);
+        byte[] drawing = Frame(174, [..header, ..Int32(0)]);
+        return [..Frame(180, [..Frame(179, drawing), ..UInt16(1440), ..UInt16(1440)]), ..position,
+            ..DefaultFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data), ..body, ..Frame(181, [])];
+    }
+
+    internal static (byte[] Header, byte[] Placement) Geometry(NewControl control)
     {
         var b = control.Bounds;
         if (control is { Kind: "Line", AllowDiagonalLines: true } && b is { Width: not 0, Height: not 0 } &&

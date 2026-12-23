@@ -21,20 +21,64 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         // SP40 preserves axis captions after rebinding. The detail grid records, between
         // the chart's start and end, contain the live category and summarised source.
         var categories = new List<string>();
+        var references = new List<NativeSummaryDefinition.Reference>();
+        var values = new List<ChartValue>();
         string? series = null;
+        bool complete = true;
         for (int i = start; i < end; i++)
         {
             var record = records[i];
-            if (record.Tag == 229 && record.ReadMutf8String(0, out _) is { Length: > 0 } category)
+            if (record.Tag == 229 && record.ReadMutf8String(0, out int size) is not { Length: > 0 }) complete = false;
+            else if (record.Tag == 229 && record.ReadMutf8String(0, out size) is { } category)
+            {
                 categories.Add(category);
+                if (size + 3 <= record.Data.Length)
+                {
+                    var reference = new NativeSummaryDefinition.Reference(category, record.Data[size], record.ReadInt16BE(size + 1) & 0xffff);
+                    references.Add(reference);
+                    // RptStudio edits and prints only the condition it writes: on each value, ascending,
+                    // with no date interval, Top N or other order.
+                    if (NativeChart.ReadCondition(record) is not { } stored || !NativeControlWriter.Frame(229, record.Data).AsSpan().SequenceEqual(
+                        NativeChart.Condition(new(reference.Name, reference.Pool, reference.Slot, 0, 0), stored.Number, stored.NameSlot, stored.FormulaSlot)))
+                        complete = false;
+                }
+                else complete = false;
+            }
             if (record.Tag == 127 && record.ParseChildren().FirstOrDefault(r => r.Tag == 126) is { } summary &&
                 summary.ParseChildren().FirstOrDefault(r => r.Tag == 113) is { } field &&
                 summary.ReadMutf8String(12 + field.Data.Length, out _) is { Length: > 1 } source && source.StartsWith('@'))
                 series = source;
+            if (record.Tag == 127)
+            {
+                if (record.ParseChildren().FirstOrDefault(r => r.Tag == 126) is { } definition &&
+                    NativeSummaryDefinition.Read(definition.Data) is { } value)
+                    values.Add(new(value.Summarized, value.Operation));
+                else complete = false;
+            }
         }
-        return series == null && !categories.Any(name => name.StartsWith('@')) ? this
-            : this with { FormulaSeries = series, CategoryFields = categories.ToArray() };
+        // RptStudio draws and edits only a chart whose definition is the one it writes, with the
+        // stored captions, template and legend. Any other option keeps Crystal's layout and print.
+        var span = records.Skip(start).Take(end - start).ToArray();
+        if (ChartTypes.Find(StyleCode, Subtype) is not { } type || Template is not int template ||
+            span.Where(r => r.Tag == 284).ToArray() is not [{ Data: [0, 0, 0, 0, 1] }] ||
+            span.Where(r => r.Tag == 289).ToArray() is not [var layout] ||
+            !layout.Data.AsSpan().SequenceEqual(NativeChart.Definition(type, NativeChart.Strings(layout), template, Appearance?.ShowLegend ?? false)))
+            complete = false;
+        var detail = new ChartData(references.ToArray(), values.ToArray(), complete);
+        return series == null && !categories.Any(name => name.StartsWith('@')) ? this with { Data = detail }
+            : this with { FormulaSeries = series, CategoryFields = categories.ToArray(), Data = detail };
     }
+
+    // The fields of a chart over the detail records: what it groups on and what it summarises.
+    internal ChartData? Data { get; private init; }
+    // The number in the name of the chart's drawing template stream ("CHART 9l").
+    internal int? Template { get; private init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ChartType? Type => ChartTypes.Find(StyleCode, Subtype);
+    // What the editors say about printing this chart.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string Printing => Type != null && Data?.Editable == true ? "Printed by RptStudio"
+        : ChartTypes.NotPrinted.Contains(Family) ? "Not printed yet" : "Printed by the report engine";
     private int WritableText { get; init; }
     internal ReportFont SubtitleFont { get; init; } = DefaultSubtitle;
     internal ReportFont FootnoteFont { get; init; } = DefaultFootnote;
@@ -53,7 +97,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
 
     // The same eight native strings precede the chart's fonts, options and bindings.
     // The unexposed slots must keep their original bytes, including the form of an empty string.
-    private static readonly string?[] TextKeys = ["Caption", "Subtitle", "Footnote", null, null, "CategoryAxis", "ValueAxis", null];
+    internal static readonly string?[] TextKeys = ["Caption", "Subtitle", "Footnote", null, null, "CategoryAxis", "ValueAxis", null];
 
     internal bool CanEditText(string key)
     {
@@ -84,16 +128,18 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
             at += length + 4;
         }
         title = first;
-        var (subtitleFont, footnoteFont, appearance) = Fonts(record, at, style);
+        var (subtitleFont, footnoteFont, appearance) = Fonts(record, at, style, out int? template);
         return new(style, subtype, style < Families.Length ? Families[style] : $"Chart style {style}",
             strings[0], strings[1], strings[5], strings[6]) { Footnote = strings[2], WritableText = writable,
-                SubtitleFont = subtitleFont, FootnoteFont = footnoteFont, Appearance = appearance };
+                SubtitleFont = subtitleFont, FootnoteFont = footnoteFont, Appearance = appearance, Template = template };
     }
 
     // Tag 289 stores eight font faces following its captions. The weight and slant
     // follow the axes, two more faces, ten font flags and the six-byte sizing block.
-    private static (ReportFont Subtitle, ReportFont Footnote, ChartAppearance? Appearance) Fonts(TslvRecord record, int at, int style)
+    private static (ReportFont Subtitle, ReportFont Footnote, ChartAppearance? Appearance) Fonts(TslvRecord record, int at, int style,
+        out int? template)
     {
+        template = null;
         var subtitle = DefaultSubtitle;
         var footnote = DefaultFootnote;
         bool Face(out string face)
@@ -135,6 +181,8 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
         if (!Ordinals(9)) return (subtitle, footnote, null); // formats, automatic ranges and division methods
         at += 12; // division counts
         if (!Ordinals(style is 5 or 6 ? 4 : 3)) return (subtitle, footnote, null); // color, labels and optional viewing angle
+        // The drawing template's stream number, then 22 bytes.
+        if (record.Data.Length - at >= 4) template = record.ReadInt32BE(at);
         at += 26;
         if (!Face(out _) || !Face(out _)) return (subtitle, footnote, null);
         at += 26;

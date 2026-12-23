@@ -57,11 +57,11 @@ public sealed class DetailDrawingSpanTests
 
     private static (double Top, double Bottom)[] Lines(Page page, int left, double shift = 0.5) => page.Paths
         .Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value)
-        .Where(b => Math.Abs(b.Left - (12 + left / 20d + shift)) < .1 && Math.Abs(b.Width) < .1)
+        .Where(b => Math.Abs(b.Left - (18 + left / 20d + shift)) < .1 && Math.Abs(b.Width) < .1)
         .Select(b => (Math.Round(page.Height - b.Top, 2), Math.Round(page.Height - b.Bottom, 2))).Order().ToArray();
 
     // R-019 sap/SapAuthored/sap-shapes.txt, measured relative to VLocal's first top
-    // (84.1pt). The blank report has a different margin. 1pt lines are stroked 0.5pt right
+    // (84.1pt). The blank report has a different margin (18pt, as SP40 prints it). 1pt lines are stroked 0.5pt right
     // of bounds and 1pt boxes 0.5pt inside bounds, matching SP40.
     [Theory]
     [InlineData(false)]

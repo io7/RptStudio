@@ -175,6 +175,44 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.Equal("Formula checked.", Host.EngineJson.Deserialize<string>(result));
     }
 
+    // The Chart tool places a bar chart; the Chart Expert then sets its type and second value.
+    // The file reopens with both, as the other editor reads it.
+    [Fact]
+    public async Task AChartPlacedAndEditedWithVisualStudiosRequestsReopensWithItsTypeAndFields()
+    {
+        var doc = ChartAuthoringTests.Sales();
+        byte[] report = doc.SaveDesign(new());
+        int header = ChartAuthoringTests.Section(doc, "Report header");
+        byte[] placed = await Worker("edit-v1", report, Host.EngineJson.Serialize(new Host.TemplateWrite
+        {
+            Revision = doc.Layout.Revision!,
+            Insert = new() { Section = header, Kind = "Chart", Name = "Chart1", Bounds = new() { Left = 0, Top = 0, Width = 5760, Height = 2880 } }
+        }));
+        var layout = Host.EngineJson.Deserialize<Host.TemplateLayout>(await Worker("inspect", placed, null));
+        var chart = Assert.Single(layout.Sections[header].Objects, o => o.Kind == "Chart");
+        Assert.True(chart.HasChartExpert);
+        var target = new Host.TemplateFormatTarget { Index = chart.FormatIndex!.Value, ChartExpert = true };
+        var sheet = Host.EngineJson.Deserialize<Host.TemplatePropertySheet>(
+            await Worker("inspect-format", placed, Host.EngineJson.Serialize(target))).Properties.ToDictionary(p => p.Key);
+        Assert.Equal(("Bar", "choice"), (sheet["ChartType"].Value, sheet["ChartType"].Input));
+        Assert.Equal(("Sales.Quarter", "Data"), (sheet["ChartCategory"].Value, sheet["ChartCategory"].Tab));
+        Assert.Equal("Sales.Actual", sheet["ChartValue1"].Value);
+
+        byte[] edited = await Worker("edit-v1", placed, Host.EngineJson.Serialize(new Host.TemplateWrite
+        {
+            Revision = layout.Revision!,
+            SetObjectFormat = new()
+            {
+                Target = target,
+                Properties = [new() { Key = "ChartType", Value = "Doughnut" }, new() { Key = "ChartValue2", Value = "Sales.Planned" }]
+            }
+        }));
+        var stored = ReportDocument.Open(edited).Layout.Sections[header].Objects.Single(o => o.Kind == "Chart").Chart!;
+        Assert.Equal(("Doughnut", 4, 40), (stored.Type!.Name, stored.StyleCode, stored.Subtype));
+        Assert.Equal(["Sales.Actual", "Sales.Planned"], stored.Data!.Values.Select(v => v.Field.Name));
+        Assert.Equal(["Sales.Quarter"], stored.Data.Categories.Select(c => c.Name));
+    }
+
     [Theory]
     [InlineData("check-suppress")]
     [InlineData("check-format")]
@@ -456,6 +494,46 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         }
         Assert.Equal("billing.Open orders  ·  View", tables[0].Label);
         Assert.Equal("dbo.Kunder/Øst  ·  Table", tables[1].Label);
+    }
+
+    // TemplateView.ParameterLists sends the dialog's rows and one source. The reply replaces the rows.
+    [Theory]
+    [InlineData("parameter-list")]
+    public async Task TheParameterListRequestKeepsTheRowsAndTheSource(string command)
+    {
+        var request = new Host.TemplateParameterListRequest
+        {
+            Type = "String", Current = [new() { Value = "A01", Description = "Strategic" }, new() { Value = "Z99" }],
+            Source = new() { Sqlite = Database, Table = "customer", ValueColumn = "account_code", LabelColumn = "tier" }
+        };
+        var result = Host.EngineJson.Deserialize<Host.TemplateParameterListResult>(await Worker(command, [], Host.EngineJson.Serialize(request)));
+        Assert.Equal([("A01", "Strategic"), ("Z99", null), ("B02", "Key"), ("C03", "Strategic")], result.Values.Select(v => (v.Value, v.Description)));
+        Assert.Equal("Added 2 values from customer.account_code. 1 value was in the list already.", result.Message);
+
+        // The SQL Server source carries the chosen object as the catalog sent it. FileCommands.ParameterList reads it this way, then connects.
+        request.Replace = true;
+        request.DefaultValue = "B02";
+        request.MinLength = 2;
+        request.MaxLength = 8;
+        request.Source = new()
+        {
+            SqlServer = new() { Server = @"tcp:fictional-sql01\LEDGER,1433", Database = "Regnskap/Øst" }, ValueColumn = "Kundenr", LabelColumn = "Navn",
+            Object = new() { Id = 1205, Schema = "dbo", Name = "Kunder/Øst", Columns = [new() { Name = "Kundenr", Type = "Text", SqlType = "nvarchar" }, new() { Name = "Navn", Type = "Text", SqlType = "nvarchar" }] }
+        };
+        var sent = (await Framed([], Host.EngineJson.Serialize(request))).Request().Change<ParameterListRequest>();
+        Assert.Equal(("String", true, "B02"), (sent.Type, sent.Replace, sent.DefaultValue));
+        Assert.Equal((2, 8, null, null), (sent.MinLength, sent.MaxLength, sent.MinValue, sent.MaxValue));
+        Assert.Equal([new("A01", "Strategic"), new ParameterListValue("Z99", null)], sent.Current!);
+        Assert.Equal(new SqlServerDatabase(@"tcp:fictional-sql01\LEDGER,1433", "Regnskap/Øst"), sent.Source.SqlServer);
+        Assert.Equal((1205, "dbo", "Kunder/Øst", false, 0), (sent.Source.Object!.Id, sent.Source.Object.Schema, sent.Source.Object.Name, sent.Source.Object.IsView, sent.Source.Object.Skipped));
+        Assert.Equal([new SqlServerColumn("Kundenr", "Text", "nvarchar"), new("Navn", "Text", "nvarchar")], sent.Source.Object.Columns);
+        Assert.Equal(("Kundenr", "Navn"), (sent.Source.ValueColumn, sent.Source.LabelColumn));
+        Assert.Null(sent.Source.Sqlite ?? sent.Source.Csv ?? sent.Source.Table);
+
+        // A member the contract lacks is refused before any source is read.
+        var invalid = await RunWorker(command, [], """{"Type":"String","Source":{"Sqlite":"x.sqlite","Password":"x"}}"""u8.ToArray());
+        Assert.Equal(1, invalid.Exit);
+        Assert.Contains("Password", invalid.Error);
     }
 
     [Theory]

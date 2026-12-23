@@ -396,6 +396,9 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .format-dialog.running-total-dialog { width: min(31rem, calc(100vw - 24px)); }
 .running-total-dialog .parameter-body { grid-template-columns: minmax(0, 1fr); }
 .running-total-dialog select { width: 100%; }
+.running-total-formula { display: grid; gap: 6px; padding-left: 12px; border-left: 2px solid var(--vscode-input-border, var(--dialog-edge)); }
+.running-total-formula[hidden] { display: none; }
+.running-total-formula textarea { resize: vertical; font-family: var(--vscode-editor-font-family, monospace); }
 .format-dialog.align-dialog { width: min(26rem, calc(100vw - 24px)); }
 .format-dialog.parameter-dialog { width: min(46rem, calc(100vw - 24px)); }
 .format-dialog.parameter-rename, .format-dialog.parameter-confirm { width: min(27rem, calc(100vw - 24px)); }
@@ -412,6 +415,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .parameter-values th { text-align: start; font-weight: 600; padding: 2px 4px; }
 .parameter-values td { padding: 2px 4px; }
 .parameter-values td:last-child { width: 1%; white-space: nowrap; }
+.parameter-values .parameter-check { margin-top: 8px; }
 .format-dialog .parameter-row-command { min-width: 28px; padding: 2px 6px; }
 .parameter-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 16px; align-items: end; }
 .parameter-options .parameter-wide { grid-column: 1 / -1; }

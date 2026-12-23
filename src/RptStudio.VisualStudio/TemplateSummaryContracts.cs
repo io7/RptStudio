@@ -32,6 +32,9 @@ internal sealed class TemplateRunningTotalWhen
 {
     [DataMember(EmitDefaultValue = false)] public string? Field { get; set; }
     [DataMember(EmitDefaultValue = false)] public int? Group { get; set; }
+    /// <summary>A condition formula that returns True, in <see cref="Syntax"/> (Crystal or Basic).</summary>
+    [DataMember(EmitDefaultValue = false)] public string? Formula { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Syntax { get; set; }
 }
 
 [DataContract]

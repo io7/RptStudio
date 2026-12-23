@@ -29,7 +29,8 @@ internal static class PrintGroupSelection
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
-        long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null)
+        long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
+        PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -44,7 +45,10 @@ internal static class PrintGroupSelection
                 native[field.Name] = value;
             }
             var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
-            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
+            var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
+            // The instance's running totals start from nothing and read only the records it prints.
+            return RunningTotals == null ? prepared :
+                await RunningTotals.FillAsync(Definition, Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
         }
     }
 

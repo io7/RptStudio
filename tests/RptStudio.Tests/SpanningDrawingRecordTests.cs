@@ -789,6 +789,96 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal((0x0000, "03000000"), (Drawing(bytes, "Drawing").Word, Drawing(bytes, "Drawing").Edges));
     }
 
+    [Fact]
+    public async Task InExtendedModeALineEndsInALaterSectionAsTheDiagonalSapStoresAndPrints()
+    {
+        // R-042 V7a: RAS's own line from the group header to the group footer, L4900 T100 W1000 H0, tail
+        // right 4900, bottom 100, end section 4, word 0, top edge. SP40 prints it from (281, 87.1) to
+        // (331, 114.1) for the first group and (281, 129.1) to (331, 168.1) for the second, and its
+        // saves keep the record.
+        var doc = ReportDocument.Open(ReportDocument.Open(Fixture("GroupDrawings.rpt"))
+            .InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0))));
+        var line = Named(doc, "HSpan");
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 4, 100))).Message);
+        var bytes = doc.SetDrawingDestination(new(line.Id, 4, 100) { AllowDiagonalLines = true });
+        var stored = Drawing(bytes, "HSpan");
+        Assert.Equal((0x0000, "00000100", 1000, 0, 4, 4900, 100),
+            (stored.Word, stored.Edges, stored.Width, stored.Height, stored.Section, stored.Right, stored.Bottom));
+        var reopened = Named(ReportDocument.Open(bytes), "HSpan");
+        Assert.True(reopened.IsDiagonal);
+        Assert.Equal((4, 100), (reopened.Stroke!.EndSection, reopened.Stroke.EndBottom));
+        Assert.Equal(new[] { (281.0, 331.0, 87.1, 114.1), (281.0, 331.0, 129.1, 168.1) }, await BlackStrokes(bytes, 281));
+
+        // The editors insert it in one step, so one undo removes it.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0))
+            { AllowDiagonalLines = true, EndSection = 4, EndBottomTwips = 100 });
+        Assert.Equal(bytes, inserted);
+    }
+
+    [Fact]
+    public async Task ALineStoredFromItsOtherEndStartsTheSpanningDiagonalWhereItShows()
+    {
+        // R-042 V4 stores DiagV from its other end (L2300 T240 H-200, right 1500, bottom 40) and SP40 shows
+        // and prints it from (2300, 40). Ended in the group footer it starts there too: (L, T) to
+        // (L + W, the end bottom) as in V7a, so x 151..191 and y 84.1 to 114.1, 126.1 to 168.1.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "DiagV", new(2300, 240, 0, 40)));
+        var doc = ReportDocument.Open(SetTail(inserted, "DiagV", 2, 1500, 40, -200, width: -800, word: 0));
+        var line = Named(doc, "DiagV");
+        Assert.Equal(new ObjectBounds(2300, 40, 800, 200), line.Bounds);
+        var bytes = doc.SetDrawingDestination(new(line.Id, 4, 100) { AllowDiagonalLines = true });
+        Assert.Equal((0x0000, "00000100", 800, 0, 2300, 100), Saved(bytes, "DiagV"));
+        var reopened = Named(ReportDocument.Open(bytes), "DiagV");
+        Assert.Equal((2300, 40, 800), (reopened.Bounds.Left, reopened.Bounds.Top, reopened.Bounds.Width));
+        Assert.Equal(new[] { (151.0, 191.0, 84.1, 114.1), (151.0, 191.0, 126.1, 168.1) }, await BlackStrokes(bytes, 151));
+    }
+
+    [Fact]
+    public void ASpanningDiagonalStartsInAGroupHeaderOfOneSection()
+    {
+        // From a group header of several sections RptStudio prints only upright lines and boxes into the
+        // footer, and no SP40 print of a diagonal from such a header is on file.
+        var doc = ReportDocument.Open(Fixture("SavedChildLines.rpt"));
+        Assert.Equal(["Group header 0", "Group header 0", "Group footer 0"], new[] { 2, 3, 5 }.Select(i => doc.Layout.Sections[i].Name));
+        NewControl Diagonal(int section) => new("", section, "Line", "Span" + section, new(4900, 40, 1000, 0))
+            { AllowDiagonalLines = true, EndSection = 5, EndBottomTwips = 40 };
+        foreach (int section in new[] { 2, 3 })
+            Assert.Equal(NativeShapeGeometry.LaterSectionOnly, Assert.Throws<ArgumentException>(() => doc.InsertControl(Diagonal(section))).Message);
+    }
+
+    [Theory]
+    [InlineData(false, 4, 1000)]
+    [InlineData(true, 2, 1000)]
+    [InlineData(true, 1, 1000)]
+    [InlineData(true, 4, 0)]
+    [InlineData(true, 3, 1000)]
+    [InlineData(true, 5, 1000)]
+    public void ANewLineEndsInALaterSectionOnlyInExtendedModeWithAWidth(bool extended, int endSection, int width)
+    {
+        // Only from a group header to the footer of the same group: the one place SP40 printed this form
+        // (R-042 V7a, V7e) and the one place RptStudio prints it.
+        var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
+        Assert.Equal(NativeShapeGeometry.LaterSectionOnly, Assert.Throws<ArgumentException>(() => doc.InsertControl(
+            new("", 2, "Line", "HSpan", new(4900, 100, width, width == 0 ? 200 : 0))
+            { AllowDiagonalLines = extended, EndSection = endSection, EndBottomTwips = 100 })).Message);
+    }
+
+    [Theory]
+    [InlineData(2, null)]
+    [InlineData(3, 0)]
+    public void ASpanningDiagonalTakesOnlyAPatternSp40PrintsThere(int pattern, int? width)
+    {
+        // R-042: a double diagonal prints single and RAS refuses to edit it; dashed and dotted print at width 0.
+        var doc = ReportDocument.Open(ReportDocument.Open(Fixture("GroupDrawings.rpt"))
+            .InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0))));
+        var line = Named(doc, "HSpan");
+        doc = ReportDocument.Open(doc.SaveDesign(new() { DrawingStyles = { [line.Id] = line.DrawingStyle! with { Pattern = pattern, WidthTwips = 40 } } }));
+        line = Named(doc, "HSpan");
+        var end = new DrawingDestination(line.Id, 4, 100) { AllowDiagonalLines = true };
+        if (width == null) Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(end));
+        else Assert.Equal((pattern, width), (Named(ReportDocument.Open(doc.SetDrawingDestination(end)), "HSpan").DrawingStyle!.Pattern,
+            (int?)Named(ReportDocument.Open(doc.SetDrawingDestination(end)), "HSpan").DrawingStyle!.WidthTwips));
+    }
+
     private sealed record Stored(int Word, string Edges, byte Byte24, int Width, int Height, int Section, int Right, int Bottom);
 
     private static Stored Drawing(byte[] file, string name)

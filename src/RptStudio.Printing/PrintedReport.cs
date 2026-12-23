@@ -47,17 +47,18 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,
-        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false)
+        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true)
     {
         using var input = new MemoryStream(template, writable: false);
         ReportDocument.CheckFileSize(input.Length);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
+        // A subreport printed on its own keeps the page its storage gives it.
+        if (mainReport) DefaultPageMargins.Apply(parsed);
         var layout = PlacedReportClocks.ForPrinting(ReportDocument.OpenForPrint(template), parsed.Report);
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
-        if (layout.HasOlapGrid)
-            throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
+        if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
         var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
         var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
@@ -84,6 +85,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts);
         NativeParameterPrompt.RequireAnswers(layout, overrides.Parameters.Keys.Select(n => "?" + n), PrintParameters.Uses(parsed.Report, layout));
+        string[] unlisted = [.. PrintListAnswers.Warnings(template, data, rangeEdits, prompts), .. PrintListAnswers.SubreportWarnings(parsed.Report, layout, data)];
         // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -111,7 +113,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
-        return result with { Warnings = [.. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. unlisted, .. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 

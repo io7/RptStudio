@@ -175,6 +175,9 @@ const authoring = editorHost?.createCanvas({
       (entry?.offsetWidth ? entry : byId("object-picker")).focus({preventScroll:true});
     }
   },
+  async insertCrossTab(crossTab) {
+    await operation(() => editorHost.insertCrossTab(crossTab));
+  },
   async deleteControl(obj) {
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
@@ -426,6 +429,8 @@ function openParameterFields(opener, selectName, createNew = false) {
     read: () => ({revision:docs.get("")?.revision, definitions:page()?.parameterDefinitions ?? [], canCreate:!!page()?.canCreateParameter,
       reason:page()?.parameterReadOnlyReason}),
     save: (change, revision) => setParameter({scope, ...change}, revision),
+    // Fetch and Import need the host's file and database pickers. The browser editor has none.
+    fillList: editorHost?.parameterList ? (kind, request) => editorHost.parameterList(kind, request) : undefined,
     restoreFocus: chosen => {
       state.refreshParameterFields = undefined;
       const node = opener?.isConnected ? opener : parameterItems.get(chosen) ?? parameterItems.get("");

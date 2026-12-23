@@ -53,10 +53,18 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
             bool discrete = record.ReadInt16BE(at + 6) == 1, range = record.ReadInt16BE(at + 8) == 1;
             if (discrete || range)
                 prompt = new(header.Id, header.Name, header.Type, record.ReadInt16BE(at + 4) == 1, discrete, range,
-                    record.ReadInt16BE(record.Data.Length - 2) == 1);
+                    record.ReadInt16BE(record.Data.Length - 2) == 1) { Choices = StaticChoices(record) };
         }
         return new(header.Id, header.Name, stored && single ? header.Type : null)
             { Prompt = prompt, PmType = fed ? header.Type : null, StoredType = stored ? header.Type : null };
+    }
+
+    // The values of a list that refuses any other answer, in the dialog's invariant text. Null when the parameter
+    // takes custom values, or when RptStudio cannot read its list.
+    private static IReadOnlyList<string>? StaticChoices(TslvRecord record)
+    {
+        if (NativeParameterRecord.Read(record)?.Definition is not { AllowCustomValues: false, Values.Count: > 0 } definition) return null;
+        return definition.Values.Select(v => v.Value).ToArray();
     }
 
     private static bool LinkMark(TslvRecord record, int at) =>

@@ -76,14 +76,21 @@ internal static class ReportScripts
         _ => throw new ArgumentException("Choose the result type for this formula.")
     };
 
-    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null)
+    // A running-total condition (purpose 8) shares one name with every other condition; its slot identifies it.
+    internal const byte RunningTotalCondition = 8;
+    internal const string RunningTotalConditionName = "Running Total Condition Formula";
+
+    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null,
+        byte? purpose = null)
     {
+        bool condition = purpose == RunningTotalCondition;
         var original = change.Ordinal is int id ? (id < 0 ? part.CustomFunctions.ElementAtOrDefault(~id) : part.Formulas.ElementAtOrDefault(id)) ??
             throw new ArgumentException("Select an existing script in this report.") : null;
-        if (original != null && ((Kind(original) == null && original.Purpose != 11) || original.Name != change.Name))
+        if (original != null && ((Kind(original) == null && original.Purpose != 11 && !(condition && original.Purpose == RunningTotalCondition)) ||
+            original.Name != change.Name || condition != (original.Purpose == RunningTotalCondition)))
             throw new ArgumentException("This script no longer matches the selection. Reopen the workshop.");
         bool function = original?.Purpose == 11 || original == null && change.Kind == "Custom function";
-        if (!formatProperty && original == null && change.Kind is not ("Custom function" or "Formula field")) throw new ArgumentException("Choose a formula field or a custom function.");
+        if (!formatProperty && !condition && original == null && change.Kind is not ("Custom function" or "Formula field")) throw new ArgumentException("Choose a formula field or a custom function.");
         string name = change.Name.Trim();
         if (original == null)
         {
@@ -93,7 +100,7 @@ internal static class ReportScripts
                 throw new ArgumentException("Enter a formula name of 1 to 127 characters without braces, control characters or a leading field prefix.");
             if (function && (!(char.IsAsciiLetter(name[0]) || name[0] == '_') || name.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'))))
                 throw new ArgumentException("Use a function identifier with letters, numbers or underscores.");
-            if (!formatProperty && part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            if (!formatProperty && !condition && part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException($"A script named '{name}' already exists in this report.");
         }
         bool basic = change.Syntax switch { "Crystal" => false, "Basic" => true, _ => throw new ArgumentException("Choose Crystal or Basic syntax.") };
@@ -120,6 +127,7 @@ internal static class ReportScripts
         if (function) functions[name] = formula;
         var check = FormulaEngine.CheckFormulas([formula], part.ScriptTypes, functions)[0];
         if (check.Error is { } error && !(selection && string.IsNullOrWhiteSpace(source))) throw new ArgumentException(error);
+        if (original?.Purpose is 1 or 2 && !string.IsNullOrWhiteSpace(source)) FormulaEvaluationTime.CheckSelection(part, original, formula, check);
         int result = change.ResultType == "Auto" ? check.ResultKind : Array.IndexOf(Types, change.ResultType);
         if (selection) result = 3;
         if (!function && check.ResultKind != 0 && result != check.ResultKind)
@@ -128,6 +136,9 @@ internal static class ReportScripts
         if (!function && original is { Purpose: 0 } && ResultKind(original.ResultCode) != result &&
             UsedBySubreportLink(part, original, root))
             throw new ArgumentException("This formula is used by a subreport link and cannot change its result type.");
+        if (!function && original is { Purpose: 0 } && Numeric(ResultKind(original.ResultCode)) && !Numeric(result) &&
+            RunningTotalOptions.NumberTotalOf(part, "@" + original.Name) is { } total)
+            throw new ArgumentException($"The running total {{#{total}}} calculates with this formula and needs a number. Change the running total first.");
         var deps = new List<FormulaDependency>();
         var declarations = new List<byte[]>();
         int lastDb = -1;
@@ -190,13 +201,23 @@ internal static class ReportScripts
         return false;
     }
 
+    private static bool Numeric(int resultKind) => Types[resultKind] is "Number" or "Currency";
+
     private static bool UsedBySubreportLink(ReportDefinitionPart part, NativeFormula formula, ReportDefinitionPart? root)
     {
         string reference = "@" + formula.Name;
         if (part.Records.Any(r => r.Tag == 262 && r.Data.Length > 6 &&
             reference.Equals(r.ReadMutf8String(2, out _), StringComparison.OrdinalIgnoreCase)))
             return true;
-        if (part.Scope.Length == 0 || root == null) return false;
+        return LinkedFormulaSlots(part, root).Contains(formula.Ordinal);
+    }
+
+    /// <summary>The slots of this subreport's formulas that a link in its placements names. The link
+    /// stores the slot, so removing an earlier formula would point it at another one.</summary>
+    internal static HashSet<int> LinkedFormulaSlots(ReportDefinitionPart part, ReportDefinitionPart? root)
+    {
+        var slots = new HashSet<int>();
+        if (part.Scope.Length == 0 || root == null) return slots;
         foreach (var owner in root.Parts())
         {
             foreach (var placement in owner.Controls)
@@ -208,18 +229,18 @@ internal static class ReportScripts
                     if (r.Tag != 262 || r.Data.Length < 11 || r.ReadMutf8String(2, out int used) == null ||
                         used < 1 || r.Data.Length != 2 + used + 8) continue;
                     var tail = r.Data.AsSpan(2 + used);
-                    if (tail[3] == 0 && tail[4] == 0 && tail[5] == 1 &&
-                        BinaryPrimitives.ReadUInt16BigEndian(tail[6..]) == formula.Ordinal)
-                        return true;
+                    if (tail[3] == 0 && tail[4] == 0 && tail[5] == 1)
+                        slots.Add(BinaryPrimitives.ReadUInt16BigEndian(tail[6..]));
                 }
             }
         }
-        return false;
+        return slots;
     }
 
-    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null)
+    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null,
+        byte? purpose = null)
     {
-        var plan = Prepare(part, change, formatProperty, sourceTemplate, root);
+        var plan = Prepare(part, change, formatProperty, sourceTemplate, root, purpose);
         using var output = new MemoryStream();
         int at;
         if (plan.Original is { } original)
@@ -248,7 +269,7 @@ internal static class ReportScripts
             var value = function ? Frame(113, [..String(plan.Name), 0x80, 0xff, ..UInt16(0), ..String(""), ..Int32(0)]) :
                 Frame(113, [..String(plan.Name), code, ..UInt16(width), ..String(""), ..Int32(bytes)]);
             var formula = Frame(118, [..value, ..UInt16(plan.Dependencies.Count), ..plan.Dependencies.SelectMany(d => d.Entry),
-                ..FormulaString.Native(plan.Text), (byte)(function ? 11 : formatProperty ? 6 : 0), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), (byte)(change.DefaultValuesForNulls == true ? 1 : 0), 0, 0]);
+                ..FormulaString.Native(plan.Text), (byte)(function ? 11 : purpose ?? (formatProperty ? 6 : 0)), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), (byte)(change.DefaultValuesForNulls == true ? 1 : 0), 0, 0]);
             output.Write(function ? Frame(335, [..formula, ..NativeFunction.Options(null, plan.Parameters!.Value)]) : Frame(119, [..formula, ..Int32(0)]));
             output.Write(part.Payload.AsSpan(at));
         }

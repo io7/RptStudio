@@ -29,6 +29,15 @@ internal static class CrossTabExpert
         return new(sheet.Name, rows);
     }
 
+    // The levels and the summary of a grid that RptStudio wrote. The read-only lists stay as a summary.
+    internal static ObjectFormatEditor Describe(ObjectFormatEditor sheet, NativeCrossTabLayout grid)
+    {
+        var properties = Describe(sheet, [], null, null).Properties.Where(p => p.Key != "Measures").ToList();
+        int at = properties.FindLastIndex(p => p.Tab == "Cross-Tab") + 1;
+        properties.InsertRange(at, grid.Properties());
+        return new(sheet.Name, properties);
+    }
+
     private static FormatProperty Suppression(FormatProperty property, string key, string label) =>
         property with { Key = key, Tab = "Customize Style", Label = label,
             Value = property.Value switch { "Yes" => "No", "No" => "Yes", _ => Invert(property.Value) } };

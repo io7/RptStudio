@@ -14,10 +14,27 @@ internal sealed class TemplateNewGroup
     [DataMember(EmitDefaultValue = false)] public string? SumField { get; set; }
 }
 
+// A new cross-tab: one row and one column field to start, outermost first. The report names it when Name is empty.
+[DataContract]
+internal sealed class TemplateNewCrossTab
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public int Section { get; set; }
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public int Left { get; set; }
+    [DataMember] public int Top { get; set; }
+    [DataMember] public string[] Rows { get; set; } = Array.Empty<string>();
+    [DataMember] public string[] Columns { get; set; } = Array.Empty<string>();
+    [DataMember] public string Summarized { get; set; } = "";
+    [DataMember] public string Function { get; set; } = "Sum";
+}
+
 [DataContract]
 internal sealed class TemplateInsertion
 {
     [DataMember(EmitDefaultValue = false)] public bool AllowDiagonalLines { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? EndSection { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? EndBottomTwips { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool CreateSubreport { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Report { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? ReportName { get; set; }
@@ -118,6 +135,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateChanges? Changes { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateInsertion? Insert { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateNewGroup? InsertGroup { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateNewCrossTab? InsertCrossTab { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateGroupSummary? InsertSummary { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }

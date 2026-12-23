@@ -39,7 +39,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, CaptureRevision, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -263,6 +263,38 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             CarryClocks(before, inserted.bytes, inserted.layout);
             staged = inserted.bytes;
             surface.ShowLayout(inserted.layout, false, preserveSelection: true, selection: afterSelection);
+            surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
+                () => RestoreGroupState(inserted.bytes, inserted.layout, afterSelection, null));
+        }, surface.ShowError);
+        if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
+    }
+
+    private void InsertCrossTab(TemplateNewCrossTab crossTab)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        surface.CommitTextEdit();
+        if (!QueryEdit()) return;
+        int result = RunOperation(() =>
+        {
+            var before = Working;
+            var beforeLayout = surface.RootLayout;
+            var pending = surface.Changes();
+            var beforeSelection = surface.Selection;
+            var inserted = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            {
+                var bytes = await EngineClient.SaveAsync(before, pending, crossTab: crossTab).ConfigureAwait(false);
+                return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
+            });
+            // The report names the new grid: select the one cross-tab that was not there before.
+            string[] Grids(TemplateLayout root) => TemplateSubreport.All(root).Where(d => d.Id == crossTab.Scope)
+                .SelectMany(d => d.Layout.Sections).SelectMany(s => s.Objects).Where(o => o.Kind == "Cross-tab").Select(o => o.Name).ToArray();
+            var old = new HashSet<string>(Grids(beforeLayout), StringComparer.Ordinal);
+            var added = Grids(inserted.layout).Where(name => !old.Contains(name)).ToArray();
+            if (added.Length != 1) throw new InvalidDataException("The engine could not reopen the new cross-tab in this report.");
+            CarryClocks(before, inserted.bytes, inserted.layout);
+            staged = inserted.bytes;
+            surface.ShowLayout(inserted.layout, false, preserveSelection: true, insertedName: added[0]);
+            var afterSelection = surface.Selection;
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
                 () => RestoreGroupState(inserted.bytes, inserted.layout, afterSelection, null));
         }, surface.ShowError);

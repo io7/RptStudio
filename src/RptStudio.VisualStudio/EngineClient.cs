@@ -18,14 +18,18 @@ internal static class EngineClient
     public static Task CreateUpgradedCopyAsync(UpgradeRequest request) =>
         RunAsync(Array.Empty<byte>(), "upgrade-copy", Serialize(request));
 
-    public static async Task<SqliteSchema> InspectSqliteAsync(string path) =>
-        Deserialize<SqliteSchema>(await RunAsync(Array.Empty<byte>(), "sqlite-schema", Serialize(path)).ConfigureAwait(false));
+    public static async Task<SqliteSchema> InspectSqliteAsync(string path, CancellationToken token = default) =>
+        Deserialize<SqliteSchema>(await RunAsync(Array.Empty<byte>(), "sqlite-schema", Serialize(path), token).ConfigureAwait(false));
 
     public static Task CreateSqliteReportAsync(SqliteCreation request) =>
         RunAsync(Array.Empty<byte>(), "new-sqlite-report", Serialize(request));
 
     public static async Task<DatabaseTable[]> InspectSqlServerAsync(SqlServerDatabase connection, CancellationToken token) =>
         Deserialize<DatabaseTable[]>(await RunAsync(Array.Empty<byte>(), "sqlserver-schema", Serialize(connection), token).ConfigureAwait(false));
+
+    // Fetch or Import for a parameter's list of values. The engine reads no report and changes none.
+    public static async Task<TemplateParameterListResult> FillParameterListAsync(TemplateParameterListRequest request, CancellationToken token) =>
+        Deserialize<TemplateParameterListResult>(await RunAsync(Array.Empty<byte>(), "parameter-list", Serialize(request), token).ConfigureAwait(false));
 
     public static Task CreateSqlServerReportAsync(SqlServerSelection selection, string target) =>
         RunAsync(Array.Empty<byte>(), "new-sqlserver-report", Serialize(new SqlServerCreation { Selection = selection, Target = target }));
@@ -44,7 +48,8 @@ internal static class EngineClient
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null, TemplatePrintDateAndTime? printDateAndTime = null,
-        TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null, TemplateRunningTotalChange? runningTotalChange = null)
+        TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null, TemplateRunningTotalChange? runningTotalChange = null,
+        TemplateNewCrossTab? crossTab = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -53,9 +58,10 @@ internal static class EngineClient
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
                 summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null || printDateAndTime != null ||
-                parameter != null || runningTotal != null || runningTotalChange != null) ? null : edits,
+                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
+            InsertCrossTab = crossTab,
             DeleteControl = deleteControl,
             SetDrawingDestination = destination,
             SetSubreportLink = subreportLink, SetSubreportLinks = subreportLinks,

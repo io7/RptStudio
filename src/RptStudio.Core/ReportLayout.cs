@@ -130,6 +130,9 @@ public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed
     }
 }
 public sealed record LayoutBinding(string Source, string Type);
+
+/// <summary>Row and column fields, and the fields to summarize: numbers, or any field for a count.</summary>
+public sealed record CrossTabInsertFields(IReadOnlyList<string> Levels, IReadOnlyList<string> Numbers, IReadOnlyList<string> Counted);
 public sealed record LayoutParameter(string Name, string DataType, string? DefaultValue, string? PromptText = null);
 public sealed record LayoutSubreport(string Id, string Name, ReportLayout Layout);
 
@@ -152,6 +155,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyDictionary<string, IReadOnlyList<string>> GroupFieldIntervals { get; init; } =
         new Dictionary<string, IReadOnlyList<string>>();
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
+    /// <summary>The fields a new cross-tab can group by and summarize; null when this report cannot take one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CrossTabInsertFields? CrossTabFields { get; init; }
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
     public bool CanSummarizeReport { get; init; }
@@ -195,8 +201,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }
-    internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
-        Subreports.Any(s => s.Layout.HasOlapGrid);
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, bool readDefinitions) =>
         From(report, part, NativeLinkParameter.UniqueIds(part), null, readDefinitions ? NativeParameterAuthoring.LinkedIds(part) : null);
@@ -584,6 +588,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
             GroupFieldIntervals = part.GroupInsertion?.FieldIntervals ?? new(),
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
+            CrossTabFields = NativeCrossTabLayout.InsertFields(part, bands),
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],
             CanSummarizeReport = part.ReportSummaryFooter != null,

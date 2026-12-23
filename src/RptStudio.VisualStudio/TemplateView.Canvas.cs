@@ -32,6 +32,7 @@ internal sealed partial class TemplateView
     private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
     private readonly RadioButton selectTool = new();
     private readonly RadioButton subreportTool = new();
+    private readonly RadioButton chartTool = new();
     private readonly ComboBox subreportSource = new() { ItemsSource = new[] { "Existing report…", "New blank subreport" }, SelectedIndex = 0 };
     private readonly TextBox subreportName = new() { MinWidth = 105, MaxLength = 255, ToolTip = "Leave empty to use the placement name" };
     private readonly RadioButton fieldTool = new();
@@ -150,10 +151,10 @@ internal sealed partial class TemplateView
             naming.Visibility = insertKind == "Subreport" && subreportSource.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         }
         subreportSource.SelectionChanged += (_, _) => ShowSubreportOptions();
-        foreach (var name in new[] { "Select", "Text", "Line", "Diagonal", "Box", "Field", "Picture", "Subreport" })
+        foreach (var name in new[] { "Select", "Text", "Line", "Diagonal", "Box", "Field", "Picture", "Subreport", "Chart" })
         {
             var button = name switch { "Select" => selectTool, "Diagonal" => diagonalTool, "Field" => fieldTool,
-                "Subreport" => subreportTool, _ => new RadioButton() };
+                "Subreport" => subreportTool, "Chart" => chartTool, _ => new RadioButton() };
             button.SetResourceReference(StyleProperty, VsResourceKeys.ThemedDialogToggleButtonStyleKey);
             SetToolCaption(button, name == "Subreport" ? "S_ubreport" : "_" + name);
             button.Margin = new Thickness(0, 0, button == selectTool ? 10 : 4, 4);
@@ -170,7 +171,7 @@ internal sealed partial class TemplateView
             };
             toolbar.Children.Add(button);
         }
-        diagonalTool.ToolTip = "Draw from top left to bottom right in one section. SAP’s designer may straighten this line.";
+        diagonalTool.ToolTip = "Draw from top left to bottom right, in one section or from a group header to its group footer. SAP’s designer may straighten this line.";
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
         placementOptions.Children.Add(fieldPicker);
@@ -178,6 +179,10 @@ internal sealed partial class TemplateView
         placementOptions.Children.Add(naming);
         selectTool.IsChecked = true;
     }
+
+    // A new chart is four inches wide and two high: a bar chart that the Chart Expert edits.
+    private const int ChartWidth = 5760, ChartHeight = 2880;
+    internal const string ChartToolTip = "Place a bar chart in the report header or footer, then choose its type and fields in the Chart Expert";
 
     private static void SetToolCaption(ButtonBase button, string mnemonic)
     {
@@ -195,7 +200,7 @@ internal sealed partial class TemplateView
         else InsertAt((int)band.Tag, e.GetPosition(band));
     }
 
-    private void InsertAt(int section, Point point, Vector? size = null)
+    private void InsertAt(int section, Point point, Vector? size = null, (int Section, int Bottom)? end = null)
     {
         if (insertKind is not string kind || readOnly || showingPreview || !current.Sections[section].CanInsert) return;
         bool diagonal = kind == "Diagonal";
@@ -215,8 +220,9 @@ internal sealed partial class TemplateView
         int left = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.X * CanvasMove.TwipsPerDip)));
         int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         int width = kind == "Subreport" ? Math.Max(1, Math.Min(ushort.MaxValue, current.WidthTwips - left))
+            : kind == "Chart" ? Math.Max(1, Math.Min(ChartWidth, current.WidthTwips - left))
             : kind == "Picture" ? 0 : drawing ? 720 : 1440;
-        int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : pictureField ? 1440 : drawing ? (kind == "Line" ? 0 : 360) : 240;
+        int height = kind == "Subreport" ? 600 : kind == "Chart" ? ChartHeight : kind == "Picture" ? 0 : pictureField ? 1440 : drawing ? (kind == "Line" ? 0 : 360) : 240;
         if (diagonal)
         {
             width = Math.Max(1, Math.Min(720, current.WidthTwips - left));
@@ -225,12 +231,15 @@ internal sealed partial class TemplateView
             {
                 width = (int)Math.Round(delta.X * CanvasMove.TwipsPerDip);
                 height = (int)Math.Round(delta.Y * CanvasMove.TwipsPerDip);
-                if (width <= 0 || height <= 0 || top + height > current.Sections[section].HeightTwips)
+                if (width <= 0 || height <= 0 || (top + height > current.Sections[section].HeightTwips && end == null))
                 {
                     selectTool.IsChecked = true;
-                    ShowError(width <= 0 || height <= 0 ? DownwardOnly : "Keep both ends of the diagonal in the same section.");
+                    ShowError(width <= 0 || height <= 0 ? DownwardOnly : "End the diagonal in this section or in the footer of its group.");
                     return;
                 }
+                // SAP's form of a line into a later section: its width, no height, and the end there.
+                if (top + height > current.Sections[section].HeightTwips) height = 0;
+                else end = null;
             }
         }
         bool blank = kind == "Subreport" && subreportSource.SelectedIndex == 1;
@@ -240,6 +249,7 @@ internal sealed partial class TemplateView
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = prefix + ordinal.ToString(CultureInfo.InvariantCulture),
             CreateSubreport = blank, ReportName = name, AllowDiagonalLines = diagonal,
+            EndSection = diagonal ? end?.Section : null, EndBottomTwips = diagonal ? end?.Bottom : null,
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
         if (blank && current.Subreports.Length > childCount) subreportName.Clear();
     }
@@ -365,10 +375,11 @@ internal sealed partial class TemplateView
             if (drawingLine is { } drawing)
             {
                 var delta = e.GetPosition(drawing.Band) - drawing.Start;
+                var end = LaterBandAt((int)drawing.Band.Tag, e.GetPosition(paper));
                 EndCanvasMove();
                 bool click = Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
                     Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance;
-                InsertAt((int)drawing.Band.Tag, drawing.Start, click ? null : delta);
+                InsertAt((int)drawing.Band.Tag, drawing.Start, click ? null : delta, end);
                 e.Handled = true;
                 return;
             }
@@ -500,6 +511,20 @@ internal sealed partial class TemplateView
             IsHitTestVisible = false, StrokeThickness = 2, Stroke = Brushes.RoyalBlue };
         band.Children.Add(guide);
         drawingLine = (band, start, guide);
+    }
+
+    // The later section under the pointer, and the end's distance from its top in twips.
+    // The later section level with the pointer, also when the pointer lies beside the paper.
+    private (int Section, int Bottom)? LaterBandAt(int start, Point onPaper)
+    {
+        foreach (var band in paper.Children.OfType<SectionCanvas>())
+        {
+            if (band is not { Tag: int section, IsVisible: true } || section <= start || section >= current.Sections.Length) continue;
+            double y = paper.TranslatePoint(onPaper, band).Y;
+            if (y < 0 || y > band.ActualHeight) continue;
+            return (section, (int)Math.Max(0, Math.Min(current.Sections[section].HeightTwips, Math.Round(y * CanvasMove.TwipsPerDip))));
+        }
+        return null;
     }
 
     private void EndCanvasMove()

@@ -151,8 +151,9 @@ function sameParameterDefinition(a, b) {
   return text(a) === text(b);
 }
 
-// The Create New Parameter and Edit Parameter dialog.
-function showParameterDefinition(entry, save, restoreFocus) {
+// The Create New Parameter and Edit Parameter dialog. fillList(kind, request), when the host has one, runs Fetch
+// ("sqlite", "sqlserver") or Import ("csv") and resolves with {values, message}, or with nothing when cancelled.
+function showParameterDefinition(entry, save, restoreFocus, fillList) {
   const original = entry?.definition;
   const modal = parameterModal(original ? "Edit Parameter" : "Create New Parameter", "parameter-dialog", restoreFocus);
   const name = parameterNode("input");
@@ -180,7 +181,57 @@ function showParameterDefinition(entry, save, restoreFocus) {
     addRow("", null);
     rows.lastElementChild.cells[0].firstElementChild.focus();
   });
-  list.append(table, addValue);
+  // Fetch and Import add rows to the list, or replace it. The engine checks the rows and the host's pickers
+  // choose the source. A refused or cancelled attempt leaves the rows as they are.
+  const tools = parameterNode("div", undefined, "parameter-commands");
+  tools.append(addValue);
+  const replace = parameterCheck("Replace the list instead of adding to it", false);
+  let filling = false;
+  async function fill(kind, button) {
+    if (filling) return;
+    filling = true;
+    modal.form.inert = true;
+    modal.status.textContent = kind === "csv" ? "Choose a CSV file…" : "Choose the values…";
+    try {
+      const kindOfValue = type.value;
+      const current = [...rows.rows].map(row => ({value: parameterValueText(kindOfValue, row.cells[0].firstElementChild),
+        description: readText(row.cells[1].firstElementChild) || null}));
+      let fallback = null;
+      if (!defaultValue.disabled && defaultValue.value !== "") fallback = parameterValueText(kindOfValue, defaultValue);
+      // Each new value must meet the dialog's limits, as OK checks them.
+      const limits = kindOfValue !== "String" && kindOfValue !== "Boolean";
+      const bound = input => {
+        if (!limits || input.value === "") return null;
+        return parameterValueText(kindOfValue, input);
+      };
+      const request = {type: kindOfValue, current, replace: replace.box.checked, defaultValue: fallback,
+        minValue: bound(minValue), maxValue: bound(maxValue), minLength: null, maxLength: null};
+      if (kindOfValue === "String") {
+        request.minLength = whole(minLength, "minimum length");
+        request.maxLength = whole(maxLength, "maximum length");
+      }
+      const result = await fillList(kind, request);
+      if (!modal.dialog.open) return;
+      if (!result) { modal.status.textContent = "Nothing was added. The list is unchanged."; return; }
+      rows.replaceChildren();
+      for (const row of result.values) addRow(row.value, row.description ?? null);
+      modal.status.textContent = result.message;
+    } catch (error) {
+      if (modal.dialog.open) modal.status.textContent = error.message;
+    } finally {
+      filling = false;
+      modal.form.inert = false;
+      if (modal.dialog.open) button.focus();
+    }
+  }
+  if (fillList) {
+    for (const [text, kind] of [["Fetch from SQLite…", "sqlite"], ["Fetch from SQL Server…", "sqlserver"], ["Import CSV file…", "csv"]]) {
+      const button = parameterButton(text, () => fill(kind, button));
+      tools.append(button);
+    }
+  }
+  list.append(table, tools);
+  if (fillList) list.append(replace.label);
 
   const options = parameterNode("fieldset", undefined, "parameter-options");
   options.append(parameterNode("legend", "Value Options"));
@@ -393,7 +444,7 @@ function showRunningTotalDialog({options, groups, entry, save, restoreFocus, can
   const extra = parameterNode("label"), caption = parameterNode("span");
   extra.append(caption);
 
-  function condition(initial, initialWhen) {
+  function condition(label, initial, initialWhen) {
     const select = parameterNode("select"), values = [undefined];
     select.add(new Option(initial));
     let selectedIndex = 0;
@@ -402,16 +453,40 @@ function showRunningTotalDialog({options, groups, entry, save, restoreFocus, can
       if (initialWhen?.group === index + 1) selectedIndex = values.length;
       values.push({group:index + 1});
     }
-    for (const {source} of options.sources) {
+    // A change of a formula field is not offered.
+    for (const {source} of options.sources.filter(s => !s.source.startsWith("@"))) {
       select.add(new Option("On change of " + source));
       if (initialWhen?.field && initialWhen.field.toLowerCase() === source.toLowerCase()) selectedIndex = values.length;
       values.push({field:source});
     }
+    // A condition formula returns True for each record that counts or starts the total over.
+    const formulaIndex = values.length;
+    select.add(new Option("Use a formula"));
+    values.push(undefined);
+    const text = parameterNode("textarea"), syntax = parameterNode("select");
+    text.rows = 3;
+    text.spellcheck = false;
+    syntax.add(new Option("Crystal syntax", "Crystal"));
+    syntax.add(new Option("Basic syntax", "Basic"));
+    const box = parameterNode("div", undefined, "running-total-formula");
+    box.append(parameterLabel(label + " formula", text), parameterLabel(label + " syntax", syntax));
+    if (initialWhen?.formula != null) {
+      selectedIndex = formulaIndex;
+      text.value = initialWhen.formula;
+      syntax.value = initialWhen.syntax === "Basic" ? "Basic" : "Crystal";
+    }
     select.selectedIndex = selectedIndex;
-    return {select, read:() => values[select.selectedIndex]};
+    const update = () => {
+      box.hidden = text.disabled = syntax.disabled = select.selectedIndex !== formulaIndex;
+      text.required = !box.hidden;
+    };
+    select.addEventListener("change", update);
+    update();
+    return {select, box,
+      read:() => select.selectedIndex === formulaIndex ? {formula:text.value, syntax:syntax.value} : values[select.selectedIndex]};
   }
 
-  const evaluate = condition("For each record", entry?.evaluate), reset = condition("Never", entry?.reset);
+  const evaluate = condition("Evaluate", "For each record", entry?.evaluate), reset = condition("Reset", "Never", entry?.reset);
   function updateArgument() {
     const kind = options.functions.find(f => f.name === operation.value)?.argument;
     const number = kind === "Percentile" || kind === "Rank";
@@ -452,8 +527,8 @@ function showRunningTotalDialog({options, groups, entry, save, restoreFocus, can
     if (entry.secondaryField && !second.disabled) second.value = entry.secondaryField;
   }
   modal.body.append(parameterLabel("Running total name", name), parameterLabel("Field to summarize", field),
-    parameterLabel("Type of summary", operation), extra, parameterLabel("Evaluate", evaluate.select),
-    parameterLabel("Reset", reset.select));
+    parameterLabel("Type of summary", operation), extra, parameterLabel("Evaluate", evaluate.select), evaluate.box,
+    parameterLabel("Reset", reset.select), reset.box);
   if (!editing && canPlace) modal.body.append(parameterNode("p", "After you create the total, click a report section to place it.", "parameter-detail"));
   modal.form.onsubmit = event => {
     event.preventDefault();
@@ -589,7 +664,7 @@ export function showRunningTotalFields({title, read, save, create, restoreFocus}
 // The Parameter Fields list of one report or subreport. read() returns the current
 // {revision, definitions, canCreate, reason}; save(change, revision) resolves after the
 // report shows the result. restoreFocus(name) gets the parameter that was selected last.
-export function showParameterFields({title, read, save, restoreFocus}, selectName, createNew = false) {
+export function showParameterFields({title, read, save, restoreFocus, fillList}, selectName, createNew = false) {
   let state, chosen = selectName;
   const modal = parameterModal(title, "parameter-fields", () => restoreFocus(chosen));
   modal.ok.textContent = "Close";
@@ -611,8 +686,8 @@ export function showParameterFields({title, read, save, restoreFocus}, selectNam
     const revision = state.revision;
     return change => save(change, revision).then(() => refresh(change.newName ?? change.definition?.name ?? next));
   }
-  const create = parameterButton("New…", () => showParameterDefinition(null, command(), reopen));
-  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), command(), reopen));
+  const create = parameterButton("New…", () => showParameterDefinition(null, command(), reopen, fillList));
+  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), command(), reopen, fillList));
   const rename = parameterButton("Rename…", () => showParameterRename(entry(), command(), reopen));
   const remove = parameterButton("Delete", () => {
     const index = list.selectedIndex, next = state.definitions[index + 1] ?? state.definitions[index - 1];

@@ -13,7 +13,8 @@ internal sealed class ObjectFormatting
     }
     internal ControlRecord Control { get; }
     internal List<Entry> Entries { get; } = [];
-    internal ObjectFormatting(ReportDefinitionPart part, int index)
+    // edges keeps a box's edge rows while one change makes its mixed edges even and then uneven again.
+    internal ObjectFormatting(ReportDefinitionPart part, int index, bool edges = false)
     {
         Control = part.Controls.ElementAtOrDefault(index) ?? throw new ArgumentException("Select an object in this report.");
         var control = Control;
@@ -80,8 +81,30 @@ internal sealed class ObjectFormatting
                 var value = entry.Property.Value == "6" && control.LinkFormat?.Type == "2" ? "2" : entry.Property.Value;
                 entry = entry with { Property = entry.Property with { Value = value, Choices = available } };
             }
+            if (control.Kind is "Line" or "Box")
+            {
+                if (DrawingEntry(control, entry, edges) is not { } drawing) continue;
+                entry = drawing;
+            }
             Entries.Add(entry);
         }
+    }
+
+    // A line or box keeps its style in its border record (NativeDrawingStyle), and the Line and Box tabs
+    // edit it. Its Border tab offers only what the print draws: the colour, and a box's fill and shadow.
+    // A box's pattern is in all four edges and a line's in the one edge for its orientation, so an edge
+    // edited on its own makes a style that neither the print nor the Line or Box tab reads. Only the top
+    // edge of such a box prints, and SAP's print of it is not on file. The print reads no formula on these
+    // rows, so none can be added; a stored one stays shown, so it can be read and removed.
+    private static Entry? DrawingEntry(ControlRecord control, Entry entry, bool edges)
+    {
+        string key = entry.Spec.Key;
+        bool stored = entry.Stored != null;
+        bool edge = entry.Spec.Tag == 237 && key.EndsWith("Line", StringComparison.Ordinal);
+        if (!stored && (edge && control.Drawing != null && !edges || control.Kind == "Line" && key is "BackColor" or "DropShadow" ||
+            key is "DeltaX" or "DeltaWidth")) return null;
+        if (stored || !(edge || key is "BorderColor" or "BackColor" or "DropShadow")) return entry;
+        return entry with { Property = entry.Property with { ResultType = null, DefaultValuesForNulls = null } };
     }
 
     private static Entry? ParagraphEntry(PropertySpec spec, Block[] blocks, ControlRecord control)
@@ -181,9 +204,11 @@ public sealed partial class ReportDocument
         if (change.Target.ChartExpert)
         {
             var sheet = InspectFormat(change.Target);
-            if (change.OtherSections != null || change.Properties.Any(e => e.ChangesFormula ||
-                !sheet.Properties.Any(p => p.Key == e.Key && p.Input == "text")))
-                throw new ArgumentException("Choose a writable chart title.");
+            // SetChartData checks the type and data settings against the sheet itself.
+            if (change.OtherSections != null || change.Properties.Any(e => e.ChangesFormula || !NativeChart.DataKeys.Contains(e.Key) &&
+                !sheet.Properties.Any(p => p.Key == e.Key && p.Input is "text" or "choice")))
+                throw new ArgumentException("Choose a writable chart setting.");
+            if (change.Properties.Any(e => NativeChart.DataKeys.Contains(e.Key))) return SetChartData(change, sheet);
         }
         if (change.Target is { Index: -1, Section: not null, Placement: null, Declaration: null, Group: null })
             return SetSectionProperties(change);
@@ -224,6 +249,8 @@ public sealed partial class ReportDocument
             if (changedLiteral && sheet.Entries.Any(e => e.Property is { Key: "SystemDefaults", Value: "true" }))
                 current = current.ChangeFormat(change.Target, new("SystemDefaults", "false"), formula: false);
         }
+        // A box stored with mixed edges offers each edge for the whole change, whatever their order.
+        bool edges = WritableScope(change.Target.Scope).Part.Controls.ElementAtOrDefault(change.Target.Index) is { Kind: "Box", Drawing: null };
         foreach (var edit in current.HyperlinkEdits(change).Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
         {
             if (Array.Find(CaptionSettings, s => s.Key == edit.Key) is { } setting)
@@ -231,8 +258,8 @@ public sealed partial class ReportDocument
                 current = current.ChangeSubreportCaption(change.Target, edit, setting);
                 continue;
             }
-            if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false);
-            if (edit.ChangesFormula) current = current.ChangeFormat(change.Target, edit, formula: true);
+            if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false, edges);
+            if (edit.ChangesFormula) current = current.ChangeFormat(change.Target, edit, formula: true, edges);
         }
         return current.original;
     }
@@ -262,7 +289,7 @@ public sealed partial class ReportDocument
         return replacement == null ? change.Properties : [..change.Properties.Where(p => p.Key != "Hyperlink"), replacement];
     }
 
-    private ReportDocument ChangeFormat(FormatTarget target, PropertyEdit edit, bool formula)
+    private ReportDocument ChangeFormat(FormatTarget target, PropertyEdit edit, bool formula, bool edges = false)
     {
         var (part, layout) = WritableScope(target.Scope);
         ObjectFormatting.Entry Resolve() => target.TextElement.HasValue
@@ -270,7 +297,7 @@ public sealed partial class ReportDocument
             : target.Section is int index
             ? SectionFormatting.Entries(part, layout.Sections[index]).FirstOrDefault(e => e.Spec.Key == edit.Key)
                 ?? throw new ArgumentException("This property is unavailable on the selected section.")
-            : new ObjectFormatting(part, target.Index).Get(edit.Key);
+            : new ObjectFormatting(part, target.Index, edges).Get(edit.Key);
         var entry = Resolve();
         var spec = entry.Spec;
         if (entry.Block is not { } block)

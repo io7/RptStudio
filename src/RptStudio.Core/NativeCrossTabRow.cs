@@ -276,7 +276,7 @@ internal sealed class NativeCrossTabRow
         return false;
     }
 
-    private static bool UsesControlSlot(TslvRecord record, byte expectedPool, int expectedSlot)
+    internal static bool UsesControlSlot(TslvRecord record, byte expectedPool, int expectedSlot)
     {
         byte[] inner;
         if (record.Tag == 161)
@@ -293,7 +293,7 @@ internal sealed class NativeCrossTabRow
             BinaryPrimitives.ReadUInt16BigEndian(inner.AsSpan(tail + 1)) == expectedSlot;
     }
 
-    private static bool UsesAxisSlot(TslvRecord record, int nameSlot, int orderSlot)
+    internal static bool UsesAxisSlot(TslvRecord record, int nameSlot, int orderSlot)
     {
         if (record.ReadMutf8String(0, out int at) is null || at + 3 > record.Data.Length) return false;
         byte fieldPool = record.Data[at];

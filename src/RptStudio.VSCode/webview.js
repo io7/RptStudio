@@ -43,6 +43,7 @@
     endGesture(gesture) { if (generation && typeof gesture === 'string') vscode.postMessage({type:'gestureEnd',gesture,generation}); },
     insert(control) { return insert({type:'insert', control}); },
     insertGroup(group) { return insert({type:'insertGroup', group}); },
+    insertCrossTab(crossTab) { return insert({type:'insertCrossTab', crossTab}); },
     insertSummary(summary) { return insert({type:'insertSummary', summary}); },
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
@@ -53,6 +54,8 @@
     insertRunningTotal(total, selection) { return insert({type:'insertRunningTotal', total, selection}); },
     setRunningTotal(change, selection) { return insert({type:'setRunningTotal', change, selection}); },
     setParameter(change, selection) { return insert({type:'setParameter', change, selection}); },
+    // Fetch or Import for a parameter's list of values. It resolves with the new rows, or with nothing when cancelled.
+    parameterList(kind, request) { return insert({type:'parameterList', kind, request}); },
     setObjectFormat(format) { return insert({type:'setObjectFormat', format}); },
     setScript(script) { return insert({type:'setScript', script}); },
     checkScript(script) { return insert({type:'checkScript', script}); },
