@@ -40,7 +40,9 @@ internal sealed partial class PrintPageFooterRecords
         internal bool Known = true;
         // A page that a break row ended can get a copy of the footer.
         internal bool Breaks;
-        // So can the page of a report header, which comes before the first record.
+        // So can the page of a report header, which comes before the first record. SP40 is not measured
+        // there, so only a footer of plain fields, page numbers and running totals goes on it: no
+        // conditions, and no formulas that run while the report prints.
         internal bool Cover = true;
         // A value reads the record and the page number, and is known where the record's section printed.
         internal bool OnPage;
@@ -100,7 +102,10 @@ internal sealed partial class PrintPageFooterRecords
         var numbers = new List<(int Id, XElement Box)>();
         string[] wholeTable = [table.Attribute("Name")!.Value, table.Element(ns + "DataSetName")?.Value ?? ""];
         foreach (string visibility in bottom.Concat(items).Select(Hidden).Where(h => h is not ("True" or "False")))
+        {
             Judge(new(true, ReadsPage(visibility, 0), false));
+            next.Cover = false;
+        }
         for (int id = 0; id < items.Length; id++)
         {
             var item = items[id];
@@ -109,7 +114,9 @@ internal sealed partial class PrintPageFooterRecords
             // the bookmark. Each part is judged by itself, so one that is unknown leaves the others.
             var value = Look("Value");
             // PrintVariables works this text out from the tooltip, with the number of its page.
-            if (variables?.ComputesText(item.Element(ns + "ToolTip")?.Value) == true)
+            string? tooltip = item.Element(ns + "ToolTip")?.Value;
+            if (PrintVariables.IsMarked(tooltip)) next.Cover = false;
+            if (variables?.ComputesText(tooltip) == true)
                 value = value.Known ? value with { Page = false } : new(false, false, true);
             var bookmark = Look("Bookmark");
             var parts = new Parts(box && Shows(value, true), box && Shows(Look("Style"), false), Shows(Look("ToolTip"), false), Shows(bookmark, box),

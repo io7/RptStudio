@@ -128,7 +128,7 @@ A page that ends at such a break can still lack its page footer:
 
 - A footer in which a page-number condition hides or formats an object, or a formula joins the number of pages with a field, is not repeated.
 - A footer with a group summary, a database picture or an object hidden by a record is repeated only when the last page has the same last record.
-- The page of a report header has no footer when the first detail is hidden, or when the footer reads a running total that RptStudio cannot work out, a group number or a previous record.
+- The page of a report header gets a footer of fields, page numbers and running totals. It has none when a condition hides one of the footer's objects, when a formula there runs while the report prints, or when the first detail is hidden.
 - A text object that joins the page number with a field is repeated only on a page where a section printed.
 
 On a full page, and where a subreport continues, a database picture, a group summary and an object that a record hides still follow the first record of the next page.

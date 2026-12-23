@@ -88,15 +88,12 @@ public sealed class PageFooterRecordTests
         Assert.Equal([$"{last * 10000 + 1:#,##0}.00", "700,002.00"], (await Amounts(report, 70)));
     }
 
-    [Theory]
-    [InlineData("RecordNumber", "1.00", "9.00")]
-    [InlineData("Sum({customer.credit_limit})", "450.00", "450.00")]
-    [InlineData("{customer.credit_limit} * 1000 + PageNumber", "10,001.00", "90,002.00")]
-    public async Task ACoverPageShowsAValueThatIsKnownBeforeTheFirstRecord(string formula, string first, string second)
+    [Fact]
+    public async Task ACoverPageShowsATotalOfAllRecords()
     {
-        byte[] report = WithFormula(Report("label", 0), "Number", formula);
+        byte[] report = WithFormula(Report("label", 0), "Number", "Sum({customer.credit_limit})");
         report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
-        Assert.Equal([first, second], await Amounts(Break(report, "Report header", "NewPageAfter", null), 9));
+        Assert.Equal(["450.00", "450.00"], await Amounts(Break(report, "Report header", "NewPageAfter", null), 9));
     }
 
     [Fact]
@@ -214,6 +211,20 @@ public sealed class PageFooterRecordTests
     {
         byte[] report = WithFormula(Report("label", 0), "Number", "RecordNumber");
         Assert.Equal(["4.00", "9.00"], await Amounts(Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40"), 9));
+    }
+
+    [Theory]
+    // A formula that runs while the report prints, and a condition on the footer's label.
+    [InlineData("FootAmount", "FontColor", "if RecordNumber = 1 then crRed else crBlue")]
+    [InlineData(Label, "Suppress", "{customer.credit_limit} = 90")]
+    public async Task ACoverPageHasNoFooterThatDependsOnACondition(string name, string property, string formula)
+    {
+        byte[] report = Format(Report("field", 0), name, new PropertyEdit(property, Formula: formula, Syntax: "Crystal"));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Break(report, "Report header", "NewPageAfter", null), Rows(9))).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        Assert.Equal(["Cover"], pdf.GetPage(1).GetWords().Select(w => w.Text));
+        Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == "90.00");
     }
 
     [Fact]
