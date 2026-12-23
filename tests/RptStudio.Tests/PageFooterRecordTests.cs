@@ -380,6 +380,15 @@ public sealed class PageFooterRecordTests
         Assert.Empty(HeaderCopies("=Fields!L7.Value", null, [("L0", "=CStr(Globals!PageNumber)"), .. levels]));
     }
 
+    [Fact]
+    public void AFormulaIsReadOnceAlsoWhenItsTextNamesItManyTimes()
+    {
+        // Followed again each time, these names would give 25 billion steps.
+        string text = "\"" + string.Concat(Enumerable.Repeat("Fields!Self.Value ", 20)) + "\"";
+        var copy = Assert.Single(HeaderCopies("=Fields!Self.Value", null, ("Self", $"={text} & Globals!PageNumber")));
+        Assert.Equal($"=({text} & Globals!PageNumber)", copy.Element("Value")!.Value);
+    }
+
     // The copies that the pass makes in the page header of a label with this value and bookmark.
     private static XElement[] HeaderCopies(string value, string? bookmark, params (string Name, string Value)[] formulas)
     {

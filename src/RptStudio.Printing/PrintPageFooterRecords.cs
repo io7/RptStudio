@@ -105,7 +105,7 @@ internal sealed partial class PrintPageFooterRecords
         string[] wholeTable = [table.Attribute("Name")!.Value, table.Element(ns + "DataSetName")?.Value ?? ""];
         foreach (string visibility in bottom.Concat(items).Select(Hidden).Where(h => h is not ("True" or "False")))
         {
-            Judge(new(true, ReadsPage(visibility, 0), false));
+            Judge(new(true, ReadsPage(visibility), false));
             next.Cover = false;
         }
         for (int id = 0; id < items.Length; id++)
@@ -144,13 +144,13 @@ internal sealed partial class PrintPageFooterRecords
             {
                 string expression = string.Join(' ', item.Elements(ns + name).DescendantsAndSelf().Where(e => !e.HasElements && e.Value.StartsWith('=')).Select(e => e.Value));
                 // The cover page comes before the first record, where a running total has no value yet.
-                if (Accumulates(expression, 0)) next.Cover = false;
+                if (Accumulates(expression)) next.Cover = false;
                 // A total of all records is the same on every page. The copies below print in another
                 // scope, so one that names no scope stays unknown beside a value that changes.
                 expression = WithoutTotals(expression, wholeTable, out bool local);
-                bool record = Reads(expression, 0), page = ReadsPage(expression, 0);
+                bool record = Reads(expression), page = ReadsPage(expression);
                 return new(record, page, !Summarizes(expression) && !expression.Contains("ReportItems!", StringComparison.OrdinalIgnoreCase) &&
-                    !(local && (record || page)) && !(record && ReadsPageCount(expression, 0)));
+                    !(local && (record || page)) && !(record && ReadsPageCount(expression)));
             }
 
             // Whether a section's copy tells this part. The value and the bookmark can show a page number too.
@@ -187,21 +187,40 @@ internal sealed partial class PrintPageFooterRecords
             return hidden.Equals("true", StringComparison.OrdinalIgnoreCase) ? "True" : hidden.Equals("false", StringComparison.OrdinalIgnoreCase) ? "False" : hidden;
         }
 
+        // The expression and the calculated fields that it reads, also through each other, each once.
+        // Stored is true when one of them reads a field of the record.
+        (List<string> Expressions, bool Stored) Follow(string expression)
+        {
+            var expressions = new List<string> { expression };
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool stored = false;
+            for (int i = 0; i < expressions.Count; i++)
+            {
+                foreach (Match match in FieldReference().Matches(expressions[i]))
+                {
+                    string name = match.Groups[1].Value;
+                    if (!seen.Add(name)) continue;
+                    if (fields.GetValueOrDefault(name) is { } calculated) expressions.Add(calculated);
+                    else stored = true;
+                }
+            }
+            return (expressions, stored);
+        }
+
         // Fields!X.Value reads the record unless X is a calculated field that does not. The record's
         // number is known in every section as well.
-        bool Reads(string expression, int depth) => RecordNumber().IsMatch(expression) || FieldReference().Matches(expression).Any(match =>
-            depth > 8 || !fields.TryGetValue(match.Groups[1].Value, out var calculated) || calculated == null ||
-            Summary().IsMatch(calculated) || Reads(calculated, depth + 1));
+        bool Reads(string expression)
+        {
+            var (expressions, stored) = Follow(expression);
+            return stored || expressions.Any(RecordNumber().IsMatch) || expressions.Skip(1).Any(Summary().IsMatch);
+        }
 
         // The page number can be in a calculated field as well, and so can a running total.
-        bool ReadsPage(string expression, int depth) => PageGlobal().IsMatch(expression) || Calculated(expression, depth, ReadsPage);
+        bool ReadsPage(string expression) => Follow(expression).Expressions.Any(PageGlobal().IsMatch);
 
-        bool ReadsPageCount(string expression, int depth) => OtherPageGlobal().IsMatch(expression) || Calculated(expression, depth, ReadsPageCount);
+        bool ReadsPageCount(string expression) => Follow(expression).Expressions.Any(OtherPageGlobal().IsMatch);
 
-        bool Accumulates(string expression, int depth) => RunningTotal().IsMatch(expression) || Calculated(expression, depth, Accumulates);
-
-        bool Calculated(string expression, int depth, Func<string, int, bool> test) => depth <= 8 && FieldReference().Matches(expression)
-            .Any(match => fields.TryGetValue(match.Groups[1].Value, out var calculated) && calculated != null && test(calculated, depth + 1));
+        bool Accumulates(string expression) => Follow(expression).Expressions.Any(RunningTotal().IsMatch);
 
         // A page header has no fields, so a calculated field gives its expression there. Null when the
         // result is too long: formulas that call each other several times multiply.
@@ -302,7 +321,7 @@ internal sealed partial class PrintPageFooterRecords
                 copy.SetElementValue(ns + "Value", text);
                 foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements && e.Value.StartsWith('=')).ToArray() ?? [])
                 {
-                    if (!Reads(style.Value, 0) && !Summarizes(style.Value) && WithoutFields(style.Value, 0) is { } plain) style.Value = plain;
+                    if (!Reads(style.Value) && !Summarizes(style.Value) && WithoutFields(style.Value, 0) is { } plain) style.Value = plain;
                     else style.Remove();
                 }
                 copies.Add(copy);
