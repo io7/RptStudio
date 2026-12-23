@@ -218,19 +218,24 @@ public sealed class UpgradeDefinitionTests
         Assert.Equal(["7 20", "10 55", "42 88", printed], Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders))[^4..]);
     }
 
-    // The print draws a text object in the colour of its last run. A red summary that is left out
-    // must not turn the remaining black text red.
+    // The print draws a text object in the colour of its last run. A summary that is left out must
+    // not change the colour of the remaining text, black or blue.
     [Fact]
     public void TheTextAroundALeftOutSummaryKeepsItsColour()
     {
-        string? Colour(params (string Position, ushort Value)[] words)
+        string? Colour(params (string Position, int Offset, ushort Value)[] words)
         {
             var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount", TotalInText = true };
-            var upgrade = LegacyConverter.Convert(Archive(writer, [("summary operation", 15), .. words]), LegacyConvertMode.Upgrade, Stamp);
+            var upgrade = LegacyConverter.Convert(Archive(writer, [("summary operation", 0, 15), .. words]), LegacyConvertMode.Upgrade, Stamp);
             return ReportDocument.Open(upgrade.Bytes).Layout.Sections.SelectMany(s => s.Objects)
                 .Single(o => o.Kind == "Text" && o.Text.StartsWith("Total", StringComparison.Ordinal)).Color;
         }
-        Assert.Equal(Colour(), Colour(("grossText value colour", 0x00ff)));
+        // A stored colour is 0x00BBGGRR: 0x0000FF is red, 0xFF0000 blue.
+        var red = ("grossText value colour", 0, (ushort)0x00ff);
+        var blue = ("grossText colour", 2, (ushort)0x00ff);
+        Assert.Equal(Colour(), Colour(red));
+        Assert.Equal("#0000FF", Colour(blue));
+        Assert.Equal("#0000FF", Colour(blue, red));
     }
 
     [Fact]

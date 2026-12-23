@@ -428,7 +428,7 @@ internal static partial class LegacyRecords
                 output.Write(fmt253);
                 output.Write(border237);
                 var elements = obj.Paragraphs.SelectMany(p => p.Elements).ToArray();
-                bool Kept(LegacyElement e) => e.Text != null || !fm.OmittedSummaries.ContainsKey(e.Field);
+                bool Visible(LegacyElement e) => e.Text != null ? !string.IsNullOrWhiteSpace(e.Text) : !fm.OmittedSummaries.ContainsKey(e.Field);
                 int position = -1;
                 foreach (var para in obj.Paragraphs)
                 {
@@ -442,9 +442,9 @@ internal static partial class LegacyRecords
                     foreach (var elem in para.Elements)
                     {
                         position++;
-                        // The text around a left-out summary stays; the summary becomes an empty run.
-                        // The print takes the whole object's colour from its last run, so the empty run
-                        // borrows the font of the nearest element that stays.
+                        // The text around a left-out summary stays; the summary becomes an empty run. It keeps
+                        // its own face and size, which set the height of its line. The print takes the whole
+                        // object's colour from its last run, so it takes the colour of the nearest visible element.
                         string? kept = elem.Text;
                         var font = elem.Font;
                         if (kept == null && fm.OmittedSummaries.TryGetValue(elem.Field, out string? summary))
@@ -453,7 +453,8 @@ internal static partial class LegacyRecords
                             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
                             else notices.Add(new("Summary", msg));
                             kept = "";
-                            font = (elements[..position].LastOrDefault(Kept) ?? elements[(position + 1)..].FirstOrDefault(Kept))?.Font ?? font;
+                            if ((elements[..position].LastOrDefault(Visible) ?? elements[(position + 1)..].FirstOrDefault(Visible)) is { } donor)
+                                font = font with { Color = donor.Font.Color };
                         }
                         if (kept != null)
                         {
