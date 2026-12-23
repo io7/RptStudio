@@ -438,12 +438,13 @@ public sealed partial class ReportDocument
             // Extended mode: SAP's own form of a line from one section into a later one (R-042 V7a, V7e).
             if (destination.AllowDiagonalLines && destination.Section > first)
             {
-                // RptStudio prints this form only from the first section of a main report group header to the
-                // footer of the same group, which is also the only place SP40 printed it (R-042 V7a, V7e).
+                // RptStudio prints this form only from a main report group header of one section to the footer
+                // of the same group, which is also the only place SP40 printed it (R-042 V7a, V7e). From a header
+                // of several sections it prints only upright lines and boxes into the footer.
                 string start = layout.Sections[first].Name, end = layout.Sections[destination.Section].Name;
                 if (destination.Id[..destination.Id.LastIndexOf(':')].Length != 0 ||
                     !start.StartsWith("Group header ", StringComparison.Ordinal) ||
-                    layout.Sections.Take(first).Any(s => s.Name == start) ||
+                    layout.Sections.Count(s => s.Name == start) != 1 ||
                     end != "Group footer " + start["Group header ".Length..] ||
                     layout.Sections.Count(s => s.Name == end) != 1)
                     throw new ArgumentException(NativeShapeGeometry.LaterSectionOnly);

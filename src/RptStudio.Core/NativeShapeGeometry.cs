@@ -83,7 +83,7 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
     internal const string StraightLinesOnly = "Only vertical or horizontal lines are supported.";
 
     internal const string DownwardOnly = "Draw the line from top left to bottom right. Upward diagonals are not supported.";
-    internal const string LaterSectionOnly = "Give the diagonal a width, start it in the first section of a main report group header and end it in that group’s footer, below and to the right of its start.";
+    internal const string LaterSectionOnly = "Give the diagonal a width, start it in a main report group header of one section and end it in that group’s footer, below and to the right of its start.";
     internal const string CannotResize = "This line cannot be made diagonal. Insert a new diagonal in the same section.";
 
     internal static bool Diagonal(int width, int height, bool endsInAnotherSection) =>

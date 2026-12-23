@@ -46,7 +46,7 @@ To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10
 
 Both editors start in **SAP compatible** mode. Open the compatibility menu on the report toolbar and choose **Extended**. The choice applies to your other reports in that editor. It does not change the report file.
 
-Choose **Diagonal**. Click to place a short line, or drag from top left to bottom right within one section, or in the main report from a group header to its group footer. Use **Position and size** to change the width and height in twips. Choose a single, dashed or dotted line. Dashed and dotted lines use a stroke width of zero.
+Choose **Diagonal**. Click to place a short line, or drag from top left to bottom right within one section, or in the main report from a group header of one section to its group footer. Use **Position and size** to change the width and height in twips. Choose a single, dashed or dotted line. Dashed and dotted lines use a stroke width of zero.
 
 Both modes keep and print existing diagonals. Open **Extended features** to find them in the main report and its subreports. SAP’s designer may straighten them when you edit the report there.
 

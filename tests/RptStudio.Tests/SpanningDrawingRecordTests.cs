@@ -833,16 +833,16 @@ public sealed class SpanningDrawingRecordTests
     }
 
     [Fact]
-    public void ASpanningDiagonalStartsInTheFirstSectionOfItsGroupHeader()
+    public void ASpanningDiagonalStartsInAGroupHeaderOfOneSection()
     {
-        // From a later section of a group header RptStudio prints only upright lines and boxes into the
-        // footer, and no SP40 print of a diagonal from there is on file.
+        // From a group header of several sections RptStudio prints only upright lines and boxes into the
+        // footer, and no SP40 print of a diagonal from such a header is on file.
         var doc = ReportDocument.Open(Fixture("SavedChildLines.rpt"));
         Assert.Equal(["Group header 0", "Group header 0", "Group footer 0"], new[] { 2, 3, 5 }.Select(i => doc.Layout.Sections[i].Name));
         NewControl Diagonal(int section) => new("", section, "Line", "Span" + section, new(4900, 40, 1000, 0))
             { AllowDiagonalLines = true, EndSection = 5, EndBottomTwips = 40 };
-        Assert.Equal(NativeShapeGeometry.LaterSectionOnly, Assert.Throws<ArgumentException>(() => doc.InsertControl(Diagonal(3))).Message);
-        Assert.True(Named(ReportDocument.Open(doc.InsertControl(Diagonal(2))), "Span2").IsDiagonal);
+        foreach (int section in new[] { 2, 3 })
+            Assert.Equal(NativeShapeGeometry.LaterSectionOnly, Assert.Throws<ArgumentException>(() => doc.InsertControl(Diagonal(section))).Message);
     }
 
     [Theory]
