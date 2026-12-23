@@ -155,6 +155,7 @@ function activate(context) {
       const nativeCommands = {
         insert: msg => ['Insert ' + msg.control.kind, insertControl(withMode(msg.control), doc.epoch)],
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
+        insertCrossTab: msg => ['Insert cross-tab', doc.insertCrossTab(msg.crossTab, doc.epoch)],
         insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
         setSubreportLink: msg => [(msg.link.action ?? 'Change') + ' subreport link', doc.setSubreportLink(msg.link, doc.epoch)],

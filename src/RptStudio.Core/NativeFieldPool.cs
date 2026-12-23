@@ -79,6 +79,38 @@ internal sealed class NativeFieldPool
         return Checked(result);
     }
 
+    /// <summary>
+    /// Replace or remove entries by slot (a null frame removes) and append framed entries, in one pass, and correct the
+    /// census. References to later slots are not renumbered: remove only entries that no later entry follows.
+    /// </summary>
+    internal byte[] Edit(IEnumerable<(Kind Kind, int Slot, byte[]? Frame)> changes, IEnumerable<(Kind Kind, byte[] Frame)> appends)
+    {
+        var edits = new List<(int Start, int End, byte[] Bytes)>();
+        var counts = new Dictionary<Kind, int>();
+        foreach (var (kind, slot, frame) in changes)
+        {
+            var entries = Entries(kind);
+            if ((uint)slot >= entries.Count) throw new ArgumentException("A field-pool slot is out of range.");
+            var entry = entries[slot];
+            edits.Add((entry.StreamOffset, EndOf(records, entry), frame ?? []));
+            if (frame == null) counts[kind] = counts.GetValueOrDefault(kind) - 1;
+        }
+        foreach (var kind in appends.Select(a => a.Kind).Distinct())
+        {
+            int rank = Array.IndexOf(Order, kind.Tag), after = manager;
+            for (int i = manager + 1; i < end; i++)
+                if (Array.IndexOf(Order, records[i].Tag) <= rank) after = i;
+            var frames = appends.Where(a => a.Kind == kind).ToArray();
+            int at = records[after + 1].StreamOffset;
+            edits.Add((at, at, frames.SelectMany(a => a.Frame).ToArray()));
+            counts[kind] = counts.GetValueOrDefault(kind) + frames.Length;
+        }
+        // Appends at one offset keep the pool order: OrderBy is stable and the kinds were added in pool order.
+        byte[] result = Splice(payload, edits.OrderBy(e => e.Start).ThenBy(e => e.End));
+        foreach (var (kind, delta) in counts) WriteCount(result, kind, Count(kind) + delta);
+        return result;
+    }
+
     internal byte[] Replace(TslvRecord record, byte[] frame) =>
         Checked([.. payload.AsSpan(0, record.StreamOffset), .. frame, .. payload.AsSpan(EndOf(records, record))]);
 

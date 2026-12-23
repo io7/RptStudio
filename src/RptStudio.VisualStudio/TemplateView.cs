@@ -52,7 +52,7 @@ internal sealed partial class TemplateView : UserControl
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<RestoreRevision> captureRevision,
         Func<TemplateObject, string, int?, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
-        Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
+        Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup, Action<TemplateNewCrossTab> insertCrossTab,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
         Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
@@ -70,6 +70,7 @@ internal sealed partial class TemplateView : UserControl
         this.dirtyChanged = dirtyChanged;
         this.insertControl = insertControl;
         this.insertGroup = insertGroup;
+        this.insertCrossTab = insertCrossTab;
         this.insertSummary = insertSummary;
         this.deleteControl = deleteControl;
         this.setDestination = setDestination;
@@ -154,6 +155,9 @@ internal sealed partial class TemplateView : UserControl
         BuildInsertGroup();
         DockPanel.SetDock(newGroupForm, Dock.Top);
         designer.Children.Add(newGroupForm);
+        BuildInsertCrossTab();
+        DockPanel.SetDock(newCrossTabForm, Dock.Top);
+        designer.Children.Add(newCrossTabForm);
         var inspector = new StackPanel();
         var inspectorArea = new Grid { Margin = new Thickness(12, 6, 12, 12) };
         inspectorArea.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 640 });
@@ -281,6 +285,7 @@ internal sealed partial class TemplateView : UserControl
         showingPreview = row != null;
         selectTool.IsChecked = true;
         newGroupForm.Visibility = Visibility.Collapsed;
+        newCrossTabForm.Visibility = Visibility.Collapsed;
         UpdateToolbar(layout);
         ShowExtendedFeatures();
         var fieldChoices = layout.DatabaseFields.Select(source => new TemplateFieldChoice { Source = source })

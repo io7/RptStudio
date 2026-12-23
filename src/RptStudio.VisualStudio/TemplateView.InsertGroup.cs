@@ -109,6 +109,7 @@ internal sealed partial class TemplateView
         newGroupTool.ToolTip = canGroup ? (layout.Groups.Length > 0 ? "Add a group inside the innermost group" :
             "Group by a database field or stored numeric formula") : "This report’s stored design does not support group insertion";
         ToolTipService.SetShowOnDisabled(newGroupTool, true);
+        UpdateCrossTabTool(layout);
     }
 
     internal void FocusOutline()

@@ -129,6 +129,79 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
+// A new cross-tab takes one row and one column field. The Cross-Tab Expert adds the other levels.
+function createCrossTabForm(toolbar, scroll, openForm, submit, boundsOf) {
+  const open = document.createElement('button');
+  open.type = 'button'; open.textContent = 'Insert cross-tab…';
+  open.setAttribute('aria-controls', 'insert-cross-tab-form');
+  toolbar.append(open);
+  const form = document.createElement('form');
+  form.id = 'insert-cross-tab-form'; form.className = 'report-tools group-form';
+  form.setAttribute('aria-label', 'Insert cross-tab');
+  form.innerHTML = `<label>Rows <select name="rows" required></select></label>
+    <label>Columns <select name="columns" required></select></label>
+    <label>Summarized field <select name="summarized" required></select></label>
+    <label>Calculation <select name="calculation">
+      <option value="Sum">Sum</option><option value="Average">Average</option><option value="Maximum">Maximum</option>
+      <option value="Minimum">Minimum</option><option value="Count">Count</option><option value="DistinctCount">Distinct count</option>
+    </select></label>
+    <label>Section <select name="section" required></select></label>
+    <button type="submit">Insert</button><button type="button">Cancel</button>`;
+  scroll.before(form);
+  const {rows, columns, summarized, calculation, section} = form.elements;
+  let layout, scope;
+  const counts = () => calculation.value === 'Count' || calculation.value === 'DistinctCount';
+  function showValues() {
+    const fields = counts() ? layout.crossTabFields.counted : layout.crossTabFields.numbers;
+    const previous = summarized.value;
+    summarized.replaceChildren(...fields.map(name => new Option(name, name)));
+    if (fields.includes(previous)) summarized.value = previous;
+  }
+  calculation.onchange = showValues;
+  function close(restoreFocus) {
+    form.hidden = true;
+    open.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) open.focus();
+  }
+  close(false);
+  open.onclick = () => {
+    openForm();
+    const levels = layout.crossTabFields.levels;
+    rows.replaceChildren(...levels.map(name => new Option(name, name)));
+    columns.replaceChildren(...levels.map(name => new Option(name, name)));
+    if (levels.length > 1) columns.value = levels[1];
+    calculation.value = layout.crossTabFields.numbers.length ? 'Sum' : 'Count';
+    showValues();
+    section.replaceChildren(...layout.sections.map((band, index) => [band, index])
+      .filter(([band]) => band.canInsert && (band.name === 'Report header' || band.name === 'Report footer'))
+      .map(([band, index]) => new Option(band.name, String(index))));
+    form.hidden = false;
+    open.setAttribute('aria-expanded', 'true');
+    rows.focus();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (form.hidden || !rows.value || !columns.value || !summarized.value || !section.value) return;
+    const index = Number(section.value);
+    // Below everything in the section, at its left edge. An object moved but not saved counts where it shows.
+    const top = Math.max(0, ...layout.sections[index].objects.map(o => { const b = boundsOf(o); return b.top + b.height; }));
+    submit({scope, section:index, name:'', left:0, top, rows:[rows.value], columns:[columns.value],
+      summarized:summarized.value, function:calculation.value});
+  };
+  form.querySelector('[type=button]').onclick = () => close(true);
+  form.onkeydown = event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
+  };
+  return (current, id, preview) => {
+    if (layout !== current || scope !== id || preview) close(false);
+    layout = current; scope = id;
+    const bands = layout.sections.some(b => b.canInsert && (b.name === 'Report header' || b.name === 'Report footer'));
+    open.disabled = !layout.crossTabFields || !bands;
+    open.title = open.disabled ? 'This report’s stored design does not support inserting a cross-tab here.' :
+      'Summarize a field by a row and a column field in the report header or footer.';
+  };
+}
+
 function extendedFeatures(docs, isDiagonal, showScope) {
   const badge = document.createElement('details'), heading = document.createElement('summary');
   badge.className = 'extended-features';
@@ -167,7 +240,7 @@ function extendedFeatures(docs, isDiagonal, showScope) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, insertCrossTab, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
   notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange, canvasItem, objectLabel = obj => obj.name || obj.kind}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
@@ -268,6 +341,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   }
   tools.append(picker, subreportSource, nameLabel);
   const resetGroupForm = createGroupForm(tools, scroll, () => choose('Select'), insertGroup);
+  const resetCrossTabForm = insertCrossTab ? createCrossTabForm(tools, scroll, () => choose('Select'), insertCrossTab, boundsOf) : () => {};
   const showFeatures = extendedFeatures(docs, isDiagonal, showScope);
   const mode = document.createElement('select');
   mode.className = 'compatibility-mode';
@@ -567,6 +641,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       const canInsert = layout.sections.some(s => s.canInsert);
       tools.hidden = preview || (!canInsert && !layout.groupFields?.length);
       resetGroupForm(current, id, preview);
+      resetCrossTabForm(current, id, preview);
       const previous = sameScope ? picker.selectedOptions[0] : undefined;
       picker.replaceChildren();
       const categories = new Map();

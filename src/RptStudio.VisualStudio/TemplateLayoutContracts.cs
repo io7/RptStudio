@@ -51,6 +51,8 @@ internal sealed class TemplateLayout
     [DataMember] public string[] GroupDateFields { get; set; } = Array.Empty<string>();
     [DataMember] public Dictionary<string, string[]> GroupFieldIntervals { get; set; } = new();
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
+    // Null when the report cannot take a new cross-tab.
+    [DataMember] public TemplateCrossTabFields? CrossTabFields { get; set; }
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
     [DataMember] public bool CanSummarizeReport { get; set; }
@@ -158,6 +160,14 @@ internal sealed class TemplateFormatRule
     [DataMember] public string Label { get; set; } = "";
     [DataMember] public string Formula { get; set; } = "";
     [DataMember] public string Syntax { get; set; } = "";
+}
+
+[DataContract]
+internal sealed class TemplateCrossTabFields
+{
+    [DataMember] public string[] Levels { get; set; } = Array.Empty<string>();
+    [DataMember] public string[] Numbers { get; set; } = Array.Empty<string>();
+    [DataMember] public string[] Counted { get; set; } = Array.Empty<string>();
 }
 
 [DataContract]

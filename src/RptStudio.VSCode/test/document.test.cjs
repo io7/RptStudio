@@ -275,6 +275,29 @@ test('both editor request formats insert a group against the inspected revision'
   await assert.rejects(run('edit-v1', bytes, {revision, insert, insertGroup:group}));
 });
 
+test('both editor request formats insert a cross-tab against the inspected revision', async () => {
+  const bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/CrossTabSales.rpt'));
+  const layout = await run('inspect', bytes);
+  assert.deepEqual(layout.crossTabFields.numbers, ['Sales.Amount']);
+  const section = layout.sections.findIndex(s => s.name === 'Report header');
+  const crossTab = {scope:'', section, name:'', left:0, top:0, rows:['Sales.Region','Sales.City'], columns:['Sales.Year'],
+    summarized:'Sales.Amount', function:'Sum'};
+  const requests = [
+    {revision:layout.revision, insertCrossTab:crossTab},
+    {Revision:layout.revision, InsertCrossTab:{Scope:'', Section:section, Name:'', Left:0, Top:0, Rows:crossTab.rows,
+      Columns:crossTab.columns, Summarized:crossTab.summarized, Function:'Sum'}}
+  ];
+  for (const request of requests) {
+    const edited = await run('edit-v1', bytes, request);
+    const grid = (await run('inspect', edited)).sections[section].objects.find(o => o.kind === 'Cross-tab');
+    assert.equal(grid.name, 'CrossTab1');
+    assert.deepEqual(grid.crossTab.rows.map(a => a.field), crossTab.rows);
+    assert.deepEqual(grid.crossTab.columns.map(a => a.field), crossTab.columns);
+    await assert.rejects(run('edit-v1', edited, request), /different report revision/i);
+  }
+  await assert.rejects(run('edit-v1', bytes, {revision:layout.revision, insertCrossTab:{...crossTab, columns:['Sales.Region']}}));
+});
+
 test('cross-tab preview selects a summary or all summaries after pending grid changes', async () => {
   const dir = path.resolve(__dirname,'../../../tests/fixtures/meridian');
   const report = await Report.open({fsPath:path.join(dir,'InvoiceAging.rpt')});

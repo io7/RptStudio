@@ -400,6 +400,8 @@ EndGlobal
             Test-SqlRefresh "$root/artifacts/invoice-handoff"
             . "$PSScriptRoot/Test-UpgradeHandoff.ps1"
             Test-UpgradeHandoff
+            . "$PSScriptRoot/Test-InsertCrossTab.ps1"
+            Test-CrossTabHandoff "$root/artifacts/invoice-handoff/cross-tab"
         }
         return
     }
@@ -611,6 +613,8 @@ EndGlobal
     Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     . "$PSScriptRoot/Test-InsertGroup.ps1"
     Test-InsertGroup "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
+    . "$PSScriptRoot/Test-InsertCrossTab.ps1"
+    Test-InsertCrossTab "$root/tests/fixtures/CrossTabSales.rpt"
     . "$PSScriptRoot/Test-FormulaWorkshop.ps1"
     Test-FormulaWorkshop "$root/tests/fixtures/meridian/BasicSyntax.rpt"
     . "$PSScriptRoot/Test-CarrierGroup.ps1"
