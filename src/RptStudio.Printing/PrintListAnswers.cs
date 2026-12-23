@@ -143,8 +143,9 @@ internal static class PrintListAnswers
         catch (ArgumentException) { return null; }
         if (item.ValueKind == JsonValueKind.Number && item.TryGetDecimal(out decimal binds))
             text = binds.ToString(CultureInfo.InvariantCulture);
-        if (ParameterValueLists.DecimalForm(text) is { } exact) return (exact, Cut(text.Trim()));
-        // A text that the number check reads but that is not plain digits (a trailing NUL character) counts as its number.
+        // .NET reads a number with trailing NUL characters, and so does the print: the value is the text before them.
+        text = text.Trim().TrimEnd('\0').Trim();
+        if (ParameterValueLists.DecimalForm(text) is { } exact) return (exact, Cut(text));
         return (ParameterValueLists.DecimalForm(canonical) ?? canonical, canonical);
     }
 

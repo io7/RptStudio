@@ -481,8 +481,11 @@ public sealed class ParameterListTests : IDisposable
         Assert.NotEqual(1m, rounded);
         Assert.Equal([Warning(rounded.ToString(CultureInfo.InvariantCulture))],
             (await PrintedReport.RenderAsync(one, Customers("{\"City\":1.00000000000000000000000000005}"))).Warnings);
-        // A quoted number with a character that the number check skips counts as its number.
+        // A quoted number with a character that the number check skips counts as its exact number, in a range too.
         Assert.Empty((await PrintedReport.RenderAsync(one, Customers("{\"City\":\"1\\u0000\"}"))).Warnings);
+        Assert.Equal([Warning("1.0000000000000001e0")], (await PrintedReport.RenderAsync(numbers,
+            Customers("{\"City\":[{\"lower\":\"1.0000000000000001e0\\u0000\",\"upper\":\"1.0000000000000001e0\\u0000\"}]}"))).Warnings);
+        Assert.Equal([Warning("1.00000000000000005")], (await PrintedReport.RenderAsync(one, Customers("{\"City\":\"1.00000000000000005 \\u0000\"}"))).Warnings);
         byte[] zero = CityList("Discrete", "Number", "0");
         Assert.Equal([Warning("1e-29")], (await PrintedReport.RenderAsync(zero, Customers("{\"City\":\"1e-29\"}"))).Warnings);
         // A long answer is cut without splitting a character.
