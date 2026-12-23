@@ -43,6 +43,7 @@
     endGesture(gesture) { if (generation && typeof gesture === 'string') vscode.postMessage({type:'gestureEnd',gesture,generation}); },
     insert(control) { return insert({type:'insert', control}); },
     insertGroup(group) { return insert({type:'insertGroup', group}); },
+    insertCrossTab(crossTab) { return insert({type:'insertCrossTab', crossTab}); },
     insertSummary(summary) { return insert({type:'insertSummary', summary}); },
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },

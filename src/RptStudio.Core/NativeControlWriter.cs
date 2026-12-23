@@ -85,6 +85,26 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         return ContentsCodec.Encode(NativeSubreportDirectory.For(part).Add(payload, ordinal), part.Envelope);
     }
 
+    // A cross-tab also adds field-pool entries, so the caller encodes the payload.
+    internal byte[] AddGrid(ReportDefinitionPart part, NewControl control, byte[] records) => AddRecords(part, control, records, null);
+
+    // Replace the records [start, end) of one object in this section. The object count stays; the section
+    // grows when the new records reach below it.
+    internal byte[] ReplaceObject(byte[] payload, int start, int end, byte[] records, int bottom)
+    {
+        if (start < Header + 8 || end > End || end <= start)
+            throw new ArgumentException("The selected control lies outside its writable section.");
+        byte[] bytes = [..payload.AsSpan(0, start), ..records, ..payload.AsSpan(end)];
+        if (bytes.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The edit exceeds the report design size limit.");
+        var header = bytes.AsSpan(Header, 8);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        int height = BinaryPrimitives.ReadInt32BigEndian(header);
+        if (Math.Abs((long)height) < bottom) BinaryPrimitives.WriteInt32BigEndian(header, height < 0 ? -bottom : bottom);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        TextRecord.ValidateFrames(bytes);
+        return bytes;
+    }
+
     private byte[] AddRecords(ReportDefinitionPart part, NewControl control, byte[] records, NativeDatabaseFields.Field? field)
     {
         var definition = field?.Declaration is { } pending ? NativeControlWriter.DatabaseDeclaration(pending) : null;
@@ -178,6 +198,9 @@ internal static class NativeControlWriter
         return template.AsSpan(records[1].StreamOffset).ToArray();
     }
 
+    // The common format and border of a newly authored object, as a cross-tab wrapper carries them.
+    internal static byte[] DefaultFormatAndBorder => [..DefaultFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data)];
+
     internal static TslvRecord PictureFormatTemplate(int tag) =>
         tag == 253 ? DefaultFormatRecord : Blank.Single(r => r.Tag == tag);
 
@@ -247,7 +270,7 @@ internal static class NativeControlWriter
         return result.ToArray();
     }
 
-    private static (byte[] Header, byte[] Placement) Geometry(NewControl control)
+    internal static (byte[] Header, byte[] Placement) Geometry(NewControl control)
     {
         var b = control.Bounds;
         if (control is { Kind: "Line", AllowDiagonalLines: true } && b is { Width: not 0, Height: not 0 } &&

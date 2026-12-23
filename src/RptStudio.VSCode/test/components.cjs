@@ -10,6 +10,7 @@ const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.
 const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
+const {testCrossTabLevels} = require('./cross-tab-handoff.cjs');
 const {testScripts} = require('./report-scripts.cjs');
 const {testReportFields} = require('./report-fields.cjs');
 const {testPlaceDatabasePicture} = require('./database-picture-placement.cjs');
@@ -52,7 +53,7 @@ const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCusto
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
   'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.rpt','meridian/FormulaScorecards.json','meridian/DateScorecards.json','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
-  'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/ProductPictures.sqlite','meridian/SummaryCustomers.json']
+  'CrossTabSales.rpt','meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/ProductPictures.sqlite','meridian/SummaryCustomers.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
@@ -67,6 +68,7 @@ async function exercise(session) {
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
   if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
+  if (shard === 'crosstab') return testCrossTabLevels(session, path.join(workspace, 'CrossTabSales.rpt'));
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);
@@ -103,6 +105,7 @@ async function exercise(session) {
   await testAlignObjects(session,path.join(workspace,'CustomerStatement.rpt'));
   await testKeyboardAndHistory(session,sample);
   await testInsertGroup(session,workspace);
+  await testCrossTabLevels(session,path.join(workspace,'CrossTabSales.rpt'));
   await testScripts(session,workspace);
   await testDatabaseFields(session,workspace);
   await testReportFields(session,workspace);

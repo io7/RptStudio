@@ -175,6 +175,9 @@ const authoring = editorHost?.createCanvas({
       (entry?.offsetWidth ? entry : byId("object-picker")).focus({preventScroll:true});
     }
   },
+  async insertCrossTab(crossTab) {
+    await operation(() => editorHost.insertCrossTab(crossTab));
+  },
   async deleteControl(obj) {
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));

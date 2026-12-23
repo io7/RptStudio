@@ -197,6 +197,9 @@ class Report {
   insertGroup(group, epoch, token) {
     return this.structuralEdit({insertGroup:group}, epoch, token);
   }
+  insertCrossTab(crossTab, epoch, token) {
+    return this.structuralEdit({insertCrossTab:crossTab}, epoch, token);
+  }
   insertSummary(summary, epoch, token) {
     return this.structuralEdit({insertSummary:summary}, epoch, token);
   }
@@ -278,6 +281,14 @@ class Report {
         const added = groupsInScope(layout, scope).filter(group => !oldIds.has(group.id));
         if (added.length !== 1) throw new Error('The report engine did not return the inserted group.');
         selection = {scope, id:added[0].id};
+      } else if (operation.insertCrossTab) {
+        // The report names the new grid. Select the one cross-tab that was not there before.
+        const {scope} = operation.insertCrossTab;
+        const grids = model => layoutInScope(model, scope).sections.flatMap(s => s.objects).filter(o => o.kind === 'Cross-tab').map(o => o.name);
+        const old = new Set(grids(before.layout));
+        const added = grids(layout).filter(name => !old.has(name));
+        if (added.length !== 1) throw new Error('The report engine did not return the inserted cross-tab.');
+        selection = {scope, name:added[0]};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
         undoSelection = {scope:targetScope, id:operation.deleteControl, focusCanvas:true};

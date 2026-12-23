@@ -20,6 +20,9 @@ public sealed partial class ReportDocument
             var sheet = InspectFormat(target with { CrossTabExpert = false, FormatDialog = false });
             var (owner, scope) = WritableScope(target.Scope);
             var edits = NativeCrossTabEdit.Read(owner, scope, target.Index, out var grid);
+            // A grid that RptStudio wrote is edited by writing it again, levels and summary together.
+            if (NativeCrossTabLayout.Read(owner, target.Index, grid) is { } written)
+                return CrossTabExpert.Describe(sheet, written);
             return CrossTabExpert.Describe(sheet, edits, grid,
                 NativeCrossTabColumn.Read(owner, target.Index, grid),
                 NativeCrossTabRow.Read(owner, target.Index, grid));

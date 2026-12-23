@@ -1,0 +1,302 @@
+using System.Globalization;
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+// An invented sales report: region and city as rows, year and quarter as columns, one amount.
+// The expected tables below were worked out by hand from Records before the code existed.
+public sealed class CrossTabLevelTests
+{
+    private static readonly TableColumn[] Columns = [
+        new("Region", TableColumnType.Text), new("City", TableColumnType.Text),
+        new("Year", TableColumnType.Integer), new("Quarter", TableColumnType.Text),
+        new("Amount", TableColumnType.Number), new("Channel", TableColumnType.Text)];
+
+    // Ashby has nothing in 2026 Q2, Brook nothing in Q1 and a zero in 2026 Q2, Dale nothing in
+    // 2025, and only Cliff sold in 2025 Q4, so 2026 has no Q4 column.
+    private static readonly object[][] Records = [
+        ["East", "Ashby", 2025, "Q1", 100], ["East", "Ashby", 2025, "Q2", 50],
+        ["East", "Ashby", 2026, "Q1", 70], ["East", "Ashby", 2026, "Q1", 30],
+        ["East", "Brook", 2025, "Q2", 20], ["East", "Brook", 2026, "Q2", 0],
+        ["West", "Cliff", 2025, "Q1", 200], ["West", "Cliff", 2026, "Q2", 40],
+        ["West", "Dale", 2026, "Q1", 60], ["West", "Dale", 2026, "Q2", -10],
+        ["West", "Cliff", 2025, "Q4", 5]];
+
+    private static readonly string[] ExpectedPreview = [
+        "Sales.Region / Sales.City | 2025 / Q1 | 2025 / Q2 | 2025 / Q4 | 2025 / Total | 2026 / Q1 | 2026 / Q2 | 2026 / Total | Total",
+        "East / Ashby | 100.00 | 50.00 | 0.00 | 150.00 | 100.00 | 0.00 | 100.00 | 250.00",
+        "East / Brook | 0.00 | 20.00 | 0.00 | 20.00 | 0.00 | 0.00 | 0.00 | 20.00",
+        "East / Total | 100.00 | 70.00 | 0.00 | 170.00 | 100.00 | 0.00 | 100.00 | 270.00",
+        "West / Cliff | 200.00 | 0.00 | 5.00 | 205.00 | 0.00 | 40.00 | 40.00 | 245.00",
+        "West / Dale | 0.00 | 0.00 | 0.00 | 0.00 | 60.00 | -10.00 | 50.00 | 50.00",
+        "West / Total | 200.00 | 0.00 | 5.00 | 205.00 | 60.00 | 30.00 | 90.00 | 295.00",
+        "Total | 300.00 | 70.00 | 5.00 | 375.00 | 160.00 | 30.00 | 190.00 | 565.00"];
+
+    private static JsonElement Data(IEnumerable<object[]> records) => JsonSerializer.SerializeToElement(records.Select(r =>
+        new Dictionary<string, object> { ["Region"] = r[0], ["City"] = r[1], ["Year"] = r[2], ["Quarter"] = r[3], ["Amount"] = r[4],
+            ["Channel"] = r.Length > 5 ? r[5] : (int)r[4] % 2 == 0 ? "Web" : "Shop" }));
+
+    // The design stream. Each write lays out the compound file afresh, so compare the design itself.
+    private static byte[] Design(ReportDocument doc) => NativeReportFixture.Payload(doc.SaveDesign(new()));
+
+    private static int Header(ReportDocument doc) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+
+    private static ReportDocument Insert(string[]? rows = null, string[]? columns = null)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+        return ReportDocument.Open(doc.InsertCrossTab(new("", Header(doc), "SalesGrid", 0, 0,
+            rows ?? ["Sales.Region", "Sales.City"], columns ?? ["Sales.Year", "Sales.Quarter"], "Sales.Amount")));
+    }
+
+    private static LayoutObject Grid(ReportDocument doc) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+
+    private static FormatTarget Expert(ReportDocument doc) => new("", Grid(doc).FormatIndex!.Value) { CrossTabExpert = true };
+
+    private static ReportDocument Change(ReportDocument doc, params (string Key, string Value)[] edits) =>
+        ReportDocument.Open(doc.SetObjectFormat(new(Expert(doc), edits.Select(e => new PropertyEdit(e.Key, e.Value)).ToArray())));
+
+    private static string[] Preview(ReportDocument doc, JsonElement data)
+    {
+        var table = doc.PreviewCrossTab(Grid(doc).Id, data.GetRawText());
+        return table.Rows.Select(r => string.Join(" | ", r)).Prepend(string.Join(" | ", table.Headers)).ToArray();
+    }
+
+    [Fact]
+    public void ANewGridStoresBothLevelsOfEachAxisAndReopens()
+    {
+        var doc = Insert();
+        var obj = Grid(doc);
+        var grid = obj.CrossTab!;
+        Assert.Equal("SalesGrid", obj.Name);
+        Assert.Equal(["Sales.Region", "Sales.City"], grid.Rows.Select(a => a.Field));
+        Assert.Equal(["Sales.Year", "Sales.Quarter"], grid.Columns.Select(a => a.Field));
+        Assert.Equal("Sum of Sales.Amount", Assert.Single(grid.Measures).Label);
+        Assert.True(grid.HasStoredSummaries);
+        Assert.Null(grid.SummaryError);
+        // One cell for each pairing of a row level (total, region, city) with a column level.
+        Assert.Equal(Enumerable.Range(0, 3).SelectMany(r => Enumerable.Range(0, 3).Select(c => (r, c))),
+            grid.CellLayouts.Select(c => (c.RowLevel, c.ColumnLevel)));
+        Assert.Equal(new CrossTabOptions(true, true, true), grid.Options);
+        // Nine summary fields, two row and two column headings, and one total label in each of the six bands.
+        var parts = doc.Layout.Sections.SelectMany(s => s.Objects).Where(o => o.GridId == obj.Id).ToArray();
+        Assert.Equal(9 + 4, parts.Count(o => o.Kind == "Field"));
+        Assert.Equal(6, parts.Count(o => o.Kind == "Text"));
+        Assert.All(parts, p => Assert.InRange(p.Bounds.Left + p.Bounds.Width, 0, obj.Bounds.Width));
+        // Saving the reopened design changes nothing.
+        var saved = ReportDocument.Open(doc.SaveDesign(new()));
+        Assert.Equal(grid.Description, Grid(saved).CrossTab!.Description);
+    }
+
+    [Fact]
+    public void ThePreviewTotalsEveryRegionAndYearOnce()
+    {
+        Assert.Equal(ExpectedPreview, Preview(Insert(), Data(Records)));
+    }
+
+    [Fact]
+    public async Task ThePdfPrintsTheSameNumbersAndKeepsEachYearOnOneSheet()
+    {
+        var doc = Insert();
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(Records));
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(2, PrintedReport.ReadPage(printed.Pdf, 1).Count);
+        // The matrix is wider than the page, so 2026 and the grand total move to a second sheet.
+        // Row captions stay on the first. Each year keeps its heading above all of its columns.
+        Assert.Equal([
+            "2,025.00", "Q1 Q2 Q4 Total",
+            "East Ashby 100.00 50.00 0.00 150.00", "Brook 0.00 20.00 0.00 20.00", "Total 100.00 70.00 0.00 170.00",
+            "West Cliff 200.00 0.00 5.00 205.00", "Dale 0.00 0.00 0.00 0.00", "Total 200.00 0.00 5.00 205.00",
+            "Total 300.00 70.00 5.00 375.00"], Lines(printed.Pdf, 1));
+        Assert.Equal([
+            "2,026.00 Total", "Q1 Q2 Total",
+            "100.00 0.00 100.00 250.00", "0.00 0.00 0.00 20.00", "100.00 0.00 100.00 270.00",
+            "0.00 40.00 40.00 245.00", "60.00 -10.00 50.00 50.00", "60.00 30.00 90.00 295.00",
+            "160.00 30.00 190.00 565.00"], Lines(printed.Pdf, 2));
+    }
+
+    private static string[] Lines(byte[] pdf, int page) => PrintedReport.ReadPage(pdf, page).Text
+        .Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    // Eight regions of ten cities over two years, with gaps: enough rows for three pages of two sheets.
+    private static List<object[]> ManyRecords()
+    {
+        var records = new List<object[]>();
+        for (int r = 1; r <= 8; r++)
+        for (int c = 1; c <= 10; c++)
+        for (int year = 2025; year <= 2026; year++)
+        for (int q = 1; q <= 4; q++)
+        {
+            if ((r + c + q + year) % 5 == 0) continue;
+            string region = "R" + r, city = FormattableString.Invariant($"{region}-C{c:00}"), quarter = "Q" + q;
+            records.Add([region, city, year, quarter, (r * 100 + c * 7 + q * 3 + (year - 2025) * 11) % 97 - 20]);
+            if ((r * c + q) % 7 == 0) records.Add([region, city, year, quarter, 1]);
+        }
+        return records;
+    }
+
+    // The rows as the printed grid lists them: every city, then its region's total, then the grand total.
+    // Each value is summed straight from the records.
+    private static List<(string? Region, string? City, decimal[] Values)> Expected(List<object[]> records)
+    {
+        var columns = new List<(int? Year, string? Quarter)>();
+        foreach (int year in records.Select(r => (int)r[2]).Distinct().Order())
+        {
+            columns.AddRange(records.Where(r => (int)r[2] == year).Select(r => (string)r[3]).Distinct().Order(StringComparer.Ordinal)
+                .Select(q => ((int?)year, (string?)q)));
+            columns.Add((year, null));
+        }
+        columns.Add((null, null));
+        decimal Sum(string? region, string? city, (int? Year, string? Quarter) column) => records.Where(r =>
+            (region == null || (string)r[0] == region) && (city == null || (string)r[1] == city) &&
+            (column.Year == null || (int)r[2] == column.Year) && (column.Quarter == null || (string)r[3] == column.Quarter))
+            .Sum(r => (decimal)(int)r[4]);
+        var rows = new List<(string?, string?, decimal[])>();
+        foreach (string region in records.Select(r => (string)r[0]).Distinct().Order(StringComparer.Ordinal))
+        {
+            foreach (string city in records.Where(r => (string)r[0] == region).Select(r => (string)r[1]).Distinct().Order(StringComparer.Ordinal))
+                rows.Add((region, city, columns.Select(c => Sum(region, city, c)).ToArray()));
+            rows.Add((region, null, columns.Select(c => Sum(region, null, c)).ToArray()));
+        }
+        rows.Add((null, null, columns.Select(c => Sum(null, null, c)).ToArray()));
+        return rows;
+    }
+
+    [Fact]
+    public async Task AGridOverSeveralPagesPrintsEveryRowAndColumnOnce()
+    {
+        var records = ManyRecords();
+        var expected = Expected(records);
+        Assert.Equal(89, expected.Count);
+        var doc = Insert();
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(records));
+        int pages = PrintedReport.ReadPage(printed.Pdf, 1).Count;
+        Assert.Equal(6, pages);
+        var seen = new List<(string[] Captions, decimal[] Values)>();
+        for (int page = 1; page <= pages; page += 2)
+        {
+            // Both sheets of a page repeat their headings: the years and quarters on top.
+            var left = Lines(printed.Pdf, page);
+            var right = Lines(printed.Pdf, page + 1);
+            Assert.Equal(["2,025.00", "Q1 Q2 Q3 Q4 Total"], left[..2]);
+            Assert.Equal(["2,026.00 Total", "Q1 Q2 Q3 Q4 Total"], right[..2]);
+            Assert.Equal(left.Length, right.Length);
+            for (int line = 2; line < left.Length; line++)
+            {
+                var words = left[line].Split(' ');
+                int first = Array.FindIndex(words, w => w[0] is '-' or (>= '0' and <= '9'));
+                seen.Add((words[..first], words[first..].Concat(right[line].Split(' ')).Select(Number).ToArray()));
+            }
+        }
+        Assert.Equal(expected.Count, seen.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            var (region, city, values) = expected[i];
+            Assert.Equal(values, seen[i].Values);
+            if (city == null) Assert.Equal(["Total"], seen[i].Captions);
+            else Assert.Contains(seen[i].Captions, (string[][])[[region!, city], [city]]);
+        }
+        // The design preview has the same 89 rows of numbers.
+        var preview = doc.PreviewCrossTab(Grid(doc).Id, Data(records).GetRawText());
+        Assert.Equal(expected.Select(e => e.Values), preview.Rows.Select(r => r[1..].Select(Number).ToArray()));
+    }
+
+    private static decimal Number(string text) => decimal.Parse(text, NumberStyles.Number, CultureInfo.InvariantCulture);
+
+    [Fact]
+    public void LevelsCanBeAddedMovedRemovedAndRebound()
+    {
+        var single = Insert(["Sales.Region"], ["Sales.Year"]);
+        var sheet = ReportDocument.Open(single.SaveDesign(new())).InspectFormat(Expert(single)).Properties;
+        Assert.Equal(["RowLevel1", "RowLevel2", "ColumnLevel1", "ColumnLevel2"],
+            sheet.Where(p => p.Key.Contains("Level", StringComparison.Ordinal)).Select(p => p.Key));
+        // Both editors add rank and percentile rows beside a "SummaryOperation{n}" choice.
+        Assert.DoesNotContain(sheet, p => p.Key.StartsWith("SummaryOperation", StringComparison.Ordinal));
+
+        // Add the inner level on each axis.
+        var both = Change(single, ("RowLevel2", "Sales.City"), ("ColumnLevel2", "Sales.Quarter"));
+        Assert.Equal(ExpectedPreview, Preview(both, Data(Records)));
+        Assert.Equal(Design(Insert()), Design(both));
+
+        // Swap the row levels, then swap them back: the file returns to the same bytes.
+        var moved = Change(both, ("RowLevel1", "Sales.City"), ("RowLevel2", "Sales.Region"));
+        Assert.Equal(["Sales.City", "Sales.Region"], Grid(moved).CrossTab!.Rows.Select(a => a.Field));
+        var rows = Preview(moved, Data(Records));
+        Assert.Equal("Sales.City / Sales.Region | 2025 / Q1 | 2025 / Q2 | 2025 / Q4 | 2025 / Total | 2026 / Q1 | 2026 / Q2 | 2026 / Total | Total", rows[0]);
+        Assert.Equal("Ashby / East | 100.00 | 50.00 | 0.00 | 150.00 | 100.00 | 0.00 | 100.00 | 250.00", rows[1]);
+        Assert.Equal("Ashby / Total | 100.00 | 50.00 | 0.00 | 150.00 | 100.00 | 0.00 | 100.00 | 250.00", rows[2]);
+        Assert.Equal(ExpectedPreview[^1], rows[^1]);
+        Assert.Equal(Design(both), Design(Change(moved, ("RowLevel1", "Sales.Region"), ("RowLevel2", "Sales.City"))));
+
+        // Remove the quarter level and rebind the region level to another field after reopening.
+        var removed = ReportDocument.Open(Change(both, ("ColumnLevel2", "")).SaveDesign(new()));
+        Assert.Equal(["Sales.Year"], Grid(removed).CrossTab!.Columns.Select(a => a.Field));
+        // The section keeps its height; the grid itself is the one an insert writes.
+        Assert.Equal(Grid(Insert(["Sales.Region", "Sales.City"], ["Sales.Year"])).Bounds, Grid(removed).Bounds);
+        var rebound = Change(removed, ("RowLevel1", "Sales.Channel"));
+        Assert.Equal(["Sales.Channel", "Sales.City"], Grid(rebound).CrossTab!.Rows.Select(a => a.Field));
+        var channel = Preview(rebound, Data(Records));
+        // Shop holds the odd amounts (Cliff's 5), Web the even ones.
+        Assert.Equal([
+            "Sales.Channel / Sales.City | 2025 | 2026 | Total",
+            "Shop / Cliff | 5.00 | 0.00 | 5.00", "Shop / Total | 5.00 | 0.00 | 5.00",
+            "Web / Ashby | 150.00 | 100.00 | 250.00", "Web / Brook | 20.00 | 0.00 | 20.00", "Web / Cliff | 200.00 | 40.00 | 240.00",
+            "Web / Dale | 0.00 | 50.00 | 50.00", "Web / Total | 370.00 | 190.00 | 560.00",
+            "Total | 375.00 | 190.00 | 565.00"], channel);
+    }
+
+    [Fact]
+    public void TheSummaryCanCountInsteadOfAdd()
+    {
+        var counted = Change(Insert(), ("SummaryCalculation", "Count"));
+        Assert.Equal("Count of Sales.Amount", Assert.Single(Grid(counted).CrossTab!.Measures).Label);
+        var rows = Preview(counted, Data(Records));
+        Assert.Equal("East / Ashby | 1 | 1 | 0 | 2 | 2 | 0 | 2 | 4", rows[1]);
+        Assert.Equal("Total | 2 | 2 | 1 | 5 | 3 | 3 | 6 | 11", rows[^1]);
+    }
+
+    [Fact]
+    public void AnInsertNeedsDistinctSupportedFieldsInAReportBand()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        NewCrossTab Request(int section, string[] rows, string[] columns, string value = "Sales.Amount") =>
+            new("", section, "Grid", 0, 0, rows, columns, value);
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(Request(details, ["Sales.Region"], ["Sales.Year"])));
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(Request(Header(doc), ["Sales.Region"], ["Sales.Region"])));
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(Request(Header(doc), ["Sales.Region"], [])));
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(Request(Header(doc), ["Sales.Region"], ["Sales.Nothing"])));
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(Request(Header(doc), ["Sales.Region"], ["Sales.Year"], "Sales.City")));
+        var counted = doc.InsertCrossTab(Request(Header(doc), ["Sales.Region"], ["Sales.Year"], "Sales.City") with { Function = "Count" });
+        Assert.Equal("Count of Sales.City", Grid(ReportDocument.Open(counted)).CrossTab!.Measures[0].Label);
+    }
+
+    [Fact]
+    public void ALevelIsRemovedOnlyWhileTheGridsEntriesComeLast()
+    {
+        var first = Insert();
+        int footer = first.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        var two = ReportDocument.Open(first.InsertCrossTab(new("", footer, "Second", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")));
+        var grids = two.Layout.Sections.SelectMany(s => s.Objects).Where(o => o.CrossTab != null).ToArray();
+        Assert.Equal(2, grids.Length);
+        Assert.NotEqual(grids[0].CrossTab!.Description, grids[1].CrossTab!.Description);
+        var target = new FormatTarget("", grids[0].FormatIndex!.Value) { CrossTabExpert = true };
+        var error = Assert.Throws<ArgumentException>(() => two.SetObjectFormat(new(target, [new("ColumnLevel2", "")])));
+        Assert.Contains("last ones", error.Message, StringComparison.Ordinal);
+        // Adding a level and moving levels still work.
+        var moved = ReportDocument.Open(two.SetObjectFormat(new(target, [new("ColumnLevel1", "Sales.Quarter"), new("ColumnLevel2", "Sales.Year")])));
+        Assert.Equal(["Sales.Quarter", "Sales.Year"], moved.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CrossTab != null).CrossTab!.Columns.Select(a => a.Field));
+    }
+
+    [Fact]
+    public void AGridFromCrystalKeepsItsOneLevelEditors()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt")));
+        var grid = Grid(doc);
+        var sheet = doc.InspectFormat(new FormatTarget("", grid.FormatIndex!.Value) { CrossTabExpert = true });
+        Assert.DoesNotContain(sheet.Properties, p => p.Key.Contains("Level", StringComparison.Ordinal) || p.Key == "SummarizedField");
+        Assert.Contains(sheet.Properties, p => p.Key == "RowFields");
+    }
+}

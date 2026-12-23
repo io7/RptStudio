@@ -42,7 +42,9 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var fields = gridObject == null ? null : gridSection!.Objects
             .Where(o => o.GridId == gridObject.Id && o.FormatIndex != null)
             .ToDictionary(o => o.FormatIndex!.Value);
-        var measures = Enumerable.Range(measureIndex ?? 0, measureCount).Select(i => new Measure(grid, i, fields)).ToArray();
+        // The level of each row and column, by index: a subtotal of the outer k fields has level k.
+        var depths = (Rows: new Dictionary<int, int>(), Columns: new Dictionary<int, int>());
+        var measures = Enumerable.Range(measureIndex ?? 0, measureCount).Select(i => new Measure(grid, i, fields, depths)).ToArray();
 
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement;
@@ -114,8 +116,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             if (lastBoundary || boundaryRow.ValueKind == JsonValueKind.Undefined) boundaryRow = row.Clone();
-            int y = Index(rows, Axis(row, grid.Rows));
-            int x = Index(columns, Axis(row, grid.Columns));
+            var y = Indexes(rows, depths.Rows, Axis(row, grid.Rows));
+            var x = Indexes(columns, depths.Columns, Axis(row, grid.Columns));
             if ((long)rows.Count * columns.Count * measureCount > 4096)
                 throw new ArgumentException("The preview exceeds 4,096 cells.");
             foreach (var measure in measures)
@@ -181,6 +183,19 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         return index;
     }
 
+    // A record counts in its own row and in the subtotal of each outer level that has an inner one:
+    // with Region and City, in "North / Oslo" and in "North / Total".
+    private static int[] Indexes(SortedDictionary<Group, int> groups, Dictionary<int, int> depths, Group key)
+    {
+        var indexes = new int[Math.Max(key.Depth, 1)];
+        for (int depth = key.Depth, i = 0; i < indexes.Length; depth--, i++)
+        {
+            indexes[i] = Index(groups, depth == key.Depth ? key : key.Prefix(depth));
+            depths[indexes[i]] = depth;
+        }
+        return indexes;
+    }
+
     private static List<(int? Index, string Label)> Labels(SortedDictionary<Group, int> groups, bool total, bool first)
     {
         var labels = groups.Select(pair => ((int?)pair.Value, pair.Key.Label)).ToList();
@@ -198,9 +213,13 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         private readonly Dictionary<(int RowLevel, int ColumnLevel), NumberRule> numberRules = [];
         private readonly Dictionary<((int RowLevel, int ColumnLevel) Level, decimal Raw), string?> evaluatedNumbers = [];
 
-        public Measure(CrossTabDefinition grid, int index, Dictionary<int, LayoutObject>? fields)
+        private readonly (Dictionary<int, int> Rows, Dictionary<int, int> Columns) depths;
+
+        public Measure(CrossTabDefinition grid, int index, Dictionary<int, LayoutObject>? fields,
+            (Dictionary<int, int> Rows, Dictionary<int, int> Columns) depths)
         {
             this.grid = grid;
+            this.depths = depths;
             Definition = grid.Measures[index];
             if (!CrossTabStatistics.Supports(Definition))
                 throw new ArgumentException($"The preview does not support {Definition.Label}.");
@@ -226,11 +245,15 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             }
         }
 
-        public void Add(int row, int column, JsonElement value)
+        public void Add(int[] rows, int[] columns, JsonElement value)
         {
-            Include(row, column);
-            if (grid.Options.RowGrandTotals) Include(row, null);
-            if (grid.Options.ColumnGrandTotals) Include(null, column);
+            foreach (int row in rows)
+            {
+                foreach (int column in columns) Include(row, column);
+                if (grid.Options.RowGrandTotals) Include(row, null);
+            }
+            if (grid.Options.ColumnGrandTotals)
+                foreach (int column in columns) Include(null, column);
             if (grid.Options.RowGrandTotals && grid.Options.ColumnGrandTotals) Include(null, null);
 
             void Include(int? y, int? x)
@@ -244,7 +267,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         private decimal? RawValue(int? row, int? column, out (int RowLevel, int ColumnLevel) level,
             out (string? Format, int? RoundPlaces) format, out NumberRule? rule)
         {
-            level = (row.HasValue ? grid.Rows.Count : 0, column.HasValue ? grid.Columns.Count : 0);
+            level = (row is int y ? depths.Rows.GetValueOrDefault(y, grid.Rows.Count) : 0,
+                column is int x ? depths.Columns.GetValueOrDefault(x, grid.Columns.Count) : 0);
             formats.TryGetValue(level, out format);
             numberRules.TryGetValue(level, out rule);
             values.TryGetValue((row, column), out var acc);
@@ -440,16 +464,21 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
     }
 
     // Keep typed group values: numeric 2 sorts before 10 and text "2" is a distinct group.
-    private sealed class Group(object?[] parts) : IComparable<Group>
+    // A group with fewer values than the axis has fields is the subtotal of those outer values.
+    private sealed class Group(object?[] parts, int fields) : IComparable<Group>
     {
         private readonly object?[] values = parts;
+        public int Depth => values.Length;
+        public Group Prefix(int depth) => new(values[..depth], fields);
         public string Label => string.Join(" / ", values.Select(v =>
-            v is DateOnly day ? MachineFormats.Current.ShortDate(day.ToDateTime(TimeOnly.MinValue)) : Convert.ToString(v, CultureInfo.InvariantCulture)));
+            v is DateOnly day ? MachineFormats.Current.ShortDate(day.ToDateTime(TimeOnly.MinValue)) : Convert.ToString(v, CultureInfo.InvariantCulture))
+            .Concat(values.Length < fields ? ["Total"] : []));
 
+        // A subtotal follows the groups it adds up, as Crystal prints it below and to the right.
         public int CompareTo(Group? other)
         {
             if (other == null) return 1;
-            for (int i = 0; i < values.Length; i++)
+            for (int i = 0; i < Math.Min(values.Length, other.values.Length); i++)
             {
                 var a = values[i];
                 var b = other.values[i];
@@ -463,7 +492,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 };
                 if (result != 0) return result;
             }
-            return 0;
+            return other.values.Length.CompareTo(values.Length);
         }
     }
 
@@ -497,7 +526,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 _ => throw new ArgumentException("Group fields must contain text, numbers, booleans or null.")
             };
         }
-        return new(values);
+        return new(values, values.Length);
     }
 
     private static bool TryDay(JsonElement cell, out DateOnly day)

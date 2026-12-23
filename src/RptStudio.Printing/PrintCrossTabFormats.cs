@@ -250,6 +250,9 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             }
             var fields = section.Objects.Where(o => o.GridId == obj.Id && o.FormatIndex != null).ToDictionary(o => o.FormatIndex!.Value);
             changed |= DateAxes(matches[0], grid, dateExpressions);
+            var model = definition.Sections[section.FileIndex].Objects.OfType<CrossTabObject>()
+                .Where(g => RdlConverter.SubreportRdlName("", g.Name) == name).Take(2).ToArray();
+            changed |= PrintCrossTabSubtotals.Apply(matches[0], grid, model is [var one] ? one : null);
             changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex]);
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;

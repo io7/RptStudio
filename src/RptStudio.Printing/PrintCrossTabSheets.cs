@@ -95,35 +95,57 @@ internal sealed partial class PrintCrossTabSheets(PageLayout paper)
                     float totalX = grid.Max(item => item.X);
                     foreach (var cell in moving.Where(item => item.X == totalX)) cell.W = grid.Key.TotalWidth;
                 }
-                if (moving.Any(c => c.X + c.W > right + 0.05f)) AssignColumns(moving, grid.Key.Across);
+                if (moving.Any(c => c.X + c.W > right + 0.05f)) AssignColumns(moving.ToArray(), grid.Key);
                 if (grid.Key.Depth > 1)
                     foreach (var sheet in grid.GroupBy(item => destinations.GetValueOrDefault(item)))
                         FrameStacks(grid.Key, sheet, frames);
                 foreach (var item in grid) item.Tooltip = null!;
             }
 
-            void AssignColumns(IEnumerable<PageItem> moving, int across)
+            void AssignColumns(PageItem[] moving, Grid grid)
             {
-                float shift = 0;
-                int sheet = 0;
                 // A single region may span several adjacent measures. The
                 // matrix repeats its static columns once per dynamic group.
-                foreach (var group in moving.GroupBy(c => c.X).OrderBy(g => g.Key).Chunk(across))
+                var chunks = moving.GroupBy(c => c.X).OrderBy(g => g.Key).Chunk(grid.Across)
+                    .Select(g => (X: g[0].Key, End: g.Max(c => c.Key + c.Max(cell => cell.W)), Cells: g.SelectMany(c => c).ToArray()))
+                    .ToArray();
+                var blocks = Blocks(moving.Where(c => c.Tooltip == grid.Header), chunks.Select(c => c.X).ToArray());
+                var origins = moving.ToDictionary(c => c, c => c.X);
+                float shift = 0;
+                int sheet = 0, first = 0;
+                for (int i = 0; i < chunks.Length; i++)
                 {
-                    float x = group[0].Key;
-                    float width = group.Max(c => c.Key + c.Max(cell => cell.W)) - x;
-                    if (x + width - shift > right + 0.05f)
+                    if (chunks[i].End - shift > right + 0.05f)
                     {
-                        if (width > right - left + 0.05f)
+                        if (chunks[i].End - chunks[i].X > right - left + 0.05f)
                             throw new ArgumentException("A cross-tab column is wider than the printable page. Choose a wider paper size.");
-                        shift = x - left;
+                        // Start the sheet at the outermost group of this column that fits on one sheet,
+                        // so that its heading stays above all of its columns.
+                        int start = i;
+                        foreach (var row in blocks)
+                        {
+                            var block = row.LastOrDefault(b => b.Start <= i);
+                            if (block.End > i && block.Start > first &&
+                                chunks[block.End - 1].End - chunks[block.Start].X <= right - left + 0.05f)
+                            {
+                                start = block.Start;
+                                break;
+                            }
+                        }
+                        shift = chunks[start].X - left;
                         sheet++;
+                        first = start;
+                        for (int j = start; j < i; j++) Place(j);
                     }
-                    if (sheet == 0) continue;
-                    foreach (var cell in group.SelectMany(c => c))
+                    if (sheet > 0) Place(i);
+                }
+
+                void Place(int index)
+                {
+                    foreach (var cell in chunks[index].Cells)
                     {
-                        cell.X -= shift;
-                        destinations.Add(cell, sheet);
+                        cell.X = origins[cell] - shift;
+                        destinations[cell] = sheet;
                     }
                 }
             }
@@ -152,6 +174,23 @@ internal sealed partial class PrintCrossTabSheets(PageLayout paper)
             Items(page) = output[i];
             foreach (var item in output[i]) item.Page = page;
         }
+    }
+
+    // The column groups of each heading row above the innermost one, outermost first: a heading starts
+    // a block of column chunks that runs to the next heading in its row. The matrix draws an outer
+    // heading over its first column only, so the next heading marks where its group ends.
+    private static List<(int Start, int End)[]> Blocks(IEnumerable<PageItem> headings, float[] columns)
+    {
+        var rows = headings.GroupBy(h => MathF.Round(h.Y * 2) / 2).OrderBy(g => g.Key).ToArray();
+        var result = new List<(int Start, int End)[]>();
+        for (int r = 0; r < rows.Length - 1; r++)
+        {
+            var starts = rows[r].Select(h => Array.FindLastIndex(columns, x => x <= h.X + 0.05f)).Where(i => i >= 0)
+                .Distinct().Order().ToArray();
+            if (starts.Length == 0) continue;
+            result.Add(starts.Select((start, i) => (start, i + 1 < starts.Length ? starts[i + 1] : columns.Length)).ToArray());
+        }
+        return result;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_items")]

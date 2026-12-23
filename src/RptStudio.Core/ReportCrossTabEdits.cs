@@ -2,11 +2,32 @@ namespace RptStudio.Core;
 
 public sealed partial class ReportDocument
 {
+    /// <summary>Insert a cross-tab with one or more row and column levels in a report header or footer.</summary>
+    public byte[] InsertCrossTab(NewCrossTab request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Rows);
+        ArgumentNullException.ThrowIfNull(request.Columns);
+        var (part, layout) = WritableScope(request.Scope);
+        if (string.IsNullOrEmpty(request.Name))
+        {
+            // The editors leave the name to the report, as Crystal numbers CrossTab1, CrossTab2.
+            var names = layout.Sections.SelectMany(s => s.Objects).Select(o => o.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int n = 1;
+            while (names.Contains("CrossTab" + n.ToString(System.Globalization.CultureInfo.InvariantCulture))) n++;
+            request = request with { Name = "CrossTab" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        }
+        ValidateControlName(layout, request.Name);
+        var payload = NativeCrossTabLayout.Insert(part, layout, request);
+        TextRecord.ValidateFrames(payload);
+        return WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
+    }
+
     private byte[] SetCrossTabProperties(ObjectFormatChange change)
     {
         var sheet = InspectFormat(change.Target);
         static bool Definition(PropertyEdit p) => p.Key is NativeCrossTabRow.Key or NativeCrossTabColumn.Key ||
-            p.Key.StartsWith("Summary", StringComparison.Ordinal);
+            p.Key.StartsWith("Summary", StringComparison.Ordinal) || NativeCrossTabLayout.IsKey(p.Key);
         var style = change.Properties.Where(p => !Definition(p)).ToArray();
         var settings = CrossTabExpert.Translate(change with { Properties = style }, sheet);
         if (style.Length == change.Properties.Count) return SetObjectFormat(settings);
@@ -21,6 +42,14 @@ public sealed partial class ReportDocument
         var (part, layout) = WritableScope(change.Target.Scope);
         var edits = new SortedDictionary<int, (int Size, byte[] Data)>();
         var summaries = NativeCrossTabEdit.Read(part, layout, change.Target.Index, out var grid);
+        if (NativeCrossTabLayout.Read(part, change.Target.Index, grid) is { } written)
+        {
+            byte[] rewritten = written.Change(values);
+            if (ReferenceEquals(rewritten, part.Payload)) return style.Length == 0 ? original : SetObjectFormat(settings);
+            TextRecord.ValidateFrames(rewritten);
+            byte[] saved = WriteContents(part, ContentsCodec.Encode(rewritten, part.Envelope));
+            return style.Length == 0 ? saved : Open(saved).SetObjectFormat(settings);
+        }
         if (values.Remove(NativeCrossTabRow.Key, out string? rowField))
         {
             var row = NativeCrossTabRow.Read(part, change.Target.Index, grid)
