@@ -7,8 +7,9 @@ async function testObjectLooks({openFile, closeFile}, file) {
   const view = await openFile(file);
   const item = name => view.locator('#sheet .item[title^="' + name + '"]');
   const inside = name => item(name).evaluate(el => {
-    const text = document.createRange();
-    text.selectNodeContents(el);
+    // Measure the letters, not the block that places them.
+    const text = document.createRange(), node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+    text.selectNodeContents(node);
     const scale = el.getBoundingClientRect().width / el.offsetWidth;
     const box = el.getBoundingClientRect(), words = text.getBoundingClientRect();
     return {left:(words.left - box.left) / scale, top:(words.top - box.top) / scale, right:(box.right - words.right) / scale,
@@ -33,8 +34,11 @@ async function testObjectLooks({openFile, closeFile}, file) {
     assert.ok(turned.height > turned.width, 'The turned field is upright on the canvas');
     assert.ok(await letters('LookTurned') > 0, '90 degrees must read upwards');
     assert.ok(await letters('LookText') < 0, '270 degrees must read downwards');
-    const field = await item('LookField').evaluate(el => { const s = getComputedStyle(el); return [s.paddingLeft, s.paddingRight, s.textIndent, s.alignContent]; });
-    assert.deepEqual(field.map(v => /px$/.test(v) ? Number(parseFloat(v).toFixed(1)) : v), [4, 2.7, 8, 'end']);
+    // The field stands at the bottom of its object, and its first line has an indent of its own.
+    const field = await item('LookField').evaluate(el => { const s = getComputedStyle(el); return [s.paddingLeft, s.paddingRight, s.textIndent].map(v => Number(parseFloat(v).toFixed(1))); });
+    assert.deepEqual(field, [4, 2.7, 8]);
+    const lowered = await inside('LookField');
+    assert.ok(lowered.bottom < 2 && lowered.top > 30, 'The field is not at the bottom: ' + JSON.stringify(lowered));
     assert.deepEqual(await frame(), {color:'rgb(0, 0, 0)', line:'solid', left:'-2.67px', bottom:'-2.67px', fill:'rgb(255, 255, 0)', shadow:true});
 
     for (const [name, color, part] of [['North', 'rgb(255, 0, 0)', .5], ['South', 'rgb(0, 0, 255)', 1]]) {

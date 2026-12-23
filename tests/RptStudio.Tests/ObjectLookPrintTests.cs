@@ -441,8 +441,12 @@ public sealed class ObjectLookPrintTests
             foreach (var box in products)
             {
                 double top = page.Height - box.Top, bottom = page.Height - box.Bottom;
-                var lines = inks.Where(i => i.Top > top - 2 && i.Bottom < bottom + 2 && i.Left < box.Right + 5).ToArray();
-                Assert.Equal(4, lines.Length);
+                // The frame of the next row overlaps this one, so look for each line in its own place.
+                double left = box.Left - 1.5, right = box.Left + Placed(report, "image1").Bounds.Width / 20d + 1.5;
+                foreach (double y in new[] { top - 1.5, bottom + 1.5 })
+                    Assert.Single(inks, i => Math.Abs((i.Top + i.Bottom) / 2 - y) < 0.1 && Math.Abs(i.Left - left) < 0.6 && Math.Abs(i.Right - right) < 0.6);
+                foreach (double x in new[] { left, right })
+                    Assert.Single(inks, i => Math.Abs((i.Left + i.Right) / 2 - x) < 0.1 && Math.Abs(i.Top - top + 1.5) < 0.6 && Math.Abs(i.Bottom - bottom - 1.5) < 0.6);
                 pictures++;
             }
             Assert.Equal(4 * products.Length, inks.Length);

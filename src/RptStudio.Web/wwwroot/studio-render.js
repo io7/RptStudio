@@ -90,9 +90,10 @@ export function createReportRenderer({
   }
 
   // A turned object reads upwards (90 degrees) or downwards (270 degrees). Each line after a line break
-  // starts a paragraph, whose first line has its own indent.
-  function placeText(item, obj) {
-    const { rotation, firstIndent = 0, leftIndent = 0, rightIndent = 0 } = obj.look;
+  // starts a paragraph, whose first line has its own indent. A button centers what it holds, so a tall
+  // object holds its text in a block of its own height.
+  function placeText(item, obj, vertical) {
+    const { rotation, firstIndent = 0, leftIndent = 0, rightIndent = 0 } = obj.look ?? {};
     if (firstIndent || leftIndent || rightIndent) {
       item.style.paddingLeft = Math.max(0, leftIndent) / 15 + "px";
       item.style.paddingRight = Math.max(0, rightIndent) / 15 + "px";
@@ -100,15 +101,16 @@ export function createReportRenderer({
       if (firstIndent && item.textContent.includes("\n") && !item.children.length)
         item.replaceChildren(...item.textContent.split(/\r\n?|\n/).map(text => element("div", text || "\u00a0")));
     }
+    if (!rotation && !vertical && singleLine(obj)) return;
+    const block = element("span", undefined, "placed" + (rotation ? " turned-" + rotation : ""));
+    block.style.alignContent = {Middle:"center",Bottom:"end"}[vertical] ?? "start";
     if (rotation) {
-      const turned = element("span", undefined, "turned turned-" + rotation);
       // The length of a line is the height of the object. A field stays on one line.
       const oneLine = obj.kind === "Field" || boundsOf(obj).width / 15 <= (obj.fontSize || 10) * 2;
-      turned.style.whiteSpace = oneLine ? "pre" : "pre-wrap";
-      turned.style.alignContent = item.style.alignContent;
-      turned.append(...item.childNodes);
-      item.append(turned);
+      block.style.whiteSpace = oneLine ? "pre" : "pre-wrap";
     }
+    block.append(...item.childNodes);
+    item.append(block);
   }
 
   function renderReport() {
@@ -293,8 +295,6 @@ export function createReportRenderer({
         if (fx.FontSize) item.style.fontSize = fx.FontSize + "pt";
         if (fx.FontName) item.style.fontFamily = fx.FontName;
         if (fx.Alignment) item.style.textAlign = fx.Alignment === "General" ? "start" : fx.Alignment.toLowerCase();
-        const vertical = fx.VerticalAlignment ?? obj.look?.verticalAlignment;
-        if (vertical) item.style.alignContent = {Middle:"center",Bottom:"end",Top:"start"}[vertical];
         if (fx.Underline != null || fx.Strikeout != null) item.style.textDecoration = [
           (fx.Underline == null ? font?.underline ?? obj.underline : fx.Underline === "true") && "underline",
           (fx.Strikeout == null ? font?.strikeout : fx.Strikeout === "true") && "line-through"].filter(Boolean).join(" ") || "none";
@@ -341,7 +341,7 @@ export function createReportRenderer({
           item.style.textDecoration = "none";
         }
         if (framed) framePicture(item, obj.look?.frame, fx, value?.background);
-        else if (obj.look) placeText(item, obj);
+        else if (["Text", "Field", "Field heading"].includes(obj.kind)) placeText(item, obj, fx.VerticalAlignment ?? obj.look?.verticalAlignment);
         item.title = fx.ToolTip ?? fx.Hyperlink ?? ((obj.name || obj.kind) + (currentText(obj) ? " · " + currentText(obj) : ""));
         canvasItems.set(obj, item);
         if (show) band.append(item);
