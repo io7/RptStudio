@@ -35,7 +35,7 @@ public sealed class TextObjectDraftTests
             if (step.TryGetProperty("cut", out range))
             {
                 at = new(range[0].GetInt32(), range[1].GetInt32());
-                cut = Clip(draft.Copy(at.Start, at.End));
+                cut = Clip(draft.Copy(at.Start, at.End, cut: true));
                 draft.Replace(at.Start, at.End, [], at);
             }
             if (step.TryGetProperty("paste", out range))

@@ -39,7 +39,7 @@ internal sealed class PrintTextLines
     private static bool MixesFonts(TextObject text) => text.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToArray() is { Length: > 1 } runs &&
         runs.Any(r => !SameFont(r.FontName, r.FontSize, runs[0].FontName, runs[0].FontSize));
 
-    // The tallest font in a paragraph.
+    // The tallest font in a paragraph. An empty one has the font of its line break.
     private static ObjectFormat TallestFont(TextObject text, int paragraph)
     {
         int start = 0;
@@ -47,13 +47,15 @@ internal sealed class PrintTextLines
         int end = text.Text.IndexOf('\n', start);
         if (end < 0) end = text.Text.Length;
         int at = 0;
-        TextRun? tallest = null;
+        TextRun? tallest = null, blank = null;
         foreach (var run in text.Runs)
         {
-            if (at >= end) break;
-            at += run.Text.Length;
-            if (at > start && !string.IsNullOrWhiteSpace(run.Text) && !(run.FontSize <= tallest?.FontSize)) tallest = run;
+            int next = at + run.Text.Length;
+            if (next > start) blank ??= run;
+            if (at < end && next > start && !string.IsNullOrWhiteSpace(run.Text) && !(run.FontSize <= tallest?.FontSize)) tallest = run;
+            at = next;
         }
+        tallest ??= blank;
         return tallest == null ? text.Format : text.Format with { FontName = tallest.FontName, FontSize = tallest.FontSize, Bold = tallest.Bold, Italic = tallest.Italic };
     }
 
@@ -96,8 +98,10 @@ internal sealed class PrintTextLines
         if (!text.Format.CanGrow && MixesFonts(styled) && Points("PaddingBottom") > -Points("PaddingTop")) Set("PaddingBottom", -Points("PaddingTop"));
         if (text.Format.CanGrow || Pitch(TallestFont(styled, 0)) is not double pitch || !PrintFontSize.Points(box.Element(ns + "Height")?.Value, out var height)) return;
         double room = height - Points("PaddingTop") - pitch * text.Format.LineSpacing;
-        // The converter measures the box by one of the fonts. Two lines in smaller ones can fit.
-        bool oneLine = OnOneLine(text) && !(MixesFonts(styled) && Pitch(TallestFont(styled, styled.Text.Contains('\n') ? 1 : 0)) * text.Format.LineSpacing <= room);
+        // The converter measures the box by one of the fonts. Two lines in smaller ones can fit: the second one of a
+        // first paragraph that wraps, or the next paragraph.
+        double second = Math.Min(pitch, styled.Text.Contains('\n') && Pitch(TallestFont(styled, 1)) is double next ? next : pitch);
+        bool oneLine = OnOneLine(text) && !(MixesFonts(styled) && second * text.Format.LineSpacing <= room);
         if (oneLine || Points("PaddingBottom") > room) Set("PaddingBottom", room);
         if (!oneLine) return;
         // As much more room on each side leaves the line where its alignment has it.

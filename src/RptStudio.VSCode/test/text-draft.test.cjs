@@ -17,7 +17,7 @@ for (const {name, steps, expected} of scenarios) test('Edit Text Object: ' + nam
     if (field != null) draft.replace(...at, [{field, kind: 'Database', style: draft.at(at[0]).style}], at);
     if (copy != null) draft.replace(...at, draft.again(draft.items.slice(...copy), ...at), at);
     if (cut != null) { clip = draft.items.slice(...cut); draft.replace(...cut, [], cut); }
-    if (paste != null) draft.replace(...paste, draft.again(clip, ...paste), paste);
+    if (paste != null) draft.replace(...paste, draft.again(clip, ...paste, true), paste);
     if (bold != null) draft.format(...at, {bold}, at);
     for (let i = 0; i < (undo ?? 0); i++) assert.ok(draft.undo([1, 1]));
     for (let i = 0; i < (redo ?? 0); i++) assert.ok(draft.redo([1, 1]));

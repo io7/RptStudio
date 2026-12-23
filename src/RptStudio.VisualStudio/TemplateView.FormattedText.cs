@@ -573,17 +573,17 @@ internal sealed partial class TemplateView
             e.Handled = true;
             if (command == ApplicationCommands.Copy || command == ApplicationCommands.Cut)
             {
-                if (selection.IsEmpty || !Copy()) return;
+                if (selection.IsEmpty || !Copy(command == ApplicationCommands.Cut)) return;
                 if (command == ApplicationCommands.Cut) Put(selection.Start, selection.End, Array.Empty<Item>());
             }
             else if (command == ApplicationCommands.Paste) Paste();
         }
 
-        private bool Copy()
+        private bool Copy(bool cut)
         {
             var data = new DataObject();
             data.SetData(DataFormats.UnicodeText, draft.Text(selection.Start, selection.End));
-            data.SetData(ClipboardFormat, Convert.ToBase64String(EngineJson.Serialize(draft.Copy(selection.Start, selection.End))));
+            data.SetData(ClipboardFormat, Convert.ToBase64String(EngineJson.Serialize(draft.Copy(selection.Start, selection.End, cut))));
             try { Clipboard.SetDataObject(data, true); }
             catch (System.Runtime.InteropServices.COMException) { ShowStatus("Another program uses the clipboard. Try again."); return false; }
             return true;

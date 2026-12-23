@@ -312,7 +312,9 @@ public sealed class TextContentTests
         Assert.Equal(Uses(file), Uses(mixed.SaveDesign(new())));
         doc = ReportDocument.Open(Set(mixed, "Letter", Edit(Inspect(mixed, "Letter"), 0, runs => runs.Skip(1))));
         Assert.Equal("crRed", doc.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula);
-        // Also when text from another object replaces all of it.
+        // Also when text from another object replaces all of it, or all but a new empty line.
+        var second = ReportDocument.Open(Set(doc, "Letter", [Line(Literal("")), ..Inspect(doc, "Letter").Paragraphs]));
+        Assert.Equal(Uses(file), Uses(Set(second, "Letter", Line(Literal("New")))));
         doc = ReportDocument.Open(Set(doc, "Letter", Line(Literal("New", Bold))));
         Assert.Equal(("crRed", Bold), (doc.InspectFormat(target).Properties.Single(p => p.Key == "FontColor").Formula, Named(doc, "Letter").Font));
     }

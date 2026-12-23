@@ -220,6 +220,28 @@ public sealed class TextContentPrintTests
         Assert.Equal(["Other1", "marked2"], await Marked("Letter_Line2", Arial with { Strikeout = true }));
     }
 
+    // The converter does not write the text that is hidden, but another text has the name of its second line.
+    [Fact]
+    public async Task TheNameOfALineOfAHiddenTextKeepsItsOwnText()
+    {
+        var doc = ReportDocument.Open(Set(Letter(1200), Line(Literal("Large", Arial with { Size = 18 }, "#FF0000")), Line(Literal("Small", color: "#0000FF"))));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new("Suppress", "true")])));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+        using var pdf = await Print(doc.InsertControl(new("", header, "Text", "Letter_Line1", new(200, 0, 4000, 300), "Heading")), "Ada");
+        Assert.Equal(["Heading", "Next"], Lines(Words(pdf)));
+    }
+
+    // A caption with a name like that of a line keeps its strikethrough in the copy for an empty result.
+    [Fact]
+    public async Task ACaptionNamedLikeALineKeepsItsStrikethroughWithoutRows()
+    {
+        var doc = Letter(300);
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", details, "Text", "Address_Line1", new(5000, 0, 3000, 300), "Street")));
+        using var pdf = await Print(TextContentTests.Set(doc, "Address_Line1", Line(Literal("Street", Arial with { Strikeout = true }))));
+        Assert.Equal(1, Marks(pdf, pdf.GetPage(1).GetWords().Single(w => w.Text == "Street")));
+    }
+
     [Fact]
     public async Task AnEmptyResultKeepsBothDecorations()
     {
@@ -278,6 +300,11 @@ public sealed class TextContentPrintTests
         var small = Arial with { Size = 8 };
         using var pdf = await Print(Bordered(Set(Letter(600), Line(Literal("One", small)), Line(Literal("Two", small)), Line(Literal("Large", Arial with { Size = 24 })))), "Ada");
         Assert.Equal(["One", "Two", "Next"], Lines(Words(pdf)));
+        // The first paragraph wraps, or is empty.
+        using var wrapped = await Print(Bordered(Set(Letter(600), Line(Literal(Long[..70], small)), Line(Literal("Large", Arial with { Size = 24 })))), "Ada");
+        Assert.Equal(3, Lines(Words(wrapped)).Length);
+        using var blank = await Print(Bordered(Set(Letter(600), Line(Literal("", small)), Line(Literal("One", small)), Line(Literal("Large", Arial with { Size = 24 })))), "Ada");
+        Assert.Equal(["One", "Next"], Lines(Words(blank)));
     }
 
     // Both lines have the same decorations, so nothing but the box asks for runs.

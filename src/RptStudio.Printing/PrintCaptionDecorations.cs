@@ -11,9 +11,8 @@ namespace RptStudio.Printing;
 
 internal sealed partial class PrintCaptionDecorations
 {
-    // The converter divides a text with lines in several fonts and copies each text for an empty result: Text1_Line2_NoRows.
-    [GeneratedRegex(@"^(.+?)(_Line\d+)?(_NoRows)?$", RegexOptions.CultureInvariant)]
-    private static partial Regex PartOfText();
+    [GeneratedRegex(@"^(.+)_Line\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex LineOfText();
     private const string Tag = "RptStudioStrike";
     internal const string MarkStart = "=\"" + Tag;
     private readonly string prefix = Tag + Guid.NewGuid().ToString("N");
@@ -31,13 +30,15 @@ internal sealed partial class PrintCaptionDecorations
         // PrintTextElements writes this for a run with both decorations.
         const string both = "text-decoration:overline";
         if (names.Count == 0 && mixed.Count == 0 && !rdl.Contains(both, StringComparison.Ordinal)) return rdl;
-        var own = labels.Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
+        var own = labels.Where(obj => obj.Kind is "Text" or "Field" or "Field heading").Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         foreach (var box in doc.Descendants(ns + "Textbox"))
         {
             string name = (string?)box.Attribute("Name") ?? "";
-            string text = own.Contains(name) ? name : PartOfText().Match(name).Groups[1].Value;
+            // The converter divides a text with lines in several fonts and copies each text for an empty result: Text1_Line2_NoRows.
+            string text = PrintTextElements.IsForEmptyResult(box) ? name[..^PrintTextElements.NoRows.Length] : name;
+            if (!own.Contains(text) && LineOfText().Match(text) is { Success: true } line) text = line.Groups[1].Value;
             bool perRun = mixed.Contains(text) || box.Element(ns + "Value")?.Value.Contains(both, StringComparison.Ordinal) == true;
             if (!perRun && !names.Contains(text)) continue;
             var bookmark = box.Element(ns + "Bookmark")?.Value;

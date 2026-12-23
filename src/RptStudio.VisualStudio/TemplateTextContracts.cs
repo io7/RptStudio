@@ -35,6 +35,8 @@ internal sealed class TemplateTextClip
 {
     [DataMember] public string Draft { get; set; } = "";
     [DataMember] public bool StartsLine { get; set; }
+    // A field that was cut is the original when it is pasted, with its conditional formulas.
+    [DataMember] public bool Cut { get; set; }
     [DataMember] public TemplateTextParagraph[] Paragraphs { get; set; } = Array.Empty<TemplateTextParagraph>();
 }
 

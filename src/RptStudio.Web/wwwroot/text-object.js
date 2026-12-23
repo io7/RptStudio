@@ -50,6 +50,13 @@ export function createTextDraft(paragraphs) {
     // An empty line keeps the style of the text that was deleted from it.
     else if (end > start && !removed.mark && (!next[mark + 1] || next[mark + 1].mark))
       next[mark] = {...items[mark], style:removed.style, element:removed.field != null ? undefined : removed.element};
+    // Without its original, a copy that stands there already is the field. A new one leaves the formulas with it.
+    const original = item => next.some(other => other.field != null && !other.copy && other.element === item.element);
+    for (const item of added) if (item.copy && !original(item)) {
+      const twin = (other, i) => other.copy && other.element === item.element && (i < start || i >= start + added.length);
+      const {copy, ...field} = next.find(twin) ?? item;
+      next[next.some(twin) ? next.findIndex(twin) : next.indexOf(item)] = field;
+    }
     change(next, selection, isTyping);
     return start + added.length;
   }
@@ -66,11 +73,11 @@ export function createTextDraft(paragraphs) {
         ? [{mark:true, source, style:style ?? near.style}] : [...Array(c.length).keys()].map(i => ({char:c[i], style:style ?? near.style, element})));
     },
     styled,
-    // Items to put in once more, in place of a selection. A field leaves its formulas with the original while that is there.
-    again(copied, start, end) {
+    // Items to put in once more, in place of a selection. A field leaves its formulas with the original. After Cut, it is the original.
+    again(copied, start, end, cut) {
       const kept = new Set(items.filter((item, i) => item.field != null && !item.copy && (i < start || i >= end)).map(item => item.element));
       return copied.map(({copy, ...item}) => ({...item, style:styled(item.style.font, item.style.color),
-        ...(item.field != null && item.element != null && kept.has(item.element) ? {copy:true} : {})}));
+        ...(item.field != null && item.element != null && (!cut || copy || kept.has(item.element)) ? {copy:true} : {})}));
     },
     restyle(style, changes) { return styled({...style.font, ...changes}, changes.color ?? style.color); },
     format(start, end, changes, selection) {
@@ -405,7 +412,7 @@ export function showTextObjectEditor({model, families, apply, restoreFocus}) {
     const [start, end] = range();
     if (start === end) return;
     event.clipboardData.setData("text/plain", draft.text(start, end));
-    event.clipboardData.setData(clipboardType, JSON.stringify({id, items:draft.items.slice(start, end)}));
+    event.clipboardData.setData(clipboardType, JSON.stringify({id, cut:name === "cut", items:draft.items.slice(start, end)}));
     if (name === "cut") put(start, end, []);
   });
   page.addEventListener("paste", event => {
@@ -419,9 +426,9 @@ export function showTextObjectEditor({model, families, apply, restoreFocus}) {
     }
     // Text from this dialog keeps its styles and its fields. From another text object, a field comes
     // along only when this report has it. It never becomes text.
-    const {id:from, items} = JSON.parse(copied), missing = new Set();
+    const {id:from, cut, items} = JSON.parse(copied), missing = new Set();
     const {source} = draft.items.slice(0, start).findLast(item => item.mark);
-    const added = from === id ? draft.again(items, start, end) : items.flatMap(item => {
+    const added = from === id ? draft.again(items, start, end, cut) : items.flatMap(item => {
       const style = draft.styled(item.style.font, item.style.color);
       if (item.mark) return {mark:true, source, style};
       if (item.char != null) return {char:item.char, style};

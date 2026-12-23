@@ -142,6 +142,14 @@ internal sealed class PrintTextElements
         return styles;
     }
 
+    // The converter's copy of a text for an empty result has this after its name. An object of the report can end so
+    // too, but only the copy lies in the foot of a table, in a row that rows of data hide.
+    internal const string NoRows = "_NoRows";
+    internal static bool IsForEmptyResult(XElement box) => ((string?)box.Attribute("Name"))?.EndsWith(NoRows, StringComparison.Ordinal) == true &&
+        box.Ancestors(box.Name.Namespace + "TableRow").Any(row => row.Parent?.Parent?.Name.LocalName == "Footer" &&
+            row.Element(row.Name.Namespace + "Visibility")?.Element(row.Name.Namespace + "Hidden")?.Value is { } hidden &&
+            hidden.Contains("CountRows(", StringComparison.Ordinal) && hidden.Contains("> 0", StringComparison.Ordinal));
+
     // The texts that the converter writes for one text object, each with its first paragraph.
     private static IEnumerable<(TextObject Text, int First)> Divide(PrintTextLines lines, TextObject source)
     {
@@ -199,8 +207,11 @@ internal sealed class PrintTextElements
                     fields.TryAdd(field.TableName + "." + field.ColumnName, column);
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
-        var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
-        var placed = report.Sections.SelectMany(s => s.Objects).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
+        var written = doc.Descendants(ns + "Textbox").ToLookup(IsForEmptyResult);
+        var boxes = written[false].ToLookup(b => (string?)b.Attribute("Name"));
+        var copies = written[true].ToLookup(b => ((string)b.Attribute("Name")!)[..^NoRows.Length]);
+        var placed = report.Sections.SelectMany(s => s.Objects).Where(o => o is TextObject or FieldObject)
+            .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
         foreach (var (name, styled) in names)
         {
             if (textObjects[name].ToArray() is not [var source]) continue;
@@ -212,7 +223,9 @@ internal sealed class PrintTextElements
                 // The converter leaves out the lines under a box that is full.
                 int next = ReferenceEquals(piece, source) ? int.MaxValue : first + piece.Text.Count(c => c == '\n') + 1;
                 var own = styled.Elements.Where(e => e.Element.Paragraph >= first && e.Element.Paragraph < next).ToArray();
-                if (own.Length > 0) Write(RdlConverter.SubreportRdlName("", piece.Name), piece, first, own, styled.Lines, format);
+                string part = RdlConverter.SubreportRdlName("", piece.Name);
+                // Another object can have the name of a later piece.
+                if (own.Length > 0 && (i == 0 || !placed.Contains(part))) Write(part, piece, first, own, styled.Lines, format);
             }
         }
         return doc.ToString(SaveOptions.DisableFormatting);
@@ -221,8 +234,7 @@ internal sealed class PrintTextElements
         {
             if (boxes[name].ToArray() is not [var box] || box.Element(ns + "Value") is not { } value) return;
             var expression = new List<string>();
-            // An object of the report can have the name that the converter gives its copy for an empty result.
-            var empty = !placed.Contains(name + "_NoRows") && boxes[name + "_NoRows"].ToArray() is [var copy] ? copy : null;
+            var empty = copies[name].ToArray() is [var copy] ? copy : null;
             var emptyValue = empty?.Element(ns + "Value");
             var emptyStyle = empty?.Element(ns + "Style");
             List<string>? emptyExpression = emptyValue == null || emptyStyle == null ? null : [];

@@ -78,7 +78,7 @@ internal sealed class TextObjectDraft
             foreach (var run in paragraph.Runs)
             {
                 var style = new Style(run.Font, run.Color);
-                if (run.Field != null) items.Add(new Item { Field = run.Field, Kind = run.FieldKind, Style = style, Element = run.Element });
+                if (run.Field != null) items.Add(new Item { Field = run.Field, Kind = run.FieldKind, Style = style, Element = run.Element, Again = run.Copy });
                 else items.AddRange(run.Text.Select(c => new Item { Char = c, Style = style, Element = run.Element }));
             }
         }
@@ -113,6 +113,15 @@ internal sealed class TextObjectDraft
         {
             next[mark] = Items[mark].Copy(Items[start].Style);
             next[mark].Element = Items[start].Field != null ? null : Items[start].Element;
+        }
+        // Without its original, a copy that stands there already is the field. A new one leaves the formulas with it.
+        foreach (var item in added.Where(i => i.Again))
+        {
+            if (next.Any(i => i.Field != null && !i.Again && i.Element == item.Element)) continue;
+            int twin = Enumerable.Range(0, next.Count).Where(i => next[i].Again && next[i].Element == item.Element)
+                .OrderBy(i => i >= start && i < start + added.Count).First();
+            next[twin] = next[twin].Copy();
+            next[twin].Again = false;
         }
         Change(next, selection, isTyping);
         return start + added.Count;
@@ -214,12 +223,12 @@ internal sealed class TextObjectDraft
         Change(Items.Take(start).Concat(written).Concat(Items.Skip(Items.Count - rest)).ToList(), selection, true);
     }
 
-    public TemplateTextClip Copy(int start, int end)
+    public TemplateTextClip Copy(int start, int end, bool cut = false)
     {
         var items = Items.Skip(start).Take(end - start).ToList();
         bool line = items[0].Mark;
         if (!line) items.Insert(0, new Item { Mark = true, Style = items[0].Style });
-        return new TemplateTextClip { Draft = id, StartsLine = line, Paragraphs = Write(items) };
+        return new TemplateTextClip { Draft = id, StartsLine = line, Cut = cut, Paragraphs = Write(items) };
     }
 
     // Text from this draft keeps its styles and its fields. From another text object, a field comes along only when
@@ -228,12 +237,12 @@ internal sealed class TextObjectDraft
     {
         missing = new List<string>();
         int? paragraph = Items[MarkBefore(replaced.Start)].Source;
-        // A field leaves its formulas with the original while that is there.
+        // A field leaves its formulas with the original. After Cut, it is the original.
         var kept = new HashSet<int?>(Items.Where((item, i) => item.Field != null && !item.Again && (i < replaced.Start || i >= replaced.End)).Select(i => i.Element));
         var added = new List<Item>();
         foreach (var item in Read(clip.Paragraphs).Skip(clip.StartsLine ? 0 : 1))
         {
-            if (clip.Draft == id) item.Again = item.Field != null && item.Element != null && kept.Contains(item.Element);
+            if (clip.Draft == id) item.Again = item.Field != null && item.Element != null && (!clip.Cut || item.Again || kept.Contains(item.Element));
             else
             {
                 item.Element = null;
