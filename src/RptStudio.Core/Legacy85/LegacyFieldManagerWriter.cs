@@ -227,6 +227,18 @@ internal sealed class LegacyFieldManagerWriter
             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
             else notices.Add(new("Summary", msg));
         }
+        // A formula keeps its text, which still names the calculation, but loses the stored link to it.
+        void NameOmittedUses(LegacyField formula, string what)
+        {
+            foreach (int refId in formula.References?.Distinct() ?? [])
+            {
+                if (!omitted.TryGetValue(refId, out string? caption)) continue;
+                string msg = $"The {what} uses the summary '{caption}', which the converted report omits. " +
+                    "It keeps its text but no longer refers to that summary.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                else notices.Add(new("Summary", msg));
+            }
+        }
 
         // Emit Pool 0..5 records into the FieldManager block.
         using var fm = new MemoryStream();
@@ -248,7 +260,10 @@ internal sealed class LegacyFieldManagerWriter
 
         // Pool 1: Formulas (119)
         foreach (var (_, field) in formulaEntries)
+        {
+            NameOmittedUses(field, $"formula '@{field.Name}'");
             fm.Write(EncodeFormula(field, byId));
+        }
         foreach (var (field, order) in gridOrders)
             fm.Write(NativeGroupRecords.OrderFormula(field, order.Name[1..]));
 
@@ -330,6 +345,11 @@ internal sealed class LegacyFieldManagerWriter
         byte[] groupSelection = model.SelectionFormulas.Length > 1 && model.Fields.TryGetValue(model.SelectionFormulas[1], out var grpSel)
             ? EncodeFormula(grpSel, byId, overridePurpose: 2, overrideName: "Group_Selection")
             : EncodeEmptySelection("Group_Selection", 2);
+        foreach (var (index, what) in new[] { (0, "record selection formula"), (1, "group selection formula") })
+        {
+            if (model.SelectionFormulas.Length > index && model.Fields.TryGetValue(model.SelectionFormulas[index], out var selection))
+                NameOmittedUses(selection, what);
+        }
         byte[] savedDataSelection = EncodeEmptySelection("Saved Data Selection", 23);
 
         // The last two entries hold search formulas. They must not become filters.
@@ -349,6 +369,13 @@ internal sealed class LegacyFieldManagerWriter
         int sortCount = 0;
         foreach (var sort in model.Sorts)
         {
+            if (omitted.TryGetValue(sort.Field, out string? sorted))
+            {
+                string msg = $"The converted report omits the sort on the summary '{sorted}', because it omits that summary.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                else notices.Add(new("Summary", msg));
+                continue;
+            }
             if (!byId.TryGetValue(sort.Field, out var target))
                 throw new InvalidDataException("Sort field references an unknown field.");
             if (sort.Order > byte.MaxValue)

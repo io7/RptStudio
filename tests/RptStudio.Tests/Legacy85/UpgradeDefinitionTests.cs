@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Core.Legacy85;
@@ -46,11 +47,14 @@ public sealed class UpgradeDefinitionTests
         }
     });
 
-    private static byte[] Archive(LegacyArchiveWriter writer, params (string Position, ushort Value)[] words)
+    private static byte[] Archive(LegacyArchiveWriter writer, params (string Position, ushort Value)[] words) =>
+        Archive(writer, [.. words.Select(w => (w.Position, 0, w.Value))]);
+
+    private static byte[] Archive(LegacyArchiveWriter writer, params (string Position, int Offset, ushort Value)[] words)
     {
         byte[] contents = writer.Contents();
-        foreach (var (position, value) in words)
-            BinaryPrimitives.WriteUInt16LittleEndian(contents.AsSpan(writer.Positions[position]), value);
+        foreach (var (position, offset, value) in words)
+            BinaryPrimitives.WriteUInt16LittleEndian(contents.AsSpan(writer.Positions[position] + offset), value);
         using var file = new MemoryStream();
         using (var storage = RootStorage.Create(file, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
         {
@@ -63,6 +67,16 @@ public sealed class UpgradeDefinitionTests
 
     private static string[] Lines(PrintedReport print) => PrintedReport.ReadPage(print.Pdf, 1).Text
         .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    private static List<TslvRecord> Records(byte[] copy)
+    {
+        using var file = new MemoryStream(copy, writable: false);
+        using var root = RootStorage.Open(file);
+        using var contents = root.OpenStream("Contents");
+        var bytes = new byte[contents.Length];
+        contents.ReadExactly(bytes);
+        return TslvReader.ReadAll(ContentsCodec.Decode(bytes));
+    }
 
     private static TableLink[] Links(byte[] copy)
     {
@@ -124,6 +138,7 @@ public sealed class UpgradeDefinitionTests
         var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount" };
         var upgrade = LegacyConverter.Convert(Archive(writer, ("summary operation", operation)), LegacyConvertMode.Upgrade, Stamp);
         Assert.Empty(upgrade.Losses);
+        Assert.Single(Records(upgrade.Bytes), r => r.Tag == 127);
         Assert.Equal(["7 20", "10 55", "42 88", expected], Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders))[^4..]);
     }
 
@@ -152,12 +167,67 @@ public sealed class UpgradeDefinitionTests
         Assert.Empty(display.Losses);
         Assert.Equal(2, display.Notices.Count(n => n.Kind == "Summary"));
 
+        Assert.DoesNotContain(Records(upgrade.Bytes), r => r.Tag == 127);
         Assert.DoesNotContain(ReportDocument.Open(upgrade.Bytes).Layout.Sections.SelectMany(s => s.Objects),
             o => o.Binding?.Contains(" of ", StringComparison.Ordinal) == true);
         Assert.Empty(Links(upgrade.Bytes));
         Assert.Equal(["Open orders", "Customer Price", "7 20", "10 55", "42 88"],
             Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders)));
     }
+
+    // A sort, a group selection, a text object and a format setting can each use a summary
+    // that the copy leaves out. Each use is named before saving.
+    [Fact]
+    public void ASortOnALeftOutSummaryIsNamedAndLeftOut()
+    {
+        var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount", SortField = "grossSum" };
+        var archive = Archive(writer, ("summary operation", 15));
+        string message = $"The converted report omits the sort on the summary '{NthLargest}', because it omits that summary.";
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Contains(message, upgrade.Losses.Select(l => l.Message));
+        Assert.DoesNotContain(Records(upgrade.Bytes), r => r.Tag == 41);
+        Assert.Contains(message, LegacyConverter.Convert(archive, LegacyConvertMode.Display, Stamp).Notices.Select(n => n.Message));
+    }
+
+    [Fact]
+    public void AGroupSelectionThatUsesALeftOutSummaryKeepsItsTextAndIsNamed()
+    {
+        const string text = "NthLargest (2, {Orders.Amount}) > 0";
+        var writer = new LegacyArchiveWriter
+        {
+            SumGross = true, SummaryTarget = "amount", GroupSelection = text, GroupSelectionUses = ["grossSum"]
+        };
+        var archive = Archive(writer, ("summary operation", 15));
+        string message = $"The group selection formula uses the summary '{NthLargest}', which the converted report omits. " +
+            "It keeps its text but no longer refers to that summary.";
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp);
+        Assert.Contains(message, upgrade.Losses.Select(l => l.Message));
+        Assert.Equal(text, ReportDocument.Open(upgrade.Bytes).Layout.Selections.Group);
+        Assert.Contains(message, LegacyConverter.Convert(archive, LegacyConvertMode.Display, Stamp).Notices.Select(n => n.Message));
+    }
+
+    [Theory]
+    [InlineData(0, "Total 163")]
+    [InlineData(15, "Total")]
+    public async Task ATextObjectKeepsItsTextWhenItsSummaryIsLeftOut(ushort operation, string printed)
+    {
+        var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount", TotalInText = true };
+        var upgrade = LegacyConverter.Convert(Archive(writer, ("summary operation", operation)), LegacyConvertMode.Upgrade, Stamp);
+        if (operation == 0) Assert.Empty(upgrade.Losses);
+        else Assert.Contains(upgrade.Losses, l => l.Message.StartsWith($"The converted report omits the summary '{NthLargest}' from the text object '", StringComparison.Ordinal));
+        Assert.Equal(["7 20", "10 55", "42 88", printed], Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders))[^4..]);
+    }
+
+    [Fact]
+    public void AFormatReferenceToALeftOutSummaryCannotUpgradeSilently()
+    {
+        var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount" };
+        writer.Contents();
+        var archive = Archive(writer, ("summary operation", 0, 15), ("number numeric settings", 4, writer.FieldId("grossSum")));
+        Assert.Contains(LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, Stamp).Losses, l => l.Kind == "UnresolvedFormat");
+    }
+
+    private static readonly string NthLargest = LegacyFieldManagerWriter.SummaryPrefix(15) + "Orders.Amount";
 
     [Fact]
     public async Task ADescendingRecordSortPrintsDescending()
@@ -179,6 +249,9 @@ public sealed class UpgradeDefinitionTests
             "The converted report omits the search formula 'Group Search'. It found records in the Crystal 8.5 preview " +
                 "and never selected rows. Its text: False"
         ], upgrade.Losses.Where(l => l.Kind == "SearchFormula").Select(l => l.Message));
+        // The fixture has no group, so the print alone cannot show a group selection.
+        var selections = ReportDocument.Open(upgrade.Bytes).Layout.Selections;
+        Assert.Equal(("{Orders.Customer} > 0", ""), (selections.Record, selections.Group));
         Assert.Equal(["7 20", "10 55", "42 88"], Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders))[2..^1]);
     }
 

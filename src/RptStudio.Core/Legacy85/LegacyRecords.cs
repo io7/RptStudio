@@ -438,16 +438,23 @@ internal static partial class LegacyRecords
                     ]));
                     foreach (var elem in para.Elements)
                     {
-                        if (elem.Text != null)
+                        // The text around a left-out summary stays; the summary becomes an empty run.
+                        string? kept = elem.Text;
+                        if (kept == null && fm.OmittedSummaries.TryGetValue(elem.Field, out string? summary))
                         {
-                            output.Write(Frame(194, [.. String(elem.Text), .. Int32(0)]));
+                            string msg = $"The converted report omits the summary '{summary}' from the text object '{name}'.";
+                            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                            else notices.Add(new("Summary", msg));
+                            kept = "";
+                        }
+                        if (kept != null)
+                        {
+                            output.Write(Frame(194, [.. String(kept), .. Int32(0)]));
                             WriteFontTriple(output, elem.Font, scaleForText: true, name, mode, notices, losses);
                             output.Write(Frame(195, []));
                         }
                         else
                         {
-                            if (fm.OmittedSummaries.TryGetValue(elem.Field, out string? summary))
-                                throw new InvalidDataException($"A text object shows the summary '{summary}', and RptStudio cannot read all of its inputs.");
                             if (!fm.FieldsByLegacyId.TryGetValue(elem.Field, out var fieldRef))
                                 throw new InvalidDataException("Embedded text field references an unknown field definition.");
                             byte[] slot = UInt16(fieldRef.Slot);
@@ -648,9 +655,10 @@ internal static partial class LegacyRecords
         byte[] EncodeHook(int id)
         {
             if (id == 0) return NoField;
-            if (fm.FieldsByLegacyId.TryGetValue(id, out var field))
+            // A summary that the copy leaves out is still a known field that is not a formula.
+            if (fm.FieldsByLegacyId.TryGetValue(id, out var field) || fm.OmittedSummaries.ContainsKey(id))
             {
-                if (field.Pool == 1 && field.Field.Operation == 6) return field.Encode();
+                if (field is { Pool: 1, Field.Operation: 6 }) return field.Encode();
                 if (mode == LegacyConvertMode.Upgrade)
                 {
                     if (!losses.Any(l => l.Kind == "UnresolvedFormat"))

@@ -29,6 +29,12 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
     internal bool CustomersFirst { get; init; }
     // Read Customers from the same server as Orders. Crystal shows a link across servers as a left outer join.
     internal bool OneServer { get; init; }
+    // The field that the record sort names, and a group selection with the fields it uses.
+    internal string SortField { get; init; } = "key";
+    internal string GroupSelection { get; init; } = "";
+    internal string[] GroupSelectionUses { get; init; } = [];
+    // Show the report footer total inside a text object ("Total " and the field) and not as a field object.
+    internal bool TotalInText { get; init; }
     internal (int Width, int Height)? HeaderLine { get; init; }
     internal int TitleLeft { get; init; } = 120;
     internal ushort FieldId(string name) => checked((ushort)ids[name]);
@@ -106,7 +112,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         for (int i = 0; i < 4; i++) Int(360);
         Int(1);
         Begin("RDSortField");
-        Ref("key"); Mark("sort order"); Word(0);
+        Ref(SortField); Mark("sort order"); Word(0);
         Int(0);
         Int(grouped ? 4 : 3);
         Pair("Page", 1);
@@ -213,7 +219,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Word(8); writer.Write(minimum * 100);
         }
         Formula("record", "Record Selection", RecordSelection, 1, PromptMinimum == null ? ["key"] : ["key", "minimum"]);
-        Formula("condition", "Group Selection", "", 2);
+        Formula("condition", "Group Selection", GroupSelection, 2, GroupSelectionUses);
         Formula("find", "Record Search", recordSearch, 3);
         Formula("findGroup", "Group Search", groupSearch, 4);
     }
@@ -287,7 +293,9 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
                 Int(1); Label(section, "end", 120, "End of customer");
                 break;
             case "ReportFooter":
-                Int(1); Field(section, "grossPrice", 2080, SumGross ? "grossSum" : "total");
+                Int(1);
+                if (TotalInText) TextWithField(section, "grossText", 2080, "Total ", SumGross ? "grossSum" : "total");
+                else Field(section, "grossPrice", 2080, SumGross ? "grossSum" : "total");
                 break;
             default:
                 Int(0);
@@ -330,10 +338,30 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Zero(16); Word(1); Word(1); Zero(6);
     }
 
+    private void TextWithField(string section, string name, int x, string text, string reference)
+    {
+        Place(section, name, x, true);
+        Int(1);
+        Begin("RDParagraph", name + " paragraph");
+        Ref(name); Int(2);
+        Begin("RDTextElement");
+        Ref(name + " paragraph"); Font(name);
+        Version(); Text(text);
+        Begin("RDFieldElement");
+        Ref(name + " paragraph"); Font(name + " value");
+        Version(); Ref(reference); Display(name + " value");
+        Zero(16); Word(1); Word(1); Zero(6);
+    }
+
     private void Field(string section, string name, int x, string reference)
     {
         Place(section, name, x, false);
         Ref(reference); Font(name);
+        Display(name);
+    }
+
+    private void Display(string name)
+    {
         Begin("RDFieldFormat", name + " display");
         for (int i = 0; i < 4; i++) Version();
         Word(0); Word(1); Zero(26);
