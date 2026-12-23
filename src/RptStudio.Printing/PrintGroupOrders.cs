@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -23,8 +24,9 @@ internal static partial class PrintGroupOrders
     /// <param name="Field">The report's own group field, by which formulas refer to the group.</param>
     /// <param name="Rank">The column with 1 for the first named group. All other records have the rank after the last.</param>
     /// <param name="Value">The column with the field's value for a record that keeps its own group, or null.</param>
-    /// <param name="OwnName">The converted name of a group on the field itself, for a number or a date that keeps its own group.</param>
-    internal sealed record Named(string Field, string Rank, string? Value, int Count, bool Discard, string? OwnName);
+    /// <param name="Condition">The interval of a date or time group.</param>
+    /// <param name="Own">An ordinary group on <paramref name="Value"/>, for a number or a date that keeps its own group.</param>
+    internal sealed record Named(string Field, string Rank, string? Value, int Count, bool Discard, GroupCondition Condition, GroupDefinition? Own);
 
     private static readonly ConditionalWeakTable<GroupDefinition, Named> Specified = new();
 
@@ -37,25 +39,30 @@ internal static partial class PrintGroupOrders
 
     /// <summary>Gives each group with an order formula the order that the formula returns. One that cannot decide
     /// the order for the whole report is named, and its group keeps the stored order.</summary>
-    internal static IReadOnlyList<string> ApplyFormulas(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, PrintClock clock)
+    internal static IReadOnlyList<string> ApplyFormulas(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
+        IReadOnlySet<string> ranges, PrintClock clock)
     {
         var warnings = new List<string>();
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
                 if (definition.Groups[i] is not { TopN: null } group || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
-                var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), report, definition, scope.Layout, data.Parameters, clock);
+                var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), report, definition, scope.Layout, data.Parameters, ranges, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
                 if (problem != null)
                     warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in its stored order, {(stored switch { GroupSortOrder.Descending => "descending",
                         GroupSortOrder.OriginalOrder => "original order", _ => "ascending" })}: its order formula {problem}");
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
+                // The converter keeps the order of the records for a group on each value of one table.
+                if (order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, definition.Groups[i])) continue;
+                definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
+                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
             }
         return warnings;
     }
 
     private static (GroupSortOrder? Order, string? Problem) Evaluate(ReportFormula formula, ReportDefinition report, ReportDefinition definition,
-        ReportLayout layout, IReadOnlyDictionary<string, object?> parameters, PrintClock clock)
+        ReportLayout layout, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock)
     {
         var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
         if (checks.FirstOrDefault(c => c.Error != null) is { Error: { } invalid }) return (null, $"is not valid: {invalid.TrimEnd('.')}.");
@@ -64,12 +71,17 @@ internal static partial class PrintGroupOrders
             return (null, $"reads {{{field.Name}}}, which can differ from record to record.");
         if (checks.Any(c => FormulaDependencies.UsesRecord(c) || FormulaDependencies.UsesPage(c)) || checks.SelectMany(c => c.Variables).Any(v => v.Scope == 0))
             return (null, "reads a value that is not known before the report prints.");
-        var linked = PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var placements = PrintData.Descendants(report).Where(s => s.Report == definition).ToArray();
+        var linked = placements.SelectMany(s => s.Links.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (checks.SelectMany(c => c.References).FirstOrDefault(r => r.Name.StartsWith('?') && linked.Contains(r.Name[1..])) is { } link)
             return (null, $"reads {{{link.Name}}}, which the main report sets for each record.");
 
-        var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
-        var answer = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(raw) ?? raw], layout.Formulas, [new("order", formula)], clock, false,
+        // A subreport can have values of its own for its parameters.
+        var values = parameters.ToDictionary(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in placements.SelectMany(s => s.ParameterValueOverrides)) values[name] = value;
+        var used = checks.SelectMany(c => c.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]);
+        var raw = JsonSerializer.SerializeToElement(ReadTimeFormulas.Parameters(definition, used, values, ranges));
+        var answer = FormulaEngine.EvaluateRows([raw], layout.Formulas, [new("order", formula)], clock, false,
             parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];
         const string choices = "It must return crAscendingOrder, crDescendingOrder or crOriginalOrder.";
         if (answer.Error is { } error) return (null, $"cannot be evaluated: {error.TrimEnd('.')}.");
@@ -86,13 +98,13 @@ internal static partial class PrintGroupOrders
         };
     }
 
-    private static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order) => new()
+    private static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => new()
     {
-        Level = group.Level, TableName = table, FieldName = field, SortOrder = order, Condition = order == GroupSortOrder.Specified ? GroupCondition.EachValue : group.Condition,
+        Level = group.Level, TableName = table, FieldName = field, SortOrder = order, Condition = condition ?? group.Condition,
         RepeatGroupHeader = group.RepeatGroupHeader, KeepTogether = group.KeepTogether, TopN = group.TopN
     };
 
-    internal sealed record Pending(ReportDefinition Report, ReportLayout Layout, int Index, GroupDefinition Original, string Name, string Rank, string? Value, int Count, bool Discard, bool Separate);
+    internal sealed record Pending(ReportDefinition Report, ReportLayout Layout, IReadOnlyCollection<DataTable> Tables, int Index, GroupDefinition Original, string Name, string Rank, string? Value, int Count, bool Discard, bool Separate);
 
     /// <summary>Adds the formulas that find each record's named group. The record formulas compute them with the others.</summary>
     internal static List<Pending> Begin(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<ReportDefinition, HashSet<string>> scripts)
@@ -118,8 +130,11 @@ internal static partial class PrintGroupOrders
                 string name = Add("Name", "String", Choose(n => Quote(named[n].Name), others));
                 string rank = Add("Rank", "Int32", Choose(n => (n + 1).ToString(CultureInfo.InvariantCulture), (conditions.Count + 1).ToString(CultureInfo.InvariantCulture)));
                 string? value = separate && !text ? Add("Value", Kinds[type], $"If {{@{rank}}} > {conditions.Count} Then {field}") : null;
-                pending.Add(new(definition, scope.Layout, i, group, name, rank, value, conditions.Count, details.Others == "Discard", separate));
-                definition.Groups[i] = Copy(group, "", "@" + name, GroupSortOrder.Specified);
+                pending.Add(new(definition, scope.Layout, scope.Tables, i, group, name, rank, value, conditions.Count, details.Others == "Discard", separate));
+                // The group's formula can also be placed. It is computed for each record, as for an ordinary group.
+                if (!definition.ConvertDatabaseNulls && definition.Fields.OfType<FormulaField>().FirstOrDefault(f => "@" + f.Name == group.FieldName) is { } source &&
+                    scope.Layout.Formulas.ContainsKey(source.Name) && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
+                definition.Groups[i] = Copy(group, "", "@" + name, GroupSortOrder.Specified, GroupCondition.EachValue);
 
                 string Add(string part, string result, string formula)
                 {
@@ -154,11 +169,16 @@ internal static partial class PrintGroupOrders
                 warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in ascending order: RptStudio cannot evaluate the conditions of its named groups.");
                 continue;
             }
-            var group = Copy(item.Original, "", name, GroupSortOrder.Ascending);
+            var group = Copy(item.Original, "", name, GroupSortOrder.Ascending, GroupCondition.EachValue);
             // A text that no group takes is its own name, so the name also separates and sorts those groups.
             string? value = item.Value != null ? Column(item.Value) : item.Separate ? name : null;
-            Specified.Add(group, new(Qualified(item.Original), rank, value, item.Count, item.Discard,
-                item.Value == null ? null : PrintGroupNames.Caption(null, Copy(item.Original, item.Original.TableName, item.Original.FieldName, GroupSortOrder.Specified))));
+            // The value prints as the field itself does. The formula engine gives a whole number a decimal.
+            foreach (var table in item.Value == null || item.Original.FieldName.StartsWith('@') ? [] : item.Tables)
+                if (PrintData.FindColumn(table, Qualified(item.Original)) is { } source && table.Columns[value!] is { } own && source.DataType == own.DataType)
+                    foreach (DataRow row in table.Rows)
+                        if (!row.IsNull(own)) row[own] = row[source];
+            Specified.Add(group, new(Qualified(item.Original), rank, value, item.Count, item.Discard, item.Original.Condition,
+                item.Value == null ? null : Copy(item.Original, "", value!, GroupSortOrder.Ascending)));
             item.Report.Groups[item.Index] = group;
             // A chart on this group has one point for each of its instances.
             foreach (var section in item.Layout.Sections.Where(s => (uint)s.FileIndex < item.Report.Sections.Count))
@@ -170,9 +190,35 @@ internal static partial class PrintGroupOrders
     }
 
     // A formula names a group by its field: Sum({amount}, {region}) or GroupName({region}).
-    [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|(?<call>\b(?:sum|count|distinctcount|average|avg|minimum|min|maximum|max|median|mode|stddev|variance|popstddev|popvariance|nthlargest|nthsmallest|nthmostfrequent|pthpercentile|percentofsum|percentofcount|percentofaverage|percentofmaximum|percentofminimum|percentofdistinctcount|weightedaverage|correlation|covariance|groupname)\s*\([^(){}]*(?:\{[^{}]*\}\s*,\s*(?:\{[^{}]*\}\s*,\s*)?)?)\{(?<group>[^{}]+)\}(?=\s*[,)])",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex GroupArgument();
+    [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|\b(?<name>[a-z]+)\s*\((?<arguments>(?:[^(){}""']|\{[^{}]*\}|""(?:""""|[^""])*"")*)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Call();
+    [GeneratedRegex(@"(?<=^|,)(?<before>\s*\{)(?<field>[^{}]*)(?=\}\s*(?:,|$))")]
+    private static partial Regex FieldArgument();
+
+    // The first argument that names a group. Two fields or a number and a field come before it in some summaries.
+    private static int? FirstGroupArgument(string function) => function.ToLowerInvariant() switch
+    {
+        "groupname" => 0,
+        "sum" or "count" or "distinctcount" or "average" or "avg" or "minimum" or "min" or "maximum" or "max" or "median" or "mode" or "stddev" or "variance" or
+            "popstddev" or "popvariance" or "percentofsum" or "percentofcount" or "percentofaverage" or "percentofmaximum" or "percentofminimum" or "percentofdistinctcount" => 1,
+        "nthlargest" or "nthsmallest" or "nthmostfrequent" or "pthpercentile" or "weightedaverage" or "correlation" or "covariance" => 2,
+        _ => null
+    };
+
+    private static string Bind(string text, Dictionary<string, string> columns) => Call().Replace(text, call =>
+    {
+        if (FirstGroupArgument(call.Groups["name"].Value) is not int first) return call.Value;
+        var arguments = call.Groups["arguments"];
+        string bound = FieldArgument().Replace(arguments.Value, match =>
+            // The commas of a field name are inside its braces, and those of a text inside its quotes.
+            Position(arguments.Value[..match.Index]) >= first && columns.TryGetValue(match.Groups["field"].Value.Trim(), out var column)
+                ? match.Groups["before"].Value + column : match.Value);
+        return call.Value[..(arguments.Index - call.Index)] + bound + ")";
+    });
+
+    private static int Position(string before) => Quoted().Replace(before, "").Count(c => c == ',');
+    [GeneratedRegex(@"\{[^{}]*\}|""(?:""""|[^""])*""")]
+    private static partial Regex Quoted();
 
     /// <summary>Lets the formulas that name a group by its field find it by the column it now breaks on.</summary>
     internal static void BindFormulas(ReportDefinition report)
@@ -183,18 +229,15 @@ internal static partial class PrintGroupOrders
             foreach (var group in definition.Groups)
                 if (For(group) is { } named) columns.TryAdd(named.Field, group.FieldName);
             if (columns.Count == 0) continue;
-            string? Bind(string? text) => text == null ? null : GroupArgument().Replace(text, match =>
-                match.Groups["group"] is { Success: true } group && match.Groups["call"].Value is var call &&
-                (call.Contains(',') || call.StartsWith("groupname", StringComparison.OrdinalIgnoreCase)) && columns.TryGetValue(group.Value.Trim(), out var column)
-                    ? call + "{" + column + "}" : match.Value);
-            foreach (var formula in definition.Fields.OfType<FormulaField>()) formula.FormulaText = Bind(formula.FormulaText)!;
+            string? Bound(string? text) => text == null ? null : Bind(text, columns);
+            foreach (var formula in definition.Fields.OfType<FormulaField>()) formula.FormulaText = Bind(formula.FormulaText, columns);
             foreach (var section in definition.Sections)
             {
-                if (section.SuppressFormula != null) SetSuppress(section, Bind(section.SuppressFormula));
-                if (section.BackColorFormula != null) SetBackColor(section, Bind(section.BackColorFormula));
-                if (section.NewPageBeforeFormula != null) SetNewPageBefore(section, Bind(section.NewPageBeforeFormula));
-                if (section.NewPageAfterFormula != null) SetNewPageAfter(section, Bind(section.NewPageAfterFormula));
-                foreach (var site in section.Objects) site.SuppressFormula = Bind(site.SuppressFormula);
+                if (section.SuppressFormula != null) SetSuppress(section, Bound(section.SuppressFormula));
+                if (section.BackColorFormula != null) SetBackColor(section, Bound(section.BackColorFormula));
+                if (section.NewPageBeforeFormula != null) SetNewPageBefore(section, Bound(section.NewPageBeforeFormula));
+                if (section.NewPageAfterFormula != null) SetNewPageAfter(section, Bound(section.NewPageAfterFormula));
+                foreach (var site in section.Objects) site.SuppressFormula = Bound(site.SuppressFormula);
             }
         }
     }
@@ -208,6 +251,9 @@ internal static partial class PrintGroupOrders
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_NewPageAfterFormula")]
     private static extern void SetNewPageAfter(Section section, string? formula);
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "IntervalStart")]
+    private static extern string IntervalStart(RdlConverter? _, string field, GroupCondition condition);
+
     /// <summary>Breaks and sorts the converted groups on their ranks instead of their names.</summary>
     internal static string Rewrite(ReportDefinition report, string rdl)
     {
@@ -217,8 +263,8 @@ internal static partial class PrintGroupOrders
         XNamespace ns = document.Root!.Name.Namespace;
         foreach (var (group, index, named) in groups)
         {
-            string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value";
-            string[] keys = named.Value == null ? [rank] : [rank, $"Fields!{named.Value}.Value"];
+            string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value", value = $"Fields!{named.Value}.Value";
+            string[] keys = named.Value == null ? [rank] : [rank, named.Condition == GroupCondition.EachValue ? value : IntervalStart(null, value, named.Condition)];
             foreach (var grouping in document.Descendants(ns + "Grouping").Where(g => (string?)g.Attribute("Name") == $"Group{index + 1}").ToArray())
             {
                 grouping.Element(ns + "GroupExpressions")!.ReplaceNodes(keys.Select(k => new XElement(ns + "GroupExpression", "=" + k)));
@@ -227,6 +273,8 @@ internal static partial class PrintGroupOrders
             var charts = document.Descendants(ns + "Chart").Where(c => c.Descendants(ns + "GroupExpression").Any(e => e.Value == "=" + name)).ToArray();
             foreach (var grouping in charts.SelectMany(c => c.Descendants(ns + "Grouping")).Where(g => g.Descendants(ns + "GroupExpression").Any(e => e.Value == "=" + name)))
             {
+                // The label stays the name, which a value that keeps its own group can share with a named group.
+                grouping.Element(ns + "GroupExpressions")!.ReplaceNodes(keys.Select(k => new XElement(ns + "GroupExpression", "=" + k)));
                 grouping.ElementsAfterSelf(ns + "Sorting").Remove();
                 grouping.AddAfterSelf(new XElement(ns + "Sorting", keys.Select(k => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", "=" + k)))));
             }
@@ -239,14 +287,16 @@ internal static partial class PrintGroupOrders
                 filters.Add(new XElement(ns + "Filter", new XElement(ns + "FilterExpression", "=" + rank), new XElement(ns + "Operator", "LessThanOrEqual"),
                     new XElement(ns + "FilterValues", new XElement(ns + "FilterValue", "=" + named.Count.ToString(CultureInfo.InvariantCulture)))));
             }
-            if (named.OwnName is not { } own) continue;
+            if (named.Own == null) continue;
+            string own = PrintGroupNames.Caption(null, named.Own);
             // A number or a date that keeps its own group prints in the format of the placed group name, like an ordinary group.
             foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == "=" + name))
             {
                 string? format = box.Element(ns + "Style")?.Element(ns + "Format")?.Value;
-                string text = string.IsNullOrEmpty(format) ? $"CStr({own})" : $"Format({own}, {(format[0] == '=' ? format[1..] : Quote(format))})";
+                // The name of an interval is a text already.
+                string text = named.Condition != GroupCondition.EachValue ? own : string.IsNullOrEmpty(format) ? $"CStr({own})" : $"Format({own}, {(format[0] == '=' ? format[1..] : Quote(format))})";
                 box.Element(ns + "Value")!.Value =
-                    $"=IIf({rank} > {named.Count.ToString(CultureInfo.InvariantCulture)}, IIf(IsNothing({own}), \"\", {text}), {name})";
+                    $"=IIf({rank} > {named.Count.ToString(CultureInfo.InvariantCulture)}, IIf(IsNothing({value}), \"\", {text}), {name})";
             }
         }
         return document.ToString(SaveOptions.DisableFormatting);

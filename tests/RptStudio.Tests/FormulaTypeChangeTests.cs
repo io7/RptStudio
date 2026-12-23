@@ -87,6 +87,38 @@ public sealed class FormulaTypeChangeTests
     }
 
     [Fact]
+    public void AFunctionThatBreaksAFormulaBehindItsCallerIsRefusedByName()
+    {
+        const string function = "Custom function";
+        var report = Script(Table(), "Show", "Function (NumberVar x) ToText(x)", function);
+        report = Script(report, "Label", "Show({ledger.id})");
+        report = Script(report, "Size", "Length({@Label})");
+
+        var error = Assert.Throws<ArgumentException>(() => Script(report, "Show", "Function (NumberVar x) x", function));
+        Assert.Equal("{@Size} reads a formula that uses this function and does not work with its new result type: A string is required here. Change {@Size} first.", error.Message);
+        report = Script(report, "Size", "Length(ToText({@Label}))");
+        Assert.Equal(new() { ["Label"] = "Number", ["Size"] = "Number" }, Types(Script(report, "Show", "Function (NumberVar x) x", function)));
+    }
+
+    [Fact]
+    public void AFormulaKeepsTheTypeThatNamedGroupsCompare()
+    {
+        var report = Script(Script(Table(), "Base", "{ledger.id}"), "Age", "{ledger.id}");
+        report = Script(ReportDocument.Open(report).InsertGroup(new("", "@Age", "Ascending")), "Age", "{@Base}");
+        Assert.Equal("Boolean", Types(Script(report, "Age", "{ledger.id} > 4"))["Age"]);
+        var named = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("Old", "Greater", "4")));
+
+        foreach (string edited in new[] { "Age", "Base" })
+        {
+            var error = Assert.Throws<ArgumentException>(() => Script(named, edited, "{ledger.id} > 4"));
+            Assert.Equal("The group on {@Age} is in specified order, and its named groups compare {@Age} with values of type Number. Change the order of the group first.", error.Message);
+        }
+        Assert.Equal("Number", Types(Script(named, "Age", "{@Base} + 1"))["Age"]);
+        var back = GroupOrderPrintTests.SetOrder(named, "Ascending");
+        Assert.Equal("Boolean", Types(Script(back, "Base", "{ledger.id} > 4"))["Age"]);
+    }
+
+    [Fact]
     public void ALinkedFormulaKeepsItsTypeWhenAnotherFormulaChanges()
     {
         var child = ReportDocument.Open(Table()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));

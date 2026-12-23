@@ -103,6 +103,8 @@ internal static class PrintGroupSelection
                 field = named.Field.TrimStart('@');
                 qualified = field;
                 rankColumns[i] = data.Columns[named.Rank];
+                // Two numbers can print the same name.
+                if (named.Value != null) groupColumns[i] = data.Columns[named.Value];
             }
             groupLevelByField.TryAdd(qualified, i);
             groupLevelByField.TryAdd(field, i);
@@ -167,7 +169,7 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
+                    string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
                     // Another value can have the text of a named group's name.
                     if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;
                     prefix = lvl == 0 ? part : prefix + "\u001f" + part;

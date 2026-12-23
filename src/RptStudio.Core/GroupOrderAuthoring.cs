@@ -21,21 +21,24 @@ public sealed partial class ReportDocument
         };
     }
 
-    private byte[] SetPlainOrder(ReportDefinitionPart part, LayoutGroup group, (int Record, NativeGroupCondition Condition) stored, string order)
+    private byte[] SetPlainOrder(ReportDefinitionPart part, LayoutGroup group, (int Record, NativeGroupCondition Condition, int? SortOffset) stored, string order)
     {
         if (group.Order == order) return (byte[])original.Clone();
         byte direction = order == "Descending" ? (byte)1 : (byte)0;
         return RetireOrderFormula(part, stored.Condition, WriteOrder(part, stored, direction, null, null, null));
     }
 
-    private byte[] SetSpecifiedOrder(ReportDefinitionPart part, LayoutGroup group, (int Record, NativeGroupCondition Condition) stored, GroupOrderDetails request)
+    private byte[] SetSpecifiedOrder(ReportDefinitionPart part, LayoutGroup group, (int Record, NativeGroupCondition Condition, int? SortOffset) stored, GroupOrderDetails request)
     {
         string field = stored.Condition.Field;
         if (group.NamedGroupOperators == null || NativeGroupOrder.Kind(part, field) is not { } kind)
             throw new ArgumentException($"RptStudio cannot store a specified order for {{{field}}} yet. Choose a group on a text or number field.");
         if (request.Formula != null || request.Syntax != null) throw new ArgumentException("A specified order has named groups, not a formula.");
         if (request.Named is not { Count: > 0 and <= ushort.MaxValue } named) throw new ArgumentException("Add at least one named group.");
-        var before = group.OrderDetails?.Named == null ? null : group.OrderDetails;
+        // A web page sends a line feed for each line break.
+        static NamedGroup Lines(NamedGroup g) => g.Operator == "Formula" ? g with { Value = NativeFormula.NormalizeLineBreaks(g.Value ?? "") } : g;
+        named = named.Select(Lines).ToArray();
+        var before = group.OrderDetails is { Named: { } old } details ? details with { Named = old.Select(Lines).ToArray() } : null;
         if (before != null && before.Others == request.Others && (request.Others != "Together" || before.OthersName == request.OthersName) &&
             before.Named!.SequenceEqual(named)) return (byte[])original.Clone();
         if (request.Others == "Discard")
@@ -85,7 +88,7 @@ public sealed partial class ReportDocument
         }
     }
 
-    private byte[] SetOrderFormula(ReportDefinitionPart part, LayoutGroup group, (int Record, NativeGroupCondition Condition) stored, GroupOrderDetails request)
+    private byte[] SetOrderFormula(ReportDefinitionPart part, LayoutGroup group, (int Record, NativeGroupCondition Condition, int? SortOffset) stored, GroupOrderDetails request)
     {
         if (request.Named != null || request.Others != null || request.OthersName != null)
             throw new ArgumentException("An order by formula has a formula, not named groups.");
@@ -120,7 +123,7 @@ public sealed partial class ReportDocument
     }
 
     // The condition, its named groups and the generated order formula belong together, so they are written in one pass.
-    private static byte[] WriteOrder(ReportDefinitionPart part, (int Record, NativeGroupCondition Condition) stored, byte direction, string? othersName,
+    private static byte[] WriteOrder(ReportDefinitionPart part, (int Record, NativeGroupCondition Condition, int? SortOffset) stored, byte direction, string? othersName,
         (string Others, IReadOnlyList<(string Name, string Condition)> Groups, string Text)? named, int? sortFormulaSlot)
     {
         var condition = stored.Condition;
@@ -132,8 +135,11 @@ public sealed partial class ReportDocument
             : NativeGroupRecords.OrderFormula(new(condition.Field, condition.Pool, condition.Slot, 0, 0), order.Name);
         // An ordinary group that gets a formula keeps its generated order formula as it is.
         bool keep = named == null && !condition.HasNamedGroups;
+        // Once ascending or descending, the record sort on the group's field has the same direction, as in an inserted group.
+        int? sort = named == null && sortFormulaSlot == null ? stored.SortOffset : null;
         byte[] payload = NativeFieldPool.Splice(part.Payload,
         [
+            ..sort is int at ? new[] { (at, at + 1, new[] { (byte)(41 ^ direction) }) } : [],
             (order.Wrapper.StreamOffset, order.End, keep ? part.Payload[order.Wrapper.StreamOffset..order.End] : formula),
             (condition.Record.StreamOffset, part.Records[next].StreamOffset,
                 [..condition.Write(direction, othersName, named != null, sortFormulaSlot), ..named is var (others, groups, _) ? NativeGroupCondition.WriteNamed(others, groups) : []])

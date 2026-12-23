@@ -106,6 +106,69 @@ public sealed class GroupOrderAuthoringTests
     }
 
     [Fact]
+    public void AConditionOnSeveralLinesKeepsItsText()
+    {
+        const string condition = "{ledger.region} = \"North\" // north\r\nOr {ledger.region} = \"South\"";
+        var report = SetOrder(Report(), "Specified", Named("Together", Group("Near", "Formula", condition)));
+        // A web page sends a line feed for each line break.
+        var stored = Assert.Single(Only(report).OrderDetails!.Named!);
+        Assert.Equal(condition, stored.Value);
+        AssertSame(report, SetOrder(report, "Specified", Named("Together", stored with { Value = condition.ReplaceLineEndings("\n") })));
+        var renamed = Only(SetOrder(report, "Specified", Named("Together", stored with { Name = "Close", Value = condition.ReplaceLineEndings("\n") })));
+        Assert.Equal(condition, Assert.Single(renamed.OrderDetails!.Named!).Value);
+
+        // A value with a line break fits no text box, so the editors show the formula.
+        const string value = "{ledger.region} = \"North\r\nSouth\"";
+        report = SetOrder(Report(), "Specified", Named("Together", Group("Near", "Formula", value)));
+        Assert.Equal(Group("Near", "Formula", value), Assert.Single(Only(report).OrderDetails!.Named!));
+    }
+
+    [Fact]
+    public void AFormulaAfterTheOrderFormulaKeepsItsReferences()
+    {
+        var report = SetOrder(Report(), "Formula", new() { Formula = "crDescendingOrder" });
+        report = ReportDocument.Open(report).SetScript(new("", "\u00c5r", "Crystal", "Auto", "{ledger.id}"));
+        var doc = ReportDocument.Open(report);
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        report = doc.InsertControl(new("", details, "Field", "Year", new(6000, 0, 1500, 240)) { Binding = "@\u00e5r", BindingKind = "Formula" });
+        report = SetOrder(report, "Ascending");
+        doc = ReportDocument.Open(report);
+        var placed = Assert.Single(doc.Layout.Scripts, s => s.Kind == "Formula field");
+        Assert.Equal(("\u00c5r", placed.Ordinal), (placed.Name, doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Year").FormulaOrdinal));
+    }
+
+    [Fact]
+    public void TheRecordSortOnTheGroupsFieldFollowsAnOrdinaryOrder()
+    {
+        // Tag 41 with a database field, its name and a descending direction.
+        byte[] name = "ledger.region\0"u8.ToArray(), body = [0, 0, 0, (byte)name.Length, ..name, 0, 0, 0, 1];
+        var report = NativeReportFixture.ReplaceContents(Report(order: "Descending"), "", envelope => ContentsCodec.Encode(
+            [..ContentsCodec.Decode(envelope), 0xf8, 41, 7, 1, 0, 0, 0, (byte)body.Length, ..body.Select(b => (byte)(b ^ 41))], envelope));
+        report = SetOrder(SetOrder(report, "Ascending"), "Descending");
+        static (string, bool) Order(byte[] file) => (Only(file).Order, Only(file).CanEditOrder);
+        Assert.Equal(("Descending", true), Order(report));
+        var ascending = SetOrder(report, "Ascending");
+        Assert.Equal(("Ascending", true), Order(ascending));
+        AssertSame(report, SetOrder(ascending, "Descending"));
+
+        // The sort still orders the records inside a named group.
+        var named = SetOrder(report, "Specified", Named("Separate", Group("Late", "Greater", "M")));
+        Assert.Equal(1, TslvReader.ReadAll(ParameterAuthoringTests.Payload(named)).Single(r => r.Tag == 41).Data[^1]);
+        AssertSame(ascending, SetOrder(named, "Ascending"));
+        AssertSame(report, SetOrder(named, "Descending"));
+    }
+
+    [Fact]
+    public void ANameCanHoldTheNameOfTheOrderFormula()
+    {
+        var details = Named("Together", Group("@Group Sort Order Formula", "Equal", "North")) with { OthersName = "Not @Group Sort Order Formula" };
+        var report = SetOrder(Report(), "Specified", details);
+        Assert.Equal("Specified", Only(report).Order);
+        AssertDetails(details, Only(report).OrderDetails);
+        Assert.Equal("Formula", Only(SetOrder(report, "Formula", new() { Formula = "1" })).Order);
+    }
+
+    [Fact]
     public void AReportThatDiscardsTheOthersKeepsThatChoice()
     {
         var report = Report();

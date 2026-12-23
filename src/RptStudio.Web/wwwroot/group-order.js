@@ -71,18 +71,28 @@ export function showGroupOrder({group, order, save, restoreFocus}) {
   function addRow({name, operator, value, to}) {
     const row = parameterNode("tr"), cells = [0, 1, 2, 3].map(() => parameterNode("td"));
     const title = parameterNode("input"), compare = parameterNode("select"), first = parameterNode("input"), last = parameterNode("input");
+    // A condition can have several lines, which an input would join.
+    const condition = parameterNode("textarea");
+    condition.rows = 3;
     title.maxLength = 254;
-    for (const input of [title, first, last]) { input.autocomplete = "off"; input.spellcheck = false; }
+    for (const input of [title, first, last, condition]) { input.autocomplete = "off"; input.spellcheck = false; }
     title.value = name;
     for (const code of group.namedGroupOperators ?? []) compare.add(new Option(GROUP_COMPARISONS[code] ?? code, code));
     compare.value = operator;
-    first.value = value;
+    let entry = operator === "Formula" ? condition : first;
+    entry.value = value;
     last.value = to ?? "";
     const and = parameterNode("span", "to"), range = parameterNode("div", undefined, "group-order-value");
-    range.append(first, and, last);
+    range.append(first, condition, and, last);
+    condition.placeholder = "{" + group.field + "} = …";
     const shown = () => {
+      const text = entry.value;
+      entry = compare.value === "Formula" ? condition : first;
+      entry.value = text;
+      first.hidden = entry !== first;
+      condition.hidden = entry !== condition;
       and.hidden = last.hidden = compare.value !== "Between";
-      first.placeholder = {OneOf:"North; South", Formula:"{" + group.field + "} = …"}[compare.value] ?? "";
+      first.placeholder = compare.value === "OneOf" ? "North; South" : "";
     };
     compare.onchange = shown;
     const move = (button, step) => () => {
@@ -106,13 +116,14 @@ export function showGroupOrder({group, order, save, restoreFocus}) {
     cells[3].append(up, down, remove);
     row.append(...cells);
     row.read = () => {
-      const result = {name:title.value, operator:compare.value, value:first.value};
+      const result = {name:title.value, operator:compare.value, value:entry.value};
       return compare.value === "Between" ? {...result, to:last.value} : result;
     };
     row.label = number => {
       title.setAttribute("aria-label", "Name of group " + number);
       compare.setAttribute("aria-label", "Condition of group " + number);
       first.setAttribute("aria-label", "Value of group " + number);
+      condition.setAttribute("aria-label", "Formula of group " + number);
       last.setAttribute("aria-label", "Last value of group " + number);
       up.setAttribute("aria-label", "Move group " + number + " up");
       down.setAttribute("aria-label", "Move group " + number + " down");

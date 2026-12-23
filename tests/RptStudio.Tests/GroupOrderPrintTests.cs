@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
@@ -52,10 +53,17 @@ public sealed class GroupOrderPrintTests
         return RunningTotalPrintTests.Lines(printed.Pdf).Select(line => line[(line.IndexOf(' ') + 1)..]).ToArray();
     }
 
-    private static byte[] Script(byte[] report, string name, string text)
+    private static byte[] Script(byte[] report, string name, string text, string type = "Auto")
     {
         var doc = ReportDocument.Open(report);
-        return doc.SetScript(new("", name, "Crystal", "Auto", text) { Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == name)?.Ordinal });
+        return doc.SetScript(new("", name, "Crystal", type, text) { Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == name)?.Ordinal });
+    }
+
+    private static byte[] Select(byte[] report, string text)
+    {
+        var doc = ReportDocument.Open(report);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+        return doc.SetScript(new("", selection.Name, "Crystal", "Boolean", text) { Ordinal = selection.Ordinal, Kind = selection.Kind });
     }
 
     private static byte[] Place(byte[] report, string section, string binding, string kind, int x = 6000)
@@ -141,9 +149,7 @@ public sealed class GroupOrderPrintTests
         Assert.Equal(["Near", "1.00 1.00 1", "3.00 4.00 1", "40.00", "North", "2.00 2.00 2", "5.00 7.00 2", "70.00", "The rest", "4.00 4.00 3", "6.00 10.00 3", "7.00 17.00 3", "170.00"],
             await Lines(report));
 
-        var doc = ReportDocument.Open(SetOrder(Report(), "Specified", Regions));
-        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
-        report = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "Sum({ledger.amount}, {ledger.region}) < 100") { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        report = Select(SetOrder(Report(), "Specified", Regions), "Sum({ledger.amount}, {ledger.region}) < 100");
         Assert.Equal(["Near", "1.00", "3.00", "40.00", "North", "2.00", "5.00", "70.00"], await Lines(report));
     }
 
@@ -181,7 +187,38 @@ public sealed class GroupOrderPrintTests
     }
 
     [Fact]
-    public async Task AChartOnTheGroupHasOneBarForEachNamedGroupInTheirOrder()
+    public async Task NamedGroupsThatCrossAPageKeepTheirRecordsAndSums()
+    {
+        string[] regions = ["East", "South", "North", "West"];
+        var records = Enumerable.Range(1, 200).Select(n => ((string?)regions[n % 4], n, 1m)).ToArray();
+        var lines = await Lines(SetOrder(Report(), "Specified", Regions), Rows(records));
+        IEnumerable<string> Expected(string name, params string[] members) =>
+            [name, .. records.Where(r => members.Contains(r.Item1)).Select(r => r.n.ToString("F2", CultureInfo.CurrentCulture)),
+                records.Count(r => members.Contains(r.Item1)).ToString("F2", CultureInfo.CurrentCulture)];
+        Assert.Equal([.. Expected("Near", "South", "West"), .. Expected("North", "North"), .. Expected("The rest", "East")], lines);
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(SetOrder(Report(), "Specified", Regions), Rows(records))).Pdf);
+        Assert.True(pdf.NumberOfPages > 2);
+    }
+
+    [Fact]
+    public async Task ACrossTabOnTheSameFieldKeepsItsOwnRows()
+    {
+        var doc = ReportDocument.Open(Report());
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+        var report = doc.InsertCrossTab(new("", header, "Grid", 0, 0, ["ledger.region"], ["ledger.id"], "ledger.amount"));
+        var named = SetOrder(report, "Specified", Regions);
+        LayoutObject Grid(byte[] file) => ReportDocument.Open(file).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Cross-tab");
+        Assert.Equal(JsonSerializer.Serialize(Grid(report).CrossTab), JsonSerializer.Serialize(Grid(named).CrossTab));
+        var rows = Rows(Records.Where(r => r.Region != null));
+        // Six records in five ordinary groups and in three named ones, each with a header and a footer.
+        var ordinary = await Lines(report, rows);
+        var specified = await Lines(named, rows);
+        Assert.Equal(ordinary[..^16], specified[..^12]);
+        Assert.Contains(ordinary[..^16], l => l.StartsWith("Center", StringComparison.Ordinal));
+        Assert.Equal("Near", specified[^12]);
+    }
+
+    private static byte[] ChartOnTheGroup()
     {
         var doc = ReportDocument.Open(Report());
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
@@ -191,15 +228,21 @@ public sealed class GroupOrderPrintTests
         int source = TslvReader.ReadAll(payload).Single(r => r.Tag == 284).StreamOffset + 8;
         payload[source + 2] = unchecked((byte)(1 ^ 284));
         payload[source + 3] = unchecked((byte)(0 ^ 284));
-        report = NativeReportFixture.ReplaceContents(report, "", envelope => ContentsCodec.Encode(payload, envelope));
+        return NativeReportFixture.ReplaceContents(report, "", envelope => ContentsCodec.Encode(payload, envelope));
+    }
 
-        async Task<byte[]> Bars(byte[] file, JsonElement rows)
-        {
-            var printed = await PrintedReport.RenderAsync(file, rows);
-            Assert.Empty(printed.Warnings);
-            using var pdf = PdfDocument.Open(printed.Pdf);
-            return Assert.Single(pdf.GetPages().SelectMany(p => p.GetImages())).RawBytes.ToArray();
-        }
+    private static async Task<byte[]> Bars(byte[] file, JsonElement rows)
+    {
+        var printed = await PrintedReport.RenderAsync(file, rows);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        return Assert.Single(pdf.GetPages().SelectMany(p => p.GetImages())).RawBytes.ToArray();
+    }
+
+    [Fact]
+    public async Task AChartOnTheGroupHasOneBarForEachNamedGroupInTheirOrder()
+    {
+        var report = ChartOnTheGroup();
         var near = Group("Near", "OneOf", "South; West");
         var rest = Group("Rest", "NotEqual", "South");
         // A record without a region belongs to no named group.
@@ -210,6 +253,152 @@ public sealed class GroupOrderPrintTests
         // The same two bars the other way round.
         var turned = SetOrder(report, "Specified", Named("Together", Group("Rest", "Formula", "Not ({ledger.region} in [\"South\", \"West\"])"), near));
         Assert.NotEqual(plain, await Bars(turned, Rows(records)));
+    }
+
+    [Fact]
+    public async Task AChartKeepsANamedGroupApartFromAValueWithTheSameName()
+    {
+        var report = SetOrder(ChartOnTheGroup(), "Specified", Named("Separate", Group("North", "Equal", "South")));
+        // The named group with 10 comes before the region of the same name with 20. They are not one bar of 30.
+        var printed = await Bars(report, Rows([("South", 1, 10m), ("North", 2, 20m)]));
+        Assert.NotEqual(await Bars(report, Rows([("South", 1, 30m)])), printed);
+        Assert.NotEqual(await Bars(report, Rows([("South", 1, 20m), ("North", 2, 10m)])), printed);
+    }
+
+    [Fact]
+    public async Task GroupSelectionKeepsNumbersApartThatPrintTheSame()
+    {
+        var report = SetOrder(Report("ledger.amount"), "Specified", Named("Separate", Group("Ten", "Equal", "10")));
+        report = Select(report, "Count({ledger.id}, {ledger.amount}) > 1");
+        var rows = Rows([("South", 1, 1.001m), ("South", 2, 1.002m), ("South", 3, 10m), ("South", 4, 10m)]);
+        Assert.Equal(["Ten", "3.00", "4.00", "20.00"], await Lines(report, rows));
+    }
+
+    [Fact]
+    public async Task ANumberThatKeepsItsOwnGroupIsReadFromTheTableOfTheGroup()
+    {
+        var doc = ReportDocument.Open(DataSetReportTests.CreateTwoTableReport(Majorsilence.Crystal.Model.TableJoinType.LeftOuter, withGroupAndTotals: false));
+        var ordinary = doc.InsertGroup(new("", "Lines.BuyerId", "Ascending", "Lines.Amount"));
+        var report = SetOrder(ordinary, "Specified", Named("Separate", Group("Nine", "Equal", "9")));
+        object Row(int buyer, int line) => new Dictionary<string, object?> { ["Buyers.BuyerId"] = buyer, ["Lines.BuyerId"] = line, ["Lines.Amount"] = 5m, ["Buyers.Code"] = "Code" };
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = new[] { Row(42, 7), Row(42, 8), Row(42, 9) } });
+        var lines = await Lines(ordinary, rows);
+        Assert.Equal(9, lines.Length);
+        string[] expected = ["Nine", .. lines[7..], .. lines[..6]];
+        Assert.Equal(expected, await Lines(report, rows));
+    }
+
+    [Fact]
+    public async Task ASubreportDecidesItsOrderWithItsOwnParameterValue()
+    {
+        static byte[] WithSort(byte[] report) =>
+            ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Sort", Type = "Number" }));
+        var parent = ReportDocument.Open(WithSort(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer)])));
+        int header = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+        var child = SetOrder(WithSort(Report()), "Formula", new() { Formula = "{?Sort}" });
+        var report = parent.InsertControl(new("", header, "Subreport", "Sub", new(0, 0, 9000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+        {
+            ["rows"] = Array.Empty<object>(), ["parameters"] = new { Sort = 0 },
+            ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows(Records.Where(r => r.Region != null)).GetProperty("rows") },
+            ["subreportParameters"] = new Dictionary<string, object?> { ["Sub.rpt"] = new { Sort = 1 } }
+        });
+        Assert.Equal("West South North East Center", string.Join(" ", (await Lines(report, rows)).Where(l => char.IsLetter(l[0]))));
+    }
+
+    // A report on customer.id and customer.since_date with a group for each interval of the date.
+    private static byte[] DateGroup(string interval, string order)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
+        return doc.InsertGroup(new("", "customer.since_date", order) { Interval = interval });
+    }
+
+    private static JsonElement DateRows(params string[] days) => JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        { ["rows"] = days.Select((day, i) => new Dictionary<string, object?> { ["customer.id"] = i + 1, ["customer.since_date"] = day }) });
+
+    [Fact]
+    public async Task AnIntervalWithoutAnOriginalOrderSaysSo()
+    {
+        var descending = DateGroup("Monthly", "Descending");
+        var rows = DateRows("2026-02-05T00:00:00", "2026-01-05T00:00:00", "2026-03-05T00:00:00");
+        var expected = await Lines(SetOrder(descending, "Ascending"), rows);
+        Assert.NotEqual(expected, await Lines(descending, rows));
+        Assert.Equal(expected, await Lines(SetOrder(descending, "Formula", new() { Formula = "crOriginalOrder" }), rows,
+            "Group 1 ({customer.since_date}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group."));
+    }
+
+    // RptStudio does not write named groups for a date. A stored report can have them.
+    [Theory]
+    [InlineData("Together")]
+    [InlineData("Separate")]
+    public async Task NamedGroupsOfADatePrintTheirNames(string others)
+    {
+        var report = DateGroup("Monthly", "Ascending");
+        const string condition = "{customer.since_date} < DateTime (2026, 02, 01, 00, 00, 00)";
+        var payload = ParameterAuthoringTests.Payload(report);
+        var records = TslvReader.ReadAll(payload);
+        int at = records.FindIndex(r => r.Tag == 229);
+        var stored = NativeGroupCondition.Read(records[at], 0)!;
+        payload = NativeFieldPool.Splice(payload, [(records[at].StreamOffset, records[at + 1].StreamOffset,
+            [..stored.Write(3, others == "Together" ? "The rest" : null, true, null), ..NativeGroupCondition.WriteNamed(others, [("Early", condition)])])]);
+        report = NativeReportFixture.ReplaceContents(report, "", envelope => ContentsCodec.Encode(payload, envelope));
+        Assert.Equal("Specified", Assert.Single(ReportDocument.Open(report).Layout.Groups).Order);
+
+        var lines = await Lines(report, DateRows("2026-02-05T00:00:00", "2026-01-05T00:00:00", "2026-03-05T00:00:00", "2026-02-08T00:00:00"));
+        string[] months = [Month(2), Month(3)], names = ["Early", "The rest", .. months];
+        string[] expected = others == "Together" ? ["Early", "The rest"] : ["Early", .. months];
+        Assert.Equal(expected, lines.Where(names.Contains));
+        // Each month prints as in an ordinary group.
+        Assert.Contains(Month(2), await Lines(DateGroup("Monthly", "Ascending"), DateRows("2026-02-05T00:00:00")));
+        static string Month(int month) => new DateTime(2026, month, 1).ToString(PrintGroupNames.MonthlyPattern, CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public async Task TheFormulaOfTheGroupStillPrintsWhereItIsPlaced()
+    {
+        var report = SetOrder(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TransitTime.rpt")), "Specified",
+            Named("Together", Group("Slow", "GreaterOrEqual", "5"), Group("Quick", "Between", "0", "2")));
+        static object Row(int id, string delivery) => new Dictionary<string, object?>
+        {
+            ["shipment.shipment_id"] = id, ["shipment.actual_pickup"] = "2025-10-01T06:00:00", ["shipment.actual_delivery"] = delivery,
+            ["shipment.weight_kg"] = 1m, ["shipment.freight_cost"] = 1m, ["shipment.volume_m3"] = 1m
+        };
+        var lines = await Lines(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+            { ["rows"] = new[] { Row(1, "2025-10-03T12:00:00"), Row(2, "2025-10-06T06:00:00") } }));
+        Assert.Equal(["Transit days: 5.00", "Transit days: 2.00"], lines.Where(l => l.StartsWith("Transit days:", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AMissingGroupColumnIsNamedAsForAnOrdinaryGroup()
+    {
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = new[] { new Dictionary<string, object> { ["ledger.id"] = 1, ["ledger.amount"] = 1m } } });
+        var warnings = (await PrintedReport.RenderAsync(Report(), rows)).Warnings;
+        Assert.Contains("region", Assert.Single(warnings), StringComparison.Ordinal);
+        Assert.Equal(warnings, (await PrintedReport.RenderAsync(SetOrder(Report(), "Specified", Regions), rows)).Warnings);
+    }
+
+    // GroupName in a formula field that the group selection reads.
+    [Fact]
+    public async Task AGroupSelectionReadsTheNameOfANamedGroup()
+    {
+        var report = SetOrder(Script(Report(), "Label", "GroupName({ledger.region})"), "Specified", Regions);
+        report = Select(report, "{@Label} = \"Near\"");
+        Assert.Equal(["Near", "1.00", "3.00", "40.00"], await Lines(report));
+    }
+
+    // The second field of these summaries is a value, and a third one names the group.
+    [Theory]
+    [InlineData("NthLargest(2, {ledger.id})")]
+    [InlineData("NthSmallest(2, {ledger.id})")]
+    [InlineData("PthPercentile(50, {ledger.id})")]
+    [InlineData("WeightedAverage({ledger.amount}, {ledger.id})")]
+    [InlineData("Correlation({ledger.amount}, {ledger.id})")]
+    [InlineData("Covariance({ledger.amount}, {ledger.id})")]
+    public async Task ASummaryOfTheGroupsOwnFieldIsNotForTheGroup(string text)
+    {
+        var ordinary = Place(Script(Report("ledger.id"), "Total", text, "Number"), "Report footer", "@Total", "Formula");
+        var named = SetOrder(ordinary, "Specified", Named("Together", Group("Low", "Less", "4")));
+        Assert.Equal((await Lines(ordinary))[^1], (await Lines(named))[^1]);
     }
 
     [Theory]

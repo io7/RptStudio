@@ -34,7 +34,8 @@ internal sealed partial class TemplateView
         public Grid Panel = new() { Margin = new Thickness(0, 0, 0, 3) };
         public TextBox Name = new() { MaxLength = 254, VerticalContentAlignment = VerticalAlignment.Center };
         public ComboBox Operator = new() { Margin = new Thickness(4, 0, 0, 0) };
-        public TextBox Value = new() { VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+        // A condition can have several lines.
+        public TextBox Value = new() { VerticalContentAlignment = VerticalAlignment.Center, MaxLines = 4, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(4, 0, 0, 0) };
         public TextBox To = new() { VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
         public Button Up = RowButton("↑"), Down = RowButton("↓"), Remove = RowButton("×");
 
@@ -162,6 +163,7 @@ internal sealed partial class TemplateView
                 bool range = row.Comparison == "Between";
                 row.To.Visibility = range ? Visibility.Visible : Visibility.Collapsed;
                 row.Panel.ColumnDefinitions[3].Width = range ? star : GridLength.Auto;
+                row.Value.AcceptsReturn = row.Comparison == "Formula";
                 row.Value.ToolTip = row.Comparison switch { "OneOf" => "Separate the values with semicolons, for example North; South", "Formula" => "A condition on {" + group.Field + "}", _ => null };
             }
             row.Operator.SelectionChanged += (_, _) => { status(""); ShowRange(); };

@@ -97,6 +97,15 @@ internal sealed record NativeGroupCondition(TslvRecord Record, string Field, byt
         [..Frame(231, [(byte)Array.IndexOf(Choices, others), ..UInt16(groups.Count)]),
             ..groups.SelectMany(g => Frame(233, [..FormulaString.Native(g.Name), ..FormulaString.Native(g.Condition)])), ..Frame(232, [])];
 
+    /// <summary>A report group on this field has named groups, whose conditions compare it.</summary>
+    internal static bool Compares(List<TslvRecord> records, string field)
+    {
+        for (int i = 0; i < records.Count; i++)
+            if (records[i].Tag == 229 && NamedRecords(records, i, out _, out _) != 0 && records[i].Data.Length > 4 &&
+                field.Equals(records[i].ReadMutf8String(0, out _), StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>The number of records of the named groups after a condition, 0 when none follow and -1 when they cannot be read.</summary>
     internal static int NamedRecords(List<TslvRecord> records, int start, out string others, out List<(string Name, string Condition)> groups)
     {

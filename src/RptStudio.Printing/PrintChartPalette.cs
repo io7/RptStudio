@@ -129,7 +129,8 @@ internal static class PrintChartPalette
         var group = report.Groups.FirstOrDefault(g => RdlConverter.SubreportRdlName("", g.FieldName) == category);
         var condition = chart.CategoryConditions is [var own] && own != GroupCondition.EachValue
             ? own : group?.Condition ?? GroupCondition.EachValue;
-        if (report.Groups.Any(g => PrintGroupOrders.For(g) is { } named && RdlConverter.SubreportRdlName("", named.Field[(named.Field.IndexOf('.') + 1)..]) == category)) return false;
+        // Named groups have an order of their own, both in a chart on the group and in one on the group's field.
+        if (report.Groups.Any(g => PrintGroupOrders.For(g) is { } named && (g == group || RdlConverter.SubreportRdlName("", named.Field[(named.Field.IndexOf('.') + 1)..]) == category))) return false;
         if (group != null && (group.SortOrderFormula != null ||
             group.SortOrder is not (GroupSortOrder.Ascending or GroupSortOrder.Descending))) return false;
 

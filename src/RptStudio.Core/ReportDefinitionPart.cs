@@ -30,7 +30,7 @@ internal sealed class ReportDefinitionPart
     // The interval each group of the report model groups by, by group id.
     internal Dictionary<string, string> GroupConditions { get; } = [];
     // The records of the groups that can get another order, by their place in Records.
-    internal Dictionary<string, (int Record, NativeGroupCondition Condition)> GroupOrderRecords { get; } = [];
+    internal Dictionary<string, (int Record, NativeGroupCondition Condition, int? SortOffset)> GroupOrderRecords { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];
     public bool HasSavedRecords { get; init; }
     internal bool HasSubreportRepair { get; private init; }

@@ -145,6 +145,9 @@ internal static class ReportScripts
             throw new ArgumentException($"The running total {{#{total}}} calculates with this formula and needs a number. Change the running total first.");
         var readers = original is { Purpose: 0 } && ResultKind(original.ResultCode) != result || original?.Purpose == 11
             ? Readers(part, original, result, functions, root) : [];
+        foreach (var field in readers.Select(r => r.Formula).Concat(original is { Purpose: 0 } && ResultKind(original.ResultCode) != result ? [original] : []))
+            if (NativeGroupCondition.Compares(part.Records, "@" + field.Name))
+                throw new ArgumentException($"The group on {{@{field.Name}}} is in specified order, and its named groups compare {{@{field.Name}}} with values of type {Types[ResultKind(field.ResultCode)]}. Change the order of the group first.");
         var deps = new List<FormulaDependency>();
         var declarations = new List<byte[]>();
         int lastDb = -1;
@@ -242,9 +245,11 @@ internal static class ReportScripts
         for (int n = 0; n < affected.Length; n++)
         {
             var field = fields[affected[n]];
-            // A custom function can also lose or gain a parameter. Its callers are edited after it.
-            if (!function && before[affected[n]].Error == null && after[n].Error is { } error)
-                throw new ArgumentException($"{{@{field.Name}}} uses this formula and does not work with the result type {Types[result]}: {error.TrimEnd('.')}. Change {{@{field.Name}}} first.");
+            // A custom function can also lose or gain a parameter. The formulas that call it are edited after it.
+            bool caller = FormulaEvaluationTime.Next(before[affected[n]], references: false).Any(reached.Contains);
+            if (!caller && before[affected[n]].Error == null && after[n].Error is { } error)
+                throw new ArgumentException((function ? $"{{@{field.Name}}} reads a formula that uses this function and does not work with its new result type"
+                    : $"{{@{field.Name}}} uses this formula and does not work with the result type {Types[result]}") + $": {error.TrimEnd('.')}. Change {{@{field.Name}}} first.");
             int type = types[Key(field)];
             if (type == ResultKind(field.ResultCode)) continue;
             if (UsedBySubreportLink(part, field, root))

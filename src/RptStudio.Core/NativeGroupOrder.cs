@@ -32,6 +32,9 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         internal int Record { get; init; } = -1;
         internal string OthersName { get; init; } = "";
         internal GroupOrderDetails? Named { get; init; }
+        // The whole record is as RptStudio knows it, so its formula reference is certain.
+        internal bool Known { get; init; }
+        internal int? SortFormulaSlot { get; init; }
     }
     private sealed record RecordSort(string Field, int Order, int Offset, bool Ordinary);
 
@@ -113,7 +116,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             string id = part.Scope + ":g" + group.Level.ToString(CultureInfo.InvariantCulture);
             var matches = byLevel[group.Level].ToArray();
             var c = matches.Length == 1 && field.Equals(matches[0].Field, StringComparison.OrdinalIgnoreCase) ? matches[0] : null;
-            bool formula = c?.HasFormula == true || group.SortOrderFormula != null;
+            bool formula = c?.HasFormula == true || c?.Known != true && group.SortOrderFormula != null;
             string order = group.TopN is { } ranking ? FormattableString.Invariant($"{(ranking.Bottom ? "Bottom" : "Top")} {ranking.Count}") :
                 formula ? "Formula" : c?.Order switch
             {
@@ -139,7 +142,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             // A record sort on the same field stays as it is: it orders the records inside the group.
             var record = c is { Record: >= 0 } && group.TopN == null && !unidentifiedSort && !ambiguousColumn &&
                 (companion.Length == 0 || companion is [{ Ordinary: true }] && repetitions[field] == 1) ? OrderRecord(part, c, group.Level) : null;
-            if (record != null) part.GroupOrderRecords.Add(id, (c!.Record, record));
+            if (record != null) part.GroupOrderRecords.Add(id, (c!.Record, record, companion.FirstOrDefault()?.Offset));
             var details = group.TopN != null ? null : formula ? OrderFormula(part, c) : c?.Named;
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
@@ -175,10 +178,13 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         if (marker == null || !marker.StartsWith(prefix, StringComparison.Ordinal) || !marker.EndsWith(suffix, StringComparison.Ordinal) ||
             !int.TryParse(marker.AsSpan(prefix.Length, marker.Length - prefix.Length - suffix.Length), NumberStyles.None,
                 CultureInfo.InvariantCulture, out int number) || number < 1) return null;
-        bool hasFormula = r.Data.AsSpan().IndexOf("@Group Sort Order Formula"u8) >= 0;
+        // A record that is not read in full can still name a formula. In one that is, a group's own name can hold these words.
+        var known = NativeGroupCondition.Read(r, number - 1);
+        bool hasFormula = known == null ? r.Data.AsSpan().IndexOf("@Group Sort Order Formula"u8) >= 0 : known.SortFormulaSlot != null;
         int order = r.Data[direction] == r.Data[direction + 1] ? r.Data[direction] : -1;
         bool ordinary = r.Schema == 0x700 && n == 0;
-        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateType) { OthersName = others };
+        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateType)
+            { OthersName = others, Known = known != null, SortFormulaSlot = known == null ? SortFormulaSlot(r) : known.SortFormulaSlot };
     }
 
     /// <summary>How a value of the group's field is written in a condition. Null for a date, a time or a Boolean:
@@ -214,12 +220,12 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
 
     private static int? SortFormulaSlot(TslvRecord r)
     {
-        int at = r.Data.AsSpan().IndexOf("@Group Sort Order Formula\0"u8) + "@Group Sort Order Formula\0"u8.Length + 1;
-        return at + 2 <= r.Data.Length ? r.ReadInt16BE(at) & 0xffff : null;
+        int name = r.Data.AsSpan().IndexOf("@Group Sort Order Formula\0"u8), at = name + "@Group Sort Order Formula\0"u8.Length + 1;
+        return name >= 0 && at + 2 <= r.Data.Length ? r.ReadInt16BE(at) & 0xffff : null;
     }
 
     private static GroupOrderDetails? OrderFormula(ReportDefinitionPart part, Condition? stored) =>
-        stored is { Record: >= 0 } && SortFormulaSlot(part.Records[stored.Record]) is int slot && SortFormula(part, slot) is { } formula ? new() { Formula = formula.Text, Syntax = formula.Syntax } : null;
+        stored is { Record: >= 0, SortFormulaSlot: int slot } && SortFormula(part, slot) is { } formula ? new() { Formula = formula.Text, Syntax = formula.Syntax } : null;
 
     private static string? ReadString(TslvRecord r, ref int cursor)
     {

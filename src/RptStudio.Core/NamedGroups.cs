@@ -58,6 +58,7 @@ internal static partial class NamedGroupConditions
     };
 
     /// <summary>A stored condition as the editors show it. One that they have no operator for keeps its formula.</summary>
+    // A value on several lines fits none of the editors' text boxes.
     internal static NamedGroup Describe(string name, string condition, string field, ValueKind? kind)
     {
         var formula = new NamedGroup(name, "Formula", condition);
@@ -65,7 +66,7 @@ internal static partial class NamedGroupConditions
             !match.Groups["field"].Value.Equals(field, StringComparison.OrdinalIgnoreCase)) return formula;
         string sign = match.Groups["sign"].Value.ToLowerInvariant();
         string[] values = match.Groups["value"].Captures.Select(c => Text(c.Value, kind.Value)).OfType<string>().ToArray();
-        if (values.Length != match.Groups["value"].Captures.Count) return formula;
+        if (values.Length != match.Groups["value"].Captures.Count || values.Any(v => v.Any(char.IsControl))) return formula;
         if (match.Groups["list"].Success)
             // Semicolons separate the values in the editors, so a value that holds one stays in the formula.
             return sign == "in" && !values.Any(v => v.Contains(';') || v.Length == 0 || v != v.Trim()) ? new(name, "OneOf", string.Join("; ", values)) : formula;

@@ -23,6 +23,9 @@ internal static class PrintGroupNames
     {
         var captions = new Dictionary<string, string>(StringComparer.Ordinal);
         var times = new List<(string Dated, string Time)>();
+        // A date that no named group takes prints like an ordinary group of its interval, inside a longer expression.
+        foreach (var own in report.Groups.Select(g => PrintGroupOrders.For(g)?.Own).OfType<GroupDefinition>().Where(g => g.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM"))
+            times.Add((Caption(null, own), Caption(null, own).Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal)));
         foreach (var group in report.Groups)
         {
             bool timeOfDay = group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
@@ -79,11 +82,13 @@ internal static class PrintGroupNames
         string period = field.Period.Replace(" ", "").Replace("/", "");
         return report.Groups.Select((group, index) => (group, index)).Where(pair =>
         {
-            var g = pair.group;
-            string qualified = PrintGroupOrders.For(g)?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
+            var (g, named) = (pair.group, PrintGroupOrders.For(pair.group));
+            // Formulas that are bound to the columns of the print already name the group by its own column.
+            if (named != null && field.Name.Equals(g.FieldName, StringComparison.OrdinalIgnoreCase)) return true;
+            string qualified = named?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
             string column = qualified.StartsWith('@') ? qualified : qualified[(qualified.IndexOf('.') + 1)..];
             return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) &&
-                (period.Length == 0 || g.Condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
+                (period.Length == 0 || (named?.Condition ?? g.Condition).ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
         }).ToArray();
     }
 

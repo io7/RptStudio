@@ -51,6 +51,21 @@ async function testGroupOrder({openFile,saveFile,closeFile,history}, workspace) 
   view = await openFile(file);
   sheet = await openOrder();
   assert.equal(await sheet.getByRole('textbox', {name:'Last value of group 2',exact:true}).inputValue(), '2.00');
+  // A condition keeps its lines when only the name of its group changes.
+  const condition = '{@TransitDays} >= 5 // slow\r\nOr {@TransitDays} < 0';
+  await sheet.getByRole('combobox', {name:'Condition of group 1',exact:true}).selectOption('Formula');
+  await sheet.getByRole('textbox', {name:'Formula of group 1',exact:true}).fill(condition.replace('\r', ''));
+  await ok();
+  await sheet.waitFor({state:'detached'});
+  sheet = await openOrder();
+  await sheet.getByRole('textbox', {name:'Name of group 1',exact:true}).fill('Late');
+  await ok();
+  await sheet.waitFor({state:'detached'});
+  await saveFile(file);
+  const [late] = (await run('inspect', await fs.readFile(file))).groups[0].orderDetails.named;
+  assert.deepEqual([late.name, late.operator, late.value], ['Late', 'Formula', condition]);
+
+  sheet = await openOrder();
   await order().selectOption('Formula');
   await sheet.getByRole('textbox', {name:'Formula',exact:true}).fill('{@TransitDays}');
   await ok();

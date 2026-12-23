@@ -34,7 +34,7 @@ public sealed class DataSetReportTests
 
     private sealed record LinkedTableSpec(string Name, string Alias, IReadOnlyList<TableColumn> Columns);
 
-    private static byte[] CreateTwoTableReport(TableJoinType joinType, bool withGroupAndTotals = true, bool withOnDemandSubreport = false)
+    internal static byte[] CreateTwoTableReport(TableJoinType joinType, bool withGroupAndTotals = true, bool withOnDemandSubreport = false)
     {
         var buyers = new LinkedTableSpec("Customer", "Buyers", [
             new("BuyerId", TableColumnType.Integer),
