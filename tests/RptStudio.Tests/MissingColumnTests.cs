@@ -5,6 +5,7 @@ using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Runtime;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -254,6 +255,106 @@ public sealed class MissingColumnTests
         Assert.Contains("customer.account_code", Assert.Single((await DataTableReport.RenderAsync(file, rows)).Warnings));
         file = ReportDocument.Open(file).SetObjectFormat(new(new FormatTarget("", Section: header), [new PropertyEdit("SectionSuppress", "true")]));
         Assert.Empty((await DataTableReport.RenderAsync(file, rows)).Warnings);
+    }
+
+    // The report's own columns, one of them on the page.
+    private static string[] Placed(string column, string kind, string binding, DataTable rows, string? text = null)
+    {
+        var report = new ReportDefinition { Fields = [new DatabaseField { Name = "Orders." + column, TableName = "Orders", ColumnName = column, DataType = "String" },
+            new DatabaseField { Name = "Orders.Goods", TableName = "Orders", ColumnName = "Goods", DataType = "String" }] };
+        var item = new LayoutObject("Item", kind, "", false, new(0, 0, 1200, 200), null, null, false, false, false, null, null, "Left") { Binding = binding };
+        if (text != null) item = item with { PlacedSpecial = (text, 0) };
+        return PrintMissingColumns.Warnings(report, new ReportLayout(1000, [new("Details", 240, false, [item])]),
+            new() { Data = rows }, declared: true, savedSelection: false).ToArray();
+    }
+
+    private static DataTable Table(params string[] columns)
+    {
+        var rows = new DataTable();
+        foreach (string name in columns) rows.Columns.Add(name, typeof(string));
+        rows.Rows.Add(rows.NewRow());
+        return rows;
+    }
+
+    [Theory]
+    [InlineData("Orders.Cost of Goods")]
+    [InlineData("Sum of Orders.Cost of Goods")]
+    [InlineData("Nth largest (N = 2) of Orders.Cost of Goods")]
+    public void AColumnWithOfInItsNameIsNamedInFull(string binding)
+    {
+        Assert.Contains("no column for Orders.Cost of Goods.", Assert.Single(Placed("Cost of Goods", "Field", binding, Table("Goods"))));
+        Assert.Empty(Placed("Cost of Goods", "Field", binding, Table("Cost of Goods")));
+    }
+
+    [Theory]
+    [InlineData("Page Number", "Page Number")]
+    [InlineData("M", "Page N of M")]
+    public void APlacedSpecialFieldReadsNoColumn(string column, string source) =>
+        Assert.Empty(Placed(column, "Field", source, Table("Goods"), source));
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("Sum of ")]
+    public void AnIncompleteNameReadsNoColumn(string binding) => Assert.Empty(Placed("Amount", "Field", binding, Table("Goods")));
+
+    [Fact]
+    public void ARunningTotalsBasicConditionNamesItsColumn()
+    {
+        const string condition = "formula = {Orders.Status} = \"OPEN\"";
+        var report = new ReportDefinition { Fields = [new DatabaseField { Name = "Orders.Status", TableName = "Orders", ColumnName = "Status", DataType = "String" },
+            new RunningTotalField { Name = "Open", EvaluateCondition = condition }] };
+        var item = new LayoutObject("Open", "Field", "", false, new(0, 0, 1200, 200), null, null, false, false, false, null, null, "Left") { Binding = "#Open" };
+        var layout = new ReportLayout(1000, [new("Details", 240, false, [item])]) { BasicConditions = new HashSet<string> { condition } };
+        Assert.Contains("no column for Orders.Status.", Assert.Single(PrintMissingColumns.Warnings(report, layout, new() { Data = Table("Goods") }, declared: false, savedSelection: false)));
+    }
+
+    [Fact]
+    public async Task AMissingPictureColumnIsNamed()
+    {
+        byte[] report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt"));
+        using var input = new MemoryStream(report);
+        var columns = RptParser.Parse(input).Report!.Fields.OfType<DatabaseField>().Select(f => f.ColumnName).Distinct().ToArray();
+        Assert.Contains("image", columns);
+        Assert.Empty((await DataTableReport.RenderAsync(report, Table(columns))).Warnings);
+        var printed = await DataTableReport.RenderAsync(report, Table(columns.Where(c => c != "image").ToArray()));
+        Assert.Contains("product.image", Assert.Single(printed.Warnings));
+    }
+
+    [Fact]
+    public async Task ARowKeyWithAnUnderscoreIsNotTheReportsColumn()
+    {
+        var input = Invoice();
+        foreach (var row in input["rows"]!.AsArray())
+        {
+            row!["invoice_amount_gross"] = row[Amount]!.DeepClone();
+            row.AsObject().Remove(Amount);
+        }
+        var printed = await Print("CustomerStatement.rpt", input);
+        // The print does not read that spelling either.
+        Assert.DoesNotContain("174.75", Text(printed));
+        Assert.Contains("invoice.amount_gross", Assert.Single(printed.Warnings));
+    }
+
+    [Fact]
+    public void AnOnDemandSubreportGivesNoWarningBeforeItIsOpened()
+    {
+        static string[] Warnings(bool onDemand)
+        {
+            var child = new ReportDefinition
+            {
+                Fields = [new DatabaseField { Name = "Lines.Amount", TableName = "Lines", ColumnName = "Amount", DataType = "Number" }],
+                RecordSelectionFormula = "{Lines.Amount} > 0"
+            };
+            var report = new ReportDefinition { Sections = [new Section { Type = SectionType.ReportFooter,
+                Objects = [new SubreportObject { SubreportName = "Lines", SubdocumentIndex = 1, Report = child, OnDemand = onDemand }] }] };
+            var inner = new ReportLayout(1000, []) { Selections = new("{Lines.Amount} > 0", "") };
+            var layout = new ReportLayout(1000, []) { Subreports = [new("/1", "Lines", inner)] };
+            var data = new RuntimeOverrides { Data = Table("Any") };
+            data.SubreportData["/1"] = Table("Other");
+            return PrintMissingColumns.Warnings(report, layout, data, declared: false, savedSelection: false).ToArray();
+        }
+        Assert.Contains("Lines.Amount", Assert.Single(Warnings(false)));
+        Assert.Empty(Warnings(true));
     }
 
     private static JsonObject Invoice() => JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "InvoiceHandoff.json")))!.AsObject();

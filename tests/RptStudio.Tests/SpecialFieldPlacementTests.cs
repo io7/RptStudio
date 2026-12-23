@@ -310,22 +310,27 @@ public sealed class SpecialFieldPlacementTests
         Assert.True(text.Contains(before) || text.Contains(DateTime.Today.ToString("d")), text);
     }
 
-    [Fact]
-    public async Task ATextThatCanGrowPrintsTheFinalPageCount()
+    // Text in two styles prints as HTML, which the engine lays out when it measures the height. The
+    // report's conditional fonts would lay it out again, so leave them out.
+    private static byte[] Growing(byte[] report, bool twoStyles)
     {
-        var document = ReportDocument.Open(TextWith("Page Number", "Total Page Count"));
-        var text = document.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.TextElements?.Any(e => e.IsField) == true);
-        byte[] report = document.SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true")]));
-        // Text in two styles prints as HTML, which the engine lays out when it measures the height. The
-        // report's conditional fonts would lay it out again, so leave them out.
+        var text = ReportDocument.Open(report).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.TextElements?.Any(e => e.IsField) == true);
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true")]));
         for (int i = 0; i < text.TextElements!.Count; i++)
         {
             var element = new FormatTarget("", text.FormatIndex!.Value) { TextElement = i };
             var edits = ReportDocument.Open(report).InspectFormat(element).Properties.Where(p => !string.IsNullOrEmpty(p.Formula))
                 .Select(p => new PropertyEdit(p.Key, Formula: "")).ToList();
-            if (i == 0) edits.Add(new("FontStyle", "1"));
+            if (i == 0 && twoStyles) edits.Add(new("FontStyle", "1"));
             if (edits.Count > 0) report = ReportDocument.Open(report).SetObjectFormat(new(element, edits));
         }
+        return report;
+    }
+
+    [Fact]
+    public async Task ATextThatCanGrowPrintsTheFinalPageCount()
+    {
+        byte[] report = Growing(TextWith("Page Number", "Total Page Count"), twoStyles: true);
         var data = System.Text.Json.Nodes.JsonNode.Parse("""{"rows":[],"subreports":{"/1":[]}}""")!;
         for (int i = 0; i < 20; i++)
             data["rows"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "AL-1", ["customer.name"] = "Marker" });
@@ -335,6 +340,84 @@ public sealed class SpecialFieldPlacementTests
             .Where(l => l.Text.Contains("LEFT", StringComparison.OrdinalIgnoreCase)).ToArray();
         Assert.Equal(11, lines.Length);
         Assert.All(lines, l => Assert.Matches($@"RIGHT {pages.Length}\b", l.Text));
+    }
+
+    // P and C stand for the marks of the page number and the page count.
+    [Theory]
+    [InlineData("Page 1 of 1", "Page P of C", "Page 12 of 340")]
+    [InlineData("Of 1 pages\nw1 w2", "Of C pages w1 w2 w3 on P", "Of 340 pages\nw1 w2")]
+    [InlineData("15 and 1/1", "C5 and P/C", "3405 and 12/340")]
+    [InlineData("11", "PC", "12340")]
+    [InlineData("Section 1", "Section C", "Section 340")]
+    [InlineData("Another text 1", "Page P", "Another text 1")]
+    [InlineData("", "Page P", "")]
+    public void OnlyTheNumbersOfAPageTextChange(string printed, string caption, string expected) =>
+        Assert.Equal(expected, PrintPageCaption.Fill(printed, caption.Replace("Page P", "Page \uE0F1").Replace("on P", "on \uE0F1").Replace("P/", "\uE0F1/")
+            .Replace("PC", "\uE0F1C").Replace('C', '\uE0F2'), mark => mark == '\uE0F1' ? "12" : "340"));
+
+    [Fact]
+    public async Task ATextWithThePageCountKeepsItsLineLimit()
+    {
+        var document = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        int header = Section(document.Layout, "Report header");
+        byte[] report = document.InsertControl(new("", header, "Text", "Caption", new(0, 0, 9000, 240),
+            "Of {Total Page Count} pages " + string.Join(" ", Enumerable.Range(1, 200).Select(i => $"w{i}"))));
+        var text = ReportDocument.Open(report).Layout.Sections[header].Objects.Single(o => o.Name == "Caption");
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true"), new PropertyEdit("MaxLines", "2")]));
+        var rows = new System.Text.Json.Nodes.JsonArray(Enumerable.Range(0, 130).Select(i => (System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
+            { ["name"] = "Alder", ["tier"] = "Key", ["credit_limit"] = i }).ToArray());
+        var pages = await Pages(report, rows);
+        Assert.True(pages.Length > 1);
+        Assert.Contains($"Of {pages.Length} pages w1 w2 ", string.Join(" ", pages.SelectMany(p => p.GetWords()).Select(w => w.Text)));
+        Assert.Equal(2, pages.SelectMany(p => p.GetWords()).Where(w => w.Text.Length > 1 && w.Text[0] == 'w' && w.Text[1..].All(char.IsAsciiDigit))
+            .Select(w => Math.Round(w.BoundingBox.Bottom)).Distinct().Count());
+    }
+
+    // The converter prints each line of such a text in its own font when the lines fit the box. It measures
+    // them with the field names in the text.
+    [Theory]
+    [InlineData("Print Date")]
+    [InlineData("Print Time")]
+    [InlineData("Modification Date")]
+    public void ATextInTwoFontsKeepsItsLinesBesideTheReportsClock(string source)
+    {
+        var differ = new List<int>();
+        for (int width = 1500; width <= 5000; width += 50)
+        {
+            var text = new Majorsilence.Crystal.Model.Objects.TextObject
+            {
+                Name = "Head", Text = $"Statement {{{source}}}\nSecond line", Bounds = new(0, 0, width, 700),
+                Format = new() { FontName = "Arial", FontSize = 10 },
+                Runs = [new($"Statement {{{source}}}\n", "Arial", 12, true, false, false), new("Second line", "Arial", 9, false, false, false)]
+            };
+            var report = new ReportDefinition { Sections = [new Section { Type = SectionType.ReportHeader, HeightTwips = 700, Objects = [text] }] };
+            var layout = new ReportLayout(9000, []) { Inputs = ReportDocument.Open(Sample("CustomerStatement.rpt")).Layout.Inputs };
+            int Boxes(bool named)
+            {
+                using var specials = new PrintSpecialFields();
+                if (named) specials.Mark(report, layout, new(2026, 12, 23));
+                string rdl = new Majorsilence.Crystal.Converter.RdlConverter().Convert(report);
+                Assert.Equal(named, !rdl.Contains("ExecutionTime", StringComparison.Ordinal));
+                return rdl.Split("<Textbox ").Length;
+            }
+            if (Boxes(named: false) != Boxes(named: true)) differ.Add(width);
+        }
+        Assert.True(differ.Count <= 1, string.Join(" ", differ));
+    }
+
+    [Theory]
+    [InlineData("th-TH")]
+    [InlineData("fa-IR")]
+    public async Task TheReportsClockInTextIsTheSameMomentInEveryCalendar(string culture)
+    {
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"reportDate":"2026-12-23","reportTime":"23:04:05","rows":[{"customer.customer_id":1,"customer.name":"Marker"}],"subreports":{"/1":[]}}""")!;
+        byte[] report = TextWith("Print Date", "Print Time");
+        var moment = new DateTime(2026, 12, 23, 23, 4, 5);
+        System.Globalization.CultureInfo.CurrentCulture = new(culture);
+        string text = string.Concat((await Pages(report, data)).SelectMany(p => p.Letters).Select(l => l.Value).Where(v => !string.IsNullOrWhiteSpace(v)));
+        // The year is 2569 in Thailand and 1405 in Iran.
+        Assert.DoesNotContain("2026", moment.ToString("d"));
+        Assert.Contains(moment.ToString("d"), text);
     }
 
     [Theory]

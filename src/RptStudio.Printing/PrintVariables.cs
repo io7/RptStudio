@@ -136,7 +136,8 @@ internal sealed partial class PrintVariables
     // The number format and language of each total page count that stands alone.
     private readonly List<(string? Format, string? Language)> pageCounts = [];
     // Stand for the page number and the page count until the pages are complete.
-    private const char PageMark = '\uE0F1', CountMark = '\uE0F2', EndMark = '\uE0F3';
+    internal const char PageMark = '\uE0F1', CountMark = '\uE0F2';
+    private const char EndMark = '\uE0F3';
 
     // A page number or count that is the whole value or one part of a joined text.
     [GeneratedRegex(@"(?<=^=?|& |Replace\(CStr\()Globals!(?:TotalPages|PageNumber)(?=\)| &|$)")]
@@ -1170,9 +1171,13 @@ internal sealed partial class PrintVariables
                     string index = text.Bookmark[pageLabel.Length..start], printed = text.Bookmark[(start + 1)..end];
                     text.Bookmark = end + 1 < text.Bookmark.Length ? text.Bookmark[(end + 1)..] : null!;
                     if (string.IsNullOrEmpty(text.Text)) continue;
-                    var (format, language) = index.Length == 0 ? default : pageCounts[int.Parse(index, CultureInfo.InvariantCulture)];
-                    text.Text = printed.Replace(PageMark.ToString(), label.Number.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                        .Replace(CountMark.ToString(), Format(JsonSerializer.SerializeToElement(label.Count), format, language), StringComparison.Ordinal);
+                    if (index.Length == 0)
+                    {
+                        text.Text = PrintPageCaption.Fill(text.Text, printed, mark => (mark == PageMark ? label.Number : label.Count).ToString(CultureInfo.InvariantCulture));
+                        continue;
+                    }
+                    var (format, language) = pageCounts[int.Parse(index, CultureInfo.InvariantCulture)];
+                    text.Text = Format(JsonSerializer.SerializeToElement(label.Count), format, language);
                 }
             }
             if (scripts.Count == 0) return;

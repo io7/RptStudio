@@ -393,8 +393,8 @@ internal sealed partial class GroupDrawingPrint
             var shared = level.ChildFooter >= 0 ? null : EndMark(endRows, ns);
             var endBand = level.ChildFooter >= 0 ? ChildFooterBand(tableGroup, ns, level.ChildFooter, endHeight)
                 : shared ?? EndpointBand(endRows, ns, endHeight, formatted, out wrap, growing: true);
-            if (endBand == null || (shared == null && (endBand.Element(ns + "ToolTip") != null || endBand.Element(ns + "ZIndex") != null)) ||
-                (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
+            if (endBand == null || (shared == null && (endBand.Element(ns + "ToolTip") != null || endBand.Element(ns + "ZIndex") != null ||
+                    (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null))) ||
                 endBand.DescendantsAndSelf().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"))
                 continue;
             var endRow = endBand.Ancestors(ns + "TableRow").First();
@@ -701,7 +701,7 @@ internal sealed partial class GroupDrawingPrint
     // FullFooterCounterSpan), each with a text box in its first cell. A footer whose first cell
     // holds a picture is not measured; that SP40 draws to it as well is an inference.
     // With growing set, a row with a cell that can grow gives its printed top: an empty cell or
-    // the text box of the first cell that cannot grow.
+    // the text box of the first cell that cannot grow and that no conditional format addresses.
     private static XElement? EndpointBand(XElement? band, XNamespace ns, int heightTwips, HashSet<string> formatted, out bool wrap,
         bool countedChild = false, bool growing = false)
     {
@@ -713,7 +713,8 @@ internal sealed partial class GroupDrawingPrint
         if (Unsized(row) && (!growing || HoldsRegion(row))) return null;
         var item = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements()))
-            .FirstOrDefault(box => box?.Name == ns + "Textbox" && box.Element(ns + "Top") == null && box.Element(ns + "Height") == null && !Unsized(box));
+            .FirstOrDefault(box => box?.Name == ns + "Textbox" && box.Element(ns + "Top") == null && box.Element(ns + "Height") == null && !Unsized(box) &&
+                !(Unsized(row) && formatted.Contains((string?)box.Attribute("Name") ?? "")));
         wrap = item is not null;
         return item;
     }
@@ -726,12 +727,14 @@ internal sealed partial class GroupDrawingPrint
 
     // Put a styleless band in the place of a text box that fills its table cell, and the text
     // box inside it at the cell's size, so the text prints where it printed in the cell. This
-    // is the layout the converter writes for a section printed as one band. Null, with nothing
-    // changed, when the cell's size is not known.
+    // is the layout the converter writes for a section printed as one band. In a row that can
+    // grow, the band takes the cell's fill and borders, which follow the row's printed height.
+    // Null, with nothing changed, when the cell's size is not known.
     private static XElement? WrapInBand(XElement box, XNamespace ns)
     {
         double width = PrintLineLimits.FrameWidth(box);
-        if (width <= 0 || box.Ancestors(ns + "TableRow").FirstOrDefault()?.Element(ns + "Height")?.Value is not { } height)
+        var row = box.Ancestors(ns + "TableRow").FirstOrDefault();
+        if (width <= 0 || row?.Element(ns + "Height")?.Value is not { } height)
             return null;
         var names = box.Document!.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
@@ -744,6 +747,11 @@ internal sealed partial class GroupDrawingPrint
         box.SetElementValue(ns + "Width", width.ToString("R", CultureInfo.InvariantCulture) + "pt");
         box.SetElementValue(ns + "Height", height);
         band.Add(new XElement(ns + "ReportItems", box));
+        if (Unsized(row) && box.Element(ns + "Style")?.Elements().Where(e => e.Name.LocalName is "BackgroundColor" or "BorderStyle" or "BorderColor" or "BorderWidth").ToArray() is { Length: > 0 } frame)
+        {
+            foreach (var part in frame) part.Remove();
+            band.AddFirst(new XElement(ns + "Style", frame));
+        }
         return band;
     }
 

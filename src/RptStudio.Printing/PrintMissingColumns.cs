@@ -43,6 +43,8 @@ internal static partial class PrintMissingColumns
             }
             foreach (var sub in Printed(definition).OfType<SubreportObject>())
             {
+                // The page has only the link. The preview that it opens gives its own warnings.
+                if (sub.OnDemand) continue;
                 string childPath = PrintData.ChildScope(path, sub);
                 if (sub.Report == null || scope.Subreports.FirstOrDefault(s => s.Id == childPath) is not { } child) continue;
                 string? key = data.SubreportData.Keys.FirstOrDefault(k => PrintData.Matches(sub, childPath, k));
@@ -70,7 +72,7 @@ internal static partial class PrintMissingColumns
 
     private static IEnumerable<string> Missing(ReportDefinition report, DataTable rows) =>
         rows.ExtendedProperties[Property] as HashSet<string> ??
-        Columns(report).Select(Source).Where(s => PrintData.FindColumn(rows, s) == null);
+        Columns(report).Where(f => !rows.Columns.Contains(Source(f)) && !rows.Columns.Contains(f.ColumnName)).Select(Source);
 
     // The general parser also reads a running total named Entry.Amount as column Amount of table #Entry.
     private static IEnumerable<DatabaseField> Columns(ReportDefinition report)
@@ -86,6 +88,7 @@ internal static partial class PrintMissingColumns
         // Fields that choose lines or make totals, and fields that are only printed.
         private readonly HashSet<string> deciding = new(Names), printed = new(Names);
         private readonly ILookup<string, string> columns = Columns(report).ToLookup(f => f.ColumnName, Source, Names);
+        private readonly HashSet<string> sources = Columns(report).Select(Source).ToHashSet(Names);
         private List<(ReportFormula Formula, bool Decides)> pending = [];
 
         internal IReadOnlySet<string> Fields(bool all, bool savedSelection)
@@ -131,12 +134,12 @@ internal static partial class PrintMissingColumns
                     foreach (string formula in item.Chart?.FormulaInputs ?? []) Field(formula, true);
                     // A placement keeps the table name that the converted model drops.
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
-                    else if (item.Kind == "Field") Field(item.Binding, false);
+                    else if (item.Kind is "Field" or "BLOB field" && item.PlacedSpecial == null) Field(item.Binding, false);
                     foreach (var rule in item.AppliedFormatRules) Formula(rule.Expression, false);
                     if (item.StoredSuppression is { } suppression) Formula(suppression, false);
                     foreach (var element in item.TextElements ?? [])
                     {
-                        if (element.IsField) Formula(new(element.Text), false);
+                        if (element.IsField && !PrintSpecialFields.IsName(element.Text.Trim('{', '}'))) Formula(new(element.Text), false);
                         foreach (var rule in element.FontRules) Formula(rule.Expression, false);
                     }
                 }
@@ -156,12 +159,12 @@ internal static partial class PrintMissingColumns
 
             void Field(string? name, bool decides)
             {
+                name = name?.Trim('{', '}');
                 if (string.IsNullOrWhiteSpace(name)) return;
-                name = name.Trim('{', '}');
                 // "Sum of invoice.amount" and "Nth largest (N = 2) of invoice.amount" total the last field.
-                int of = name[0] is '@' or '#' or '?' ? -1 : name.LastIndexOf(" of ", StringComparison.Ordinal);
-                if (of >= 0) name = name[(of + 4)..];
-                if (of >= 0 || name[0] == '#') decides = true;
+                string totaled = Totaled(name);
+                if (totaled != name || name[0] == '#') decides = true;
+                name = totaled;
                 if (!(decides ? deciding : printed).Add(name)) return;
                 // Charts and cross-tabs name a column without its table. The print then reads the first table that has it.
                 if (!name.Contains('.')) (decides ? deciding : printed).UnionWith(columns[name].Take(1));
@@ -176,9 +179,17 @@ internal static partial class PrintMissingColumns
                 foreach (var total in totals[name])
                 {
                     foreach (string? condition in new[] { total.EvaluateCondition, total.ResetCondition })
-                        if (condition?.Contains('{') == true) Formula(new(condition), true);
+                        if (condition?.Contains('{') == true) Formula(new(condition, layout.BasicConditions.Contains(condition)), true);
                         else Field(condition, true);
                 }
+            }
+
+            // A column can have " of " in its own name.
+            string Totaled(string name)
+            {
+                while (name is not ['@' or '#' or '?', ..] && !sources.Contains(name) && !columns.Contains(name) &&
+                    name.IndexOf(" of ", StringComparison.Ordinal) is >= 0 and var of && name.Length > of + 4) name = name[(of + 4)..];
+                return name;
             }
 
             bool Assigns(string name, HashSet<string> seen) => seen.Add(name) && layout.Formulas.TryGetValue(name, out var formula) &&

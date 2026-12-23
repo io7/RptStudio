@@ -5,6 +5,7 @@ using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
@@ -25,6 +26,13 @@ internal sealed class PrintSpecialFields : IDisposable
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
     private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
+
+    private const string RdlType = "RptStudio.Printing.PrintSpecialFields";
+    static PrintSpecialFields() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintSpecialFields));
+
+    // The RDL expression parser binds registered static methods by their public signatures. Its own CDate reads
+    // a year in the calendar of the print's culture.
+    public static DateTime At(string moment) => DateTime.ParseExact(moment, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
 
@@ -64,7 +72,7 @@ internal sealed class PrintSpecialFields : IDisposable
                     if (names.TryGetValue(source, out string? known)) return known;
                     string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
                     return names[source] = "@" + Add(report, source, Moment(source, layout, printed, format) ??
-                        (format == null ? null : Formatted("Globals!ExecutionTime", format)));
+                        (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(report, source, taken));
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
@@ -82,7 +90,7 @@ internal sealed class PrintSpecialFields : IDisposable
                 PrintDateAndTime.From(clock) is { Date: { } date, Time: { } time } => date + " " + time,
             _ => null
         };
-        return moment == null ? null : Formatted($"CDate(\"{moment}\")", format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
+        return moment == null ? null : Formatted($"{RdlType}.At(\"{moment}\")", format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
     }
 
     private static string Formatted(string value, string format) => $"Format({value}, \"{format.Replace("\"", "\"\"")}\")";
@@ -96,9 +104,24 @@ internal sealed class PrintSpecialFields : IDisposable
         band.Objects[index] = replacement;
     }
 
-    private string Add(ReportDefinition report, string source, string? expression)
+    // The converter measures a text with its field names to see whether a line fits its box. So a name in
+    // text is about as wide as the special field's own name, in the proportions of a common font.
+    private string NameInText(ReportDefinition report, string source, HashSet<string> taken)
     {
-        string name = prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
+        double width = source.Sum(c => "fijlrtI ".Contains(c) ? .27 : c is 'M' or 'm' ? .83 : char.IsUpper(c) ? .69 : .55) - 1.02; // The mark @ is wide.
+        int digits = Math.Max(4, (int)(width / .55) - 1);
+        string narrow = width - (digits + 1) * .55 > .05 ? "i" : "";
+        while (true)
+        {
+            string name = "h" + string.Concat(Enumerable.Range(0, digits).Select(_ => (char)('0' + Random.Shared.Next(10)))) + narrow;
+            if (!taken.Contains(name) && aliases.All(a => a.Name != name) &&
+                !report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Any(t => t.Text.Contains(name, StringComparison.OrdinalIgnoreCase))) return name;
+        }
+    }
+
+    private string Add(ReportDefinition report, string source, string? expression, string? name = null)
+    {
+        name ??= prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
         expression ??= Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
         bool counts = expression.Contains("RowNumber(", StringComparison.Ordinal);
         // The converter keeps a formula that reads no data in its page band and moves one that counts
@@ -119,14 +142,16 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private string Rewrite(string rdl)
     {
-        if (!rdl.Contains(prefix, StringComparison.Ordinal)) return rdl;
+        if (!aliases.Any(a => rdl.Contains(a.Name, StringComparison.Ordinal))) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var ns = doc.Root!.Name.Namespace;
-        doc.Descendants(ns + "Field").Where(f => ((string?)f.Attribute("Name"))?.StartsWith(prefix, StringComparison.Ordinal) == true).Remove();
+        var names = aliases.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+        doc.Descendants(ns + "Field").Where(f => names.Contains((string?)f.Attribute("Name") ?? "")).Remove();
         var counters = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var text in doc.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains(prefix, StringComparison.Ordinal)).ToArray())
+        foreach (var text in doc.DescendantNodes().OfType<XText>().ToArray())
             foreach (var alias in aliases)
             {
+                if (!text.Value.Contains(alias.Name, StringComparison.Ordinal)) continue;
                 string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Name + "\")", unread = "{@" + alias.Name + "}";
                 // The converter writes the text in some cells of a group footer as it stands, with the field's name in it.
                 if (text.Value.Contains(unread, StringComparison.Ordinal))
