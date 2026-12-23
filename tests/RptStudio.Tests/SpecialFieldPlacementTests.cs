@@ -360,14 +360,16 @@ public sealed class SpecialFieldPlacementTests
             .Select(w => Math.Round(w.BoundingBox.Bottom)).Distinct().Count());
     }
 
-    [Fact]
-    public async Task ATextThatOnlyReadsLikePageNOfMKeepsItsLineLimit()
+    [Theory]
+    [InlineData("{?Prefix} {Page Number} of {Total Page Count}", "false")]
+    [InlineData("Page {Page Number} of {Total Page Count}", "true")]
+    public async Task ATextThatOnlyReadsLikePageNOfMKeepsItsLineLimit(string caption, string struck)
     {
         byte[] report = WithParameter(Sample("BasicSyntax.rpt"), "", "Prefix");
         int header = Section(ReportDocument.Open(report).Layout, "Report header");
-        report = ReportDocument.Open(report).InsertControl(new("", header, "Text", "Caption", new(0, 0, 800, 480), "{?Prefix} {Page Number} of {Total Page Count}"));
+        report = ReportDocument.Open(report).InsertControl(new("", header, "Text", "Caption", new(0, 0, 800, 480), caption));
         var text = ReportDocument.Open(report).Layout.Sections[header].Objects.Single(o => o.Name == "Caption");
-        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true"), new PropertyEdit("MaxLines", "1"),
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true"), new PropertyEdit("MaxLines", "1"), new PropertyEdit("Strikeout", struck),
             .. new[] { "LeftLine", "RightLine", "TopLine", "BottomLine" }.Select(side => new PropertyEdit(side, "1"))]));
         var page = Assert.Single(await Pages(report, System.Text.Json.Nodes.JsonNode.Parse("""{"rows":[{"name":"Alder","tier":"Key","credit_limit":1}],"parameters":{"Prefix":"Page"}}""")!));
         var words = page.GetWords().Select(w => w.Text).ToArray();

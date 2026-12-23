@@ -171,6 +171,7 @@ internal sealed partial class PrintVariables
             string value = label.Element(ns + "Value")!.Value;
             // The marks for a decorated text are read after this one.
             string rest = label.Element(ns + "Bookmark") is { } mark ? $"({mark.Value[1..]})" : "\"\"";
+            bool special = value == PageNofM && label.Element(ns + "Bookmark") == null;
             if (value == "=Globals!TotalPages")
             {
                 label.SetElementValue(ns + "Bookmark", FormattableString.Invariant($"=\"{plan.pageLabel}{plan.pageCounts.Count}|{CountMark}{EndMark}\" & {rest}"));
@@ -178,9 +179,9 @@ internal sealed partial class PrintVariables
                 plan.pageCounts.Add((style?.Element(ns + "Format")?.Value, style?.Element(ns + "Language")?.Value));
             }
             // The text with the numbers of the layout goes along, to tell a whole text from one that is cut.
-            // The special field Page N of M goes without it and always prints whole.
+            // The special field Page N of M without a decoration goes without it and always prints whole.
             else label.SetElementValue(ns + "Bookmark", $"=\"{plan.pageLabel}|\" & " + JoinedPages().Replace(value[1..],
-                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {(value == PageNofM ? "\"\"" : value[1..])} & \"{EndMark}\" & {rest}");
+                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {(special ? "\"\"" : value[1..])} & \"{EndMark}\" & {rest}");
         }
         main = doc.ToString(SaveOptions.DisableFormatting);
         return plan;

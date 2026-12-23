@@ -19,7 +19,7 @@ namespace RptStudio.Printing;
 // become a column. The same name gives it one.
 internal sealed class PrintSpecialFields : IDisposable
 {
-    private sealed record Alias(string Name, string Expression, bool CountsRecords);
+    private sealed record Alias(string Name, string Value, string Expression, bool CountsRecords);
 
     private const int LongestName = 17; // Modification Date
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
@@ -132,15 +132,16 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private string Add(ReportDefinition report, string source, string? expression, string? name = null)
     {
-        name ??= prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
+        string value = prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
+        name ??= value;
         expression ??= Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
         bool counts = expression.Contains("RowNumber(", StringComparison.Ordinal);
         // The converter keeps a formula that reads no data in its page band and moves one that counts
         // records into the table, as it does with the special fields themselves.
-        var field = new FormulaField { Name = name, FormulaText = counts ? "Record Number" : "\"" + name + "\"" };
+        var field = new FormulaField { Name = name, FormulaText = counts ? "Record Number" : "\"" + value + "\"" };
         report.Fields.Add(field);
         fields.Add((report, field));
-        aliases.Add(new(name, expression, counts));
+        aliases.Add(new(name, value, expression, counts));
         return name;
     }
 
@@ -153,7 +154,7 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private string Rewrite(string rdl)
     {
-        if (!aliases.Any(a => rdl.Contains(a.Name, StringComparison.Ordinal))) return rdl;
+        if (!aliases.Any(a => rdl.Contains(a.Name, StringComparison.Ordinal) || rdl.Contains(a.Value, StringComparison.Ordinal))) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var ns = doc.Root!.Name.Namespace;
         var names = aliases.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
@@ -162,8 +163,8 @@ internal sealed class PrintSpecialFields : IDisposable
         foreach (var text in doc.DescendantNodes().OfType<XText>().ToArray())
             foreach (var alias in aliases)
             {
-                if (!text.Value.Contains(alias.Name, StringComparison.Ordinal)) continue;
-                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Name + "\")", unread = "{@" + alias.Name + "}";
+                if (!text.Value.Contains(alias.Name, StringComparison.Ordinal) && !text.Value.Contains(alias.Value, StringComparison.Ordinal)) continue;
+                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Value + "\")", unread = "{@" + alias.Name + "}";
                 // The converter writes the text in some cells of a group footer as it stands, with the field's name in it.
                 if (text.Value.Contains(unread, StringComparison.Ordinal))
                 {
