@@ -89,7 +89,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, rangeNames, printClock);
+        var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock);
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();

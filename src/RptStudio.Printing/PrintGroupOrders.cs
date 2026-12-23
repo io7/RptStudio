@@ -39,8 +39,7 @@ internal static partial class PrintGroupOrders
 
     /// <summary>Gives each group with an order formula the order that the formula returns. One that cannot decide
     /// the order for the whole report is named, and its group keeps the stored order.</summary>
-    internal static IReadOnlyList<string> ApplyFormulas(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlySet<string> ranges, PrintClock clock)
+    internal static IReadOnlyList<string> ApplyFormulas(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, PrintClock clock)
     {
         var warnings = new List<string>();
         Dictionary<ReportDefinition, List<Placement>>? placements = null;
@@ -49,7 +48,7 @@ internal static partial class PrintGroupOrders
             {
                 if (definition.Groups[i] is not { TopN: null } group || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
                 if (placements == null) Place(report, new(data.Parameters.ToDictionary(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), placements = []);
-                var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), definition, placements[definition], scope.Layout, ranges, clock);
+                var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), definition, placements[definition], scope.Layout, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
                 if (problem != null)
                     warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in its stored order, {(stored switch { GroupSortOrder.Descending => "descending",
@@ -81,8 +80,7 @@ internal static partial class PrintGroupOrders
         }
     }
 
-    private static (GroupSortOrder? Order, string? Problem) Evaluate(ReportFormula formula, ReportDefinition definition, List<Placement> placements, ReportLayout layout,
-        IReadOnlySet<string> ranges, PrintClock clock)
+    private static (GroupSortOrder? Order, string? Problem) Evaluate(ReportFormula formula, ReportDefinition definition, List<Placement> placements, ReportLayout layout, PrintClock clock)
     {
         var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
         if (checks.FirstOrDefault(c => c.Error != null) is { Error: { } invalid }) return (null, $"is not valid: {invalid.TrimEnd('.')}.");
@@ -95,17 +93,19 @@ internal static partial class PrintGroupOrders
         if (used.FirstOrDefault(name => placements.Any(p => p.Linked.Contains(name, StringComparer.OrdinalIgnoreCase))) is { } link)
             return (null, $"reads {{?{link}}}, which the main report sets for each record.");
 
-        string[] supplied = placements.Select(p => JsonSerializer.Serialize(ReadTimeFormulas.Parameters(definition, used, p.Values, ranges))).Distinct().ToArray();
+        // The print converts a number or a Boolean that comes as a text.
+        object? Supplied(string name, object? value) => value is string && definition.Fields.OfType<ParameterField>()
+                .FirstOrDefault(p => p.Name.TrimStart('?').Equals(name, StringComparison.OrdinalIgnoreCase)) is { } field &&
+            ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] }, new Dictionary<string, object?> { [field.Name] = value })
+                .Values?[RdlConverter.ParameterRdlName(field)] is { } typed and not DateTime ? typed : value;
+        string[] supplied = placements.Select(p => JsonSerializer.Serialize(used.Where(p.Values.ContainsKey).ToDictionary(name => "?" + name, name => Supplied(name, p.Values[name])))).Distinct().ToArray();
         // One order holds for every placement of a subreport.
         if (supplied.Length > 1) return (null, "reads a parameter that has different values where the subreport is placed.");
         JsonElement raw;
         try
         {
-            // The print has already bound the ranges and the lists.
-            var values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(supplied[0])!;
-            var bound = values.Where(p => ranges.Contains(p.Key[1..])).ToArray();
-            raw = JsonSerializer.SerializeToElement(values.Except(bound).ToDictionary());
-            raw = layout.Inputs?.Bind(raw, JsonSerializer.SerializeToElement(bound.ToDictionary())) ?? JsonSerializer.SerializeToElement(values);
+            raw = JsonSerializer.Deserialize<JsonElement>(supplied[0]);
+            raw = layout.Inputs?.Bind(raw) ?? raw;
         }
         catch (ArgumentException e)
         {
@@ -221,9 +221,9 @@ internal static partial class PrintGroupOrders
     }
 
     // A formula names a group by its field: Sum({amount}, {region}) or GroupName({region}).
-    [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|\b(?<name>[a-z]+)\s*\((?<arguments>(?:[^(){}""']|\{[^{}]*\}|""(?:""""|[^""])*"")*)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|\b(?<name>[a-z]+)\s*\((?<arguments>(?:[^(){}""']|\{[^{}]*\}|""(?:""""|[^""])*""|'(?:''|[^'])*')*)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Call();
-    [GeneratedRegex(@"(?<=^|,)(?<before>\s*\{)(?<field>[^{}]*)(?=\}\s*(?:,\s*""(?<period>[^""]*)""\s*)?(?:,|$))")]
+    [GeneratedRegex(@"(?<=^|,)(?<before>\s*\{)(?<field>[^{}]*)(?=\}\s*(?:,\s*(?:""(?<period>[^""]*)""|'(?<period>[^']*)')\s*)?(?:,|$))")]
     private static partial Regex FieldArgument();
 
     // The first argument that names a group. Two fields or a number and a field come before it in some summaries.
@@ -249,7 +249,7 @@ internal static partial class PrintGroupOrders
     });
 
     private static int Position(string before) => Quoted().Replace(before, "").Count(c => c == ',');
-    [GeneratedRegex(@"\{[^{}]*\}|""(?:""""|[^""])*""")]
+    [GeneratedRegex(@"\{[^{}]*\}|""(?:""""|[^""])*""|'(?:''|[^'])*'")]
     private static partial Regex Quoted();
 
     /// <summary>Lets the formulas that name a group by its field find it by the column it now breaks on.</summary>

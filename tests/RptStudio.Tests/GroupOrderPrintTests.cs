@@ -324,21 +324,23 @@ public sealed class GroupOrderPrintTests
         Assert.Equal("West South North East Center", string.Join(" ", (await Lines(report, rows)).Where(l => char.IsLetter(l[0]))));
     }
 
-    // A number can come as a text, and a range has already been read for the record selection.
-    [Fact]
-    public async Task AnOrderFormulaReadsATextNumberAndARange()
+    // The order formula gets each kind of parameter value as a formula on the page gets it.
+    [Theory]
+    [InlineData("Number", "Discrete", "\"1\"", "{?P} = 1")]
+    [InlineData("Number", "Discrete", "1", "{?P} = 1")]
+    [InlineData("Boolean", "Discrete", "\"true\"", "{?P}")]
+    [InlineData("String", "Discrete", "\"1\"", "{?P} + '2' = '12'")]
+    [InlineData("Currency", "Discrete", "\"12.5\"", "{?P} > 12")]
+    [InlineData("Currency", "Range", "{\"lower\":12.5}", "ToText(Minimum({?P})) = ToText($12.50)")]
+    [InlineData("Date", "Range", "{\"lower\":\"2026-02-05\"}", "Date (2026, 2, 6) In {?P}")]
+    public async Task AnOrderFormulaReadsAParameterAsAPrintedFormulaDoes(string type, string kind, string value, string condition)
     {
-        var number = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Sort", Type = "Number" }));
-        var range = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Window", Type = "Time", ValueKind = "Range" }));
-        foreach (var (file, formula, name, value) in new (byte[], string, string, object)[]
-        {
-            (number, "{?Sort}", "Sort", "1"),
-            (range, "If HasLowerBound({?Window}) Then crDescendingOrder Else crAscendingOrder", "Window", new { lower = "2026-02-05T08:30:00" })
-        })
-        {
-            var rows = Rows(Records.Where(r => r.Region != null), new Dictionary<string, object> { [name] = value });
-            Assert.Equal("West South North East Center", string.Join(" ", (await Lines(SetOrder(file, "Formula", new() { Formula = formula }), rows)).Where(l => char.IsLetter(l[0]))));
-        }
+        var report = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "P", Type = type, ValueKind = kind }));
+        report = Place(Script(report, "Shown", $"If {condition} Then 'yes' Else 'no'"), "Group footer", "@Shown", "Formula");
+        report = SetOrder(report, "Formula", new() { Formula = $"If {condition} Then crDescendingOrder Else crAscendingOrder" });
+        var lines = await Lines(report, Rows(Records.Where(r => r.Region != null), new Dictionary<string, object> { ["P"] = JsonSerializer.Deserialize<JsonElement>(value) }));
+        Assert.Equal(5, lines.Count(l => l.EndsWith("yes", StringComparison.Ordinal)));
+        Assert.Equal("West South North East Center", string.Join(" ", lines.Where(l => char.IsLetter(l[0]) && l != "yes")));
     }
 
     // "Convert database NULL values to default" is the fifth byte of the report options.
@@ -458,6 +460,14 @@ public sealed class GroupOrderPrintTests
         var report = SetOrder(Script(Report(), "Label", "GroupName({ledger.region})"), "Specified", Regions);
         report = Select(report, "{@Label} = \"Near\"");
         Assert.Equal(["Near", "1.00", "3.00", "40.00"], await Lines(report));
+    }
+
+    [Fact]
+    public async Task ABlankIntervalNamesTheGroup()
+    {
+        var report = Script(Report(), "Label", "If Sum ({ledger.amount}) > 0 Then GroupName ({ledger.region}, ' ') Else ''");
+        report = SetOrder(Place(report, "Group footer", "@Label", "Formula"), "Specified", Regions);
+        Assert.Equal(3, (await Lines(report)).Count(l => l.EndsWith(" Near", StringComparison.Ordinal) || l.EndsWith(" North", StringComparison.Ordinal) || l.EndsWith(" The rest", StringComparison.Ordinal)));
     }
 
     // The name of a number that keeps its own group is the same as in an ordinary group, printed and in a selection.

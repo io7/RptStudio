@@ -86,13 +86,16 @@ internal static class PrintGroupNames
             string qualified = named?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
             string column = qualified.StartsWith('@') ? qualified : qualified[(qualified.IndexOf('.') + 1)..];
             return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) &&
-                (string.IsNullOrWhiteSpace(field.Period) || IsPeriod(named?.Condition ?? g.Condition, field.Period));
+                IsPeriod(named?.Condition ?? g.Condition, field.Period);
         }).ToArray();
     }
 
-    // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval.
-    internal static bool IsPeriod(GroupCondition condition, string period) =>
-        condition.ToString().Equals(period.Replace(" ", "").Replace("/", ""), StringComparison.OrdinalIgnoreCase);
+    // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval. A blank one names any.
+    internal static bool IsPeriod(GroupCondition condition, string period)
+    {
+        period = period.Replace(" ", "").Replace("/", "");
+        return period.Length == 0 || condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static string Expression(FormulaEngine.GroupField field, ReportDefinition report, XElement table)
     {

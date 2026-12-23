@@ -141,7 +141,7 @@ internal sealed class ReadTimeFormulas
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
         IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock)
     {
-        var parameters = Parameters(definition, fields.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]), supplied, ranges);
+        var parameters = Parameters(definition, fields, supplied, ranges);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
             .Select(c => c.ColumnName).ToArray();
         var rows = table.Rows.Cast<DataRow>().ToArray();
@@ -249,11 +249,10 @@ internal sealed class ReadTimeFormulas
         return (order, early);
     }
 
-    /// <summary>The values of the parameters that a report's formulas use, as the formula engine reads them, each under its name with "?".</summary>
-    internal static Dictionary<string, object?> Parameters(ReportDefinition report, IEnumerable<string> used,
+    private static Dictionary<string, object?> Parameters(ReportDefinition report, List<Field> order,
         IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges)
     {
-        var usedParameters = used.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var supplied = values.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var declared = report.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
         foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
