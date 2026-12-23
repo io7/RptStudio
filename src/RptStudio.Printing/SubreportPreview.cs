@@ -18,8 +18,10 @@ public static class SubreportPreview
         // from the original main report, including when the user opens a tab later.
         var startedAt = path[0]?.StartedAtUnixSeconds;
         var layout = ReportDocument.OpenForPrint(template);
-        var clock = PrintClock.Read(data, layout.FixedPrintClock,
-            startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : null);
+        DateTime? started = startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : null;
+        var clock = PrintClock.Read(data, layout.FixedPrintClock, started);
+        // The main print read this child's rows with its own.
+        var read = DataClock.Read(data, started ?? DateTime.Now);
         string scope = "";
         foreach (var target in path)
         {
@@ -44,7 +46,7 @@ public static class SubreportPreview
             bool hasAnswers = child.EnumerateEntries().Any(e => e.Name.StartsWith("ReportParametersStream ", StringComparison.Ordinal));
             data = ChildData(parsed.Report!, sub, data, target, layout, savedSelection, hasAnswers ? template : null);
         }
-        return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection, mainReport: false);
+        return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection, mainReport: false, dataRead: read);
     }
 
     private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target,

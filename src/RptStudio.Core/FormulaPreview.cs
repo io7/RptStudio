@@ -165,7 +165,8 @@ internal static partial class FormulaEngine
         catch (WasmtimeException ex) { throw AtLimit(new InvalidDataException("The formula preview exceeded its execution limits.", ex)); }
     }
 
-    internal static FormulaPreview Preview(ReportLayout layout, string json, IReadOnlyDictionary<string, JsonElement>? saved = null)
+    internal static FormulaPreview Preview(ReportLayout layout, string json, IReadOnlyDictionary<string, JsonElement>? saved = null,
+        string? reportPath = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
         using var data = JsonDocument.Parse(json);
@@ -173,15 +174,19 @@ internal static partial class FormulaEngine
         var row = data.RootElement;
         JsonElement supplied = default;
         PrintClock clock;
+        var read = DataClock.At(DateTime.Now);
         if (row.TryGetProperty("row", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object &&
-            (row.TryGetProperty("parameters", out _) || row.TryGetProperty("reportDate", out _) || row.TryGetProperty("reportTime", out _)) &&
-            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime" or "parameters"))
+            row.EnumerateObject().Count() > 1 &&
+            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime" or "dataDate" or "dataTime" or "parameters"))
         {
+            read = DataClock.Read(row, DateTime.Now);
             clock = PrintClock.Read(row, layout.FixedPrintClock);
             row.TryGetProperty("parameters", out supplied);
             row = wrapped;
         }
         else clock = PrintClock.Read(stored: layout.FixedPrintClock);
+        var values = new SpecialFieldValues(read, layout.Summary, reportPath);
+        layout = PlacedSpecialFields.Project(layout, layout.ParentParameters == null ? values : values.ForSubreport());
         layout.Inputs?.CheckRowAnswers(row);
         if (saved?.Count > 0 || supplied.ValueKind != JsonValueKind.Undefined)
         {
@@ -204,7 +209,7 @@ internal static partial class FormulaEngine
             row = JsonSerializer.SerializeToElement(fields);
         }
         var rules = new List<Rule>();
-        var diagnostics = new List<string>();
+        var diagnostics = PlacedSpecialFields.Warnings(layout).ToList();
         var byText = layout.Formulas.Values.ToLookup(f => f.Text);
         void Condition(string id, string? condition, string? field = null)
         {
@@ -263,7 +268,7 @@ internal static partial class FormulaEngine
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
-                    if (obj.PlacedClock.HasValue && obj.TemporalFormat is { } pattern && obj.TemporalDisplay == null)
+                    if (obj.PlacedFunction.HasValue && obj.TemporalFormat is { } pattern && obj.TemporalDisplay == null)
                         expression = "ToText(" + expression + ", \"" + pattern.Replace("\"", "\"\"") + "\")";
                     rules.Add(new($"v{i}/{j}", new(expression), field));
                 }

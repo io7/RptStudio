@@ -146,6 +146,6 @@ internal static class EditorWorker
     private static FormulaPreview PreviewRow(ReportDocument doc, EditorRequest request)
     {
         var row = request.Read<GridRequest>();
-        return doc.PreviewRow(row.Id, row.Data);
+        return doc.PreviewRow(row.Id, row.Data, row.File);
     }
 }

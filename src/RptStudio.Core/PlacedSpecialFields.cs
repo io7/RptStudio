@@ -1,0 +1,105 @@
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+
+namespace RptStudio.Core;
+
+// Route placed special fields that a formula function or a constant of the print gives through the same
+// typed evaluator as a Crystal formula. The generated names belong only to this preview. The designer and
+// saved report keep their native special-field declarations, including separate format and condition
+// records at each site.
+internal static class PlacedSpecialFields
+{
+    internal static ReportLayout Project(ReportLayout layout, SpecialFieldValues values, ReportDefinition? report = null)
+    {
+        layout = layout with { SpecialValues = values };
+        var sites = layout.Sections.SelectMany(band => band.Objects
+            .Where(o => o.PlacedFunction.HasValue && o.Binding?.StartsWith('@') == false).Select(o => (band.FileIndex, Object: o))).ToArray();
+        if (sites.Length == 0) return layout;
+
+        var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
+        var scripts = layout.Scripts.ToList();
+        var taken = layout.ReportFields.Select(f => f.Source.TrimStart('@', '?', '#'))
+            .Concat(layout.DatabaseFields.Select(f => f.Split('.')[^1])).Concat(formulas.Keys)
+            .Concat(layout.Scripts.Select(s => s.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (report != null) taken.UnionWith(report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')));
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var constants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var function in sites.Select(s => s.Object.PlacedFunction!.Value).DistinctBy(c => c.Function))
+        {
+            string root = "RptStudio" + function.Function;
+            string name = root;
+            for (int n = 1; !taken.Add(name); n++) name = root + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            names.Add(function.Function, "@" + name);
+            var (expression, type) = (function.Function, function.Type);
+            if (values.Constant(function.Function) is { } constant)
+            {
+                (expression, type) = SpecialFieldValues.Formula(constant);
+                constants.Add(name);
+            }
+            string kind = type switch { <= 6 => "Number", 9 => "Date", 10 => "Time", _ => "String" };
+            formulas.Add(name, new(expression) { ResultKind = ReportScripts.ResultKind(type) });
+            scripts.Add(new(-1, name, "Formula field", "Crystal", kind, expression));
+            report?.Fields.Add(new FormulaField { Name = name, FormulaText = expression, DateOnly = type == 9,
+                ResultType = kind switch { "Number" => "Float64", "String" => "String", _ => "DateTime" } });
+        }
+
+        if (report != null)
+        {
+            foreach (var (section, site) in sites)
+            {
+                var objects = report.Sections[section].Objects;
+                int index = site.PlacedFunction!.Value.ModelIndex;
+                var field = (FieldObject)objects[index];
+                objects[index] = new FieldObject { Name = field.Name, FieldName = names[site.PlacedFunction!.Value.Function],
+                    Bounds = field.Bounds, SuppressFormula = field.SuppressFormula,
+                    Format = site.NumberPattern is { } pattern ? field.Format with { FormatString = pattern } : field.Format,
+                    SuppressOverride = field.SuppressOverride, PercentageOfGroupLevel = field.PercentageOfGroupLevel };
+            }
+        }
+        return layout with { Formulas = formulas, Scripts = scripts, ConstantFormulas = constants, Sections = layout.Sections.Select(b => b with {
+            Objects = b.Objects.Select(o => o.PlacedFunction is not { } function ? o : values.Constant(function.Function) is "" && function.Type is 9 or 10
+                // Empty text takes no date or time format.
+                ? o with { Binding = names[function.Function], TemporalFormat = null, TemporalDisplay = null }
+                : o with { Binding = names[function.Function] }).ToArray()
+        }).ToArray() };
+    }
+
+    internal static ReportLayout ForPrinting(ReportLayout layout, ReportDefinition report, SpecialFieldValues values)
+    {
+        // Each embedded definition can be placed more than once. Project all distinct parsed
+        // instances, while choosing the same layout for repeated placements of one definition.
+        var projected = new Dictionary<ReportDefinition, ReportLayout>();
+        return Visit(layout, report, "");
+
+        ReportLayout Visit(ReportLayout scope, ReportDefinition definition, string path)
+        {
+            if (projected.TryGetValue(definition, out var prior)) return prior;
+            var result = Project(scope, path.Length == 0 ? values : values.ForSubreport(), definition);
+            if (scope.Subreports.Count > 0)
+            {
+                var placements = definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
+                    .Where(s => s.Report != null).ToLookup(s => FormattableString.Invariant($"{path}/{s.SubdocumentIndex}"));
+                var children = scope.Subreports.Select(child =>
+                {
+                    var nested = child.Layout;
+                    foreach (var placed in placements[child.Id]) nested = Visit(child.Layout, placed.Report!, child.Id);
+                    return ReferenceEquals(nested, child.Layout) ? child : child with { Layout = nested };
+                }).ToArray();
+                if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) result = result with { Subreports = children };
+            }
+            projected.Add(definition, result);
+            return result;
+        }
+    }
+
+    /// <summary>One message for each field, placed or in text, that prints nothing because its value is unknown.</summary>
+    internal static IEnumerable<string> Warnings(ReportLayout layout) =>
+        layout.Sections.SelectMany(s => s.Objects).SelectMany(Functions).Select(function => layout.SpecialValues?.Missing(function)).OfType<string>()
+            .Concat(layout.Subreports.SelectMany(child => Warnings(child.Layout))).Distinct(StringComparer.Ordinal);
+
+    private static IEnumerable<string> Functions(LayoutObject placed) => placed.PlacedFunction is { } function ? [function.Function]
+        : placed.Kind != "Text" || placed.Text?.Contains('{') != true ? []
+        : SpecialFieldFunction.Added.Where(name => placed.Text.Contains("{" + name + "}", StringComparison.OrdinalIgnoreCase))
+            .Select(name => SpecialFieldFunction.FindAdded(name)!.Value.Name);
+}

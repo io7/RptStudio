@@ -254,10 +254,12 @@ internal static partial class PrintScripts
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
         if (independentOnly)
         {
+            // A constant of this print has a value without a record too, as the clock has.
             bool hasClock = layout.Formulas.Values.Concat(layout.Functions.Values)
                 .Any(f => ClockToken().IsMatch(f.Text));
             fields = fields.Where(field =>
             {
+                if (layout.ConstantFormulas.Contains(field.Name)) return true;
                 var formula = layout.Formulas[field.Name];
                 bool selection = FormulaDependencies.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;

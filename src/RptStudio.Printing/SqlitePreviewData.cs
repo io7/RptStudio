@@ -34,7 +34,7 @@ internal static class SqlitePreviewData
     }
 
     internal static JsonDocument Read(string path, ReportDefinition report, JsonElement previous,
-        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictures = null)
+        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictures = null, DataClock? read = null)
     {
         using var connection = LocalDatabase(path);
         OpenReadOnly(connection);
@@ -43,6 +43,7 @@ internal static class SqlitePreviewData
         using var json = new Utf8JsonWriter(buffer);
         json.WriteStartObject();
         PrintData.WriteRefreshSettings(json, previous, includeSubreportParameters: true);
+        (read ?? DataClock.At(DateTime.Now)).Write(json);
         long cells = 0;
         int tables = WriteTables(report);
         var children = PrintData.ScopedSubreports(report).GroupBy(child =>

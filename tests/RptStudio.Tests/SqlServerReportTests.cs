@@ -218,7 +218,7 @@ public class SqlServerReportTests
             """);
         var first = """[{"Code":"Fictional","Region":"Ås","Credit":-10.42},{"Code":"Other","Region":"Ås","Credit":30.75}]""";
         using var data = SqlServerReportSource.PreviewData(first, Ledger, previous.RootElement);
-        Assert.Equal(["reportDate", "reportTime", "parameters", "tables"],
+        Assert.Equal(["reportDate", "reportTime", "parameters", "dataDate", "dataTime", "tables"],
             data.RootElement.EnumerateObject().Select(p => p.Name));
         Assert.Equal("15:23:11", data.RootElement.GetProperty("reportTime").GetString());
         Assert.DoesNotContain("Old", data.RootElement.GetRawText());

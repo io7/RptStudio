@@ -27,7 +27,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal string? NumberLanguage { get; init; }
     internal BooleanDisplay? BooleanDisplay { get; init; }
     internal TemporalDisplay? TemporalDisplay { get; init; }
-    internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
+    // The function that gives a placed special field its value (see PlacedSpecialFields).
+    internal (string Function, byte Type, int ModelIndex)? PlacedFunction { get; init; }
     // A placed running total's display format for each type its operation can give.
     internal IReadOnlyDictionary<byte, string?>? RunningTotalFormats { get; init; }
     internal (string Source, int ModelIndex)? RecoveredRunningTotal { get; init; }
@@ -201,6 +202,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }
+    internal SummaryInformation? Summary { get; init; }
+    // Set for one print or preview.
+    internal SpecialFieldValues? SpecialValues { get; init; }
+    internal IReadOnlySet<string> ConstantFormulas { get; init; } = new HashSet<string>();
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, bool readDefinitions) =>
         From(report, part, NativeLinkParameter.UniqueIds(part), null, readDefinitions ? NativeParameterAuthoring.LinkedIds(part) : null);
@@ -334,10 +339,16 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { RecordNumberIndex = modelIndex };
             if (obj is FieldObject { SummaryFunction: null } && control is { SpecialFieldSlot: not null, Reference: { } placedSpecial })
                 display = display with { PlacedSpecial = (placedSpecial, modelIndex) };
-            if (obj is FieldObject { SummaryFunction: null } && control?.SpecialFieldSlot is int slot &&
-                part.ReportFields.ClockField(slot, control.Reference) is { } clock)
-                display = display with { PlacedClock = (clock.Function, clock.Type, modelIndex),
-                    TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, clock.Type) };
+            // The converter prints the older form of the other special fields itself.
+            if (obj is FieldObject { SummaryFunction: null } && (control?.SpecialFieldSlot ??
+                    (SpecialFieldFunction.FindAdded(control?.Reference ?? "") == null ? null : control!.OlderSpecialFieldSlot)) is int slot &&
+                part.ReportFields.SpecialFunction(slot, control!.Reference) is { } special)
+                display = display with { PlacedFunction = (special.Name, special.Type, modelIndex),
+                    TemporalFormat = special.Type is not (9 or 10) ? null :
+                        Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, special.Type),
+                    // The parser gives a special field no number format. Its placement stores one.
+                    NumberPattern = special.Type > 7 ? null :
+                        NumberDisplay.Read(part.Records, control, special.Type, part.Formulas, obj.Format)?.StoredPattern(obj.Format) };
             if (obj is FieldObject { SummaryFunction: { } function } && control?.Reference is { } summary)
             {
                 display = display with { Detail = summary };

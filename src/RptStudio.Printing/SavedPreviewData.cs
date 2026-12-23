@@ -32,6 +32,8 @@ internal static class SavedPreviewData
         {
             writer.WriteStartObject();
             PrintData.WriteRefreshSettings(writer, previous, includeSubreportParameters: true);
+            // The report does not say when Crystal read them.
+            default(DataClock).Write(writer);
 
             if (targets.Length > 0)
             {

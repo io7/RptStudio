@@ -18,6 +18,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private readonly IServiceProvider site;
     private readonly TemplateView surface;
     private string moniker = "";
+    // The file that the report was opened from or last saved as, for its File Path and Name field.
+    private string? ReportPath => moniker.Length == 0 ? null : moniker;
     private string sourcePath = "";
     // Undo closures keep the deterministic design revision. The committed bytes also
     // contain the clocks from the last successful disk write.
@@ -123,7 +125,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), grid, json, measure).ConfigureAwait(false);
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
-        await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);
+        await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json, ReportPath).ConfigureAwait(false);
 
     private Task<string> CheckSuppressAsync(string id, string formula) =>
         EngineClient.CheckSuppressAsync(Working, id, formula);
@@ -136,7 +138,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         System.Threading.CancellationToken token)
     {
         var bytes = await PreviewBytesAsync().ConfigureAwait(false);
-        var result = await EngineClient.PrintAsync(bytes, json, ranges, sqlitePath, useSavedRows, sqlServer, token).ConfigureAwait(false);
+        var result = await EngineClient.PrintAsync(bytes, json, ranges, sqlitePath, useSavedRows, sqlServer, ReportPath, token).ConfigureAwait(false);
         result.Source = bytes;
         return result;
     }

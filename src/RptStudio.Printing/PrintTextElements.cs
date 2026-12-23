@@ -197,7 +197,8 @@ internal sealed class PrintTextElements
                         bool special = PrintSpecialFields.IsName(reference);
                         string field = FieldValue(null, run.Text + "</span>", special ? [] : fields, groups, report.ReportComments, report.ReportTitle,
                             special ? [] : parameters, format, e => HtmlValue(null, e));
-                        if (PrintSpecialFields.Moment(reference, layout, printed, format(reference)) is { } moment) field = $"={HtmlValue(null, moment)} & \"</span>\"";
+                        if ((PrintSpecialFields.IsGroupNumber(reference) ? PrintGroupNumbers.At(value) :
+                            PrintSpecialFields.Value(reference, layout, printed, format(reference))) is { } known) field = $"={HtmlValue(null, known)} & \"</span>\"";
                         // The converter has already removed row-dependent fields from the no-record copy.
                         // Keep that decision for other embedded fields and supply this named field at print time.
                         string? blank = null;

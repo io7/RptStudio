@@ -36,7 +36,7 @@ internal static class GridPreviewTables
         {
             switch (property.Name)
             {
-                case "tables" or "reportDate" or "reportTime": break;
+                case "tables" or "reportDate" or "reportTime" or "dataDate" or "dataTime": break;
                 case "parameters":
                     if (property.Value.ValueKind != JsonValueKind.Object)
                         throw new ArgumentException("Supply preview parameters as a JSON object.");

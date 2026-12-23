@@ -82,42 +82,9 @@ public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
     // With missing or untested metadata, ASCII identifiers and formulas are still unambiguous.
     internal static Encoding ArchiveEncoding(Storage root)
     {
-        if (root.TryOpenStream("\u0005SummaryInformation", out var stream))
-        {
-            using (stream)
-            {
-                if (stream.Length is >= 48 and <= 1024 * 1024)
-                {
-                    var data = new byte[(int)stream.Length];
-                    stream.ReadExactly(data);
-                    if (SummaryCodePage(data) == 1252)
-                        return CodePagesEncodingProvider.Instance.GetEncoding(1252, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
-                }
-            }
-        }
+        if (SummaryInformation.Bytes(root) is { } data && SummaryInformation.Property(data, 1, 2, 2) is { Length: 2 } page && // VT_I2
+            BinaryPrimitives.ReadUInt16LittleEndian(page) == 1252)
+            return CodePagesEncodingProvider.Instance.GetEncoding(1252, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
         return Encoding.GetEncoding(20127, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     }
-
-    private static int? SummaryCodePage(ReadOnlySpan<byte> data)
-    {
-        var summary = new Guid("f29f85e0-4ff9-1068-ab91-08002b27b3d9");
-        if (BinaryPrimitives.ReadUInt16LittleEndian(data) != 0xfffe || Int32(data[24..]) != 1 ||
-            new Guid(data.Slice(28, 16)) != summary) return null;
-        int start = Int32(data[44..]);
-        if (start < 48 || start > data.Length - 8) return null;
-        var set = data[start..];
-        int size = Int32(set), count = Int32(set[4..]);
-        if (size < 8 || size > set.Length || count < 0 || count > (size - 8) / 8) return null;
-        for (int i = 0; i < count; i++)
-        {
-            var property = set[(8 + i * 8)..];
-            if (Int32(property) != 1) continue;
-            int at = Int32(property[4..]);
-            if (at < 8 + 8 * count || at > size - 6 || Int32(set[at..]) != 2) return null; // VT_I2
-            return BinaryPrimitives.ReadUInt16LittleEndian(set[(at + 4)..]);
-        }
-        return null;
-    }
-
-    private static int Int32(ReadOnlySpan<byte> data) => BinaryPrimitives.ReadInt32LittleEndian(data);
 }

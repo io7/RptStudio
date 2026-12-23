@@ -22,7 +22,7 @@ internal static class PrintTemporalShapes
             foreach (var placed in band.Objects)
             {
                 if (placed.TemporalDisplay is not { SystemDefaults: true, FieldType: 9 } display ||
-                    display.NeedsFormatting || placed.PlacedClock != null) continue;
+                    display.NeedsFormatting || placed.PlacedFunction != null) continue;
                 if (objects.Where(o => o.Name == placed.Name && o.Bounds == placed.Bounds).Take(2).ToArray() is
                     [FieldObject { SummaryFunction: null, Format.FormatString: null or "d" } field])
                     field.Format = field.Format with { FormatString = shortDate };

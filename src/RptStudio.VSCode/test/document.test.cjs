@@ -599,6 +599,28 @@ test('parameter fields are created, edited, renamed and deleted with undo, and s
   await removed.undo();
   assert.deepEqual(definitions(doc.layout).map(d => d.name), ['Sales region']);
 });
+test('the file path field prints the path of the open file and stays blank without one', async t => {
+  const {uri} = await fixture(t);
+  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/BasicSyntax.rpt'),uri.fsPath);
+  const doc = await Report.open(uri);
+  await doc.insert({scope:'',section:0,kind:'Field',name:'FilePath',bindingKind:'Special',binding:'File Path and Name',
+    bounds:{left:0,top:0,width:9000,height:300}},doc.epoch);
+  const row = {'customer.name':'Example'}, invented = '/reports/Invented "Q4" & more.rpt';
+  const texts = async () => {
+    const printed = await doc.print(JSON.stringify({rows:[row]}),{});
+    const preview = await doc.preview('',JSON.stringify(row),'preview-row');
+    return {page:(await run('print-page',Buffer.from(printed.pdf,'base64'),1)).text, warnings:printed.warnings.join(' '),
+      row:preview.sections.flatMap(s => s.objects).map(o => o.text).join('\n')};
+  };
+  const blank = await texts();
+  assert.match(blank.warnings,/File Path and Name prints nothing/);
+  assert.ok(!blank.page.includes('Invented') && !blank.row.includes('Invented'));
+  doc.uri = {scheme:'file',fsPath:invented};
+  const named = await texts();
+  assert.equal(named.warnings,'');
+  assert.ok(named.page.includes(invented), named.page);
+  assert.ok(named.row.includes(invented), named.row);
+});
 test('native Save, undo after saving, redo, Save As and external changes', async t => {
   const {doc,uri} = await fixture(t);
   const item = heading(doc.layout);
