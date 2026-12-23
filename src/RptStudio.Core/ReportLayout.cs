@@ -205,7 +205,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal SummaryInformation? Summary { get; init; }
     // Set for one print or preview.
     internal SpecialFieldValues? SpecialValues { get; init; }
-    internal IReadOnlySet<string> ConstantFormulas { get; init; } = new HashSet<string>();
+    // The formulas that hold a constant of the print, with the special field function that each stands for.
+    internal IReadOnlyDictionary<string, string> ConstantFormulas { get; init; } = new Dictionary<string, string>();
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, bool readDefinitions) =>
         From(report, part, NativeLinkParameter.UniqueIds(part), null, readDefinitions ? NativeParameterAuthoring.LinkedIds(part) : null);

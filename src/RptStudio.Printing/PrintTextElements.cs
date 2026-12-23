@@ -158,7 +158,7 @@ internal sealed class PrintTextElements
         {
             if (boxes[name].ToArray() is not [var box] || textObjects[name].ToArray() is not [var source] ||
                 box.Element(ns + "Value") is not { } value) continue;
-            var format = EmbeddedFormats(null, source, report);
+            var format = PrintSpecialFields.StoredFormats(source, report);
             var expression = new List<string>();
             var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
             var emptyValue = empty?.Element(ns + "Value");
@@ -256,8 +256,6 @@ internal sealed class PrintTextElements
     private static extern Dictionary<string, string> ShadowedColumns(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildParameterMap")]
     private static extern Dictionary<string, string> ParameterNames(RdlConverter? _, ReportDefinition report);
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]
-    private static extern Func<string, string?> EmbeddedFormats(RdlConverter? _, TextObject text, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ResolveTextWithFieldRefs")]
     private static extern string FieldValue(RdlConverter? _, string text, Dictionary<string, string> fields, Dictionary<string, string> groups,
         string comments, string title, Dictionary<string, string> parameters, Func<string, string?> format, Func<string, string> html);

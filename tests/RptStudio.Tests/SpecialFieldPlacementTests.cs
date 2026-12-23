@@ -234,7 +234,7 @@ public sealed class SpecialFieldPlacementTests
     }
 
     // The report has one text object with two occurrences of customer.account_code. Name the special fields there instead.
-    private static byte[] TextWith(params string[] names)
+    internal static byte[] TextWith(params string[] names)
     {
         byte[] file = Sample("MixedTextFields.rpt");
         return ReplaceContents(file, "", contents =>

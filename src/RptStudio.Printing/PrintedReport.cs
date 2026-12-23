@@ -51,7 +51,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true,
         DataClock? dataRead = null, string? reportPath = null)
     {
-        var read = useSavedRows ? default : sqlitePath != null ? DataClock.At(DateTime.Now) : dataRead ?? DataClock.Read(data, DateTime.Now);
+        var started = DateTime.Now;
+        var read = useSavedRows ? default : sqlitePath != null ? DataClock.At(started) : dataRead ?? DataClock.Read(data, started);
         using var input = new MemoryStream(template, writable: false);
         ReportDocument.CheckFileSize(input.Length);
         var parsed = RptParser.Parse(input);
@@ -84,7 +85,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
         string guide = PrintData.Describe(parsed.Report);
-        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
+        // An on-demand subreport is given only this start, and must find the same moment for its rows.
+        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock, started);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var prompts = layout.Inputs?.Prompts;
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);

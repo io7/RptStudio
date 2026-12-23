@@ -259,7 +259,7 @@ internal static partial class PrintScripts
                 .Any(f => ClockToken().IsMatch(f.Text));
             fields = fields.Where(field =>
             {
-                if (layout.ConstantFormulas.Contains(field.Name)) return true;
+                if (layout.ConstantFormulas.ContainsKey(field.Name)) return true;
                 var formula = layout.Formulas[field.Name];
                 bool selection = FormulaDependencies.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;

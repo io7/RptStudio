@@ -23,20 +23,28 @@ internal static class PlacedSpecialFields
             .Concat(layout.DatabaseFields.Select(f => f.Split('.')[^1])).Concat(formulas.Keys)
             .Concat(layout.Scripts.Select(s => s.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (report != null) taken.UnionWith(report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')));
-        var names = new Dictionary<string, string>(StringComparer.Ordinal);
-        var constants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var function in sites.Select(s => s.Object.PlacedFunction!.Value).DistinctBy(c => c.Function))
+        // A simple Details table takes each column's format by its field name, so each repeated field there has its own name.
+        var copies = new Dictionary<(int Section, int Object), int>();
+        foreach (var repeated in sites.Where(s => report?.Sections[s.FileIndex].Type == SectionType.Details)
+                     .GroupBy(s => (s.FileIndex, s.Object.PlacedFunction!.Value.Function)))
+            foreach (var (site, copy) in repeated.Select((s, n) => (s, n)))
+                copies.Add((site.FileIndex, site.Object.PlacedFunction!.Value.ModelIndex), copy);
+        int Copy(int section, LayoutObject site) => copies.GetValueOrDefault((section, site.PlacedFunction!.Value.ModelIndex));
+        var names = new Dictionary<(string Function, int Copy), string>();
+        var constants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (function, copy) in sites.Select(s => (s.Object.PlacedFunction!.Value, Copy(s.FileIndex, s.Object))).DistinctBy(s => (s.Value.Function, s.Item2)))
         {
             string root = "RptStudio" + function.Function;
             string name = root;
             for (int n = 1; !taken.Add(name); n++) name = root + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            names.Add(function.Function, "@" + name);
+            names.Add((function.Function, copy), "@" + name);
             var (expression, type) = (function.Function, function.Type);
             if (values.Constant(function.Function) is { } constant)
             {
                 (expression, type) = SpecialFieldValues.Formula(constant);
-                constants.Add(name);
+                constants.Add(name, function.Function);
             }
+            else if (function.Function == "RecordSelection") constants.Add(name, function.Function);
             string kind = type switch { <= 6 => "Number", 9 => "Date", 10 => "Time", _ => "String" };
             formulas.Add(name, new(expression) { ResultKind = ReportScripts.ResultKind(type) });
             scripts.Add(new(-1, name, "Formula field", "Crystal", kind, expression));
@@ -51,7 +59,7 @@ internal static class PlacedSpecialFields
                 var objects = report.Sections[section].Objects;
                 int index = site.PlacedFunction!.Value.ModelIndex;
                 var field = (FieldObject)objects[index];
-                objects[index] = new FieldObject { Name = field.Name, FieldName = names[site.PlacedFunction!.Value.Function],
+                objects[index] = new FieldObject { Name = field.Name, FieldName = names[(site.PlacedFunction!.Value.Function, Copy(section, site))],
                     Bounds = field.Bounds, SuppressFormula = field.SuppressFormula,
                     Format = site.NumberPattern is { } pattern ? field.Format with { FormatString = pattern } : field.Format,
                     SuppressOverride = field.SuppressOverride, PercentageOfGroupLevel = field.PercentageOfGroupLevel };
@@ -60,8 +68,8 @@ internal static class PlacedSpecialFields
         return layout with { Formulas = formulas, Scripts = scripts, ConstantFormulas = constants, Sections = layout.Sections.Select(b => b with {
             Objects = b.Objects.Select(o => o.PlacedFunction is not { } function ? o : values.Constant(function.Function) is "" && function.Type is 9 or 10
                 // Empty text takes no date or time format.
-                ? o with { Binding = names[function.Function], TemporalFormat = null, TemporalDisplay = null }
-                : o with { Binding = names[function.Function] }).ToArray()
+                ? o with { Binding = names[(function.Function, Copy(b.FileIndex, o))], TemporalFormat = null, TemporalDisplay = null }
+                : o with { Binding = names[(function.Function, Copy(b.FileIndex, o))] }).ToArray()
         }).ToArray() };
     }
 

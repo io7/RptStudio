@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser.Chunks;
 using Microsoft.Data.Sqlite;
 using OpenMcdf;
 using RptStudio.Core;
@@ -33,11 +34,19 @@ public sealed class SpecialFieldValueTests
     private static ReportLayout Layout(byte[] report) => ReportDocument.Open(report).Layout;
 
     // Crystal keeps the author and the creation time in the file's summary information, as properties 4 and 12.
-    private static byte[] WithSummary(byte[] report, string? author, DateTime? created)
+    // Older writers store the author in the code page that property 1 names, and newer ones as UTF-16.
+    private static byte[] WithSummary(byte[] report, string? author, DateTime? created, int? codePage = null)
     {
         var values = new List<(int Id, byte[] Value)>();
         byte[] Int(int value) { var b = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(b, value); return b; }
-        if (author != null)
+        if (codePage is { } page && author != null)
+        {
+            var encoding = page == 65001 ? Encoding.UTF8 : CodePagesEncodingProvider.Instance.GetEncoding(page)!;
+            byte[] text = encoding.GetBytes(author + "\0");
+            values.Add((1, [.. Int(2), .. Int(page)]));
+            values.Add((4, [.. Int(0x1e), .. Int(text.Length), .. text, .. new byte[(4 - text.Length % 4) % 4]]));
+        }
+        else if (author != null)
         {
             byte[] text = Encoding.Unicode.GetBytes(author + "\0");
             values.Add((4, [.. Int(0x1f), .. Int(author.Length + 1), .. text, .. new byte[(4 - text.Length % 4) % 4]]));
@@ -57,6 +66,11 @@ public sealed class SpecialFieldValueTests
         }
         byte[] set = [0xfe, 0xff, .. new byte[22], .. Int(1), .. new Guid("f29f85e0-4ff9-1068-ab91-08002b27b3d9").ToByteArray(), .. Int(48),
             .. Int(at), .. Int(values.Count), .. directory, .. values.SelectMany(v => v.Value)];
+        return WithSummary(report, set);
+    }
+
+    private static byte[] WithSummary(byte[] report, byte[] set)
+    {
         using var file = new MemoryStream();
         file.Write(report); file.Position = 0;
         using (var root = RootStorage.Open(file, StorageModeFlags.LeaveOpen))
@@ -374,6 +388,142 @@ public sealed class SpecialFieldValueTests
         string text = string.Join("\n", pages);
         Assert.Contains("{customer.credit_limit} >= 1 And", text);
         Assert.DoesNotContain(">= 0", text);
+    }
+
+    [Fact]
+    public async Task PlacedTextPrintsAsItIsStoredWithoutTheConvertersFormulaEdits()
+    {
+        // Outside quoted text, these are a formatting call, a number with a trailing point and a column of the print engine.
+        const string selection = "{customer.credit_limit} >= 1 And ToText({customer.credit_limit}, 0) <> \"1. kvartal\"";
+        const string path = "/reports/2025. Final/Fields!X.Value/CStr({customer.name}).rpt", author = "Ada the 2. of CurrentFieldValue";
+        byte[] report = WithSelection(WithSummary(Sample("GroupDrawingsNested.rpt"), author, Created), selection);
+        byte[] child = Place(WithSelection(Sample("GroupDrawingsNested.rpt"), selection), "", "Report header", "Record Selection Formula", new(0, 0, 9000, 240), "Child selection");
+        report = Place(report, "", "Page header", "Record Selection Formula", new(0, 0, 9000, 240), "Selection");
+        report = Place(report, "", "Page footer", "File Path and Name", new(0, 0, 9000, 240), "Path");
+        report = Place(report, "", "Report header", "File Author", new(0, 0, 9000, 240), "Author");
+        report = ReportDocument.Open(report).InsertControl(new("", Section(Layout(report), "Report footer"), "Subreport", "Inner", new(0, 0, 10000, 580))
+            { Report = child, ReportName = "Inner.rpt" });
+        var data = Rows(1);
+        data["subreports"] = new JsonObject { ["Inner"] = Rows(1)["rows"]!.DeepClone() };
+        var (pages, warnings) = await Print(report, data, path);
+        Assert.Empty(warnings);
+        string text = string.Join("\n", pages);
+        Assert.Contains(path, text);
+        Assert.Contains(author, text);
+        Assert.Equal(pages.Length + 1, text.Split(selection).Length - 1);
+    }
+
+    [Theory]
+    [InlineData("Data Date", "2/29/2024", "2024/02/29")]
+    [InlineData("Print Date", "10/31/2025", "2025/10/31")]
+    public async Task ADateThatIsRepeatedInDetailsKeepsEachFormat(string source, string first, string second)
+    {
+        byte[] report = Sample("BasicSyntax.rpt");
+        foreach (var old in Layout(report).Sections.Single(s => s.Name == "Details").Objects.Select(o => o.Name).ToArray())
+            report = ReportDocument.Open(report).DeleteControl(Layout(report).Sections.SelectMany(s => s.Objects).Single(o => o.Name == old).Id);
+        report = Place(report, "", "Details", source, new(0, 0, 2400, 240), "First");
+        report = Place(report, "", "Details", source, new(3000, 0, 2400, 240), "Second");
+        int format = Layout(report).Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Second").FormatIndex!.Value;
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", format), YearFirst));
+        var (pages, _) = await Print(report, Rows(1));
+        Assert.Contains(first, pages[0]);
+        Assert.Contains(second, pages[0]);
+    }
+
+    // The common and the date format (tags 241 and 243) that follow the placement (tag 159) or the field in text (tag 196) of this name.
+    private static (int Tag, int Start, int End)[] FormatRecords(byte[] payload, int owner, string name)
+    {
+        var records = TslvReader.ReadAll(payload);
+        int first = records.FindIndex(r => r.Tag == owner && Encoding.UTF8.GetString(r.Data).Contains(name));
+        return new[] { 241, 243 }.Select(tag => records.FindIndex(first, r => r.Tag == tag))
+            .Select(i => (records[i].Tag, records[i].StreamOffset, records[i + 1].StreamOffset)).ToArray();
+    }
+
+    private static readonly PropertyEdit[] YearFirst = [new("SystemDefaults", "false"), new("DateOrder", "0"), new("Year", "1")];
+
+    [Theory]
+    [InlineData("Data Date", "2024/02/29")]
+    [InlineData("File Creation Date", "2019/06/24")]
+    public async Task ADateInTextTakesItsStoredFormat(string source, string shown)
+    {
+        byte[] report = WithSummary(TextWith(source, "Record Number"), "Ada", Created);
+        // The editors do not change this format. Take the two format records of a placed date.
+        byte[] placed = Place(Sample("BasicSyntax.rpt"), "", "Page header", "Print Date", new(0, 0, 2400, 240), "Dated");
+        placed = ReportDocument.Open(placed).SetObjectFormat(new(new FormatTarget("", Layout(placed).Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Dated").FormatIndex!.Value), YearFirst));
+        byte[] from = NativeReportFixture.Payload(placed);
+        var formats = FormatRecords(from, 159, "Print Date").ToDictionary(r => r.Tag, r => from[r.Start..r.End]);
+        report = NativeReportFixture.ReplaceContents(report, "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            return ContentsCodec.Encode(NativeFieldPool.Splice(payload, FormatRecords(payload, 196, source).Select(r => (r.Start, r.End, formats[r.Tag]))), contents);
+        });
+        var data = JsonNode.Parse("""{"dataDate":"2024-02-29","rows":[{"customer.customer_id":1,"customer.account_code":"AL-1","customer.name":"Marker"}],"parameters":{},"subreports":{"/1":[]}}""")!;
+        var (pages, _) = await Print(report, data);
+        Assert.Contains(shown, pages[0]);
+    }
+
+    [Theory]
+    [InlineData("File Author", "Ada")]
+    [InlineData("File Path and Name", "/reports/1. x.rpt")]
+    [InlineData("Record Selection Formula", "{customer.credit_limit} >= 1")]
+    [InlineData("Data Date", "02/29/2024")]
+    public async Task APlacementThatItsDeclarationDoesNotMatchStillPrints(string name, string shown)
+    {
+        byte[] report = WithSelection(WithSummary(Sample("GroupDrawingsNested.rpt"), "Ada", Created), "{customer.credit_limit} >= 1");
+        report = Place(report, "", "Details", "Page Number", new(6000, 0, 4400, 240), "Odd");
+        // The field pool still declares Page Number.
+        report = NativeReportFixture.ReplaceContents(report, "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            var placed = TslvReader.ReadAll(payload).Single(r => r.Tag == 159 && Encoding.Latin1.GetString(r.Data).Contains("Page Number\0"));
+            var text = TextRecord.AtString(payload, placed, Encoding.Latin1.GetString(placed.Data).IndexOf("Page Number\0", StringComparison.Ordinal) - 4, "")!;
+            using var output = new MemoryStream();
+            text.Write(output, payload, name);
+            return ContentsCodec.Encode(NativeFieldPool.Splice(payload, [(text.Offset, text.End, output.ToArray())]), contents);
+        });
+        Assert.Null(Layout(report).Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Odd").PlacedFunction);
+        var (pages, _) = await Print(report, Rows(1), "/reports/1. x.rpt");
+        Assert.Contains(shown, pages[0]);
+    }
+
+    [Theory]
+    [InlineData(1252, "Šime O’Brien")]
+    [InlineData(1250, "Željko Čapek")]
+    [InlineData(1251, "Анна")]
+    [InlineData(65001, "Анна Šime")]
+    public async Task TheAuthorIsReadInTheCodePageOfTheFile(int codePage, string author)
+    {
+        byte[] report = WithSummary(Sample("GroupDrawingsNested.rpt"), author, Created, codePage);
+        report = Place(report, "", "Page header", "File Author", new(0, 0, 6000, 240), "Author");
+        var (pages, _) = await Print(report, Rows(1));
+        Assert.Contains(author, pages[0]);
+    }
+
+    [Theory]
+    [InlineData(0x7ffffff0)]
+    [InlineData(-16)]
+    [InlineData(int.MinValue)]
+    public void ADamagedSummaryDoesNotStopTheReportFromOpening(int offset)
+    {
+        byte[] set = new byte[48 + 24];
+        (set[0], set[1]) = (0xfe, 0xff);
+        BinaryPrimitives.WriteInt32LittleEndian(set.AsSpan(24), 1);
+        new Guid("f29f85e0-4ff9-1068-ab91-08002b27b3d9").TryWriteBytes(set.AsSpan(28));
+        foreach (var (at, value) in new[] { (44, 48), (48, 24), (52, 1), (56, 4), (60, offset) })
+            BinaryPrimitives.WriteInt32LittleEndian(set.AsSpan(at), value);
+        var layout = Layout(WithSummary(Sample("GroupDrawingsNested.rpt"), set));
+        Assert.Equal("", layout.Summary?.Author);
+    }
+
+    [Fact]
+    public async Task AGroupNumberInTextIsLeftOutWhereNoRowsMakeAGroup()
+    {
+        byte[] report = Nested();
+        report = ReportDocument.Open(report).InsertControl(new("", Section(Layout(report), "Group header 0"), "Text", "Number", new(6400, 0, 3000, 240), "No. {Group Number} here"));
+        var data = Rows(1);
+        data["rows"] = new JsonArray();
+        var (pages, _) = await Print(report, data);
+        Assert.DoesNotContain("No. ", pages[0]);
     }
 
     [Fact]
