@@ -18,8 +18,23 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
 
     internal Dictionary<string, int> Positions { get; } = [];
     internal string? PromptDefault { get; init; }
+    // A number prompt "Minimum" with this stored default, which RecordSelection may use as {?Minimum}.
+    internal double? PromptMinimum { get; init; }
+    internal string RecordSelection { get; init; } = "{Orders.Customer} > 0";
     internal SectionType? RecordNumberSection { get; init; }
     internal bool SumGross { get; init; }
+    // The field that SumGross summarizes: the Gross formula or the Amount column.
+    internal string SummaryTarget { get; init; } = "total";
+    // Store Customers ahead of Orders, although the link still runs from Orders.
+    internal bool CustomersFirst { get; init; }
+    // Read Customers from the same server as Orders. Crystal shows a link across servers as a left outer join.
+    internal bool OneServer { get; init; }
+    // The field that the record sort names, and a group selection with the fields it uses.
+    internal string SortField { get; init; } = "key";
+    internal string GroupSelection { get; init; } = "";
+    internal string[] GroupSelectionUses { get; init; } = [];
+    // Show the report footer total inside a text object ("Total " and the field) and not as a field object.
+    internal bool TotalInText { get; init; }
     internal (int Width, int Height)? HeaderLine { get; init; }
     internal int TitleLeft { get; init; } = 120;
     internal ushort FieldId(string name) => checked((ushort)ids[name]);
@@ -97,7 +112,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         for (int i = 0; i < 4; i++) Int(360);
         Int(1);
         Begin("RDSortField");
-        Ref("key"); Mark("sort order"); Word(0);
+        Ref(SortField); Mark("sort order"); Word(0);
         Int(0);
         Int(grouped ? 4 : 3);
         Pair("Page", 1);
@@ -182,7 +197,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         {
             Definition("Summary", "grossSum", "", 6, 8);
             Pair("Report", 2);
-            Word(0); Ref("total"); Word(0); Zero(2);
+            Word(0); Ref(SummaryTarget); Mark("summary operation"); Word(0); Zero(2);
         }
         Int(grouped ? 1 : 0);
         if (grouped)
@@ -190,15 +205,21 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
             Definition("GroupName", "groupName", "", 11, 255);
             Int(0); Text("");
         }
-        Int(PromptDefault == null ? 0 : 1);
+        Int((PromptDefault == null ? 0 : 1) + (PromptMinimum == null ? 0 : 1));
         if (PromptDefault != null)
         {
             Definition("PromptingVar", "region", "Region", 11, 255);
             Word(1); Zero(5); Word(11);
             Word(PromptDefault.Length + 1); Text(PromptDefault);
         }
-        Formula("record", "Record Selection", "{Orders.Customer} > 0", 1, "key");
-        Formula("condition", "Group Selection", "", 2);
+        if (PromptMinimum is double minimum)
+        {
+            Definition("PromptingVar", "minimum", "Minimum", 6, 8);
+            Word(PromptDefault == null ? 1 : 2); Zero(5); Word(6);
+            Word(8); writer.Write(minimum * 100);
+        }
+        Formula("record", "Record Selection", RecordSelection, 1, PromptMinimum == null ? ["key"] : ["key", "minimum"]);
+        Formula("condition", "Group Selection", GroupSelection, 2, GroupSelectionUses);
         Formula("find", "Record Search", recordSearch, 3);
         Formula("findGroup", "Group Search", groupSearch, 4);
     }
@@ -272,7 +293,9 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
                 Int(1); Label(section, "end", 120, "End of customer");
                 break;
             case "ReportFooter":
-                Int(1); Field(section, "grossPrice", 2080, SumGross ? "grossSum" : "total");
+                Int(1);
+                if (TotalInText) TextWithField(section, "grossText", 2080, "Total ", SumGross ? "grossSum" : "total");
+                else Field(section, "grossPrice", 2080, SumGross ? "grossSum" : "total");
                 break;
             default:
                 Int(0);
@@ -300,7 +323,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
     {
         Begin("RDFontColour", name + " font");
         Version(1); Text("Arial"); Word(0); writer.Write((byte)34); Int(0);
-        Int(200); Int(15); Int(0); Int(400); Int(0); Version(); Word(0);
+        Int(200); Int(15); Int(0); Int(400); Mark(name + " colour"); Int(0); Version(); Word(0);
     }
 
     private void Label(string section, string name, int x, string text)
@@ -315,10 +338,30 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         Zero(16); Word(1); Word(1); Zero(6);
     }
 
+    private void TextWithField(string section, string name, int x, string text, string reference)
+    {
+        Place(section, name, x, true);
+        Int(1);
+        Begin("RDParagraph", name + " paragraph");
+        Ref(name); Int(2);
+        Begin("RDTextElement");
+        Ref(name + " paragraph"); Font(name);
+        Version(); Text(text);
+        Begin("RDFieldElement");
+        Ref(name + " paragraph"); Font(name + " value");
+        Version(); Ref(reference); Display(name + " value");
+        Zero(16); Word(1); Word(1); Zero(6);
+    }
+
     private void Field(string section, string name, int x, string reference)
     {
         Place(section, name, x, false);
         Ref(reference); Font(name);
+        Display(name);
+    }
+
+    private void Display(string name)
+    {
         Begin("RDFieldFormat", name + " display");
         for (int i = 0; i < 4; i++) Version();
         Word(0); Word(1); Zero(26);
@@ -366,8 +409,9 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
         }
         Tag(0x44, [5, 0, 0, 0, (byte)'b']); Tag(0, [0, 0, 1, 0, 0, 0, (byte)'T']);
         Tag(0x23, new byte[12]); Words(3, (ushort)(secondSource ? 2 : 1), 0);
+        if (secondSource && CustomersFirst) Table("Customers", OneServer ? "Store" : "Directory", "Rating", 4, 4);
         Table("Orders", "Store", "Amount", 6, 8);
-        if (secondSource) Table("Customers", "Directory", "Rating", 4, 4);
+        if (secondSource && !CustomersFirst) Table("Customers", OneServer ? "Store" : "Directory", "Rating", 4, 4);
         Words(13, (ushort)(secondSource ? 1 : 0));
         if (secondSource)
         {
