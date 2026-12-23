@@ -122,7 +122,9 @@ These local tests cover one group level, a page footer that reads table fields a
 
 A page footer that holds a field prints on every page, with the record of the last section on that page. SAP SP40 exports show this at a page that is full and after **New Page After** on the details. RptStudio follows the same rule for **New Page Before** and **New Page After** on details, groups and the report footer, fixed or by formula, and for running totals. A page that holds only the report header shows the first record, and a running total is still blank there. Those pages still need comparison with Crystal.
 
-Two kinds of page footer can still be missing on a page that ends at such a break. A footer in which a page-number condition hides or formats an object is not repeated there. A footer with a group summary, a picture field or an object hidden by a record is repeated only when another page with the same last record printed it.
+A section that starts on one page and ends on the next counts on both. Links, drill-down targets and formula errors in the footer follow the same record.
+
+A page that ends at such a break can still lack its page footer. A footer in which a page-number condition hides or formats an object, or a formula joins the page number with a total, is not repeated there. A footer with a group summary, a picture field or an object hidden by a record is repeated only when the last page has the same last record. The page of a report header has no footer when the first detail is hidden, or when RptStudio cannot work out a running total in the footer itself.
 
 ### Drawing positions on printed pages
 

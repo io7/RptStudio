@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Reporting.Rdl;
 
@@ -16,7 +17,7 @@ internal sealed partial class GroupDrawingPrint
     private sealed record CellMark(string? Stem, string Cell, int Scope, string? RowParam, string Key);
 
     private readonly List<CellMark> cellMarks = [];
-    private readonly List<(Page Page, int PageIndex, PageItem Item, GroupKey Group)> cellEnds = [];
+    private readonly List<(Page Page, int PageIndex, PageItem Item, GroupKey Group, bool Piece)> cellEnds = [];
 
     // The text cells that show the printed top of the row. A cell that a conditional format
     // addresses or that can be hidden is left out: the formats read and move it themselves.
@@ -53,26 +54,37 @@ internal sealed partial class GroupDrawingPrint
         }
     }
 
+    // The tooltip for a later piece of a cell that the object flow splits: only this pass's marks.
+    internal static XElement? PieceMark(XElement? box)
+    {
+        if (box?.Elements().FirstOrDefault(e => e.Name.LocalName == "ToolTip") is not { } tip || CellMarks().Match(tip.Value) is not { Success: true } first) return null;
+        return new(tip.Name, "=" + CellMarks().Replace(tip.Value[first.Index..], "$1p|"));
+    }
+
+    [GeneratedRegex(@"(""[0-9a-f]{32}C)\|")]
+    private static partial Regex CellMarks();
+
     // Takes the marks off again. A cell where the drawings of two groups end holds two.
     internal void ReadCellMarks(Pages pages)
     {
         cellEnds.Clear();
         if (cellMarks.Count == 0) return;
-        string start = prefix + "C|";
+        string start = prefix + "C";
         for (int n = 0; n < pages.Count; n++)
             foreach (PageItem item in pages[n])
                 while (item.Tooltip is { } tip && tip.LastIndexOf(start, StringComparison.Ordinal) is >= 0 and var at)
                 {
                     item.Tooltip = tip[..at];
-                    var parts = tip[(at + start.Length)..].Split('|', 3);
-                    if (parts.Length == 3 && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int scope) &&
-                        (uint)scope < (uint)scopes.Count && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int parentRow))
-                        cellEnds.Add((pages[n], n, item, new(scope, parentRow, parts[2])));
+                    var parts = tip[(at + start.Length)..].Split('|', 4);
+                    if (parts.Length == 4 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int scope) &&
+                        (uint)scope < (uint)scopes.Count && int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int parentRow))
+                        cellEnds.Add((pages[n], n, item, new(scope, parentRow, parts[3]), parts[0] == "p"));
                 }
     }
 
-    // One end for each printed row, at the row's place and with its height.
+    // One end for each printed row, at the row's place and with its height. A later piece of a split
+    // row is only as high as its lines.
     private IEnumerable<(GroupKey Group, Anchor End)> CellEnds() =>
         cellEnds.GroupBy(e => (e.Group, e.PageIndex, e.Item.Y)).Select(row => (row.Key.Group, new Anchor(row.First().Page, row.Key.PageIndex,
-            new PageRectangle { Y = row.Key.Y, H = Math.Max(scopes[row.Key.Group.ScopeId].EndCellsHeight, row.Max(e => e.Item.H)) }, FooterAnchor)));
+            new PageRectangle { Y = row.Key.Y, H = Math.Max(row.Any(e => e.Piece) ? 0 : scopes[row.Key.Group.ScopeId].EndCellsHeight, row.Max(e => e.Item.H)) }, FooterAnchor)));
 }

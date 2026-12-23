@@ -788,8 +788,12 @@ public sealed class GroupDrawingPageBreakTests
         Assert.True(plain.SequenceEqual(drawn), string.Join("\n", plain) + "\n---\n" + string.Join("\n", drawn));
     }
 
-    [Fact]
-    public async Task AHiddenFooterEndsTheDrawingsBelowALastRowOfCellsThatGrows()
+    [Theory]
+    [InlineData(null)]
+    // Formulas that let the row break between its lines, which then print as separate rows.
+    [InlineData("KeepTogether")]
+    [InlineData("CanGrow")]
+    public async Task AHiddenFooterEndsTheDrawingsBelowALastRowOfCellsThatGrows(string? rule)
     {
         // The fourth Key row prints three lines and is the last of its group. SP40 ends the drawings
         // of a hidden footer at the bottom of the last row (fixed details, NestedGroupDrawingTests).
@@ -797,6 +801,13 @@ public sealed class GroupDrawingPageBreakTests
         var doc = ReportDocument.Open(Fixture("GroupDrawingsGrowing.rpt"));
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
         byte[] report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionSuppress", "true")]));
+        if (rule != null)
+        {
+            doc = ReportDocument.Open(report);
+            var name = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "customer.name");
+            report = doc.SetObjectFormat(new(new FormatTarget("", name.FormatIndex!.Value), [new PropertyEdit(rule,
+                Formula: rule == "CanGrow" ? "{customer.account_code} <> \"none\"" : "{customer.account_code} = \"none\"", Syntax: "Crystal")]));
+        }
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows([("Key", 4), ("Strategic", 3)],
             (tier, i) => $"{tier[0]}{i % 7:00}", (tier, i) => tier == "Key" && i == 3 ? "K004\r\nsecond\r\nthird" : $"{tier[0]}{i + 1:000}"))).Pdf);
         var page = Assert.Single(pdf.GetPages());
