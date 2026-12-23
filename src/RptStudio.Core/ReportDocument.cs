@@ -204,6 +204,8 @@ public sealed partial class ReportDocument
         }
         if (request.Report != null || request.ReportName != null || request.CreateSubreport)
             throw new ArgumentException("Only a subreport placement takes a report source.");
+        if (request.Kind is NativeOleObject.EmbeddedKind or NativeOleObject.LinkedKind)
+            throw new ArgumentException(NativeOleObject.InsertRefusal(request.Kind));
         if (request.Kind == "Chart" && request.Image == null) return InsertChart(part, layout, section, request);
         if (request.Chart != null) throw new ArgumentException("Only a chart placement takes chart fields.");
         if (request.Kind == "Picture")
@@ -285,9 +287,11 @@ public sealed partial class ReportDocument
                     ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
             if (control.Embedding is int slot)
             {
+                bool erase = NativeOleErasure.IsSafe(part, slot, WriteCopy);
                 return WriteContents(part, storage =>
                 {
-                    NativePicture.RemoveUnused(storage, part, slot);
+                    if (erase) NativeOleErasure.Overwrite(storage, slot);
+                    else NativePicture.RemoveUnused(storage, part, slot);
                     return design;
                 });
             }

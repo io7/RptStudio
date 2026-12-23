@@ -35,6 +35,7 @@
     <None Include="../fixtures/Legacy85Upgrade.rpt" Link="Legacy85Upgrade.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PictureMark.png" Link="PictureMark.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/OlapGrid.rpt" Link="OlapGrid.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/OleObjects.rpt" Link="OleObjects.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ComponentGallery.rpt" Link="ComponentGallery.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/editor-history-scenarios.json" Link="editor-history-scenarios.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MixedTextFields.rpt" Link="MixedTextFields.rpt" CopyToOutputDirectory="PreserveNewest" />

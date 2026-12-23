@@ -63,7 +63,7 @@ The examples use fictional data. Paths for reports and data start at [tests/fixt
 
 For each editable example, open the object from the canvas and outline. Right-click it and check the properties. Change one setting in Format Editor. Undo, redo, save and reopen in the other editor. Repeat for a new object. Check Crystal and Basic separately. Record the host version, command, saved value and PDF for each result.
 
-The [control checklist](../ROADMAP.md#control-authoring-parity) tracks the remaining objects. Keep drawings across pages, formatted text, group order, running totals, subreport links, maps, OLAP grids and OLE objects in scope. The editors print to a queue at actual size ([queue tests](../tests/RptStudio.Tests/SystemPrintQueueTests.cs)). Results on paper, exports beyond PDF and the target application's driver and paper settings remain open.
+The [control checklist](../ROADMAP.md#control-authoring-parity) tracks the remaining objects. Keep drawings across pages, formatted text, group order, running totals, subreport links, maps, OLAP grids and the insertion of OLE objects in scope. The editors print to a queue at actual size ([queue tests](../tests/RptStudio.Tests/SystemPrintQueueTests.cs)). Results on paper, exports beyond PDF and the target application's driver and paper settings remain open.
 
 ## Comparing prints
 

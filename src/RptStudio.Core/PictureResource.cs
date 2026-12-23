@@ -6,12 +6,43 @@ namespace RptStudio.Core;
 
 public sealed record PictureResource(string? DataUrl, bool IsOle)
 {
+    private static readonly Guid StaticMetafile = new("00000315-0000-0000-c000-000000000046");
+
+    // What the object says when the editors and the PDF have no picture of it to draw. Follows its name in a sentence.
+    internal const string NoPicture = "has no stored picture", Damaged = "has a damaged stored picture",
+        TooLarge = "has a stored picture that is too large to draw", UnknownFormat = "has a stored picture in a format that RptStudio cannot draw",
+        Metafile = "stores its picture as a Windows metafile, which RptStudio draws only when it prints on Windows",
+        BadMetafile = "has a stored Windows metafile that RptStudio cannot draw";
+    // A 600 dpi letter-size scan has 34 million pixels. A few bytes can claim any number of them.
+    internal const long MaxPixels = 64L * 1024 * 1024;
+
     internal (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
 
     internal bool IsStaticBitmap => Size.HasValue;
     internal byte[]? TransparentPng { get; private init; }
     internal string? StoredMimeType { get; private init; }
     internal int BudgetLength { get; private init; }
+    internal NativeOleObject? Ole { get; private init; }
+    /// <summary>Why there is no picture to draw, or null when there is one.</summary>
+    internal string? Problem { get; private init; }
+
+    internal byte[]? Bytes => DataUrl is { } url ? Convert.FromBase64String(url[(url.IndexOf(',') + 1)..]) : null;
+
+    internal string? Detail
+    {
+        get
+        {
+            var lines = new List<string>();
+            if (Ole is { } ole)
+            {
+                string kind = ole.Linked ? "Linked object" : "Embedded object";
+                lines.Add(ole.Type == null ? kind : kind + ": " + ole.Type);
+                if (ole.Linked) lines.Add($"Linked file: {ole.Source ?? "not readable"}. RptStudio never opens it.");
+            }
+            if (Problem != null) lines.Add($"It {Problem}.");
+            return lines.Count == 0 ? null : string.Join("\n", lines);
+        }
+    }
 
     // Some static DIBs carry straight alpha in the fourth byte. BMP decoders
     // can discard it. Use a lossless preview for both the designer and print.
@@ -59,27 +90,67 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
 
     internal static PictureResource Read(Storage storage, int maxSize)
     {
-        // A static DIB or metafile has its own OLE class. Other classes can also
-        // supply a cached presentation. The designer never activates an OLE server.
-        Guid type = storage.EntryInfo.CLSID;
-        if (type == Guid.Empty && storage.TryOpenStream("\u0001CompObj", out var info))
+        bool isOle = false;
+        int read = 0; // Counts against the report's picture budget, also when nothing usable was found.
+        NativeOleObject? ole = null;
+        try
         {
-            using (info)
+            // A static DIB or metafile has its own OLE class. Other classes can also
+            // supply a cached presentation. The designer never activates an OLE server.
+            Guid type = storage.EntryInfo.CLSID;
+            if (type == Guid.Empty && storage.TryOpenStream("\u0001CompObj", out var info))
             {
-                if (info.Length >= 28)
+                using (info)
                 {
-                    Span<byte> header = stackalloc byte[28];
-                    info.ReadExactly(header);
-                    type = new Guid(header[12..]);
+                    if (info.Length >= 28)
+                    {
+                        Span<byte> header = stackalloc byte[28];
+                        info.ReadExactly(header);
+                        type = new Guid(header[12..]);
+                    }
                 }
             }
+            isOle = type != Guid.Empty && type != StaticMetafile && type != NativePicture.StaticDib;
+            ole = NativeOleObject.Read(storage, type, ref read);
+            isOle |= ole.Linked;
+            if (!isOle) ole = null;
+
+            var (bytes, mime, problem) = Contents(storage, maxSize, type, ref read);
+            bool presentation = bytes == null;
+            if (presentation)
+            {
+                bytes = NativeOleObject.Presentation(storage, maxSize, ref read, out string? other);
+                if (bytes == null) return new(null, isOle) { Ole = ole, Problem = problem ?? other ?? NoPicture, BudgetLength = read };
+                mime = "image/bmp";
+            }
+
+            var size = isOle || presentation ? null : BitmapSize(bytes!);
+            var png = size.HasValue ? TransparentBitmapPreview(bytes!) : null;
+            // A smaller preview must not lower the original picture budget.
+            string prefix = $"data:{mime};base64,";
+            var url = (png == null ? prefix : "data:image/png;base64,") + Convert.ToBase64String(png ?? bytes!);
+            return new(url, isOle)
+            {
+                Size = size, TransparentPng = png, StoredMimeType = mime, Ole = ole,
+                BudgetLength = Math.Max(read, Math.Max(url.Length, prefix.Length + (bytes!.Length + 2) / 3 * 4))
+            };
         }
-        bool isOle = type != Guid.Empty && type != new Guid("00000315-0000-0000-c000-000000000046") &&
-            type != new Guid("00000316-0000-0000-c000-000000000046");
-        if (!storage.TryOpenStream("CONTENTS", out var contents)) return new(null, isOle);
+        // Damage inside one object leaves the rest of the report readable.
+        catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException)
+        {
+            return new(null, isOle) { Ole = ole, Problem = Damaged, BudgetLength = read };
+        }
+    }
+
+    // A static picture is in this stream. The program behind another object can use the name for its own data,
+    // so content that is no picture counts as a problem only for a static one.
+    private static (byte[]? Bytes, string? Mime, string? Problem) Contents(Storage storage, int maxSize, Guid type, ref int read)
+    {
+        if (!storage.TryOpenStream("CONTENTS", out var contents)) return default;
         using (contents)
         {
-            if (contents.Length < 8 || contents.Length > maxSize) return new(null, isOle);
+            string? unknown = type == StaticMetafile ? Metafile : type == NativePicture.StaticDib ? UnknownFormat : null;
+            if (contents.Length < 8) return (null, null, unknown == null || contents.Length == 0 ? null : Damaged);
             Span<byte> signature = stackalloc byte[8];
             contents.ReadExactly(signature);
             string? mime = signature switch
@@ -88,20 +159,22 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
                 [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10] => "image/png",
                 [0x47, 0x49, 0x46, 0x38, 0x37 or 0x39, 0x61, ..] => "image/gif", _ => null
             };
-            if (mime is null) return new(null, isOle);
+            if (mime is null) return (null, null, unknown);
+            if (contents.Length > maxSize) return (null, null, TooLarge);
             var bytes = new byte[(int)contents.Length];
             signature.CopyTo(bytes);
             contents.ReadExactly(bytes.AsSpan(8));
-            var size = isOle ? null : BitmapSize(bytes);
-            var png = size.HasValue ? TransparentBitmapPreview(bytes) : null;
-            // A smaller preview must not lower the original picture budget.
-            string prefix = $"data:{mime};base64,";
-            var url = (png == null ? prefix : "data:image/png;base64,") + Convert.ToBase64String(png ?? bytes);
-            return new(url, isOle)
-            {
-                Size = size, TransparentPng = png, StoredMimeType = mime,
-                BudgetLength = Math.Max(url.Length, prefix.Length + (bytes.Length + 2) / 3 * 4)
-            };
+            read += bytes.Length;
+            return Check(bytes) is { } problem ? (null, null, problem) : (bytes, mime, null);
         }
+    }
+
+    // Reads the header of the picture and none of its pixels.
+    internal static string? Check(byte[] bytes)
+    {
+        using var data = SKData.CreateCopy(bytes);
+        using var codec = SKCodec.Create(data);
+        if (codec == null) return Damaged;
+        return (long)codec.Info.Width * codec.Info.Height > MaxPixels ? TooLarge : null;
     }
 }

@@ -31,6 +31,7 @@ const {testStringRange} = require('./string-range.cjs');
 const {testMultiValueParameters} = require('./multi-value-parameters.cjs');
 const {testLegacyFields, testUpgradeCopy} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
+const {testOleObjects} = require('./ole-objects.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
 const {testInspectorLayout} = require('./inspector-layout.cjs');
 const {getSavedRowsFixture,getSavedSubreportFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
@@ -52,7 +53,7 @@ const {testKeyboardAndHistory} = require('./keyboard-history.cjs');
 
 const fixtures = ['PaperEdgePortrait.rpt','PaperEdgeLandscape.rpt','PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
-  'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt',
+  'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt','OleObjects.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
@@ -77,6 +78,7 @@ async function exercise(session) {
   if (shard === 'printjob') return testPrintJob(session, workspace, service);
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
   if (shard === 'crosstab') return testCrossTabLevels(session, path.join(workspace, 'CrossTabSales.rpt'));
+  if (shard === 'ole') return testOleObjects(session, workspace);
   if (shard === 'chart') return testChartExpert(session, report);
   if (shard === 'parameters') { await testParameterFields(session, sample); return testParameterLists(session, sample); }
   if (shard === 'all' || shard === '1/2') {
@@ -84,6 +86,7 @@ async function exercise(session) {
     await testLegacyFields(session, workspace);
     await testUpgradeCopy(session, workspace);
     await testOlapGrid(session, workspace);
+    await testOleObjects(session, workspace);
     await testBlankReport(session, workspace);
     await testNewSqliteReport(session, workspace);
     await testSqlServer(session, workspace);

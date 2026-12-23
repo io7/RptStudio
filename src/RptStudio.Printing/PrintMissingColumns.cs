@@ -58,8 +58,8 @@ internal static partial class PrintMissingColumns
     private static IEnumerable<ReportObject> Printed(ReportDefinition report) =>
         report.Sections.Where(s => !Hidden(s)).SelectMany(s => s.Objects).Where(o => !Hidden(o));
 
-    private static bool Hidden(Section section) => section.Suppress && string.IsNullOrWhiteSpace(section.SuppressFormula);
-    private static bool Hidden(ReportObject item) => item.SuppressOverride == true && string.IsNullOrWhiteSpace(item.SuppressFormula);
+    internal static bool Hidden(Section section) => section.Suppress && string.IsNullOrWhiteSpace(section.SuppressFormula);
+    internal static bool Hidden(ReportObject item) => item.SuppressOverride == true && string.IsNullOrWhiteSpace(item.SuppressFormula);
     private static bool Hidden(LayoutObject item) => item.Suppressed && string.IsNullOrWhiteSpace(item.SuppressFormula);
 
     // A hidden formula can still set a variable that a printed one shows.
