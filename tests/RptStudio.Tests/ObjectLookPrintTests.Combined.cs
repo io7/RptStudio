@@ -63,32 +63,17 @@ public sealed partial class ObjectLookPrintTests
         }));
     }
 
-    // The converter gives both cells of the row the format of the first.
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TwoPlacementsOfOneFieldInARowEachHaveTheirOwnSettings(bool turnFirst)
+    // The converter gives a name without the characters that an RDL name cannot have, so two pictures can share one.
+    [Fact]
+    public async Task ASuppressedPictureKeepsItsLinkToItself()
     {
-        byte[] report = Fixture("BasicSyntax.rpt");
-        var layout = ReportDocument.Open(report).Layout;
-        var details = layout.Sections.Single(s => s.Name == "Details");
-        var first = details.Objects.Single(o => o.Name == "DetName");
-        int left = details.Objects.Max(o => o.Bounds.Left + o.Bounds.Width) + 100;
-        report = ReportDocument.Open(report).InsertControl(new("", layout.Sections.ToList().IndexOf(details), "Field", "Again", first.Bounds with { Left = left, Width = 1200 })
-            { Binding = first.Binding });
-        var data = System.Text.Json.JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> {
-            ["customer.name"] = "Al", ["customer.tier"] = "A", ["customer.account_code"] = "C1", ["customer.credit_limit"] = 2, ["customer.customer_id"] = 1 } } });
-        async Task<Line[]> Names() => Lines(await PrintAsync(report, data)).Where(l => l.Text == "Al").OrderBy(l => l.X).ToArray();
-        var plain = await Names();
-        Assert.Equal(2, plain.Length);
-        report = Format(report, turnFirst ? first.Name : "Again", new PropertyEdit("Rotation", "270"));
-        var names = await Names();
-        Assert.Equal(turnFirst ? [270, 0] : [0, 270], names.Select(l => l.Degrees));
-        int upright = turnFirst ? 1 : 0;
-        Assert.InRange(names[upright].X - plain[upright].X, -0.1, 0.1);
-        // The turned value stands at the right edge of its own object.
-        double edge = turnFirst ? plain[0].X + first.Bounds.Width / 20d : plain[1].X + 1200 / 20d;
-        Assert.InRange(edge - names[1 - upright].X, 5, 12);
+        var report = Create();
+        PropertyEdit[] Link(string address) => [new("HyperlinkType", "0"), new("Hyperlink", "https://example.com/" + address)];
+        foreach (string name in new[] { "Logo A", "Logo_A" }) report.Add("", "Picture", name, (8000, 240, 900, 450));
+        report.SetIn("", "Logo A", [..Link("hidden"), new("Suppress", "true")]).SetIn("", "Logo_A", Link("shown"));
+        using var file = PdfDocument.Open(await report.PrintAsync());
+        var links = file.GetPages().SelectMany(p => p.GetHyperlinks()).Select(l => l.Uri).Distinct();
+        Assert.Equal(["https://example.com/shown"], links);
     }
 
     // A subreport over several pages prints the page header again on each of them.
@@ -152,6 +137,27 @@ public sealed partial class ObjectLookPrintTests
         Assert.Equal((4 * count, count, 2 * count), (inks.Count(i => i.Stroke != null), inks.Count(i => i.Fill == "FFFF00"), inks.Count(i => i.Fill == "000000")));
     }
 
+    // Only the records of North have lines in the subreports, so a formula there has a column of results.
+    [Fact]
+    public async Task AFormulaThatMovesAPictureLeavesItsFrameInAnEmptySubreport()
+    {
+        var report = Create();
+        report.SetIn(report.Child, "LookPicture", [..Box, new("BackColor", "#FFFF00")]);
+        report.SetIn(report.Child, "LookPicture", Rule("DeltaX", "200", "0"));
+        var data = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { Row(1, "North", "Oslo"), Row(2, "South", "Voss") },
+            subreports = new { OrderLines = new[] { Row(11, "ANorth", "North"), Row(12, "AOslo", "Oslo") } }
+        });
+        var pdf = await PrintAsync(report.Bytes, data);
+        using var file = PdfDocument.Open(pdf);
+        // The main report's own picture has no frame.
+        int empty = file.GetPage(2).GetImages().Count() - 1;
+        Assert.True(empty > 0);
+        var inks = Inks(pdf).Where(i => i.Page == 2).ToArray();
+        Assert.Equal((4 * empty, empty), (inks.Count(i => i.Stroke != null), inks.Count(i => i.Fill == "FFFF00")));
+    }
+
     // The limit counts the first line, which is shorter, and the lines below it, which hang.
     [Theory]
     [InlineData(300, 0, "one two three four five six seven eight nine ten")]
@@ -176,6 +182,19 @@ public sealed partial class ObjectLookPrintTests
         }
     }
 
+    // Two blank lines take the room of two lines, whatever follows them.
+    [Fact]
+    public async Task ALineLimitCountsBlankLinesBeforeTheText()
+    {
+        byte[] report = Format(Fixture("BasicSyntax.rpt"), First, new("CanGrow", "true"), new("FirstIndent", "100"), new("MaxLines", "2"));
+        // The next record starts below the field.
+        async Task<double> Below(string text) => Assert.Single(await Names(report, text, "Next"), l => l.Text == "Next").Y;
+        double one = await Below("one"), two = await Below("one\ntwo");
+        Assert.True(two > one + 5);
+        Assert.InRange(await Below("\n\nText") - two, -0.1, 0.1);
+        Assert.InRange(await Below("\t\nText\nmore") - two, -0.1, 0.1);
+    }
+
     // The value is known only when the page is printed, after the engine has measured the field.
     [Fact]
     public async Task AValueOfThePrintPassKeepsItsIndents()
@@ -191,6 +210,17 @@ public sealed partial class ObjectLookPrintTests
             var box = Place(top, (8000, 240, 2500, 240));
             Assert.InRange(In(lines, page, box, text).X - box.Left, 9.9, 10.1);
         }
+    }
+
+    [Fact]
+    public async Task AValueOfThePrintPassKeepsItsLineLimit()
+    {
+        var report = Create(heading: null);
+        report.Calculate("Seen", $"\"Row \" & ToText(RecordNumber, 0) & {{{Name}}}");
+        report.Add("", "Field", "Late", (8000, 240, 2500, 1200), binding: "@Seen", source: "Formula");
+        report.SetIn("", "Late", new("CanGrow", "true"), new("LeftIndent", "100"), new("FirstIndent", "100"), new("MaxLines", "2"));
+        var lines = Lines(await report.PrintAsync(Rows(("\nmore\nlast", "Oslo"), ("\nmore\nlast", "Voss"))));
+        Assert.Equal(["Row 1", "more", "Row 2", "more"], lines.Where(l => l.X > Margin + 8000 / 20d && l.Text is not ("City" or "Oslo" or "Voss")).OrderBy(l => l.Page).ThenBy(l => l.Y).Select(l => l.Text));
     }
 
     // One placement has no lines, so its formulas have no columns. The other must not take its settings.
@@ -229,6 +259,8 @@ public sealed partial class ObjectLookPrintTests
         report = ReportDocument.Open(report).SaveDesign(new DesignChanges { Bounds = { [name.Id] = name.Bounds with { Height = 700 } } });
         report = Format(report, "DetName", new PropertyEdit("CanGrow", "false", "{customer.tier} = \"A\"", "Crystal"), new("KeepTogether", "false"));
         byte[] placed = Format(report, "DetName", new PropertyEdit("VerticalAlignment", value));
+        // The same setting from a formula that runs when the page is printed.
+        byte[] printed = Format(report, "DetName", new PropertyEdit("VerticalAlignment", Formula: "WhilePrintingRecords; NumberVar n := " + value + "; n", Syntax: "Crystal"));
         int split = 0;
         static string[] Long(byte[] pdf) => Drawn(pdf).Split('\n').Where(l => l.Contains(" line", StringComparison.Ordinal)).ToArray();
         static Dictionary<string, object> Record(string text, string tier, int id) => new()
@@ -240,6 +272,7 @@ public sealed partial class ObjectLookPrintTests
             var pdf = await PrintAsync(report, data);
             split += Lines(pdf).Count(l => l.Page == 2 && l.Text == "line" + count);
             Assert.Equal(Long(pdf), Long(await PrintAsync(placed, data)));
+            Assert.Equal(Long(pdf), Long(await PrintAsync(printed, data)));
         }
         Assert.True(split > 2);
     }

@@ -195,6 +195,7 @@ internal sealed partial class PrintVariables
         if (layout == null) return null;
         var candidates = new List<Formula>();
         var keptCallers = new List<Formula>();
+        string mainRdl = main;
         Collect(new("Report", report, layout));
         // A format formula that stays in the report runs its called formulas without print state. When they write a
         // variable that a print formula shares, that formula would print values without the writes. Report the call
@@ -315,7 +316,10 @@ internal sealed partial class PrintVariables
         {
             var placed = scope.Definition.Sections.SelectMany(s => s.Objects).ToArray();
             var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(formats?.Images.GetValueOrDefault(scope.Stem) ?? []).ToArray();
+            // A fixed subreport frame cuts the sections below it, with their pictures.
+            string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
+            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? [])
+                .Where(image => rdl.Contains($"<Image Name=\"{image.Name}\"", StringComparison.Ordinal))).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
@@ -1501,6 +1505,8 @@ internal sealed partial class PrintVariables
                                 fromFormula, fromFormula ? Result(indices[0]) : default, printed.Values);
                         }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, Result(indices[i]));
+                        // Each further part of a split record starts at its own top.
+                        else if (script.Property == "VerticalAlignment" && !ReferenceEquals(cell, printed.Item)) continue;
                         else if (script.Property != null && PrintObjectLooks.KeepsFrame(cell, script, Result(indices[i]), warnings)) continue;
                         else if (script.Property != null) format.Set(script.Property, Result(indices[i]), hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
                         else

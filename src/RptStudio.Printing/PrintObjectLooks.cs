@@ -49,8 +49,8 @@ internal sealed class PrintObjectLooks
     private readonly List<Look> looks = [];
     private readonly Dictionary<ReportObject, int> pictures = [];
     // A field that is placed more than once in a row: its placements from left to right, by the look of the first.
-    private readonly Dictionary<int, int[]> repeated = [];
-    private readonly Dictionary<(XElement Row, int Look), int> written = [];
+    private readonly Dictionary<int, (int[] Placements, bool Text)> repeated = [];
+    private readonly Dictionary<(XElement Row, int Look), List<XElement>> written = [];
     private readonly Dictionary<ReportObject, Dictionary<string, string>> pictureColumns = [];
     private readonly Dictionary<ReportObject, string> vertical = [];
     private readonly Dictionary<PageItem, Placed> placed = [];
@@ -117,6 +117,7 @@ internal sealed class PrintObjectLooks
     internal static void Mark(IReadOnlyCollection<KeyValuePair<ReportDefinition, ReportLayout>> scopes, ref PrintConditionalFormats.Plan? plan)
     {
         var fields = new Dictionary<ReportObject, int>();
+        var strings = new HashSet<ReportObject>();
         foreach (var (_, _, obj, design) in Objects(scopes))
         {
             plan ??= new();
@@ -135,12 +136,13 @@ internal sealed class PrintObjectLooks
                 marks.looks.Add(new(look, obj));
                 plan.Target(obj).Look = index;
                 if (obj is FieldObject) fields[obj] = index;
+                if (design.BindingType == "String") strings.Add(obj);
             }
         }
         if (fields.Count == 0) return;
         // The converter writes the cells of a row by field name, each with the format of the first placement.
         foreach (var row in scopes.SelectMany(s => s.Key.Sections).Where(s => s.Type == SectionType.Details))
-            foreach (var group in row.Objects.OfType<FieldObject>().GroupBy(f => f.FieldName, StringComparer.OrdinalIgnoreCase))
+            foreach (var group in row.Objects.OfType<FieldObject>().GroupBy(f => f.FieldName.TrimStart('@', '#'), StringComparer.OrdinalIgnoreCase))
             {
                 var placements = group.OrderBy(f => f.Bounds.Left).ToArray();
                 if (placements.Length == 1 || !placements.Any(fields.ContainsKey)) continue;
@@ -151,7 +153,7 @@ internal sealed class PrintObjectLooks
                     plan.Target(field).Look = marks.looks.Count;
                     marks.looks.Add(new(new(), field));
                 }
-                marks.repeated[fields[placements[0]]] = placements.Select(f => fields[f]).ToArray();
+                marks.repeated[fields[placements[0]]] = (placements.Select(f => fields[f]).ToArray(), placements.Any(strings.Contains));
             }
     }
 
@@ -160,13 +162,15 @@ internal sealed class PrintObjectLooks
     // Pictures carry no text colour to mark, so they are found by the name the converter gives them.
     internal void FramePicture(ReportObject picture, XElement image, bool withoutRecords = false)
     {
-        if (!pictures.TryGetValue(picture, out int index) || withoutRecords && looks[index].Columns.Count > 0) return;
+        if (!pictures.TryGetValue(picture, out int index)) return;
         XNamespace ns = image.Name.Namespace;
         var look = looks[index];
         var format = look.Object.Format;
         var style = image.Element(ns + "Style");
         if (style == null) image.Add(style = new XElement(ns + "Style"));
-        string Value(string property, string stored) => look.Columns.TryGetValue(property, out var column) ? $"=Fields!{column}.Value" : stored;
+        // Without records a formula draws nothing, and the stored settings stand.
+        string Value(string property, string stored) => !look.Columns.TryGetValue(property, out var column) ? stored
+            : !withoutRecords ? $"=Fields!{column}.Value" : property.EndsWith("Line", StringComparison.Ordinal) ? "None" : stored;
         static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
         style.SetElementValue(ns + "BorderStyle", "");
         style.Element(ns + "BorderStyle")!.ReplaceNodes(
@@ -176,7 +180,8 @@ internal sealed class PrintObjectLooks
         style.Element(ns + "BorderColor")!.ReplaceNodes(new XElement(ns + "Default", Value("BorderColor", format.BorderColor ?? "#000000")));
         style.SetElementValue(ns + "BorderWidth", "");
         style.Element(ns + "BorderWidth")!.ReplaceNodes(new XElement(ns + "Default", "1pt"));
-        if (format.BackColor != null) style.SetElementValue(ns + "BackgroundColor", Value("BackColor", format.BackColor));
+        if (format.BackColor != null && !(withoutRecords && look.Columns.ContainsKey("BackColor")))
+            style.SetElementValue(ns + "BackgroundColor", Value("BackColor", format.BackColor));
         image.SetAttributeValue(Site, $"{index},0,0,0");
     }
 
@@ -184,7 +189,7 @@ internal sealed class PrintObjectLooks
     // it must not cost the report its other print formulas, such as one that hides a text.
     internal static bool KeepsFrame(PageItem item, FormulaEngine.PrintScript script, JsonElement result, List<string> warnings)
     {
-        if (item is not PageImage || !FramesPicture(script.Property!) || result.ValueKind == JsonValueKind.Object) return false;
+        if (item is not PageImage || !FramesPicture(script.Property!) || FormatResult.IsDefault(result)) return false;
         try { FormatResult.Value(script.Property!, new(result, null)); return false; }
         catch (ArgumentException ex)
         {
@@ -211,30 +216,52 @@ internal sealed class PrintObjectLooks
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
+    // The cells of a field that is placed more than once in a row stand in the order of its placements.
+    internal ReportObject? Placement(int index, XElement box)
+    {
+        if (!repeated.TryGetValue(index, out var field) || box.Ancestors(box.Name.Namespace + "TableRow").FirstOrDefault() is not { } row) return null;
+        if (!written.TryGetValue((row, index), out var boxes)) written.Add((row, index), boxes = []);
+        int place = boxes.IndexOf(box);
+        if (place < 0) { place = boxes.Count; boxes.Add(box); }
+        return looks[field.Placements[Math.Min(place, field.Placements.Length - 1)]].Object;
+    }
+
     // Called for each textbox of a marked object, before its conditional columns are written.
-    internal void Place(int index, XElement box, XElement style)
+    internal void Place(int shared, int index, XElement box, XElement style)
     {
         XNamespace ns = box.Name.Namespace;
-        if (repeated.TryGetValue(index, out var placements) && box.Element(ns + "Width") == null && box.Ancestors(ns + "TableRow").FirstOrDefault() is { } row)
+        // The converter gives a cell the size of the field's first placement.
+        var item = looks[shared].Object;
+        if (index != shared && repeated[shared].Text)
         {
-            written[(row, index)] = written.GetValueOrDefault((row, index)) + 1;
-            int own = placements[Math.Min(written[(row, index)], placements.Length) - 1];
-            if (own != index) box.SetElementValue(ns + "CanGrow", looks[own].Object.Format.CanGrow ? "true" : "false");
-            index = own;
+            bool grows = looks[index].Object.Format.CanGrow;
+            box.SetElementValue(ns + "CanGrow", grows ? "true" : "false");
+            // Only text that can grow breaks its lines.
+            if (!grows && box.Element(ns + "Custom") == null) box.Add(new XElement(ns + "Custom"));
+            box.Element(ns + "Custom")?.SetElementValue(ns + "NoWrap", grows ? null : "true");
+            // It breaks them where Crystal does, a little before the side of the object.
+            if (grows != item.Format.CanGrow)
+            {
+                var (roomLeft, roomRight) = PrintFontSize.LineRoom(item.Format, item.Bounds.Width);
+                foreach (var (key, room) in new[] { ("PaddingLeft", roomLeft), ("PaddingRight", roomRight) })
+                    if (room > 0 && PrintFontSize.Points(style.Element(ns + key)?.Value ?? "0pt", out var padding))
+                        style.SetElementValue(ns + key, FormattableString.Invariant($"{Math.Max(0, padding + (grows ? room : -room) / 20d):0.###}pt"));
+            }
         }
         var (look, obj, first) = (looks[index].Stored, looks[index].Object, looks[index].First);
         double Pad(string key) => style.Element(ns + key)?.Value is { } value &&
             PrintFontSize.Points(Regex.Match(value, """, "(-?[\d.]+pt)"\)$""") is { Success: true } choice ? choice.Groups[1].Value : value, out var points) ? points : 0;
-        double width = obj.Bounds.Width / 20d, height = obj.Bounds.Height / 20d;
+        double width = obj.Bounds.Width / 20d;
         double left = 0, right, top;
         if (box.Element(ns + "Width") is { } size)
         {
             // A free object's item is its frame. Each side with a border stands outside the object.
             static double Side(double room, bool first, bool second) => Math.Max(0, !first ? 0 : second ? room - Outset : room);
-            double acrossRoom = PrintLineLimits.Points(size.Value) - width, downRoom = PrintLineLimits.Points(box.Element(ns + "Height")?.Value) - height;
-            left = Side(acrossRoom, obj.Format.BorderLeft != 0, obj.Format.BorderRight != 0);
-            right = Math.Max(0, acrossRoom - left);
-            top = obj.Format.BorderTop == 0 ? 0 : Side(Math.Min(downRoom, 2 * Outset), true, obj.Format.BorderBottom != 0);
+            double acrossRoom = PrintLineLimits.Points(size.Value) - item.Bounds.Width / 20d;
+            double downRoom = PrintLineLimits.Points(box.Element(ns + "Height")?.Value) - item.Bounds.Height / 20d;
+            left = Side(acrossRoom, item.Format.BorderLeft != 0, item.Format.BorderRight != 0);
+            right = Math.Max(0, PrintLineLimits.Points(size.Value) - width - left);
+            top = item.Format.BorderTop == 0 ? 0 : Side(Math.Min(downRoom, 2 * Outset), true, item.Format.BorderBottom != 0);
         }
         else
         {
@@ -279,7 +306,8 @@ internal sealed class PrintObjectLooks
                 if (SplitsRecord(item) || Repeats(item)) LevelLines(item, style, look);
                 else IndentFirstLine(item, style, look);
             }
-            string Column(string property, string text, string fallback) => look.Columns.TryGetValue(property, out var column) ? string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value") : fallback;
+            bool withoutRecords = item.Name.LocalName == "Image" && ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true;
+            string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value") : fallback;
             PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", look.Shadow ? "\"1\"" : "\"0\"") +
                 " & \",\" & " + Column("DeltaX", "CStr({0})", "\"0\"") + " & \",\" & " + Column("DeltaWidth", "CStr({0})", "\"0\""));
         }
@@ -317,18 +345,19 @@ internal sealed class PrintObjectLooks
             look.Object.Format.MaxLines.ToString(CultureInfo.InvariantCulture),
             PrintLineLimits.FrameWidth(box).ToString("R", CultureInfo.InvariantCulture),
             Argument("PaddingLeft", "0pt"), Argument("PaddingRight", "0pt"), Expression(box.Element(ns + "Custom")?.Element(ns + "WrapInset")?.Value ?? "0pt"),
+            Expression(box.Element(ns + "Custom")?.Element(ns + "TabStopInterval")?.Value ?? "36pt"),
             Argument("FontFamily", "Arial"), Argument("FontSize", "10pt"), Argument("FontWeight", "Normal"), Argument("FontStyle", "Normal")) + ")";
         style.SetElementValue(ns + "Format", "html");
     }
 
     // The RDL expression parser binds registered static methods by their public signatures.
-    public static object? Paragraphs(object? value, int first, bool html, int limit, double width, string left, string right, string wrap,
+    public static object? Paragraphs(object? value, int first, bool html, int limit, double width, string left, string right, string wrap, string tabs,
         string family, string size, string weight, string fontStyle)
     {
         if (value is not string { Length: > 0 } text) return value;
         if (html) return Tag(first) + text + "</div>";
         if (limit > 0)
-            text = PrintLineLimits.LimitIndented(text, Markup(text, first), limit, PrintLineLimits.ContentWidth(width, left, right, wrap), family, size, weight, fontStyle);
+            text = PrintLineLimits.LimitIndented(text, Markup(text, first), limit, PrintLineLimits.ContentWidth(width, left, right, wrap), tabs, family, size, weight, fontStyle);
         return Markup(text, first);
     }
 
@@ -336,12 +365,16 @@ internal sealed class PrintObjectLooks
         $"<div style=\"{(first < 0 ? $"margin-left:{(-first / 20d).ToString("0.##", CultureInfo.InvariantCulture)}pt;" : "")}text-indent:{first / 20d:0.##}pt\">");
 
     private static string Markup(string text, int first) => string.Concat(text.ReplaceLineEndings("\n").Split('\n').Select(line => Tag(first) +
-        (line.Length == 0 ? "&nbsp;" : Regex.Replace(line.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;"), "^ | (?= )", "&nbsp;").Replace("\t", "<tab>")) + "</div>"));
+        (string.IsNullOrWhiteSpace(line) ? "&nbsp;" : Regex.Replace(line.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;"), "^ | (?= )", "&nbsp;").Replace("\t", "<tab>")) + "</div>"));
 
     // A value that is known only on the printed page replaces the laid out text of its field.
-    internal string FieldText(PageItem item, string text) =>
-        item is PageTextHtml && placed.GetValueOrDefault(item) is { Look: { BreaksFirstLine: true } look } && look.Object is FieldObject { Format.InterpretsHtml: false }
-            ? Markup(text, look.First) : text;
+    internal string FieldText(PageItem item, string text, StyleInfo style, PrintLineLimits? metrics)
+    {
+        if (item is not PageTextHtml html || placed.GetValueOrDefault(item) is not { Look: { BreaksFirstLine: true } look } ||
+            look.Object is not FieldObject { Format: { InterpretsHtml: false, MaxLines: var limit } }) return text;
+        string markup = Markup(text, look.First);
+        return limit <= 0 || metrics == null ? markup : Markup(metrics.LimitIndented(text, markup, limit, html, style), look.First);
+    }
 
     // The engine has measured the lines of the text and font that this item had before the print formulas.
     internal void Rebuild(PageItem item)

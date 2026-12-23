@@ -9,7 +9,7 @@ namespace RptStudio.Tests;
 
 public sealed class FixedSubreportTests
 {
-    private static byte[] Report(string band, int height, bool suppressHeader = false, bool split = false, bool breakAfter = false, bool title = false)
+    private static byte[] Report(string band, int height, bool suppressHeader = false, bool split = false, bool breakAfter = false, bool title = false, Func<byte[], byte[]>? edit = null)
     {
         var basic = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         int Index(string name) => basic.Layout.Sections.ToList().FindIndex(s => s.Name == name);
@@ -22,6 +22,7 @@ public sealed class FixedSubreportTests
                 child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index(name)), [new("KeepSectionTogether", "false")]));
         if (breakAfter)
             child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index("Details")), [new("NewPageAfter", "true")]));
+        if (edit != null) child = edit(child);
         if (suppressHeader)
             child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index("Report header")), [new("SectionSuppress", "true")]));
         var file = basic.InsertControl(new("", Index(band), "Subreport", "Sub1", new(0, band == "Details" ? 240 : 0, 9000, height))
@@ -78,6 +79,26 @@ public sealed class FixedSubreportTests
     public async Task TheChildCannotPrintPastItsFixedBox(string band, int height, int count)
     {
         Assert.Equal(["Customer", "M1", "M2"], await Words(Report(band, height), count));
+    }
+
+    // The fixed box cuts the rows with their picture, whose formula has nothing to change then.
+    [Fact]
+    public async Task APictureThatTheBoxCutsLeavesTheOtherFormulasAlone()
+    {
+        static byte[] Format(byte[] file, string name, string key, string formula)
+        {
+            var doc = ReportDocument.Open(file);
+            int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+            return doc.SetObjectFormat(new(new("", index), [new(key, Formula: "WhilePrintingRecords; NumberVar n; n := n + 1; " + formula, Syntax: "Crystal")]));
+        }
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            var doc = ReportDocument.Open(child);
+            child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Picture", "Mark", new(8000, 0, 400, 240))
+                { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+            return Format(child, "Mark", "TopLine", "crSingleLine");
+        });
+        Assert.Equal(["Customer", "M1", "Customer"], await Words(Format(report, "DetName", "Suppress", "{customer.name} = \"M2\""), 6));
     }
 
     // R-025/sap/clip/clip-C1-940.pdf and clip-C2-340.pdf. The page header

@@ -277,7 +277,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
         var text = displayString ?? numberText ?? booleanText ?? temporalText ?? Text;
-        if (cell is PageText field && text != null) field.Text = looks?.FieldText(cell, text) ?? text;
+        if (cell is PageText field && text != null) field.Text = looks?.FieldText(cell, text, style ?? cell.SI, metrics) ?? text;
         if (text != null || style != null) looks?.Rebuild(cell);
         if (cell is PageTextHtml html && elementStyles != null)
         {
