@@ -137,8 +137,15 @@ internal static class PrintAuthoredChart
             }
         }
         var list = groups.Values.ToArray();
-        var series = spec.Values.Select((value, s) => new Series(SeriesLabel(value),
-            list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
+        Series[] series;
+        try
+        {
+            series = spec.Values.Select((value, s) => new Series(SeriesLabel(value),
+                list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
+        }
+        catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
+        if (series.SelectMany(s => s.Values).Any(v => Math.Abs(v ?? 0) > MostValue))
+            return (Data.Empty, "A value is too large for RptStudio to chart.");
         return (new(list.Select(g => g.Label).ToArray(), series, uncategorised), null);
     }
 
@@ -188,15 +195,18 @@ internal static class PrintAuthoredChart
         _ => string.CompareOrdinal(a.GetType().Name, b.GetType().Name)
     };
 
+    // A decimal ends at 7.9e28. A stack of two values, its axis and a pie of 60 categories fit under that.
+    private const decimal MostValue = 1e27m;
+
     // The value axis: up to eight equal steps of 1, 2, 4 or 5 times a power of ten that
-    // include zero and every value.
+    // include zero and every value. A decimal has 28 decimal places, so the step stays above that.
     internal static (decimal Low, decimal High, decimal Step) Scale(decimal low, decimal high)
     {
         low = Math.Min(low, 0);
         high = Math.Max(high, 0);
         if (high == low) high = low + 1;
         decimal range = high - low;
-        int exponent = (int)Math.Floor(Math.Log10((double)range / 8));
+        int exponent = Math.Max((int)Math.Floor(Math.Log10((double)range / 8)), -26);
         decimal power = 1;
         for (int i = 0; i < Math.Abs(exponent); i++) power = exponent < 0 ? power / 10 : power * 10;
         foreach (decimal step in new[] { 1, 2, 4, 5, 10, 20, 40, 50, 100 }.Select(n => n * power))
@@ -357,7 +367,9 @@ internal static class PrintAuthoredChart
         var ends = bands.Cast<(decimal From, decimal To)?>().Where(b => b != null).SelectMany(b => new[] { b!.Value.From, b.Value.To }).ToArray();
         var (low, high, step) = type.Percent ? (0m, 100m, 20m) : Scale(ends.DefaultIfEmpty(0).Min(), ends.DefaultIfEmpty(0).Max());
         int divisions = (int)((high - low) / step);
-        string Tick(decimal v) => v.ToString("0.############", CultureInfo.InvariantCulture) + (type.Percent ? "%" : "");
+        // Twelve decimal places do not tell the ticks of a smaller step apart.
+        string format = step < 0.000000000001m ? "0.###E+0" : "0.############";
+        string Tick(decimal v) => (v == 0 ? "0" : v.ToString(format, CultureInfo.InvariantCulture)) + (type.Percent ? "%" : "");
         double labelSize = labelFont.SizePt!.Value, valueSize = valueFont.SizePt!.Value;
         if (definition.ValueAxis.Length > 0)
         {
