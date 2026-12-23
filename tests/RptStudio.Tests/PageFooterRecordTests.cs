@@ -89,7 +89,7 @@ public sealed class PageFooterRecordTests
         if (colour != null) report = Format(report, "FootAmount", new PropertyEdit("FontColor", Formula: colour, Syntax: "Crystal"));
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(70))).Pdf);
         int last = pdf.GetPage(1).GetWords().Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
-        Assert.Equal([$"{last * 10000 + 1:#,##0}.00", "700,002.00"], (await Amounts(report, 70)));
+        Assert.Equal([FormattableString.Invariant($"{last * 10000 + 1:#,##0}.00"), "700,002.00"], (await Amounts(report, 70)));
     }
 
     [Theory]
