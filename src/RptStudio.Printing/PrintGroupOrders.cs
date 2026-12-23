@@ -93,11 +93,14 @@ internal static partial class PrintGroupOrders
         if (used.FirstOrDefault(name => placements.Any(p => p.Linked.Contains(name, StringComparer.OrdinalIgnoreCase))) is { } link)
             return (null, $"reads {{?{link}}}, which the main report sets for each record.");
 
-        // The print converts a number or a Boolean that comes as a text.
-        object? Supplied(string name, object? value) => value is string && definition.Fields.OfType<ParameterField>()
-                .FirstOrDefault(p => p.Name.TrimStart('?').Equals(name, StringComparison.OrdinalIgnoreCase)) is { } field &&
-            ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] }, new Dictionary<string, object?> { [field.Name] = value })
-                .Values?[RdlConverter.ParameterRdlName(field)] is { } typed and not DateTime ? typed : value;
+        // The print converts a single value to the type of its parameter. A range and a list have their types already.
+        object? Supplied(string name, object? value)
+        {
+            var field = definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (field == null || value is not IConvertible) return value;
+            var typed = ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] }, new Dictionary<string, object?> { [field.Name] = value }).Values?[RdlConverter.ParameterRdlName(field)];
+            return typed is DateTime date ? new { date = date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) } : typed ?? value;
+        }
         string[] supplied = placements.Select(p => JsonSerializer.Serialize(used.Where(p.Values.ContainsKey).ToDictionary(name => "?" + name, name => Supplied(name, p.Values[name])))).Distinct().ToArray();
         // One order holds for every placement of a subreport.
         if (supplied.Length > 1) return (null, "reads a parameter that has different values where the subreport is placed.");
@@ -221,7 +224,7 @@ internal static partial class PrintGroupOrders
     }
 
     // A formula names a group by its field: Sum({amount}, {region}) or GroupName({region}).
-    [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|\b(?<name>[a-z]+)\s*\((?<arguments>(?:[^(){}""']|\{[^{}]*\}|""(?:""""|[^""])*""|'(?:''|[^'])*')*)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'\r\n])*'|\{[^{}]*\}|\b(?<name>[a-z]+)\s*\((?<arguments>(?:[^(){}""']|\{[^{}]*\}|""(?:""""|[^""])*""|'(?:''|[^'])*')*)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Call();
     [GeneratedRegex(@"(?<=^|,)(?<before>\s*\{)(?<field>[^{}]*)(?=\}\s*(?:,\s*(?:""(?<period>[^""]*)""|'(?<period>[^']*)')\s*)?(?:,|$))")]
     private static partial Regex FieldArgument();

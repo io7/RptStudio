@@ -313,6 +313,7 @@ public sealed class GroupOrderPrintTests
 
     [Theory]
     [InlineData("Time", "08:30:00", "{?When} = Time (8, 30, 0)")]
+    [InlineData("Time", "08:30", "{?When} = Time (8, 30, 0)")]
     [InlineData("Date", "2026-02-05", "{?When} = Date (2026, 2, 5)")]
     [InlineData("Currency", "12.5", "ToText({?When}) = ToText($12.50)")]
     public async Task AnOrderFormulaReadsAParameterInItsOwnType(string type, string value, string condition)
@@ -329,7 +330,11 @@ public sealed class GroupOrderPrintTests
     [InlineData("Number", "Discrete", "\"1\"", "{?P} = 1")]
     [InlineData("Number", "Discrete", "1", "{?P} = 1")]
     [InlineData("Boolean", "Discrete", "\"true\"", "{?P}")]
+    [InlineData("Boolean", "Discrete", "1", "{?P}")]
     [InlineData("String", "Discrete", "\"1\"", "{?P} + '2' = '12'")]
+    [InlineData("String", "Discrete", "1", "{?P} + '2' = '12'")]
+    [InlineData("Time", "Discrete", "\"08:30:00\"", "{?P} = Time (8, 30, 0)")]
+    [InlineData("DateTime", "Discrete", "\"2026-02-05T08:30:00\"", "{?P} = DateTime (2026, 2, 5, 8, 30, 0)")]
     [InlineData("Currency", "Discrete", "\"12.5\"", "{?P} > 12")]
     [InlineData("Currency", "Range", "{\"lower\":12.5}", "ToText(Minimum({?P})) = ToText($12.50)")]
     [InlineData("Date", "Range", "{\"lower\":\"2026-02-05\"}", "Date (2026, 2, 6) In {?P}")]
@@ -465,9 +470,12 @@ public sealed class GroupOrderPrintTests
     [Fact]
     public async Task ABlankIntervalNamesTheGroup()
     {
-        var report = Script(Report(), "Label", "If Sum ({ledger.amount}) > 0 Then GroupName ({ledger.region}, ' ') Else ''");
+        var report = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Manager's limit", Type = "Number" }));
+        report = Script(report, "Label", "If Sum ({ledger.amount}) > {?Manager's limit} Then GroupName ({ledger.region}, ' ') Else ''");
         report = SetOrder(Place(report, "Group footer", "@Label", "Formula"), "Specified", Regions);
-        Assert.Equal(3, (await Lines(report)).Count(l => l.EndsWith(" Near", StringComparison.Ordinal) || l.EndsWith(" North", StringComparison.Ordinal) || l.EndsWith(" The rest", StringComparison.Ordinal)));
+        var rows = Rows(Records, new Dictionary<string, object> { ["Manager's limit"] = 0 });
+        Assert.Equal(3, (await Lines(report, rows)).Count(l => l.EndsWith(" Near", StringComparison.Ordinal) || l.EndsWith(" North", StringComparison.Ordinal) || l.EndsWith(" The rest", StringComparison.Ordinal)));
+        Assert.Equal("Near", (await Lines(Select(report, "GroupName ({ledger.region}, \"\t\") = \"Near\""), rows))[0]);
     }
 
     // The name of a number that keeps its own group is the same as in an ordinary group, printed and in a selection.

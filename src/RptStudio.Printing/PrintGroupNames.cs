@@ -93,7 +93,7 @@ internal static class PrintGroupNames
     // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval. A blank one names any.
     internal static bool IsPeriod(GroupCondition condition, string period)
     {
-        period = period.Replace(" ", "").Replace("/", "");
+        period = string.Concat(period.Where(c => c != '/' && !char.IsWhiteSpace(c)));
         return period.Length == 0 || condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase);
     }
 
