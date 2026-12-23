@@ -23,6 +23,7 @@ public sealed class PageFooterRecordTests
         foreach (string footer in new[] { "field", "total", "colour" })
             foreach (int groups in new[] { 0, 1, 2 })
             {
+                cases.Add(footer, groups, "Report header", "NewPageAfter", null);
                 cases.Add(footer, groups, "Report footer", "NewPageBefore", null);
                 cases.Add(footer, groups, "Report footer", "NewPageBefore", "PageNumber < 9");
                 cases.Add(footer, groups, "Details", "NewPageAfter", "{customer.credit_limit} = 40");
@@ -39,8 +40,11 @@ public sealed class PageFooterRecordTests
     [MemberData(nameof(Breaks))]
     public async Task EveryPagePrintsItsFooterWithItsLastRecord(string footer, int groups, string section, string property, string? formula)
     {
-        byte[] report = Break(Report(footer, groups), section, property, formula);
-        await Check(report, footer, Rows(9), atLeast: 2);
+        byte[] report = Report(footer, groups);
+        // A report header without objects takes no page of its own.
+        if (section == "Report header")
+            report = ReportDocument.Open(report).InsertControl(new("", Section(report, section), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        await Check(Break(report, section, property, formula), footer, Rows(9), atLeast: 2);
     }
 
     [Theory]
@@ -51,6 +55,30 @@ public sealed class PageFooterRecordTests
     {
         byte[] report = Break(Report(footer, 1), "Group footer 0", "NewPageAfter", "Not OnLastRecord");
         await Check(Break(report, "Report footer", "NewPageBefore", null), footer, Rows(9), atLeast: 3);
+    }
+
+    [Theory]
+    // A total of all records, 450 for nine rows, is the same on every page. The label and the total
+    // then print although no other page has the same last record.
+    [InlineData("Sum({customer.credit_limit})", "450.00", "450.00")]
+    // The last record and the number of the page itself.
+    [InlineData("{customer.credit_limit} * 1000 + PageNumber", "40,001.00", "90,002.00")]
+    public async Task ABreakKeepsAFooterWithAFormulaThatIsKnownForItsPage(string formula, string first, string second)
+    {
+        byte[] report = ReportDocument.Open(Report("label", 0)).SetScript(new("", "FootValue", "Crystal", "Number", formula));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Page footer"), "Field", "FootAmount", new(8000, 0, 2400, 200))
+            { BindingKind = "Formula", Binding = "@FootValue" });
+        report = Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+        report = Break(report, "Report footer", "NewPageBefore", "PageNumber < 2");
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(9))).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        string[] shown = pdf.GetPages().Select(page =>
+        {
+            var words = page.GetWords().ToArray();
+            var label = Assert.Single(words, w => w.Text == Label);
+            return words.Single(w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).Text;
+        }).ToArray();
+        Assert.Equal([first, second], shown);
     }
 
     [Theory]
@@ -79,10 +107,18 @@ public sealed class PageFooterRecordTests
             seen += records.Length;
             if (records.Length > 0) last = records.Max();
             var label = Assert.Single(words, w => w.Text == Label);
-            double value = footer == "total" ? last * (last + 1) * 5 : last * 10;
-            var amount = Assert.Single(words, w => w.Text != Label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2);
-            Assert.Equal(value, double.Parse(amount.Text, NumberStyles.Number, CultureInfo.InvariantCulture));
-            if (footer == "colour") Assert.Equal(last % 2 == 0 ? (1, 0, 0) : (0, 0, 1), Colour(amount));
+            var amounts = words.Where(w => w.Text != Label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).ToArray();
+            // The page of the report header comes before the first record. A running total is blank until
+            // a number contributes, and a field reads record 1.
+            if (footer == "total" && last == 0)
+            {
+                Assert.Empty(amounts);
+                continue;
+            }
+            int record = Math.Max(last, 1);
+            var amount = Assert.Single(amounts);
+            Assert.Equal(footer == "total" ? record * (record + 1) * 5 : record * 10, double.Parse(amount.Text, NumberStyles.Number, CultureInfo.InvariantCulture));
+            if (footer == "colour") Assert.Equal(record % 2 == 0 ? (1, 0, 0) : (0, 0, 1), Colour(amount));
         }
         Assert.Equal(rows.GetArrayLength(), seen);
         Assert.Contains(pdf.GetPage(pdf.NumberOfPages).GetWords(), w => w.Text == Closing);
@@ -110,6 +146,7 @@ public sealed class PageFooterRecordTests
         report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report footer"), "Text", Closing, new(0, 0, 3000, 200), Closing));
         int band = Section(report, "Page footer");
         report = ReportDocument.Open(report).InsertControl(new("", band, "Text", Label, new(0, 0, 3000, 200), Label));
+        if (footer == "label") return report;
         if (footer == "total")
         {
             report = ReportDocument.Open(report).InsertRunningTotal(new("", "PageSum", "customer.credit_limit", "Sum"));

@@ -788,6 +788,26 @@ public sealed class GroupDrawingPageBreakTests
         Assert.True(plain.SequenceEqual(drawn), string.Join("\n", plain) + "\n---\n" + string.Join("\n", drawn));
     }
 
+    [Fact]
+    public async Task AHiddenFooterEndsTheDrawingsBelowALastRowOfCellsThatGrows()
+    {
+        // The fourth Key row prints three lines and is the last of its group. SP40 ends the drawings
+        // of a hidden footer at the bottom of the last row (fixed details, NestedGroupDrawingTests).
+        // The next group's header starts there, and its drawings 2pt into it.
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsGrowing.rpt"));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        byte[] report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionSuppress", "true")]));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows([("Key", 4), ("Strategic", 3)],
+            (tier, i) => $"{tier[0]}{i % 7:00}", (tier, i) => tier == "Key" && i == 3 ? "K004\r\nsecond\r\nthird" : $"{tier[0]}{i + 1:000}"))).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        double third = page.Height - page.GetWords().Single(w => w.Text == "third").BoundingBox.Bottom;
+        var guide = page.Paths.Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value).Where(b => b.Width < .1 && Math.Abs(b.Left - 72.5) < .1)
+            .Select(b => (Top: page.Height - b.Top, Bottom: page.Height - b.Bottom)).OrderBy(b => b.Top).ToArray();
+        Assert.Equal(2, guide.Length);
+        Assert.InRange(guide[0].Bottom, third, third + 6);
+        Assert.Equal(guide[1].Top - 2, guide[0].Bottom, .2);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(3)]
