@@ -170,6 +170,16 @@ public sealed partial class ReportDocument
             !part.WritableSections.TryGetValue(layout.Sections[request.Section].FileIndex, out var section))
             throw new ArgumentException("Choose a writable report section.");
         ValidateControlName(layout, request.Name);
+        if (request.EndSection != null || request.EndBottomTwips != null)
+        {
+            // One edit, so the editors undo the whole diagonal in one step.
+            if (request is not { Kind: "Line", AllowDiagonalLines: true, Bounds: { Width: > 0, Height: 0 }, EndSection: int end, EndBottomTwips: int bottom } ||
+                end <= request.Section)
+                throw new ArgumentException(NativeShapeGeometry.LaterSectionOnly);
+            var inserted = Open(InsertControl(request with { EndSection = null, EndBottomTwips = null }));
+            string id = inserted.controls.Single(c => c.Key[..c.Key.LastIndexOf(':')] == request.Scope && c.Value.Name == request.Name).Key;
+            return inserted.SetDrawingDestination(new(id, end, bottom) { AllowDiagonalLines = true });
+        }
         if (request.Kind == "Subreport")
         {
             if (request.Scope.Length != 0 || request.Binding != null || request.BindingKind != null || request.Text != null || request.Image != null)
@@ -426,6 +436,22 @@ public sealed partial class ReportDocument
             // (review of 676fdb5, R-1: DiagV Bottom 40 gives W800 H0). Any other end would make it diagonal.
             if (destination.Section == first && destination.BottomTwips == obj.Bounds.Top)
                 return WriteContents(part, control.SetHorizontalEnd(part, first, obj.Bounds));
+            // Extended mode: SAP's own form of a line from one section into a later one (R-042 V7a, V7e).
+            if (destination.AllowDiagonalLines && destination.Section > first)
+            {
+                // RptStudio prints this form only from a main report group header of one section to the footer
+                // of the same group, which is also the only place SP40 printed it (R-042 V7a, V7e). From a header
+                // of several sections it prints only upright lines and boxes into the footer.
+                string start = layout.Sections[first].Name, end = layout.Sections[destination.Section].Name;
+                if (destination.Id[..destination.Id.LastIndexOf(':')].Length != 0 ||
+                    !start.StartsWith("Group header ", StringComparison.Ordinal) ||
+                    layout.Sections.Count(s => s.Name == start) != 1 ||
+                    end != "Group footer " + start["Group header ".Length..] ||
+                    layout.Sections.Count(s => s.Name == end) != 1)
+                    throw new ArgumentException(NativeShapeGeometry.LaterSectionOnly);
+                if (!obj.CanDrawDiagonal || obj.Bounds.Width < 0 || obj.DrawingStyle == null) throw new ArgumentException(NativeShapeGeometry.CannotResize);
+                return WriteContents(part, control.SetSpanningDiagonal(part, destination, obj.Bounds, obj.DrawingStyle.ForDiagonal()));
+            }
             // A line read with a height can take an end below its top once its width is 0. An end in its own
             // section above its top, or more than 65,535 twips below it, stays refused then, so it gets that
             // refusal at once, as on main (review of 4b0d128, ED-1).

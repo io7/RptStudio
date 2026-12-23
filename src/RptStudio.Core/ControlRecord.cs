@@ -411,6 +411,25 @@ internal sealed class ControlRecord
         return Encode(part, payload, wrapper, shape.Move(payload, wrapper, right, end.BottomTwips, end.Section));
     }
 
+    // SP40 prints a line with word 0, a width, height 0, its right at its left and its end in a later
+    // section as a diagonal from (left, top) down to (left + width, its end bottom in the end section),
+    // and both SP40 saves keep it (R-042 V7a, V7e). That is how RAS stores such a line, with the top edge.
+    // A dashed or dotted diagonal prints at width 0 (R-042), so the style is stored that way.
+    internal byte[] SetSpanningDiagonal(ReportDefinitionPart part, DrawingDestination end, ObjectBounds shown, DrawingStyle style)
+    {
+        var shape = Shape!;
+        var wrapper = part.Records[Start];
+        byte[] payload = (byte[])part.Payload.Clone();
+        if (style != Drawing!.Original) Drawing.Write(payload, style);
+        Span<byte> sizes = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32BigEndian(sizes, shown.Width);
+        header.Set(payload, 0, sizes);
+        // A line stored from its other end shows its start elsewhere; the diagonal starts where it shows.
+        PutPair(payload, placement, shown.Left, shown.Top);
+        MarkDrawing(payload, wrapper, false, true);
+        return Encode(part, payload, wrapper, shape.Move(payload, wrapper, shown.Left, end.BottomTwips, end.Section));
+    }
+
     // RAS accepts moving the end of a horizontal line back to the line's own section, level with its
     // top, and SP40 then reads and prints it as a horizontal line there. Store it as SP40 saves such a
     // line: its width and a height of 0 in the header, word 1, the top edge and the right at left + width.

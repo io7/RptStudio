@@ -18,6 +18,8 @@ internal sealed class TemplateNewGroup
 internal sealed class TemplateInsertion
 {
     [DataMember(EmitDefaultValue = false)] public bool AllowDiagonalLines { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? EndSection { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? EndBottomTwips { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool CreateSubreport { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Report { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? ReportName { get; set; }

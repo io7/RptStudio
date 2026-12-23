@@ -4,7 +4,11 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
-public sealed record DrawingDestination(string Id, int Section, int BottomTwips);
+public sealed record DrawingDestination(string Id, int Section, int BottomTwips)
+{
+    /// <summary>Extended mode: a line with a width may end in a later section, as a diagonal. Never stored in the file.</summary>
+    public bool AllowDiagonalLines { get; init; }
+}
 
 // The nested DrawingObject starts with ObjectName (including signed width and height).
 // Its tail is a signed section index, two independently narrowing unsigned twips, and a flag.
@@ -79,6 +83,7 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
     internal const string StraightLinesOnly = "Only vertical or horizontal lines are supported.";
 
     internal const string DownwardOnly = "Draw the line from top left to bottom right. Upward diagonals are not supported.";
+    internal const string LaterSectionOnly = "Give the diagonal a width, start it in a main report group header of one section and end it in that group’s footer, below and to the right of its start.";
     internal const string CannotResize = "This line cannot be made diagonal. Insert a new diagonal in the same section.";
 
     internal static bool Diagonal(int width, int height, bool endsInAnotherSection) =>

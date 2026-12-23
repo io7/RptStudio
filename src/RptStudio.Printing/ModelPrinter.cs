@@ -310,7 +310,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             missingData.Clear();
             foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             {
-                string childRdl = HtmlFontSize.Rewrite(pagination.Flow.Rewrite(name, pagination.VisibleRecords.ApplyGroupLayout(name, rdl), measure));
+                string childRdl = PrintConditionalFormats.ScopeOutsideDataRegions(
+                    HtmlFontSize.Rewrite(pagination.Flow.Rewrite(name, pagination.VisibleRecords.ApplyGroupLayout(name, rdl), measure)));
                 if (keptChildren.Contains(name) && subreportData.TryGetValue(name, out var data) && data.Rows.Count > 0)
                     childRdl = PrintKeptSubreport.Apply(childRdl);
                 File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), childRdl);

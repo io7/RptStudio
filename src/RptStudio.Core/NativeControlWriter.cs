@@ -14,6 +14,9 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
     public string? ReportName { get; init; }
     public bool CreateSubreport { get; init; }
     public bool AllowDiagonalLines { get; init; }
+    /// <summary>Extended mode: the later section a new diagonal line ends in, and its bottom there.</summary>
+    public int? EndSection { get; init; }
+    public int? EndBottomTwips { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
