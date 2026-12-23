@@ -116,7 +116,7 @@ public sealed record ParameterDefinition
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private static void CheckText(string text, string what)
+    internal static void CheckText(string text, string what)
     {
         int bytes;
         try { bytes = StrictUtf8.GetByteCount(text); }
@@ -130,7 +130,7 @@ public sealed record ParameterDefinition
             throw new ArgumentException($"Remove the character U+{(int)text[bad]:X4} from the {what}. Crystal Reports cannot load a report that stores it.");
     }
 
-    private static string Show(string value) => "\"" + value + "\"";
+    internal static string Show(string value) => "\"" + value + "\"";
 
     /// <summary>Parse invariant value text for this type and return it in canonical form.</summary>
     internal string Canonical(string text, string what)

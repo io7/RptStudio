@@ -36,6 +36,41 @@ function Test-ParameterFields([string]$source) {
     InvokeFormat 'RptStudioParameterAddValue'
     Set-DialogValue 'RptStudioParameterValue1' 'N'
     Set-DialogValue 'RptStudioParameterDescription1' 'North'
+
+    # Import CSV file… adds the new keys once and keeps the rows. A refused file and a cancelled picker leave them.
+    function Dialog-Status { (FormatControl 'RptStudioParameterDialogStatus').Current.Name }
+    function Listed-Values {
+        @(1..4 | ForEach-Object { FindFormatControl "RptStudioParameterValue$_" } | Where-Object { $_ } |
+            ForEach-Object { $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }) -join ','
+    }
+    function Import-List([string]$path) {
+        InvokeFormat 'RptStudioParameterImport'
+        $picker = Wait-For {
+            $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Import a list of values')
+            if ($handle -ne [IntPtr]::Zero) { $handle }
+        } 'CSV file picker'
+        if (!$path) {
+            if (![RptStudioTestAutomation]::CancelFileDialog($picker)) { throw 'Could not cancel the CSV file picker.' }
+            return
+        }
+        Wait-For { [RptStudioTestAutomation]::SetFileName($picker, $path) } 'CSV filename in the Windows picker' | Out-Null
+        if (![RptStudioTestAutomation]::AcceptFileDialog($picker)) { throw 'Could not select the CSV file.' }
+    }
+    $regions = Join-Path $temp 'regions.csv'
+    [IO.File]::WriteAllText($regions, "Value,Description`r`nN,North`r`nS,South`r`nS,South`r`n", [Text.UTF8Encoding]::new($false))
+    Import-List $regions
+    $added = 'Added 1 value from regions.csv. 1 value was in the list already. 1 repeated row with the same value and label was added once.'
+    Wait-For { (Dialog-Status) -ceq $added } 'the import message' | Out-Null
+    if ((Listed-Values) -cne 'N,S') { throw "The import listed $(Listed-Values). Expected N,S." }
+    $conflict = Join-Path $temp 'conflict.csv'
+    [IO.File]::WriteAllText($conflict, "W,West`r`nW,Western`r`n", [Text.UTF8Encoding]::new($false))
+    Import-List $conflict
+    Wait-For { (Dialog-Status) -clike 'The value "W" has two labels: *The list is unchanged.' } 'the refused file message' | Out-Null
+    if ((Listed-Values) -cne 'N,S') { throw "The refused file changed the list to $(Listed-Values)." }
+    Import-List $null
+    Wait-For { (Dialog-Status) -ceq 'Nothing was added. The list is unchanged.' } 'the cancelled import message' | Out-Null
+    if ((Listed-Values) -cne 'N,S') { throw "The cancelled import changed the list to $(Listed-Values)." }
+    if (!$ide.ActiveDocument.Saved) { throw 'An import changed the report before OK.' }
     (FormatControl 'RptStudioParameterMultiple').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     InvokeFormat 'RptStudioParameterDialogOK'
     Wait-For { !(FindFormatControl 'RptStudioParameterDialog') -and !$ide.ActiveDocument.Saved } 'the created parameter' | Out-Null
@@ -59,7 +94,8 @@ function Test-ParameterFields([string]$source) {
     $definition = $saved[0].Definition
     $values = @($definition.Values)
     if ($definition.Name -cne 'Sales region' -or $definition.PromptText -cne 'Choose a region' -or !$definition.AllowMultipleValues -or
-        $values.Count -ne 1 -or $values[0].Value -cne 'N' -or $values[0].Description -cne 'North') {
+        $values.Count -ne 2 -or $values[0].Value -cne 'N' -or $values[0].Description -cne 'North' -or
+        $values[1].Value -cne 'S' -or $values[1].Description -cne 'South') {
         throw "The saved parameter is wrong: $($definition | ConvertTo-Json -Compress -Depth 4)"
     }
 

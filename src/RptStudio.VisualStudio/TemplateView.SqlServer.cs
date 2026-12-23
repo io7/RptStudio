@@ -11,17 +11,33 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
-    // Start with empty inputs every time. Neither the template nor the preview data
-    // can choose the destination of the user's integrated login.
     internal static SqlServerSelection? ChooseSqlServer(TemplateLayout? layout, CancellationToken token)
     {
         var required = new HashSet<string>(layout?.DatabaseFields ?? [], StringComparer.Ordinal);
         if (layout != null && (required.Count is 0 or > 256 || layout.Subreports.Length != 0 ||
             required.Select(f => f.Split('.')[0]).Distinct().Count() != 1))
             throw new InvalidDataException("SQL Server preview needs one table or view with up to 256 fields and no subreports.");
+        Func<DatabaseTable[], DatabaseTable[]>? matching = layout == null ? null : catalog =>
+        {
+            foreach (var table in catalog)
+                table.Columns = table.Columns.Where(c => required.Contains(table.Name + "." + c.Name)).ToArray();
+            catalog = catalog.Where(t => t.Columns.Length == required.Count).ToArray();
+            if (catalog.Length == 0) throw new InvalidDataException("No table or view matches all fields in the report.");
+            return catalog;
+        };
+        if (ConnectSqlServer(Application.Current?.MainWindow, token, matching) is not var (connection, catalog)) return null;
+        if (layout != null) return ChooseSqlServerOrder(connection, catalog);
+        var picked = ChooseDatabaseFields(catalog, "SQL Server", "RptStudioSqlServerFields");
+        return picked == null ? null : new SqlServerSelection { Connection = connection, Table = picked };
+    }
 
+    // Start with empty inputs every time. Neither the template nor the preview data
+    // can choose the destination of the user's integrated login.
+    private static (SqlServerDatabase Connection, DatabaseTable[] Catalog)? ConnectSqlServer(Window? owner, CancellationToken token,
+        Func<DatabaseTable[], DatabaseTable[]>? filter = null)
+    {
         const string id = "RptStudioSqlServer";
-        var (window, body, connect, status) = ParameterDialog(Application.Current?.MainWindow,
+        var (window, body, connect, status) = ParameterDialog(owner,
             "Connect to SQL Server", id, 490, 340, "Connect");
         var server = Named(new TextBox { MaxLength = 255, MinHeight = 25 }, "Server", id + "Server");
         var database = Named(new TextBox { MaxLength = 128, MinHeight = 25 }, "Database", id + "Database");
@@ -59,13 +75,7 @@ internal sealed partial class TemplateView
             {
                 catalog = await EngineClient.InspectSqlServerAsync(connection, cancel);
                 if (cancel.IsCancellationRequested) return;
-                if (layout != null)
-                {
-                    foreach (var table in catalog)
-                        table.Columns = table.Columns.Where(c => required.Contains(table.Name + "." + c.Name)).ToArray();
-                    catalog = catalog.Where(t => t.Columns.Length == required.Count).ToArray();
-                    if (catalog.Length == 0) throw new InvalidDataException("No table or view matches all fields in the report.");
-                }
+                if (filter != null) catalog = filter(catalog);
                 window.DialogResult = true;
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
@@ -78,9 +88,7 @@ internal sealed partial class TemplateView
             }
         }
         if (window.ShowDialog() != true || token.IsCancellationRequested) return null;
-        if (layout != null) return ChooseSqlServerOrder(connection, catalog);
-        var picked = ChooseDatabaseFields(catalog, "SQL Server", "RptStudioSqlServerFields");
-        return picked == null ? null : new SqlServerSelection { Connection = connection, Table = picked };
+        return (connection, catalog);
     }
 
     private static SqlServerSelection? ChooseSqlServerOrder(SqlServerDatabase connection, DatabaseTable[] catalog)

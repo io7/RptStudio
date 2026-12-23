@@ -13,6 +13,10 @@ internal static class FileCommands
     internal static void SqlServerSchema(EditorProtocol p) =>
         p.Json(SqlServerReportSource.Inspect(p.Request().Change<SqlServerDatabase>()));
 
+    // Fill a parameter's list of values. The answer goes back to the dialog; the report is not read or changed.
+    internal static void ParameterList(EditorProtocol p) =>
+        p.Json(ParameterListSources.Fill(p.Request().Change<ParameterListRequest>()));
+
     internal static void NewReport(EditorProtocol p) =>
         Create(p, p.Request().Read<string>(), ReportDocument.CreateBlank);
 

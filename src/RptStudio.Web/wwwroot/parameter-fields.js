@@ -151,8 +151,9 @@ function sameParameterDefinition(a, b) {
   return text(a) === text(b);
 }
 
-// The Create New Parameter and Edit Parameter dialog.
-function showParameterDefinition(entry, save, restoreFocus) {
+// The Create New Parameter and Edit Parameter dialog. fillList(kind, request), when the host has one, runs Fetch
+// ("sqlite", "sqlserver") or Import ("csv") and resolves with {values, message}, or with nothing when cancelled.
+function showParameterDefinition(entry, save, restoreFocus, fillList) {
   const original = entry?.definition;
   const modal = parameterModal(original ? "Edit Parameter" : "Create New Parameter", "parameter-dialog", restoreFocus);
   const name = parameterNode("input");
@@ -180,7 +181,43 @@ function showParameterDefinition(entry, save, restoreFocus) {
     addRow("", null);
     rows.lastElementChild.cells[0].firstElementChild.focus();
   });
-  list.append(table, addValue);
+  // Fetch and Import add rows to the list, or replace it. The engine checks the rows and the host's pickers
+  // choose the source. A refused or cancelled attempt leaves the rows as they are.
+  const tools = parameterNode("div", undefined, "parameter-commands");
+  tools.append(addValue);
+  const replace = parameterCheck("Replace the list instead of adding to it", false);
+  let filling = false;
+  async function fill(kind, button) {
+    if (filling) return;
+    filling = true;
+    modal.form.inert = true;
+    modal.status.textContent = kind === "csv" ? "Choose a CSV file…" : "Choose the values…";
+    const current = [...rows.rows].map(row => ({value: parameterValueText(type.value, row.cells[0].firstElementChild),
+      description: readText(row.cells[1].firstElementChild) || null}));
+    const fallback = defaultValue.disabled || defaultValue.value === "" ? null : parameterValueText(type.value, defaultValue);
+    try {
+      const result = await fillList(kind, {type: type.value, current, replace: replace.box.checked, defaultValue: fallback});
+      if (!modal.dialog.open) return;
+      if (!result) { modal.status.textContent = "Nothing was added. The list is unchanged."; return; }
+      rows.replaceChildren();
+      for (const row of result.values) addRow(row.value, row.description ?? null);
+      modal.status.textContent = result.message;
+    } catch (error) {
+      if (modal.dialog.open) modal.status.textContent = error.message;
+    } finally {
+      filling = false;
+      modal.form.inert = false;
+      if (modal.dialog.open) button.focus();
+    }
+  }
+  if (fillList) {
+    for (const [text, kind] of [["Fetch from SQLite…", "sqlite"], ["Fetch from SQL Server…", "sqlserver"], ["Import CSV file…", "csv"]]) {
+      const button = parameterButton(text, () => fill(kind, button));
+      tools.append(button);
+    }
+  }
+  list.append(table, tools);
+  if (fillList) list.append(replace.label);
 
   const options = parameterNode("fieldset", undefined, "parameter-options");
   options.append(parameterNode("legend", "Value Options"));
@@ -589,7 +626,7 @@ export function showRunningTotalFields({title, read, save, create, restoreFocus}
 // The Parameter Fields list of one report or subreport. read() returns the current
 // {revision, definitions, canCreate, reason}; save(change, revision) resolves after the
 // report shows the result. restoreFocus(name) gets the parameter that was selected last.
-export function showParameterFields({title, read, save, restoreFocus}, selectName, createNew = false) {
+export function showParameterFields({title, read, save, restoreFocus, fillList}, selectName, createNew = false) {
   let state, chosen = selectName;
   const modal = parameterModal(title, "parameter-fields", () => restoreFocus(chosen));
   modal.ok.textContent = "Close";
@@ -611,8 +648,8 @@ export function showParameterFields({title, read, save, restoreFocus}, selectNam
     const revision = state.revision;
     return change => save(change, revision).then(() => refresh(change.newName ?? change.definition?.name ?? next));
   }
-  const create = parameterButton("New…", () => showParameterDefinition(null, command(), reopen));
-  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), command(), reopen));
+  const create = parameterButton("New…", () => showParameterDefinition(null, command(), reopen, fillList));
+  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), command(), reopen, fillList));
   const rename = parameterButton("Rename…", () => showParameterRename(entry(), command(), reopen));
   const remove = parameterButton("Delete", () => {
     const index = list.selectedIndex, next = state.definitions[index + 1] ?? state.definitions[index - 1];

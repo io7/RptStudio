@@ -412,6 +412,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .parameter-values th { text-align: start; font-weight: 600; padding: 2px 4px; }
 .parameter-values td { padding: 2px 4px; }
 .parameter-values td:last-child { width: 1%; white-space: nowrap; }
+.parameter-values .parameter-check { margin-top: 8px; }
 .format-dialog .parameter-row-command { min-width: 28px; padding: 2px 6px; }
 .parameter-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 16px; align-items: end; }
 .parameter-options .parameter-wide { grid-column: 1 / -1; }

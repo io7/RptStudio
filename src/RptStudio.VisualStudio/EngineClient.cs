@@ -27,6 +27,10 @@ internal static class EngineClient
     public static async Task<DatabaseTable[]> InspectSqlServerAsync(SqlServerDatabase connection, CancellationToken token) =>
         Deserialize<DatabaseTable[]>(await RunAsync(Array.Empty<byte>(), "sqlserver-schema", Serialize(connection), token).ConfigureAwait(false));
 
+    // Fetch or Import for a parameter's list of values. The engine reads no report and changes none.
+    public static async Task<TemplateParameterListResult> FillParameterListAsync(TemplateParameterListRequest request, CancellationToken token) =>
+        Deserialize<TemplateParameterListResult>(await RunAsync(Array.Empty<byte>(), "parameter-list", Serialize(request), token).ConfigureAwait(false));
+
     public static Task CreateSqlServerReportAsync(SqlServerSelection selection, string target) =>
         RunAsync(Array.Empty<byte>(), "new-sqlserver-report", Serialize(new SqlServerCreation { Selection = selection, Target = target }));
 

@@ -458,6 +458,43 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.Equal("dbo.Kunder/Øst  ·  Table", tables[1].Label);
     }
 
+    // TemplateView.ParameterLists sends the dialog's rows and one source. The reply replaces the rows.
+    [Theory]
+    [InlineData("parameter-list")]
+    public async Task TheParameterListRequestKeepsTheRowsAndTheSource(string command)
+    {
+        var request = new Host.TemplateParameterListRequest
+        {
+            Type = "String", Current = [new() { Value = "A01", Description = "Strategic" }, new() { Value = "Z99" }],
+            Source = new() { Sqlite = Database, Table = "customer", ValueColumn = "account_code", LabelColumn = "tier" }
+        };
+        var result = Host.EngineJson.Deserialize<Host.TemplateParameterListResult>(await Worker(command, [], Host.EngineJson.Serialize(request)));
+        Assert.Equal([("A01", "Strategic"), ("Z99", null), ("B02", "Key"), ("C03", "Strategic")], result.Values.Select(v => (v.Value, v.Description)));
+        Assert.Equal("Added 2 values from customer.account_code. 1 value was in the list already.", result.Message);
+
+        // The SQL Server source carries the chosen object as the catalog sent it. FileCommands.ParameterList reads it this way, then connects.
+        request.Replace = true;
+        request.DefaultValue = "B02";
+        request.Source = new()
+        {
+            SqlServer = new() { Server = @"tcp:fictional-sql01\LEDGER,1433", Database = "Regnskap/Øst" }, ValueColumn = "Kundenr", LabelColumn = "Navn",
+            Object = new() { Id = 1205, Schema = "dbo", Name = "Kunder/Øst", Columns = [new() { Name = "Kundenr", Type = "Text", SqlType = "nvarchar" }, new() { Name = "Navn", Type = "Text", SqlType = "nvarchar" }] }
+        };
+        var sent = (await Framed([], Host.EngineJson.Serialize(request))).Request().Change<ParameterListRequest>();
+        Assert.Equal(("String", true, "B02"), (sent.Type, sent.Replace, sent.DefaultValue));
+        Assert.Equal([new("A01", "Strategic"), new ParameterListValue("Z99", null)], sent.Current!);
+        Assert.Equal(new SqlServerDatabase(@"tcp:fictional-sql01\LEDGER,1433", "Regnskap/Øst"), sent.Source.SqlServer);
+        Assert.Equal((1205, "dbo", "Kunder/Øst", false, 0), (sent.Source.Object!.Id, sent.Source.Object.Schema, sent.Source.Object.Name, sent.Source.Object.IsView, sent.Source.Object.Skipped));
+        Assert.Equal([new SqlServerColumn("Kundenr", "Text", "nvarchar"), new("Navn", "Text", "nvarchar")], sent.Source.Object.Columns);
+        Assert.Equal(("Kundenr", "Navn"), (sent.Source.ValueColumn, sent.Source.LabelColumn));
+        Assert.Null(sent.Source.Sqlite ?? sent.Source.Csv ?? sent.Source.Table);
+
+        // A member the contract lacks is refused before any source is read.
+        var invalid = await RunWorker(command, [], """{"Type":"String","Source":{"Sqlite":"x.sqlite","Password":"x"}}"""u8.ToArray());
+        Assert.Equal(1, invalid.Exit);
+        Assert.Contains("Password", invalid.Error);
+    }
+
     [Theory]
     [InlineData("new-sqlserver-report", null)]
     [InlineData("new-sqlserver-report", "Amount due")]

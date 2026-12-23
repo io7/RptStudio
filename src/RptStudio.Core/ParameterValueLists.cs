@@ -1,0 +1,224 @@
+using System.Globalization;
+using System.Text;
+
+namespace RptStudio.Core;
+
+/// <summary>A row that a fetch or an import offers for a list of values. <c>Where</c> names it in a message, as "line 3" or "row 3".</summary>
+public sealed record ParameterListRow(string? Value, string? Description, string Where);
+
+/// <summary>The list of values after a fetch or an import, and a sentence that says what changed.</summary>
+public sealed record ParameterListResult(IReadOnlyList<ParameterListValue> Values, string Message);
+
+/// <summary>
+/// Fills a parameter's static list of values from rows that a data source or a file supplies. The value is the key that
+/// the report compares and keeps its type; the description is only its label. A refused attempt throws, so the caller keeps
+/// the list it had. Nothing here is stored: the result goes back to the dialog, and OK saves it as any edited list.
+/// </summary>
+public static class ParameterValueLists
+{
+    /// <summary>The most values a list may hold after a fetch or an import.</summary>
+    public const int MaxValues = 10_000;
+    /// <summary>The largest file that Import reads.</summary>
+    public const int MaxFileBytes = 1024 * 1024;
+
+    public static ParameterListResult Merge(string type, IReadOnlyList<ParameterListValue>? current, IEnumerable<ParameterListRow> incoming,
+        bool replace, string source, string? defaultValue = null)
+    {
+        if (!ParameterTypeRules.IsKnownType(type ?? ""))
+            throw new ArgumentException("Choose a parameter type: String, Number, Currency, Boolean, Date, Time or DateTime.");
+        var shape = new ParameterDefinition { Name = "List", Type = type! };
+
+        // The dialog drops a row with neither a value nor a description, as OK does.
+        var list = new List<ParameterListValue>();
+        var listed = new Dictionary<string, int>(StringComparer.Ordinal);
+        int number = 0;
+        foreach (var row in current ?? [])
+        {
+            number++;
+            if (row is null || string.IsNullOrEmpty(row.Value) && string.IsNullOrEmpty(row.Description)) continue;
+            if (string.IsNullOrEmpty(row.Value))
+                throw new ArgumentException($"Enter a value in row {number} of the list before you add more values.");
+            string value = shape.Canonical(row.Value, $"value in row {number} of the list");
+            if (!listed.TryAdd(Key(type!, value), list.Count))
+                throw new ArgumentException($"The list of values has {ParameterDefinition.Show(value)} twice. Remove one before you add more values.");
+            list.Add(new(value, Label(row.Description)));
+        }
+
+        var offered = new List<ParameterListValue>();
+        var first = new Dictionary<string, (int Index, string Where)>(StringComparer.Ordinal);
+        int merged = 0;
+        bool blank = false;
+        foreach (var row in incoming)
+        {
+            string? label = Label(row.Description);
+            // A file row with a label needs its value. A database null has no value to offer.
+            if (string.IsNullOrEmpty(row.Value))
+            {
+                if (row.Value == "" && label != null) throw new ArgumentException($"There is a label but no value on {row.Where}.");
+                blank = true;
+                continue;
+            }
+            string value = shape.Canonical(row.Value, "value on " + row.Where);
+            if (label != null) ParameterDefinition.CheckText(label, "label on " + row.Where);
+            string key = Key(type!, value);
+            if (first.TryGetValue(key, out var earlier))
+            {
+                string? before = offered[earlier.Index].Description;
+                if (before == label) { merged++; continue; }
+                throw new ArgumentException($"The value {ParameterDefinition.Show(value)} has two labels: {ParameterDefinition.Show(before ?? "")} on {earlier.Where} " +
+                    $"and {ParameterDefinition.Show(label ?? "")} on {row.Where}. Give each value one label.");
+            }
+            if (offered.Count == MaxValues) throw TooMany();
+            first.Add(key, (offered.Count, row.Where));
+            offered.Add(new(value, label));
+        }
+        if (offered.Count == 0) throw new ArgumentException($"{source} has no values. The list is unchanged.");
+
+        var message = new StringBuilder();
+        List<ParameterListValue> result;
+        if (replace)
+        {
+            result = offered;
+            var removed = list.Where(v => !first.ContainsKey(Key(type!, v.Value))).Select(v => v.Value).ToArray();
+            message.Append($"Replaced the list with {Count(offered.Count, "value")} from {source}.");
+            if (removed.Length > 0)
+                message.Append(" Removed: ").Append(string.Join(", ", removed.Take(5).Select(ParameterDefinition.Show)))
+                    .Append(removed.Length > 5 ? $" and {removed.Length - 5} more." : ".");
+        }
+        else
+        {
+            result = [.. list];
+            int added = 0, present = 0, kept = 0;
+            foreach (var value in offered)
+            {
+                if (listed.TryGetValue(Key(type!, value.Value), out int index))
+                {
+                    if (result[index].Description == value.Description) present++;
+                    else kept++;
+                    continue;
+                }
+                if (result.Count == MaxValues) throw TooMany();
+                result.Add(value);
+                added++;
+            }
+            message.Append(added == 0 ? $"Every value from {source} is in the list already. The list is unchanged."
+                : $"Added {Count(added, "value")} from {source}.");
+            if (added > 0 && present > 0) message.Append($" {Count(present, "value")} {(present == 1 ? "was" : "were")} in the list already.");
+            if (kept > 0)
+                message.Append($" {Count(kept, "value")} in the list already {(kept == 1 ? "keeps its" : "keep their")} current label. Use Replace the list to take the new labels.");
+        }
+        if (merged > 0) message.Append($" {Count(merged, "repeated row")} with the same value and label {(merged == 1 ? "was" : "were")} added once.");
+        if (blank) message.Append(" Rows without a value were left out.");
+        if (!string.IsNullOrEmpty(defaultValue))
+        {
+            string? fallback = null;
+            try { fallback = shape.Canonical(defaultValue, "default value"); }
+            catch (ArgumentException) { }
+            if (fallback != null && !result.Any(v => Key(type!, v.Value) == Key(type!, fallback)))
+                message.Append($" The default value {ParameterDefinition.Show(fallback)} is not in the list.");
+        }
+        return new(result, message.ToString());
+
+        static ArgumentException TooMany() =>
+            new($"A list of values can hold up to {MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
+    }
+
+    // The two spellings of zero are one value, as the dialog's own check compares them.
+    private static string Key(string type, string canonical) =>
+        type is "Number" or "Currency" && double.Parse(canonical, CultureInfo.InvariantCulture) == 0 ? "0" : canonical;
+
+    private static string? Label(string? text) => string.IsNullOrEmpty(text) ? null : text;
+
+    private static string Count(int count, string noun) =>
+        count.ToString("N0", CultureInfo.InvariantCulture) + " " + noun + (count == 1 ? "" : "s");
+
+    /// <summary>
+    /// Read a CSV file of a value and an optional label per line (RFC 4180). A first line of "Value" or "Value,Description"
+    /// is a heading. A file whose first line has a semicolon and no comma is read with semicolons, as a spreadsheet saves
+    /// it in a language that writes decimal commas.
+    /// </summary>
+    public static IReadOnlyList<ParameterListRow> ReadCsv(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+        var records = Records(text, Separator(text)).ToList();
+        if (records.Count > 0 && IsHeading(records[0].Fields)) records.RemoveAt(0);
+        var rows = new List<ParameterListRow>();
+        foreach (var (line, fields) in records)
+        {
+            if (fields.Count == 1 && fields[0].Length == 0) continue;
+            string where = "line " + line.ToString(CultureInfo.InvariantCulture);
+            if (fields.Count > 2)
+                throw new ArgumentException($"There are {fields.Count} columns on {where}. Use a value and an optional label on each line.");
+            if (rows.Count > MaxValues * 2) throw new ArgumentException("The file has too many lines. The list is unchanged.");
+            rows.Add(new(fields[0], fields.Count > 1 ? fields[1] : null, where));
+        }
+        return rows;
+    }
+
+    private static bool IsHeading(List<string> fields) =>
+        fields.Count is 1 or 2 && fields[0].Trim().Equals("Value", StringComparison.OrdinalIgnoreCase) &&
+        (fields.Count == 1 || fields[1].Trim().Equals("Description", StringComparison.OrdinalIgnoreCase));
+
+    private static char Separator(string text)
+    {
+        bool quoted = false, semicolon = false;
+        foreach (char c in text)
+        {
+            if (c == '"') quoted = !quoted;
+            else if (quoted) continue;
+            else if (c == ',') return ',';
+            else if (c == ';') semicolon = true;
+            else if (c is '\r' or '\n') break;
+        }
+        return semicolon ? ';' : ',';
+    }
+
+    private static IEnumerable<(int Line, List<string> Fields)> Records(string text, char separator)
+    {
+        int i = 0, line = 1;
+        while (i < text.Length)
+        {
+            int start = line;
+            var fields = new List<string>();
+            var field = new StringBuilder();
+            while (true)
+            {
+                if (i < text.Length && text[i] == '"')
+                {
+                    i++;
+                    while (true)
+                    {
+                        if (i >= text.Length) throw new ArgumentException($"A quoted value that starts on line {start} has no closing quote.");
+                        char c = text[i++];
+                        if (c == '"')
+                        {
+                            if (i < text.Length && text[i] == '"') { field.Append('"'); i++; continue; }
+                            break;
+                        }
+                        if (c == '\n') line++;
+                        field.Append(c);
+                    }
+                    if (i < text.Length && text[i] != separator && text[i] is not ('\r' or '\n'))
+                        throw new ArgumentException($"There is text after a closing quote on line {line}. Put the whole value in quotes.");
+                }
+                else
+                {
+                    while (i < text.Length && text[i] != separator && text[i] is not ('\r' or '\n'))
+                    {
+                        if (text[i] == '"') throw new ArgumentException($"There is a quote inside a value on line {line}. Put the whole value in quotes and double the quote.");
+                        field.Append(text[i++]);
+                    }
+                }
+                fields.Add(field.ToString());
+                field.Clear();
+                if (i < text.Length && text[i] == separator) { i++; continue; }
+                break;
+            }
+            if (i < text.Length && text[i] == '\r') i++;
+            if (i < text.Length && text[i] == '\n') i++;
+            line++;
+            yield return (start, fields);
+        }
+    }
+}

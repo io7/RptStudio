@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -243,8 +245,23 @@ internal sealed partial class TemplateView
             "Add value", "RptStudioParameterAddValue");
         var valueHint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
         UseDesignerTextColor(valueHint);
+        // Fetch and Import add rows to the list, or replace it. A refused or cancelled attempt leaves the rows as they are.
+        Button ListButton(string text, string name, string id) =>
+            Named(new Button { Content = text, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(6, 3, 0, 0) }, name, id);
+        var fetchSqlite = ListButton("Fetch from S_QLite…", "Fetch from SQLite", "RptStudioParameterFetchSqlite");
+        var fetchSqlServer = ListButton("Fetch from SQL _Server…", "Fetch from SQL Server", "RptStudioParameterFetchSqlServer");
+        var importFile = ListButton("Import CSV _file…", "Import CSV file", "RptStudioParameterImport");
+        var replaceList = new CheckBox { Content = "Repl_ace the list instead of adding to it", Margin = new Thickness(0, 6, 0, 0) };
+        AutomationProperties.SetAutomationId(replaceList, "RptStudioParameterReplace");
+        UseDesignerTextColor(replaceList);
+        var listTools = new WrapPanel();
+        listTools.Children.Add(addValue);
+        listTools.Children.Add(fetchSqlite);
+        listTools.Children.Add(fetchSqlServer);
+        listTools.Children.Add(importFile);
         listPanel.Children.Add(rowsPanel);
-        listPanel.Children.Add(addValue);
+        listPanel.Children.Add(listTools);
+        listPanel.Children.Add(replaceList);
         listPanel.Children.Add(valueHint);
         void LayoutRows()
         {
@@ -263,7 +280,7 @@ internal sealed partial class TemplateView
                 rowsPanel.Children.Add(row.Panel);
             }
         }
-        void AddRow(string value, string? text)
+        void AddRow(string value, string? text, bool layout = true)
         {
             var row = new ParameterValueRow();
             row.Value.Text = value;
@@ -283,7 +300,7 @@ internal sealed partial class TemplateView
                 else rows[Math.Min(index, rows.Count - 1)].Value.Focus();
             };
             rows.Add(row);
-            LayoutRows();
+            if (layout) LayoutRows();
         }
         void Move(ParameterValueRow row, int step, Button focus)
         {
@@ -295,7 +312,8 @@ internal sealed partial class TemplateView
             if (focus.IsEnabled) focus.Focus();
             else row.Value.Focus();
         }
-        foreach (var value in original?.Values ?? Array.Empty<TemplateParameterValue>()) AddRow(value.Value, value.Description);
+        foreach (var value in original?.Values ?? Array.Empty<TemplateParameterValue>()) AddRow(value.Value, value.Description, layout: false);
+        LayoutRows();
         addValue.Click += (_, _) => { AddRow("", null); rows[rows.Count - 1].Value.Focus(); };
 
         // Value Options, in the order of SAP's dialog.
@@ -395,6 +413,57 @@ internal sealed partial class TemplateView
         type.SelectionChanged += (_, _) => TypeChanged();
         discrete.Click += (_, _) => KindChanged();
         range.Click += (_, _) => KindChanged();
+
+        // One Fetch or Import at a time. Stop, Cancel and a refusal end it with the rows as they were.
+        CancellationTokenSource? filling = null;
+        var stop = Named(new Button { Content = "Stop", MinWidth = 75, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 8, 0),
+            Visibility = Visibility.Collapsed }, "Stop fetching", "RptStudioParameterFetchStop");
+        (ok.Parent as Panel)?.Children.Insert(0, stop);
+        stop.Click += (_, _) => filling?.Cancel();
+        window.Closed += (_, _) => filling?.Cancel();
+        async Task FillAsync(string kind, Button origin)
+        {
+            if (filling != null) return;
+            using var pending = new CancellationTokenSource();
+            filling = pending;
+            content.IsEnabled = ok.IsEnabled = false;
+            stop.Visibility = Visibility.Visible;
+            status("");
+            try
+            {
+                var source = kind switch
+                {
+                    "csv" => ChooseListFile(window),
+                    "sqlite" => await ChooseSqliteList(window, pending.Token),
+                    _ => ChooseSqlServerList(window, pending.Token)
+                };
+                if (source == null || pending.IsCancellationRequested) { status("Nothing was added. The list is unchanged."); return; }
+                status(kind == "csv" ? "Reading the file…" : "Reading values…");
+                var answer = await EngineClient.FillParameterListAsync(new TemplateParameterListRequest
+                {
+                    Type = TypeValue(), Replace = replaceList.IsChecked == true, Source = source,
+                    Current = rows.Select(r => new TemplateParameterValue { Value = r.Value.Text, Description = r.Description.Text.Length == 0 ? null : r.Description.Text }).ToArray(),
+                    DefaultValue = defaultBlock.IsEnabled && defaultValue.Text.Length > 0 ? defaultValue.Text : null
+                }, pending.Token);
+                if (pending.IsCancellationRequested) { status("Fetch stopped. The list is unchanged."); return; }
+                rows.Clear();
+                foreach (var value in answer.Values) AddRow(value.Value, value.Description, layout: false);
+                LayoutRows();
+                status(answer.Message);
+            }
+            catch (OperationCanceledException) { status("Fetch stopped. The list is unchanged."); }
+            catch (Exception ex) { status(pending.IsCancellationRequested ? "Fetch stopped. The list is unchanged." : ex.Message); }
+            finally
+            {
+                filling = null;
+                content.IsEnabled = ok.IsEnabled = true;
+                stop.Visibility = Visibility.Collapsed;
+                if (window.IsVisible) origin.Focus();
+            }
+        }
+        fetchSqlite.Click += (_, _) => _ = FillAsync("sqlite", fetchSqlite);
+        fetchSqlServer.Click += (_, _) => _ = FillAsync("sqlserver", fetchSqlServer);
+        importFile.Click += (_, _) => _ = FillAsync("csv", importFile);
 
         string? result = null;
         ok.Click += (_, _) =>

@@ -40,6 +40,7 @@ const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testTextElements} = require('./text-elements.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 const {testParameterFields} = require('./parameter-fields.cjs');
+const {testParameterLists} = require('./parameter-lists.cjs');
 const {testRunningTotal} = require('./running-totals.cjs');
 const {testDatabaseFields} = require('./database-fields.cjs');
 const {testAlignObjects} = require('./align-objects.cjs');
@@ -67,6 +68,7 @@ async function exercise(session) {
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
   if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
+  if (shard === 'parameters') { await testParameterFields(session, sample); return testParameterLists(session, sample); }
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);
@@ -107,6 +109,7 @@ async function exercise(session) {
   await testDatabaseFields(session,workspace);
   await testReportFields(session,workspace);
   await testParameterFields(session,sample);
+  await testParameterLists(session,sample);
   await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));
   await testFormulaGroup(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
