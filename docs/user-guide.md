@@ -1,0 +1,148 @@
+# Install RptStudio and work with a report
+
+This guide is for version 0.3.276. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03276) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+
+## 1. Find the packages
+
+Each editor has its own package. Two workflows build them for each pull request and for each push to `main` or a release branch.
+
+| Editor | Workflow | Artifact | Package |
+| --- | --- | --- | --- |
+| Visual Studio | **Visual Studio editor** | `RptStudio-VisualStudio-x64` | `RptStudio.vsix` |
+| VS Code | **VS Code editor** | `RptStudio-VSCode` | `rptstudio-vscode.vsix` |
+
+1. Sign in to GitHub. Without an account you can see the runs, but not download from them.
+2. Open the [commits on `main`](https://github.com/io7/RptStudio/commits/main) and select the check mark beside the commit you want. The list shows both workflows.
+3. Open **Visual Studio editor**. All its jobs must be green. Under **Artifacts**, download the package.
+4. Do the same for **VS Code editor**. The summary of each run names the other run and links to it.
+
+GitHub keeps the artifacts for 90 days. For an older commit, [build the packages from source](../README.md#edit-in-visual-studio-code). Commits that went to `main` before the workflows ran there have their packages in the run of their pull request.
+
+## 2. Check the packages
+
+Unzip each download. Beside the package is a record, for example `RptStudio.vsix.record.json`. The workflow writes it only when the package passes its check.
+
+1. Calculate the SHA-256 of the package. In PowerShell, use `Get-FileHash RptStudio.vsix`. On Linux, use `sha256sum rptstudio-vscode.vsix`.
+2. Compare it with `sha256` in the record, and with the summary page of the run on GitHub.
+3. Compare `commit` and `version` in the two records. They must be the same in both.
+
+| In the record | Meaning |
+| --- | --- |
+| `version`, `commit` | The version of the package and the commit it was built from. For a pull request, this is the test merge that GitHub makes. |
+| `build` | The workflow, run number and link. For a pull request, also its number and its own last commit. |
+| `engine` | The .NET runtime it needs, the SDK that built it, the revision of the report parser, and SHA-256 values for the report engine. |
+| `dependencies` | Each library in the package, with its version. |
+
+The record comes in the same download as the package. It finds a mix-up or a damaged file. It does not prove who made the package: for that, trust the run page on GitHub.
+
+To repeat the full check, clone the repository, check out the commit in the record, and run this command with Node.js 24:
+
+```sh
+node tools/check-package.cjs RptStudio.vsix rptstudio-vscode.vsix
+```
+
+It fails when the report engine comes from another commit, when a version differs, when a library has no notice, when a license text is missing or changed, or when the package holds a debug file, an unknown file or a path from the machine that built it.
+
+## 3. Install, upgrade or go back
+
+Both editors use the .NET 10 runtime. Your report files are not part of the installation and do not change when you install, upgrade or remove the extension.
+
+### VS Code
+
+You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that runs the extension host, and make `dotnet` available on its `PATH`.
+
+1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
+2. To upgrade, install the newer package in the same way. It replaces the older one.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.276`.
+4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
+
+These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
+
+### Visual Studio
+
+You need x64 Visual Studio 2022 version 17.14 or later, or Visual Studio 2026, and the x64 .NET 10 runtime. The x64 .NET 10 SDK includes the runtime.
+
+1. Close Visual Studio and open `RptStudio.vsix`.
+2. Select the installation you use and finish the installer.
+3. Start Visual Studio. **Extensions → Manage Extensions** shows **RptStudio Report Editor** with its version.
+
+GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.276. If the installer refuses an older package, uninstall the extension first.
+
+## 4. Follow an example
+
+The example is an invoice for a fictional customer. Save these files in an empty folder.
+
+- [CustomerStatement.rpt](../tests/fixtures/meridian/CustomerStatement.rpt), the report
+- [InvoiceHandoff.json](../tests/fixtures/meridian/InvoiceHandoff.json), its rows and answers
+
+Then do this in either editor.
+
+1. Open `CustomerStatement.rpt`. If another designer opens it, choose **Reopen Editor With… → RptStudio Report Designer** in VS Code or **Open With… → RptStudio Report Editor** in Visual Studio.
+2. The heading of this report is a formula. Choose **Formula Workshop**, and under **Script** choose **@ReportTitle**. Change the formula from `"STATEMENT OF ACCOUNT"` to `"Invoice test"`, with the quotation marks. Choose **Save and close**.
+3. Save with **Ctrl+S**.
+4. Choose **Print preview**. The report asks for a customer, so the preview says **Missing parameter values** and opens **Preview data**.
+5. Choose **Open JSON…** and select `InvoiceHandoff.json`.
+6. The preview shows **Page 1 of 3** with your heading, the invoices INV-000015 (81.25) and INV-000016 (93.50), and the balance 174.75. Page 3 has the grand total 174.75.
+7. Choose **Save PDF…**. The PDF has the same three pages.
+8. Close the report and open it in the other editor. **@ReportTitle** has your text.
+
+## 5. Upgrade a Crystal Reports 8.5 file
+
+An 8.5 file opens for reading only. To edit it, make a copy in the newer format. The original stays as it is.
+
+1. Save [Legacy85Upgrade.rpt](../tests/fixtures/Legacy85Upgrade.rpt) in your folder, or use a report of your own. Note its SHA-256.
+2. In VS Code, run **RptStudio: Create Editable Copy from Crystal Reports 8.5…**. In Visual Studio, choose **File → New → RptStudio Editable Copy from Crystal Reports 8.5…**. Choose the original.
+3. Read the review. It counts the sections and objects of the copy and lists what the copy leaves out. For the example, it names two search formulas.
+4. Choose **Cancel** to stop. Nothing is written. To go on, accept the losses and choose a new file name.
+5. Compare the SHA-256 of the original with your note. It is the same.
+6. Print the copy with rows that you know, and compare the values with a print from Crystal Reports before you use it.
+
+The review can name charts, cross-tabs, summaries, search formulas and table links. It does not name a group sort that uses a summary: such a sort can disappear without a warning. On 0.3.271, the copies of 23 public 8.5 reports had the same page count and the same text as Crystal's own prints in all 46 comparisons. Positions, fonts and graphics were not part of that comparison, and upgraded charts and cross-tabs can print several points away from Crystal's position. Some 8.5 files open for reading but cannot be converted.
+
+## 6. What the version supports
+
+| Task | Works in both editors | Limits |
+| --- | --- | --- |
+| Open | Reports in the Unicode format that came after Crystal Reports 8.5, up to 16 MiB. Older files open for reading only. | Virtual workspaces in VS Code are not supported. |
+| Create | A blank report, a report from one SQLite table, or a report from one SQL Server table or view. | No joins in the designer. |
+| Edit | Text, fields, lines, boxes, pictures, groups, summaries, running totals, sections, subreports, parameters and formulas. Cross-tabs in a report header or footer. Charts in the header or footer of the main report. | A control or property that RptStudio cannot write safely is read-only. New OLE objects, maps and OLAP grids are not supported. The [control table](../ROADMAP.md#control-authoring-parity) lists the rest. |
+| Save | **Save** rewrites only the parts you changed. A save without changes gives the same bytes. **Save As** keeps the format. | If another program changed the file, the editor refuses to overwrite it. Use **Save As**. |
+| Print and export | **Print preview** and **Save PDF…** show the same pages. | PDF is the only export format. The editors do not print to a printer: print the PDF. |
+| Data | JSON rows, the rows saved in the report, a SQLite file, or one SQL Server table or view. | Up to 8 MiB of JSON and two million cells. SQL Server refresh stops above 10,000 rows. RptStudio never uses the connection saved in a report and never runs SQL from it. |
+| Parameters | Create and edit static parameters with one value, several values or ranges. Fill the list of values from SQLite, SQL Server or a CSV file, up to 10,000 values. | No dynamic lists and no list export. |
+| Formulas | Crystal and Basic syntax for formula fields, selections, formatting, page breaks and running-total conditions. **Check formula** gives the line and column of an error. | A record selection cannot read a value that comes later, such as a summary or a page number. |
+
+The browser editor is for small changes. It has no print preview and no PDF export.
+
+## 7. Known limits
+
+These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
+
+- A formula that divides by zero prints ∞. There is no warning.
+- A formatting formula on an object in Details that reads a summary or a running total is ignored. There is no warning.
+- A page footer with a database field or a running total can be missing on the page before the report footer.
+- `Mid` can print wrong text for later rows after a row where the start position is below 1.
+- A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
+- Some properties are saved but not printed, such as text rotation, vertical alignment, and the border and shadow of a picture.
+- 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.
+
+A report with an OLAP grid makes no PDF. The message names the grid.
+
+These combinations have not been tested with 0.3.276:
+
+- macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
+- An application that uses the printing package, and paper from a printer.
+- Cross-tabs and charts that RptStudio inserted, opened in SAP's designer. SAP Crystal Reports for Visual Studio SP40 opened and saved blank reports, simple controls, groups and formulas from RptStudio 0.3.80 to 0.3.83. Newer kinds of edits have no such check.
+
+A print can have the same text as Crystal and still place it differently. [Comparing prints](workflow-coverage.md#comparing-prints) keeps the two measurements apart and gives the version of each.
+
+## 8. When something is not supported
+
+- **Work on a copy.** Keep the original until you have compared the print.
+- **The editor refuses an edit.** It says why, and the file on disk stays as it was. Undo the edit, or make that change in Crystal Reports and open the result again.
+- **The preview shows a warning.** The PDF can lack lines, fields or totals. Correct the cause and print again before you send it to anyone.
+- **The preview stops.** The last good pages stay visible as **Previous preview**, but you cannot save them as a PDF. Correct the cause and refresh the main report.
+- **The print looks wrong and there is no warning.** Use Crystal Reports for that report, and report the difference.
+- **An upgrade leaves something out.** Cancel, and keep the 8.5 file in the program that uses it today.
+
+Report a problem at https://github.com/io7/RptStudio/issues. Give the version, the `commit` from the record, the editor, the steps and the message. The page is public: use a fictional report, never a customer's file or data.
