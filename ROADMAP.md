@@ -124,7 +124,9 @@ A page footer that holds a field prints on every page, with the record of the la
 
 A section that starts on one page and ends on the next counts on both. Links, drill-down targets and formula errors in the footer follow the same record.
 
-A page that ends at such a break can still lack its page footer. A footer in which a page-number condition hides or formats an object, or a formula joins the page number with a total, is not repeated there. A footer with a group summary, a picture field or an object hidden by a record is repeated only when the last page has the same last record. The page of a report header has no footer when the first detail is hidden, or when RptStudio cannot work out a running total in the footer itself.
+A page that ends at such a break can still lack its page footer. A footer in which a page-number condition hides or formats an object, or a formula joins the number of pages with a field, is not repeated there. A footer with a group summary, a database picture or an object hidden by a record is repeated only when the last page has the same last record. The page of a report header has no footer when the first detail is hidden, or when RptStudio cannot work out a running total in the footer itself.
+
+A database picture in the page footer, and an object that a record hides, still follow the first record of the next page when a page is full or a subreport continues.
 
 ### Drawing positions on printed pages
 

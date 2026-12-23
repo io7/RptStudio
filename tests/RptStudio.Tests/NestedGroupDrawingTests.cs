@@ -97,6 +97,31 @@ public sealed class NestedGroupDrawingTests
         Assert.Equal(next - Offset, bottom, .2);
     }
 
+    [Theory]
+    [InlineData(null)]
+    // The rule lets the row break between its lines, which then print as separate rows.
+    [InlineData("{customer.name} = \"none\"")]
+    public async Task TheDrawingsOfBothGroupsEndBelowALastRowThatGrows(string? keepTogether)
+    {
+        byte[] report = Report("GroupDrawingsNested.rpt", "Hidden", "Hidden");
+        var doc = ReportDocument.Open(report);
+        var name = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "customer.name");
+        PropertyEdit[] edits = [new("CanGrow", "true")];
+        if (keepTogether != null) edits = [.. edits, new("KeepTogether", Formula: keepTogether, Syntax: "Crystal")];
+        report = doc.SetObjectFormat(new(new FormatTarget("", name.FormatIndex!.Value), edits));
+        var rows = new[] { ("Key", "K1", "one"), ("Key", "K1", "two\r\nsecond\r\nthird"), ("Strategic", "S1", "four") }.Select(r => new Dictionary<string, object>
+        {
+            ["customer.name"] = r.Item3, ["customer.account_code"] = r.Item2, ["customer.tier"] = r.Item1, ["customer.credit_limit"] = 1
+        });
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows))).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        double third = page.Height - page.GetWords().Single(w => w.Text == "third").Letters[0].StartBaseLine.Y;
+        // The next group's header starts where the last row ends, and its drawings start 2 pt into it.
+        double end = Uprights(page, Outer[0].Rgb)[1].Top - Offset;
+        Assert.InRange(end, third, third + 6);
+        foreach (int rgb in new[] { Outer[0].Rgb, Inner[0].Rgb }) Assert.Equal(end, Uprights(page, rgb)[0].Bottom, .2);
+    }
+
     private static async Task CheckEveryPageBreak(string innerFooter, string outerFooter, bool embedded)
     {
         foreach (string fixture in new[] { "GroupDrawingsNested.rpt", "GroupDrawingsNestedRepeatOuter.rpt" })

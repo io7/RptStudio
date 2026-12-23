@@ -44,10 +44,11 @@ internal sealed partial class GroupDrawingPrint
             if (group.Key != null && subreportRdls?.TryGetValue(group.Key, out text!) != true) continue;
             var doc = XDocument.Parse(text, LoadOptions.PreserveWhitespace);
             var boxes = doc.Descendants(doc.Root!.Name.Namespace + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
-            foreach (var mark in group)
-                if (Only(boxes[mark.Cell]) is { } box)
-                    PrintItemMarks.Append(box, $"\"{prefix}C|{mark.Scope.ToString(CultureInfo.InvariantCulture)}|\" & " +
-                        (mark.RowParam == null ? "\"0\"" : $"Parameters!{mark.RowParam}.Value") + $" & \"|\" & {mark.Key}");
+            // All marks of a cell go on at once. PieceMark takes everything from the first one.
+            foreach (var cell in group.GroupBy(m => m.Cell))
+                if (Only(boxes[cell.Key]) is { } box)
+                    PrintItemMarks.Append(box, string.Join(" & ", cell.Select(mark => $"\"{prefix}C|{mark.Scope.ToString(CultureInfo.InvariantCulture)}|\" & " +
+                        (mark.RowParam == null ? "\"0\"" : $"Parameters!{mark.RowParam}.Value") + $" & \"|\" & ({mark.Key})")));
             text = doc.ToString(SaveOptions.DisableFormatting);
             if (group.Key == null) rdl = text;
             else subreportRdls![group.Key] = text;
