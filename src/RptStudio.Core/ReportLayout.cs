@@ -582,7 +582,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             // A range source is read for stored links, but no new link takes it.
             SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 && !canLinkNew ? null : linkSources.Values
                 .Where(f => !f.Range && (linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType) ||
-                    canLinkNew && NativeSubreportLink.NewParameterType(f.ParameterType) != null))
+                    canLinkNew && f.CreatesParameter))
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],

@@ -27,9 +27,6 @@ internal sealed partial class TemplateView
         public bool ChangedFilter => Value != null && (Filtered != (Link.SelectData == true) || Field != Link.SelectionField);
     }
 
-    // Only Number and String values can create their own link parameter.
-    private static bool CreatesParameter(TemplateLinkField field) => field.ParameterType is 6 or 11;
-
     private static DraftLink NewLinkRow(bool canSetSelection) =>
         new(new TemplateSubreportFieldLink { CanSetSelection = canSetSelection }, false, true);
 
@@ -46,7 +43,7 @@ internal sealed partial class TemplateView
         {
             var list = (o.SubreportLinks ?? []).Concat(o.SubreportLinkParameters ?? []).Select(l => new DraftLink(l, false))
                 .Concat((o.OtherSubreportLinks ?? []).Select(l => new DraftLink(l, true))).ToList();
-            if (!viewOnly && o.CanLinkNewParameter && sources.Any(CreatesParameter))
+            if (!viewOnly && o.CanLinkNewParameter && sources.Any(f => f.CreatesParameter))
                 list.Add(NewLinkRow(current.Subreports.Any(s => s.Id == o.SubreportId && s.Layout.SubreportSelectionFields != null)));
             return list;
         });
@@ -152,7 +149,7 @@ internal sealed partial class TemplateView
         {
             updating = true;
             var row = parameter.SelectedItem as DraftLink;
-            available.ItemsSource = sources.Where(f => row == null || row.Fixed || (row.IsNew ? CreatesParameter(f) :
+            available.ItemsSource = sources.Where(f => row == null || row.Fixed || (row.IsNew ? f.CreatesParameter :
                 (row.Link.Source == null ? f.ParameterType : f.Type) == row.Link.Type)).Select(f => LinkSourceItem(f.Source, f.Source, soleTable)).ToArray();
             available.SelectedValue = row?.Value;
             linked.ItemsSource = rows.Where(r => r.Value != null).Select(r => LinkSourceItem(r.Value!, r, soleTable)).ToArray();
