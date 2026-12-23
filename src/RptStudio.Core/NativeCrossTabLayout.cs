@@ -68,7 +68,8 @@ internal sealed class NativeCrossTabLayout
     // that has its print name to itself among all the report's declared columns, pictures and columns
     // that RptStudio does not edit included: "Area-ID" and "Area_ID", or Orders.Amount and Refunds.Amount,
     // would share one value. A column that starts with a field prefix (@, ?, # or %) is left out, as
-    // print reads such a name as a formula, parameter, running total or other field.
+    // print reads such a name as a formula, parameter, running total or other field, and so is a table
+    // or column name with a period, as print and preview split a field's name at its periods.
     private static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part)
     {
         static string Column(string source) => source[(source.LastIndexOf('.') + 1)..];
@@ -79,8 +80,9 @@ internal sealed class NativeCrossTabLayout
         }
         var unique = part.DatabaseFields.Columns.GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && unique.Contains(PrintName(f.Column ?? Column(f.Source))) &&
-                (f.Column ?? Column(f.Source)) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
+        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && f.Source.Count(c => c == '.') == 1 &&
+                unique.Contains(PrintName(Column(f.Source))) &&
+                Column(f.Source) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
@@ -564,7 +566,9 @@ internal sealed class NativeCrossTabLayout
         // Every grid names its group names "Row #1 Name" and so on, and two grids can share a summary
         // caption, so only the order formula names, which carry the grid number, identify this grid by name.
         var links = levels.Select(l => OrderName(l.Row, plan.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool Named(string name) => links.Contains(name.TrimStart('@'));
+        // A name stands for one of the grid's order formulas only in a formula reference (pool 1): a
+        // database column can have the same name.
+        bool Named(string name, byte? pool) => pool is null or 1 && links.Contains(name.TrimStart('@'));
         // The grid's own summary entry is in the field list, outside the grid's records.
         int ownSummary = NativeFieldPool.Locate(part.Payload, part.Records)?.Entries(NativeFieldPool.Summary) is { } summaries &&
             (uint)summary < summaries.Count ? summaries[summary].StreamOffset : -1;
@@ -578,7 +582,7 @@ internal sealed class NativeCrossTabLayout
                 if (kind is 1 or 3)
                 {
                     if (NativeSummaryDefinition.ReadReference(data, ref at) is not { } reference) return false;
-                    if (Uses(reference.Pool, reference.Slot) || Named(reference.Name)) return true;
+                    if (Uses(reference.Pool, reference.Slot) || Named(reference.Name, reference.Pool)) return true;
                 }
                 else if (kind == 2) at += 2;
                 else if (kind != 0) return false;
@@ -606,7 +610,8 @@ internal sealed class NativeCrossTabLayout
                 if (record.StreamOffset != ownSummary && NativeDatabaseFields.Nested(record.Data, 126, out var body) &&
                     NativeSummaryDefinition.Read(body) is { } other &&
                     (Uses(other.Summarized.Pool, other.Summarized.Slot) || Uses(other.Secondary.Pool, other.Secondary.Slot) ||
-                     Named(other.Summarized.Name) || Named(other.Secondary.Name) || record.Tag == 128 && TriggerUses(record.Data, 8 + body.Length)))
+                     Named(other.Summarized.Name, other.Summarized.Pool) || Named(other.Secondary.Name, other.Secondary.Pool) ||
+                     record.Tag == 128 && TriggerUses(record.Data, 8 + body.Length)))
                     return true;
             }
             else if (record.Tag == 41)
@@ -619,8 +624,10 @@ internal sealed class NativeCrossTabLayout
                 // A subreport link (from byte 2) and a field embedded in a text (from byte 0) store a name,
                 // then the pool and slot. Print resolves an embedded field by its name.
                 int at = record.Tag == 262 ? 2 : 0;
-                if (record.ReadMutf8String(at, out int used) is { } name && (Named(name) ||
-                        at + used + 3 <= record.Data.Length && Uses(record.Data[at + used], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(at + used + 1)))))
+                if (record.ReadMutf8String(at, out int used) is not { } name) continue;
+                bool stored = at + used + 3 <= record.Data.Length;
+                byte? pool = stored ? record.Data[at + used] : null;
+                if (Named(name, pool) || stored && Uses(record.Data[at + used], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(at + used + 1))))
                     return true;
             }
         }

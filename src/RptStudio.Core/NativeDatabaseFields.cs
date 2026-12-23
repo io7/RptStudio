@@ -16,8 +16,6 @@ internal sealed class NativeDatabaseFields
     internal sealed record Field(string Source, int Slot, NewDeclaration? Declaration = null)
     {
         public StorageType? NativeType { get; init; }
-        // The declared column name, which can itself contain a period.
-        internal string? Column { get; init; }
     }
     public IEnumerable<Field> Declared => fields.Values.Where(f => f.NativeType != null);
 
@@ -105,7 +103,7 @@ internal sealed class NativeDatabaseFields
                     || !TextRecord.IsSupported(names[0]) || bySource.Contains(names[0]) || placedSlots[names[0]].Any(slot => slot != i)) continue;
                 source = names[0];
             }
-            candidates.Add(new(source, i) { NativeType = d.Suffix >= 0 ? d.Storage : null, Column = d.Name });
+            candidates.Add(new(source, i) { NativeType = d.Suffix >= 0 ? d.Storage : null });
         }
 
         var suffixes = pool.Select(d => d.Suffix).Distinct().ToArray();
