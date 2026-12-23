@@ -82,8 +82,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         if (layout != null && !string.IsNullOrWhiteSpace(layout.Selections.Record))
             inputRows = RecordFormulas.Filter(inputRows, layout, printClock, promptValues: parameters).ToArray();
 
-        var rows = new SortedDictionary<Group, int>();
-        var columns = new SortedDictionary<Group, int>();
+        // A subtotal goes where the grand total goes on its axis: after its groups, or before them.
+        var placement = measures.Length > 1 ? grid.PreviewArrangement() : default;
+        var rows = new SortedDictionary<Group, int>(Comparer<Group>.Create((a, b) => a.Compare(b, placement.TotalAbove)));
+        var columns = new SortedDictionary<Group, int>(Comparer<Group>.Create((a, b) => a.Compare(b, placement.TotalLeft)));
         var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
             .Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (layout != null && formulaFields.Length > 0)
@@ -474,8 +476,11 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             v is DateOnly day ? MachineFormats.Current.ShortDate(day.ToDateTime(TimeOnly.MinValue)) : Convert.ToString(v, CultureInfo.InvariantCulture))
             .Concat(values.Length < fields ? ["Total"] : []));
 
-        // A subtotal follows the groups it adds up, as Crystal prints it below and to the right.
-        public int CompareTo(Group? other)
+        // A subtotal follows the groups it adds up, as Crystal prints it below and to the right,
+        // or precedes them when the grid prints its totals first.
+        public int CompareTo(Group? other) => Compare(other, false);
+
+        public int Compare(Group? other, bool subtotalFirst)
         {
             if (other == null) return 1;
             for (int i = 0; i < Math.Min(values.Length, other.values.Length); i++)
@@ -492,7 +497,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 };
                 if (result != 0) return result;
             }
-            return other.values.Length.CompareTo(values.Length);
+            return subtotalFirst ? values.Length.CompareTo(other.values.Length) : other.values.Length.CompareTo(values.Length);
         }
     }
 

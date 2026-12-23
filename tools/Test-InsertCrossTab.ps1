@@ -75,12 +75,28 @@ function Assert-CrossTabAxes([string]$path, [string]$rows, [string]$columns, [st
     $axes
 }
 
+# The outline node of the grid with this name. Its automation id is the grid's record id, which moves
+# when a level change adds or removes field list entries ahead of the grid, so look it up each time.
+function Find-CrossTabNode([string]$name) {
+    $query = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
+        (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::TreeItem)),
+        (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name)))
+    Find-EditorControls $query | Where-Object { $_.Current.AutomationId -like 'RptStudioObject*' } | Select-Object -First 1
+}
+
+function Get-CrossTabNodeId([string]$name) {
+    Wait-For { (Find-CrossTabNode $name).Current.AutomationId } "outline node $name"
+}
+
 # Opens the Cross-Tab Expert from the keyboard context menu of the grid's outline node.
-function Open-CrossTabExpert([string]$nodeId) {
-    $node = Editor-Control $nodeId
-    $node.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $node.SetFocus()
-    Wait-For { $node.Current.HasKeyboardFocus } 'keyboard focus on the cross-tab in the outline' | Out-Null
+function Open-CrossTabExpert([string]$grid) {
+    # A node from the outline before a rerender disappears while it is used: find it again.
+    $node = Wait-For {
+        $found = Find-CrossTabNode $grid
+        $found.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $found.SetFocus()
+        if ($found.Current.HasKeyboardFocus) { $found }
+    } 'keyboard focus on the cross-tab in the outline'
     $window = $node
     $walker = [Windows.Automation.TreeWalker]::RawViewWalker
     while ($window -and !$window.Current.NativeWindowHandle) { $window = $walker.GetParent($window) }
@@ -100,8 +116,8 @@ function Open-CrossTabExpert([string]$nodeId) {
     if (!$expert.Current.Name.StartsWith('Cross-Tab Expert', [StringComparison]::Ordinal)) { throw "Opened '$($expert.Current.Name)' instead of the Cross-Tab Expert." }
 }
 
-function Read-CrossTabLevels([string]$nodeId) {
-    Open-CrossTabExpert $nodeId
+function Read-CrossTabLevels([string]$grid) {
+    Open-CrossTabExpert $grid
     # A choice item is named after its record. Its text child carries the label.
     $value = { param($key)
         $control = FormatControl ('RptStudioFormatValue_' + $key)
@@ -125,8 +141,8 @@ function Read-CrossTabLevels([string]$nodeId) {
     $levels
 }
 
-function Set-CrossTabLevels([string]$nodeId, [System.Collections.Specialized.OrderedDictionary]$values) {
-    Open-CrossTabExpert $nodeId
+function Set-CrossTabLevels([string]$grid, [System.Collections.Specialized.OrderedDictionary]$values) {
+    Open-CrossTabExpert $grid
     foreach ($key in $values.Keys) { Select-CrossTabChoice (FormatControl ('RptStudioFormatValue_' + $key)) $values[$key] }
     InvokeFormat 'RptStudioFormatOK'
     Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'applied the Cross-Tab Expert' | Out-Null
@@ -152,20 +168,20 @@ function Test-InsertCrossTab([string]$template) {
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved the new cross-tab' | Out-Null
     $axes = Assert-CrossTabAxes $file 'Sales.Region' 'Sales.Year' 'The new cross-tab'
-    $node = 'RptStudioObject' + $axes.Id
+    $gridName = $axes.Name
 
     $levels = [ordered]@{ RowLevel2 = 'Sales.City'; ColumnLevel2 = 'Sales.Quarter' }
-    Set-CrossTabLevels $node $levels
+    Set-CrossTabLevels $gridName $levels
     Wait-For { !$ide.ActiveDocument.Saved } 'pending level edit' | Out-Null
-    $read = Read-CrossTabLevels $node
+    $read = Read-CrossTabLevels $gridName
     if ($read.Rows -cne 'Sales.Region,Sales.City' -or $read.Columns -cne 'Sales.Year,Sales.Quarter') { throw "The Expert showed rows '$($read.Rows)' and columns '$($read.Columns)'." }
     # Move the row levels, then undo and redo the move.
-    Set-CrossTabLevels $node ([ordered]@{ RowLevel1 = 'Sales.City'; RowLevel2 = 'Sales.Region' })
-    if ((Read-CrossTabLevels $node).Rows -cne 'Sales.City,Sales.Region') { throw 'The row levels did not move.' }
-    Invoke-DesignerHistory 'Edit.Undo' $node
-    Wait-For { (Read-CrossTabLevels $node).Rows -ceq 'Sales.Region,Sales.City' } 'undo the row move' | Out-Null
-    Invoke-DesignerHistory 'Edit.Redo' $node
-    Wait-For { (Read-CrossTabLevels $node).Rows -ceq 'Sales.City,Sales.Region' } 'redo the row move' | Out-Null
+    Set-CrossTabLevels $gridName ([ordered]@{ RowLevel1 = 'Sales.City'; RowLevel2 = 'Sales.Region' })
+    if ((Read-CrossTabLevels $gridName).Rows -cne 'Sales.City,Sales.Region') { throw 'The row levels did not move.' }
+    Invoke-DesignerHistory 'Edit.Undo' (Get-CrossTabNodeId $gridName)
+    Wait-For { (Read-CrossTabLevels $gridName).Rows -ceq 'Sales.Region,Sales.City' } 'undo the row move' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' (Get-CrossTabNodeId $gridName)
+    Wait-For { (Read-CrossTabLevels $gridName).Rows -ceq 'Sales.City,Sales.Region' } 'redo the row move' | Out-Null
     if ((Get-FileHash -LiteralPath $file).Hash -ceq $hash) { throw 'The insert was not saved.' }
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved the moved levels' | Out-Null
@@ -173,12 +189,12 @@ function Test-InsertCrossTab([string]$template) {
     $null = Assert-CrossTabAxes $file 'Sales.City,Sales.Region' 'Sales.Year,Sales.Quarter' 'The moved levels'
     Open-Report $file -Designer
     # Remove the inner column level after reopening, then put it back by undo.
-    Set-CrossTabLevels $node ([ordered]@{ ColumnLevel2 = '(none)' })
+    Set-CrossTabLevels $gridName ([ordered]@{ ColumnLevel2 = '(none)' })
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved the removed level' | Out-Null
     $null = Assert-CrossTabAxes $file 'Sales.City,Sales.Region' 'Sales.Year' 'The removed level'
-    Invoke-DesignerHistory 'Edit.Undo' $node
-    Wait-For { !$ide.ActiveDocument.Saved -and (Read-CrossTabLevels $node).Columns -ceq 'Sales.Year,Sales.Quarter' } 'undo the removed level' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' (Get-CrossTabNodeId $gridName)
+    Wait-For { !$ide.ActiveDocument.Saved -and (Read-CrossTabLevels $gridName).Columns -ceq 'Sales.Year,Sales.Quarter' } 'undo the removed level' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved the restored level' | Out-Null
     Close-Report $file
@@ -200,13 +216,13 @@ function Test-CrossTabHandoff([string]$folder) {
     } finally { Pop-Location }
     Copy-Item -LiteralPath $fromCode -Destination $fromVs
     $axes = Assert-CrossTabAxes $fromVs 'Sales.City,Sales.Region' 'Sales.Year,Sales.Quarter' 'VS Code'
-    $node = 'RptStudioObject' + $axes.Id
+    $gridName = $axes.Name
     Open-Report $fromVs -Designer
-    $read = Read-CrossTabLevels $node
+    $read = Read-CrossTabLevels $gridName
     if ($read.Rows -cne 'Sales.City,Sales.Region' -or $read.Columns -cne 'Sales.Year,Sales.Quarter') {
         throw "Visual Studio showed VS Code's levels as rows '$($read.Rows)' and columns '$($read.Columns)'."
     }
-    Set-CrossTabLevels $node ([ordered]@{ RowLevel1 = 'Sales.Channel'; ColumnLevel1 = 'Sales.Quarter'; ColumnLevel2 = 'Sales.Year' })
+    Set-CrossTabLevels $gridName ([ordered]@{ RowLevel1 = 'Sales.Channel'; ColumnLevel1 = 'Sales.Quarter'; ColumnLevel2 = 'Sales.Year' })
     Save-EditedReport $fromVs
     Close-Report $fromVs
     $null = Assert-CrossTabAxes $fromVs 'Sales.Channel,Sales.Region' 'Sales.Quarter,Sales.Year' 'Visual Studio'
@@ -216,7 +232,7 @@ function Test-CrossTabHandoff([string]$folder) {
         if ($LASTEXITCODE -ne 0) { throw "VS Code cross-tab edit failed with exit code $LASTEXITCODE." }
     } finally { Pop-Location }
     Open-Report $final -Designer
-    $read = Read-CrossTabLevels $node
+    $read = Read-CrossTabLevels $gridName
     if ($read.Rows -cne 'Sales.Channel,Sales.City' -or $read.Columns -cne 'Sales.Quarter,Sales.Year') {
         throw "Visual Studio reopened VS Code's change as rows '$($read.Rows)' and columns '$($read.Columns)'."
     }

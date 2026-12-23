@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 using static RptStudio.Core.NativeControlWriter;
@@ -56,33 +57,50 @@ internal sealed class NativeCrossTabLayout
         (row ? "Row" : "Column") + " #" + ((grid << 8 | index) + 1).ToString(CultureInfo.InvariantCulture) + " Order";
 
     // The fields a level can group by: declared database text, whole number, number and date fields
-    // whose short names are unique. Formula and parameter levels stay with Crystal-made grids.
-    private static NativeGroupField[] Choices(ReportDefinitionPart part)
-    {
-        static string Bare(string source) => source[(source.LastIndexOf('.') + 1)..];
-        var declared = part.DatabaseFields.Declared.ToArray();
-        var unique = declared.GroupBy(f => Bare(f.Source), StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return declared.Where(f => f.NativeType is { Type: 11, Width: > 0, ByteLength: > 0 } or { Type: 4, Width: 4, ByteLength: 4 } or
-                { Type: 6, Width: 8, ByteLength: 8 } or { Type: 9, Width: 4, ByteLength: 4 } &&
-                unique.Contains(Bare(f.Source)) && f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0 && TextRecord.IsSupported(f.Source))
-            .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
+    // whose print names are unique. Formula and parameter levels stay with Crystal-made grids.
+    private static NativeGroupField[] Choices(ReportDefinitionPart part) =>
+        Printable(part).Where(f => f.NativeType is { Type: 11, Width: > 0, ByteLength: > 0 } or { Type: 4, Width: 4, ByteLength: 4 } or
+                { Type: 6, Width: 8, ByteLength: 8 } or { Type: 9, Width: 4, ByteLength: 4 } && f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0)
             .Select(f => NativeGroupField.Database(f) with { Intervals = [] }).ToArray();
+
+    // Print names a database field by its column alone, with every character other than an ASCII letter,
+    // digit or underscore made an underscore, and keeps one field per name. A grid may use only a field
+    // that has its print name to itself: "Area-ID" and "Area_ID", or Orders.Amount and Refunds.Amount, would
+    // share one value.
+    private static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part)
+    {
+        static string PrintName(string source)
+        {
+            string name = Regex.Replace(source[(source.LastIndexOf('.') + 1)..], "[^A-Za-z0-9_]", "_", RegexOptions.CultureInvariant);
+            return name.Length > 0 && char.IsDigit(name[0]) ? "_" + name : name;
+        }
+        var declared = part.DatabaseFields.Declared.ToArray();
+        var unique = declared.GroupBy(f => PrintName(f.Source), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return declared.Where(f => f.NativeType != null && unique.Contains(PrintName(f.Source)) && TextRecord.IsSupported(f.Source))
+            .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    // A new grid needs a field list it can extend and at least one field for its levels.
-    internal static CrossTabInsertFields? InsertFields(ReportDefinitionPart part)
+    // A new grid needs a field list it can extend and at least one field for its levels. A grid made by
+    // Crystal edits its axes only while it is the report's only grid, so every grid already in the
+    // report must be one that this writer made.
+    internal static CrossTabInsertFields? InsertFields(ReportDefinitionPart part, IEnumerable<LayoutSection> sections)
     {
         if (NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool || !pool.Consistent(NativeFieldPool.Formula) ||
             !pool.Consistent(NativeFieldPool.Summary) || !pool.Consistent(NativeFieldPool.GroupName)) return null;
+        if (!OnlyOwnGrids(part, sections)) return null;
         var levels = Choices(part).Select(c => c.Source).ToArray();
         if (levels.Length < 2) return null;
-        var counted = part.DatabaseFields.Declared.Where(f => f.NativeType != null && TextRecord.IsSupported(f.Source))
-            .Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
-        var numbers = part.DatabaseFields.Declared.Where(f => f.NativeType is { Type: 6, Width: 8, ByteLength: 8 } && TextRecord.IsSupported(f.Source))
-            .Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        var printable = Printable(part);
+        var counted = printable.Select(f => f.Source).ToArray();
+        var numbers = printable.Where(f => f.NativeType is { Type: 6, Width: 8, ByteLength: 8 }).Select(f => f.Source).ToArray();
         return new(levels, numbers, counted);
     }
+
+    private static bool OnlyOwnGrids(ReportDefinitionPart part, IEnumerable<LayoutSection> sections) =>
+        sections.SelectMany(s => s.Objects).Count(o => o.CrossTab is { } grid && o.FormatIndex is int index &&
+            Read(part, index, grid) != null) ==
+        part.Records.Count(r => r.Tag == 185);
 
     private static NativeGroupField[] Resolve(NativeGroupField[] choices, IReadOnlyList<string> rows, IReadOnlyList<string> columns,
         out NativeGroupField[] columnFields)
@@ -100,6 +118,8 @@ internal sealed class NativeCrossTabLayout
 
     internal static byte[] Insert(ReportDefinitionPart part, ReportLayout layout, NewCrossTab request)
     {
+        if (!OnlyOwnGrids(part, layout.Sections))
+            throw new ArgumentException("This report already has a cross-tab from Crystal Reports. Add the new cross-tab in a report without one.");
         if ((uint)request.Section >= layout.Sections.Count ||
             layout.Sections[request.Section].Name is not ("Report header" or "Report footer") ||
             !part.WritableSections.TryGetValue(layout.Sections[request.Section].FileIndex, out var section))
@@ -131,8 +151,8 @@ internal sealed class NativeCrossTabLayout
 
     private static NativeDatabaseFields.Field Measure(ReportDefinitionPart part, string source, CrossTabCalculation calculation)
     {
-        var measure = part.DatabaseFields.FindDeclared(source);
-        if (measure?.NativeType is not { } type || !TextRecord.IsSupported(measure.Source) ||
+        var measure = Printable(part).FirstOrDefault(f => string.Equals(f.Source, source, StringComparison.OrdinalIgnoreCase));
+        if (measure?.NativeType is not { } type ||
             !calculation.Counts && type is not { Type: 6, Width: 8, ByteLength: 8 })
             throw new ArgumentException("Summarize a number field, or count any database field.");
         return measure;
@@ -152,8 +172,12 @@ internal sealed class NativeCrossTabLayout
         }
         foreach (var grid in part.Records.Where(r => r.Tag == 185))
             if (GridHeader(grid) is { } header) used.Add(header.Grid);
+        // The order formulas are named after the grid number. A formula of that name would then be listed twice.
+        var formulas = part.Formulas.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         for (int number = 1; number < 128; number++)
-            if (!used.Contains(number)) return number;
+            if (!used.Contains(number) && !Enumerable.Range(0, MaxLevels + 1)
+                    .Any(index => formulas.Contains(OrderName(true, number, index)) || formulas.Contains(OrderName(false, number, index))))
+                return number;
         throw new ArgumentException("This report has no free cross-tab number.");
     }
 
@@ -398,8 +422,7 @@ internal sealed class NativeCrossTabLayout
     internal IEnumerable<FormatProperty> Properties()
     {
         var options = choices.Select(c => new FormatChoice(c.Source, c.Source)).ToArray();
-        var measures = part.DatabaseFields.Declared.Where(f => f.NativeType != null && TextRecord.IsSupported(f.Source))
-            .Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).Select(f => new FormatChoice(f, f)).ToArray();
+        var measures = Printable(part).Select(f => new FormatChoice(f.Source, f.Source)).ToArray();
         yield return new(FieldKey, "Cross-Tab", "Summarized field", plan.Value.Field.Source, "choice", measures, null, null, null);
         yield return new(OperationKey, "Cross-Tab", "Calculation", plan.Value.Calculation.Function, "choice",
             CrossTabCalculation.Choices.Where(c => CrossTabCalculation.Find(c.Value) is { UsesRank: false, UsesPercentile: false }).ToArray(),
@@ -465,6 +488,8 @@ internal sealed class NativeCrossTabLayout
             next.Value == plan.Value)
             return part.Payload;
 
+        if (SharedOutside())
+            throw new ArgumentException("Another object uses this cross-tab's fields. Remove that use first, then change the levels.");
         var (records, bounds) = Records(next);
         var section = part.WritableSections[control.Section];
         int from = part.Records[control.Start].StreamOffset, to = NativeFieldPool.EndOf(part.Records, part.Records[control.End]);
@@ -484,6 +509,27 @@ internal sealed class NativeCrossTabLayout
         // Appends keep pool order: formulas before group names.
         appends = appends.OrderBy(a => a.Item1 == NativeFieldPool.Formula ? 0 : 1).ToList();
         return NativeFieldPool.Locate(payload, part.Records)!.Edit(changes, appends);
+    }
+
+    // A change rewrites the grid's group names, order formulas and summary, and can remove some of them.
+    // An object outside the grid that uses one would then show another field, or a removed one.
+    private bool SharedOutside()
+    {
+        int from = part.Records[control.Start].StreamOffset, to = NativeFieldPool.EndOf(part.Records, part.Records[control.End]);
+        bool Outside(string name, byte pool, int slot) =>
+            NativeFieldPool.FindReferences(part.Payload, name, pool, slot).Any(r => r.At < from || r.At >= to);
+        var levels = Levels(plan).ToArray();
+        if (levels.Any(l => Outside(Caption(l.Row, l.Index), 4, l.Level.NameSlot) ||
+                Outside("@" + OrderName(l.Row, plan.Grid, l.Index), 1, l.Level.OrderSlot)) ||
+            Outside(plan.Value.Calculation.Caption(plan.Value.Field.Source, plan.Value.Parameter), 2, plan.Value.Slot))
+            return true;
+        var orders = levels.Select(l => l.Level.OrderSlot).ToHashSet();
+        var names = levels.Select(l => l.Level.NameSlot).ToHashSet();
+        if (part.Controls.Any(c => c.FormulaOrdinal is int ordinal && orders.Contains(ordinal)) ||
+            NativeConditions.CountUses(part.Records).Keys.Any(orders.Contains)) return true;
+        return part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().SelectMany(f => f.Dependencies)
+            .Any(d => d.Entry.Length >= 3 && BinaryPrimitives.ReadUInt16BigEndian(d.Entry.AsSpan(^2)) is var slot &&
+                (d.Entry[^3] == 1 && orders.Contains(slot) || d.Entry[^3] == 4 && names.Contains(slot)));
     }
 
     private static int[] Slots(IEnumerable<int> current, int count, int wanted, out int[] dropped)

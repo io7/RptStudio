@@ -33,7 +33,8 @@ internal static class PrintCrossTabSubtotals
                 var axis = axes[k];
                 if (axis.Element(ns + "Subtotal") != null || axis.Element(ns + "Grouping") is not { } grouping) continue;
                 // Copy the grand total's label box for its look, or this level's header box without one.
-                var source = axes[0].Element(ns + "Subtotal")?.Element(ns + "ReportItems")?.Element(ns + "Textbox")
+                var grand = axes[0].Element(ns + "Subtotal");
+                var source = grand?.Element(ns + "ReportItems")?.Element(ns + "Textbox")
                     ?? axis.Element(ns + "ReportItems")?.Element(ns + "Textbox");
                 if (source == null) continue;
                 var box = new XElement(source);
@@ -43,7 +44,10 @@ internal static class PrintCrossTabSubtotals
                 string label = levels?.FirstOrDefault(l => l.Level == k)?.TotalLabel ?? "Total";
                 box.SetElementValue(ns + "Value", label.StartsWith('=') ? "=\"" + label.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"" : label);
                 var after = axis.Element(ns + "Sorting") ?? grouping;
-                after.AddAfterSelf(new XElement(ns + "Subtotal", new XElement(ns + "ReportItems", box)));
+                // A grid with its totals first ("Before") prints each subtotal before its groups too.
+                var subtotal = new XElement(ns + "Subtotal", new XElement(ns + "ReportItems", box));
+                if (grand?.Element(ns + "Position") is { } position) subtotal.Add(new XElement(position));
+                after.AddAfterSelf(subtotal);
                 changed = true;
             }
         }

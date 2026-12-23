@@ -590,7 +590,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
             GroupFieldIntervals = part.GroupInsertion?.FieldIntervals ?? new(),
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
-            CrossTabFields = NativeCrossTabLayout.InsertFields(part),
+            CrossTabFields = NativeCrossTabLayout.InsertFields(part, bands),
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],
             CanSummarizeReport = part.ReportSummaryFooter != null,

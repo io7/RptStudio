@@ -130,7 +130,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
 }
 
 // A new cross-tab takes one row and one column field. The Cross-Tab Expert adds the other levels.
-function createCrossTabForm(toolbar, scroll, openForm, submit) {
+function createCrossTabForm(toolbar, scroll, openForm, submit, boundsOf) {
   const open = document.createElement('button');
   open.type = 'button'; open.textContent = 'Insert cross-tab…';
   open.setAttribute('aria-controls', 'insert-cross-tab-form');
@@ -183,8 +183,8 @@ function createCrossTabForm(toolbar, scroll, openForm, submit) {
     event.preventDefault();
     if (form.hidden || !rows.value || !columns.value || !summarized.value || !section.value) return;
     const index = Number(section.value);
-    // Below everything already in the section, at its left edge.
-    const top = Math.max(0, ...layout.sections[index].objects.map(o => o.bounds.top + o.bounds.height));
+    // Below everything in the section, at its left edge. An object moved but not saved counts where it shows.
+    const top = Math.max(0, ...layout.sections[index].objects.map(o => { const b = boundsOf(o); return b.top + b.height; }));
     submit({scope, section:index, name:'', left:0, top, rows:[rows.value], columns:[columns.value],
       summarized:summarized.value, function:calculation.value});
   };
@@ -341,7 +341,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
   }
   tools.append(picker, subreportSource, nameLabel);
   const resetGroupForm = createGroupForm(tools, scroll, () => choose('Select'), insertGroup);
-  const resetCrossTabForm = insertCrossTab ? createCrossTabForm(tools, scroll, () => choose('Select'), insertCrossTab) : () => {};
+  const resetCrossTabForm = insertCrossTab ? createCrossTabForm(tools, scroll, () => choose('Select'), insertCrossTab, boundsOf) : () => {};
   const showFeatures = extendedFeatures(docs, isDiagonal, showScope);
   const mode = document.createElement('select');
   mode.className = 'compatibility-mode';

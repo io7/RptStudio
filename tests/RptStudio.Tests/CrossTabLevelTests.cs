@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Xml.Linq;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -298,5 +299,73 @@ public sealed class CrossTabLevelTests
         var sheet = doc.InspectFormat(new FormatTarget("", grid.FormatIndex!.Value) { CrossTabExpert = true });
         Assert.DoesNotContain(sheet.Properties, p => p.Key.Contains("Level", StringComparison.Ordinal) || p.Key == "SummarizedField");
         Assert.Contains(sheet.Properties, p => p.Key == "RowFields");
+        // A second grid would switch off this grid's row and column editors: they need it to be the only one.
+        Assert.Null(doc.Layout.CrossTabFields);
+        var error = Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(new("", Header(doc), "", 0, 0, ["x"], ["y"], "z")));
+        Assert.Contains("from Crystal Reports", error.Message, StringComparison.Ordinal);
+    }
+
+    // Print names a field by its column, with other characters than letters, digits and "_" made "_".
+    // "Area ID" and "Area_ID" would print as one field, so neither can be a level or the summary.
+    [Fact]
+    public void FieldsThatShareAPrintNameAreNotOffered()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [..Columns,
+            new("Area ID", TableColumnType.Text), new("Area_ID", TableColumnType.Text),
+            new("Net-Amount", TableColumnType.Number), new("Net_Amount", TableColumnType.Number)]));
+        var fields = doc.Layout.CrossTabFields!;
+        Assert.DoesNotContain(fields.Levels, f => f.StartsWith("Sales.Area", StringComparison.Ordinal));
+        Assert.DoesNotContain(fields.Counted, f => f.StartsWith("Sales.Area", StringComparison.Ordinal) || f.StartsWith("Sales.Net", StringComparison.Ordinal));
+        Assert.Contains("Sales.Amount", fields.Numbers);
+        Assert.DoesNotContain(fields.Numbers, f => f.StartsWith("Sales.Net", StringComparison.Ordinal));
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(new("", Header(doc), "", 0, 0, ["Sales.Area ID"], ["Sales.Year"], "Sales.Amount")));
+        Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(new("", Header(doc), "", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Net-Amount")));
+    }
+
+    // A level change rewrites the grid's order formulas and group names. A field placed elsewhere on one of
+    // them would then show another level, or a removed one, so the change is refused.
+    [Fact]
+    public void LevelsStayWhileAnotherObjectUsesTheGridsFields()
+    {
+        var doc = Insert();
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        var shared = ReportDocument.Open(doc.InsertControl(new("", footer, "Field", "RegionOrder", new(0, 0, 1600, 240))
+            { BindingKind = "Formula", Binding = "@Row #257 Order" }));
+        var error = Assert.Throws<ArgumentException>(() => Change(shared, ("RowLevel1", "Sales.Channel")));
+        Assert.Contains("Another object uses", error.Message, StringComparison.Ordinal);
+        Assert.Equal(["Sales.Channel", "Sales.City"], Grid(Change(doc, ("RowLevel1", "Sales.Channel"))).CrossTab!.Rows.Select(a => a.Field));
+    }
+
+    // The order formulas take their names from the grid number. A formula of the same name stays the only one.
+    [Fact]
+    public void AGridNumberDoesNotReuseAFormulaName()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Row #257 Order", "Crystal", "String", "\"mine\"")));
+        var inserted = ReportDocument.Open(doc.InsertCrossTab(new("", Header(doc), "", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")));
+        Assert.Single(inserted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.Contains(inserted.Layout.ReportFields, f => f.Source == "@Row #513 Order");
+    }
+
+    // A grid that prints its grand totals first ("Before") prints its subtotals first too.
+    [Fact]
+    public void ASubtotalTakesTheGrandTotalsPosition()
+    {
+        XNamespace ns = "http://schemas.microsoft.com/sqlserver/reporting/2005/01/reportdefinition";
+        XElement Box(string name, string value) => new(ns + "Textbox", new XAttribute("Name", name), new XElement(ns + "Value", value));
+        XElement Level(string field, XElement? subtotal) => new(ns + "RowGrouping", new XElement(ns + "DynamicRows",
+            new XElement(ns + "Grouping", new XAttribute("Name", field + "Group")),
+            subtotal, new XElement(ns + "ReportItems", Box(field + "Box", "=Fields!" + field + ".Value"))));
+        var matrix = new XElement(ns + "Matrix", new XElement(ns + "RowGroupings",
+            Level("Region", new XElement(ns + "Subtotal", new XElement(ns + "ReportItems", Box("GrandTotal", "Total")),
+                new XElement(ns + "Position", "Before"))),
+            Level("City", null)));
+        _ = new XDocument(new XElement(ns + "Report", matrix));
+        var grid = new CrossTabDefinition([new("Sales.Region", null), new("Sales.City", null)], [new("Sales.Year", null)],
+            [new("Sales.Amount", "Sum")], new(true, true, true));
+        Assert.True(PrintCrossTabSubtotals.Apply(matrix, grid, null));
+        var subtotal = matrix.Descendants(ns + "DynamicRows").Last().Element(ns + "Subtotal")!;
+        Assert.Equal("Before", (string?)subtotal.Element(ns + "Position"));
+        Assert.Equal("Total", (string?)subtotal.Descendants(ns + "Value").Single());
     }
 }

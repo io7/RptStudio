@@ -71,8 +71,8 @@ internal sealed partial class TemplateView
             if (newCrossTabRows.SelectedItem is not string row || newCrossTabColumns.SelectedItem is not string column ||
                 newCrossTabValue.SelectedItem is not string value || newCrossTabSection.SelectedItem is not CrossTabBand band ||
                 newCrossTabCalculation.SelectedIndex < 0) return;
-            // Below everything already in the section, at its left edge.
-            int top = current.Sections[band.Index].Objects.Select(o => o.Bounds.Top + o.Bounds.Height).DefaultIfEmpty(0).Max();
+            // Below everything in the section, at its left edge. An object moved but not saved counts where it shows.
+            int top = current.Sections[band.Index].Objects.Select(o => Bounds(o).Top + Bounds(o).Height).DefaultIfEmpty(0).Max();
             insertCrossTab(new TemplateNewCrossTab
             {
                 Scope = Selection.Scope, Section = band.Index, Top = Math.Max(0, top),
