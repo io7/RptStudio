@@ -37,7 +37,7 @@ internal sealed partial class TemplateView
     {
         AutomationProperties.SetAutomationId(newCrossTabTool, "RptStudioToolCrossTab");
         newCrossTabTool.SetResourceReference(StyleProperty, VsResourceKeys.ThemedDialogButtonStyleKey);
-        SetToolCaption(newCrossTabTool, "Insert _cross-tab…");
+        SetToolCaption(newCrossTabTool, "Insert cr_oss-tab…");
         newCrossTabTool.Margin = new Thickness(4, 0, 0, 4);
         toolbar.Children.Add(newCrossTabTool);
         newCrossTabCalculation.ItemsSource = CrossTabCalculations.Select(c => c.Label).ToArray();
