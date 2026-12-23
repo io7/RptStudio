@@ -186,7 +186,11 @@ public sealed class UserDefinedChartPrintTests
     [InlineData(1000, 216, 22, "Totals", 12, 6.8, 5.9, false)]
     [InlineData(106.75, 360, 1, "Ticket", 20, 6, 6, true)]
     [InlineData(106.75, 360, 1, "Ticket totals", 20, 6, 6, false)] // fits in regular letters, not in bold
-    [InlineData(100, 150, 1, "Totals", 8, 2, 12, true)]
+    [InlineData(115, 360, 1, "Billing limits", 20, 6, 6, false)]
+    [InlineData(100, 360, 1, "2025-2026", 20, 6, 6, true)] // digits are as wide in bold
+    [InlineData(450, 700, 32, "Totals", 12, 12, 12, true)]
+    [InlineData(450, 700, 32, "Totals", 12, 16, 12, false)] // the colours would cross the key's outline
+    [InlineData(100, 150, 1, "Totals", 8, 2, 10, true)]
     [InlineData(100, 150, 1, "Totals", 8, 2, 24, false)] // the zero would stand below the chart
     public void AChartIsDrawnOnlyWhenItsLetteringHasRoom(double width, double height, int count, string title,
         double titleSize, double keySize, double valueSize, bool drawn)
@@ -202,13 +206,13 @@ public sealed class UserDefinedChartPrintTests
         var plot = new XElement(ns + "Chart", new XAttribute("Name", "Graph1"),
             new XElement(ns + "Height", PrintChartShapes.Points(height)), new XElement(ns + "Width", PrintChartShapes.Points(width)));
         var page = new XDocument(new XElement(ns + "ReportItems", plot));
-        var columns = Enumerable.Range(1, count).Select(i => (count == 1 ? "" : i.ToString("0000"), 5m)).ToArray();
+        var columns = Enumerable.Range(1, count).Select(i => (count is 1 or 32 ? "" : i.ToString("0000"), 5m)).ToArray();
 
         Assert.Equal(drawn, PrintUserColumnChart.Replace(plot, chart, columns));
         Assert.Equal(drawn ? "Rectangle" : "Chart", page.Root!.Elements().Single().Name.LocalName);
         // Nothing stands outside the chart.
         double Length(XElement item, string name) => double.Parse(item.Element(ns + name)!.Value[..^2], System.Globalization.CultureInfo.InvariantCulture);
-        Assert.All(page.Descendants(ns + "Rectangle").Skip(1), item => Assert.InRange(Length(item, "Top"), 0, height - Length(item, "Height")));
+        Assert.All(page.Descendants().Where(e => e.Name.LocalName is "Rectangle" or "Textbox").Skip(1), item => Assert.InRange(Length(item, "Top"), 0, height - Length(item, "Height")));
     }
 
     private static bool IsColumn(UglyToad.PdfPig.Core.PdfRectangle box) => box.Width > 60 && box.Width < 600 && box.Height > 5;

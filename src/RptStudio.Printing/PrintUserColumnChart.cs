@@ -7,8 +7,9 @@ namespace RptStudio.Printing;
 // A column chart in Crystal's user-defined style, as an upgraded report keeps it: one
 // colour per category, value gridlines and a key at the right. The proportions below
 // follow the chart's box and lettering as Crystal prints them: read from two charts of
-// 798 x 390 points, and within 0.5 points on a third of 789 x 274. The margins also fit
-// a chart of 360 x 217 in another style, to one of its pixels of 0.75 points.
+// 798 x 390 points, and within 0.5 points on a third of 789 x 274. The side margins and
+// the one above the title also fit a chart of 360 x 217 in another style, to one of its
+// pixels of 0.75 points.
 internal static class PrintUserColumnChart
 {
     // Crystal draws the chart in pixels of 1/600 inch and places that drawing, lettering
@@ -56,11 +57,12 @@ internal static class PrintUserColumnChart
         double top = edge * 2 + title * 1.149, bottom = height - edge - key - labelWidth * 0.707 - gap;
         double pitch = key * 1.207, legendHeight = columns.Count * key * 1.1765 + width * 0.0227;
         double slot = (right - left) / columns.Count;
+        double titleWidth = PrintNumberSpacing.Points("Arial", title, chart.TitleFont.Bold, false, chart.Title) ?? Width(chart.Title, title);
         // Longer labels are turned or staggered by Crystal. Leave those to the engine, with any
         // lettering that has no room. The key may reach into the margins above and below the plot.
-        if (slot < labelWidth + 2 || Width(chart.Title, title) * (chart.TitleFont.Bold ? 1.1 : 1) > width ||
+        if (slot < labelWidth + 2 || titleWidth > width || legendHeight < (columns.Count - 1) * pitch + swatch ||
             bottom - top + edge * 2 < legendHeight || bottom - top < divisions * value ||
-            height - bottom < value * 0.36) return false;
+            height - bottom < value * 0.655) return false;
 
         var shapes = new PrintChartShapes(plot);
         var foreground = shapes.Items;
