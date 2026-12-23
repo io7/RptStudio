@@ -86,7 +86,7 @@ internal static class PrintGroupNames
             string qualified = named?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
             string column = qualified.StartsWith('@') ? qualified : qualified[(qualified.IndexOf('.') + 1)..];
             return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) &&
-                (field.Period.Length == 0 || IsPeriod(named?.Condition ?? g.Condition, field.Period));
+                (string.IsNullOrWhiteSpace(field.Period) || IsPeriod(named?.Condition ?? g.Condition, field.Period));
         }).ToArray();
     }
 

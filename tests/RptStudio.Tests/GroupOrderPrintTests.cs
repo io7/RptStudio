@@ -276,6 +276,7 @@ public sealed class GroupOrderPrintTests
         rows = Rows([("South", 1, 2.0m), ("South", 2, 2.00m), ("South", 3, 3m)]);
         foreach (var file in new[] { report, Select(Report("ledger.amount"), "Count({ledger.id}, {ledger.amount}) > 1") })
             Assert.Equal(["1.00", "2.00", "4.00"], (await Lines(file, rows))[1..]);
+        Assert.Empty(await Lines(Select(Report("ledger.amount"), "DistinctCount({ledger.amount}, {ledger.amount}) > 1"), rows));
     }
 
     [Fact]
@@ -321,6 +322,23 @@ public sealed class GroupOrderPrintTests
         object supplied = type == "Currency" ? decimal.Parse(value, CultureInfo.InvariantCulture) : value;
         var rows = Rows(Records.Where(r => r.Region != null), new Dictionary<string, object> { ["When"] = supplied });
         Assert.Equal("West South North East Center", string.Join(" ", (await Lines(report, rows)).Where(l => char.IsLetter(l[0]))));
+    }
+
+    // A number can come as a text, and a range has already been read for the record selection.
+    [Fact]
+    public async Task AnOrderFormulaReadsATextNumberAndARange()
+    {
+        var number = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Sort", Type = "Number" }));
+        var range = ReportDocument.Open(Report()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Window", Type = "Time", ValueKind = "Range" }));
+        foreach (var (file, formula, name, value) in new (byte[], string, string, object)[]
+        {
+            (number, "{?Sort}", "Sort", "1"),
+            (range, "If HasLowerBound({?Window}) Then crDescendingOrder Else crAscendingOrder", "Window", new { lower = "2026-02-05T08:30:00" })
+        })
+        {
+            var rows = Rows(Records.Where(r => r.Region != null), new Dictionary<string, object> { [name] = value });
+            Assert.Equal("West South North East Center", string.Join(" ", (await Lines(SetOrder(file, "Formula", new() { Formula = formula }), rows)).Where(l => char.IsLetter(l[0]))));
+        }
     }
 
     // "Convert database NULL values to default" is the fifth byte of the report options.
@@ -440,6 +458,20 @@ public sealed class GroupOrderPrintTests
         var report = SetOrder(Script(Report(), "Label", "GroupName({ledger.region})"), "Specified", Regions);
         report = Select(report, "{@Label} = \"Near\"");
         Assert.Equal(["Near", "1.00", "3.00", "40.00"], await Lines(report));
+    }
+
+    // The name of a number that keeps its own group is the same as in an ordinary group, printed and in a selection.
+    [Theory]
+    [InlineData("GroupName({ledger.id})")]
+    [InlineData("'No ' + GroupName({ledger.id})")]
+    public async Task ANumberThatKeepsItsOwnGroupHasTheNameOfAnOrdinaryGroup(string text)
+    {
+        var ordinary = Place(Script(Report("ledger.id"), "Label", text), "Group footer", "@Label", "Formula");
+        var named = SetOrder(ordinary, "Specified", Named("Separate", Group("One", "Equal", "1")));
+        var rows = Rows([("South", 1234, 1m), ("South", 5, 2m)]);
+        Assert.Equal(await Lines(ordinary, rows), await Lines(named, rows));
+        foreach (string name in new[] { "1234", "1,234", "1,234.00", "1 234,00" })
+            Assert.Equal(await Lines(Select(ordinary, $"GroupName({{ledger.id}}) = \"{name}\""), rows), await Lines(Select(named, $"GroupName({{ledger.id}}) = \"{name}\""), rows));
     }
 
     // The second field of these summaries is a value, and a third one names the group.

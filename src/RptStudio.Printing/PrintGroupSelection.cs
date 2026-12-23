@@ -503,8 +503,7 @@ internal static class PrintGroupSelection
             foreach (int r in rows)
             {
                 object? v = Value(r);
-                if (v is not null and not DBNull)
-                    distinct.Add(Convert.ToString(v, CultureInfo.InvariantCulture) ?? "");
+                if (v is not null and not DBNull) distinct.Add(FormatKeyPart(v, GroupCondition.EachValue));
             }
             return distinct.Count;
         }
