@@ -201,6 +201,13 @@ internal sealed partial class PrintPageFooterRecords
         bool Calculated(string expression, int depth, Func<string, int, bool> test) => depth <= 8 && FieldReference().Matches(expression)
             .Any(match => fields.TryGetValue(match.Groups[1].Value, out var calculated) && calculated != null && test(calculated, depth + 1));
 
+        // A page header has no fields, so a calculated field gives its expression there.
+        string WithoutFields(string expression, int depth) => FieldValue().Replace(expression, match =>
+        {
+            if (depth > 8 || !fields.TryGetValue(match.Groups[1].Value, out var calculated) || calculated == null) return match.Value;
+            return calculated.StartsWith('=') ? $"({WithoutFields(calculated[1..], depth + 1)})" : $"\"{calculated.Replace("\"", "\"\"")}\"";
+        });
+
         string Expression(XElement item, string name) => item.Element(ns + name)?.Value is { } text && text.StartsWith('=') ? text : "";
 
         bool Summarizes(string expression) => Summary().IsMatch(RecordNumber().Replace(expression, "0"));
@@ -278,11 +285,14 @@ internal sealed partial class PrintPageFooterRecords
             if (inside == null) header.Add(inside = new XElement(ns + "ReportItems"));
             foreach (var (id, box) in numbers)
             {
-                var copy = Unseen(box, "P" + Number(id), next.PageNumbers[id].Bookmark ? $"({Expression(box, "Bookmark")[1..]})" : null);
+                var copy = Unseen(box, "P" + Number(id), next.PageNumbers[id].Bookmark ? $"({WithoutFields(Expression(box, "Bookmark"), 0)[1..]})" : null);
                 copy.Element(ns + "Action")?.Remove();
-                if (!next.PageNumbers[id].Text) copy.SetElementValue(ns + "Value", "");
-                foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements).ToArray() ?? [])
-                    if (style.Value.StartsWith('=') && (Reads(style.Value, 0) || Summarizes(style.Value))) style.Remove();
+                copy.SetElementValue(ns + "Value", next.PageNumbers[id].Text ? WithoutFields(box.Element(ns + "Value")!.Value, 0) : "");
+                foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements && e.Value.StartsWith('=')).ToArray() ?? [])
+                {
+                    if (Reads(style.Value, 0) || Summarizes(style.Value)) style.Remove();
+                    else style.Value = WithoutFields(style.Value, 0);
+                }
                 inside.Add(copy);
             }
             return true;
@@ -473,6 +483,9 @@ internal sealed partial class PrintPageFooterRecords
 
     [GeneratedRegex(@"Fields!\s*([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase)]
     private static partial Regex FieldReference();
+
+    [GeneratedRegex(@"Fields!\s*([A-Za-z_][A-Za-z0-9_]*)\.Value\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FieldValue();
 
     [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|First|Last|RunningValue|RowNumber|Previous|Next|StDev|StDevP|Var|VarP|Aggregate)\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex Summary();

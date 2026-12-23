@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -86,6 +89,40 @@ public sealed class PageFooterRecordTests
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(70))).Pdf);
         int last = pdf.GetPage(1).GetWords().Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
         Assert.Equal([$"{last * 10000 + 1:#,##0}.00", "700,002.00"], (await Amounts(report, 70)));
+    }
+
+    [Theory]
+    // SP40 saved this text in the details, with the same formula twice. Here it prints in the page footer,
+    // below a field. The page number of the first page comes from a copy in the page header, which has no fields.
+    [InlineData("WhilePrintingRecords; PageNumber", "1.00", "2.00")]
+    [InlineData("WhilePrintingRecords; {customer.customer_id}", "1.00", "2.00")]
+    [InlineData("PageNumber", "1.00", "2.00")]
+    public async Task ABreakKeepsATextObjectWithAFormulaInside(string formula, string first, string second)
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt"));
+        var script = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        bytes = ReportDocument.Open(bytes).SetScript(new("", script.Name, "Crystal", "Number", formula) { Ordinal = script.Ordinal });
+        bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, "Page footer"), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
+        bytes = Break(bytes, "Details", "NewPageAfter", "Not OnLastRecord");
+        var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
+        var details = report.Sections.Single(s => s.Type == SectionType.Details);
+        var footer = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        var text = details.Objects.Single(o => o.Name == "SizeProbe");
+        details.Objects.Remove(text);
+        footer.Objects.Add(text);
+        footer.HeightTwips = Math.Max(footer.HeightTwips, details.HeightTwips);
+        var layout = ReportDocument.Open(bytes).Layout;
+        var moved = layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe");
+        layout = layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == report.Sections.IndexOf(footer) ? [.. s.Objects, moved] : [.. s.Objects.Where(o => o != moved)] })] };
+        var rows = new JsonObject
+        {
+            ["rows"] = new JsonArray([.. Enumerable.Range(1, 2).Select(i => new JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "A" })]),
+            ["subreports"] = new JsonObject { ["/1"] = new JsonArray() }
+        };
+        var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, layout, rows);
+        Assert.Empty(warnings);
+        Assert.Equal([$"1 SEQLEFT {first} SEQMIDDLE {first} SEQEND", $"2 SEQLEFT {second} SEQMIDDLE {second} SEQEND"],
+            lines.Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal)));
     }
 
     [Fact]
