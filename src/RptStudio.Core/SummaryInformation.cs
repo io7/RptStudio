@@ -66,6 +66,7 @@ internal sealed record SummaryInformation(string Author, DateTime? Created)
     {
         int page = Property(data, 1, 2, 2) is { Length: 2 } stored ? BinaryPrimitives.ReadUInt16LittleEndian(stored) : 1252; // VT_I2
         if (page == 65001) return Encoding.UTF8;
+        if (page == 1200) return Encoding.Unicode;
         return CodePagesEncodingProvider.Instance.GetEncoding(page) ?? CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
     }
 

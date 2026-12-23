@@ -41,7 +41,7 @@ public sealed class SpecialFieldValueTests
         byte[] Int(int value) { var b = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(b, value); return b; }
         if (codePage is { } page && author != null)
         {
-            var encoding = page == 65001 ? Encoding.UTF8 : CodePagesEncodingProvider.Instance.GetEncoding(page)!;
+            var encoding = CodePagesEncodingProvider.Instance.GetEncoding(page) ?? Encoding.GetEncoding(page);
             byte[] text = encoding.GetBytes(author + "\0");
             values.Add((1, [.. Int(2), .. Int(page)]));
             values.Add((4, [.. Int(0x1e), .. Int(text.Length), .. text, .. new byte[(4 - text.Length % 4) % 4]]));
@@ -414,6 +414,25 @@ public sealed class SpecialFieldValueTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlacedSelectionLaysOutItsTabsAndLinesAsTheFormulaDoes(bool lastLineBreak)
+    {
+        byte[] report = WithSelection(Sample("GroupDrawingsNested.rpt"), "{customer.credit_limit} >= 1\r\n\tAnd {customer.name} <> \"x\"\r\n\t\tAnd True" + (lastLineBreak ? "\r\n" : ""));
+        report = ReportDocument.Open(report).SetScript(new("", "Same", "Crystal", "String", "RecordSelection"));
+        async Task<string[]> Words(string kind, string source)
+        {
+            byte[] file = ReportDocument.Open(report).InsertControl(new("", Section(Layout(report), "Report header"), "Field", "Shown", new(0, 0, 9000, 240)) { BindingKind = kind, Binding = source });
+            int format = Layout(file).Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Shown").FormatIndex!.Value;
+            file = ReportDocument.Open(file).SetObjectFormat(new(new FormatTarget("", format), [new("CanGrow", "true")]));
+            using var input = JsonDocument.Parse(Rows(1).ToJsonString());
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open((await PrintedReport.RenderAsync(file, input.RootElement)).Pdf);
+            return pdf.GetPage(1).GetWords().Select(w => FormattableString.Invariant($"{w.Text} {w.BoundingBox.Left:F1} {w.BoundingBox.Bottom:F1}")).ToArray();
+        }
+        Assert.Equal(await Words("Formula", "@Same"), await Words("Special", "Record Selection Formula"));
+    }
+
+    [Theory]
     [InlineData("Data Date", "2/29/2024", "2024/02/29")]
     [InlineData("Print Date", "10/31/2025", "2025/10/31")]
     public async Task ADateThatIsRepeatedInDetailsKeepsEachFormat(string source, string first, string second)
@@ -444,6 +463,8 @@ public sealed class SpecialFieldValueTests
     [Theory]
     [InlineData("Data Date", "2024/02/29")]
     [InlineData("File Creation Date", "2019/06/24")]
+    // The text prints a time in the default format, whatever date format is stored beside it.
+    [InlineData("Data Time", "07:08:09")]
     public async Task ADateInTextTakesItsStoredFormat(string source, string shown)
     {
         byte[] report = WithSummary(TextWith(source, "Record Number"), "Ada", Created);
@@ -457,7 +478,7 @@ public sealed class SpecialFieldValueTests
             byte[] payload = ContentsCodec.Decode(contents);
             return ContentsCodec.Encode(NativeFieldPool.Splice(payload, FormatRecords(payload, 196, source).Select(r => (r.Start, r.End, formats[r.Tag]))), contents);
         });
-        var data = JsonNode.Parse("""{"dataDate":"2024-02-29","rows":[{"customer.customer_id":1,"customer.account_code":"AL-1","customer.name":"Marker"}],"parameters":{},"subreports":{"/1":[]}}""")!;
+        var data = JsonNode.Parse("""{"dataDate":"2024-02-29","dataTime":"07:08:09","rows":[{"customer.customer_id":1,"customer.account_code":"AL-1","customer.name":"Marker"}],"parameters":{},"subreports":{"/1":[]}}""")!;
         var (pages, _) = await Print(report, data);
         Assert.Contains(shown, pages[0]);
     }
@@ -494,10 +515,15 @@ public sealed class SpecialFieldValueTests
     public async Task TheAuthorIsReadInTheCodePageOfTheFile(int codePage, string author)
     {
         byte[] report = WithSummary(Sample("GroupDrawingsNested.rpt"), author, Created, codePage);
+        Assert.Equal(author, Layout(report).Summary!.Author);
         report = Place(report, "", "Page header", "File Author", new(0, 0, 6000, 240), "Author");
         var (pages, _) = await Print(report, Rows(1));
         Assert.Contains(author, pages[0]);
     }
+
+    [Fact]
+    public void AnAuthorInCodePage1200IsUtf16() =>
+        Assert.Equal("Анна Šime", Layout(WithSummary(Sample("GroupDrawingsNested.rpt"), "Анна Šime", Created, 1200)).Summary!.Author);
 
     [Theory]
     [InlineData(0x7ffffff0)]
@@ -519,7 +545,8 @@ public sealed class SpecialFieldValueTests
     public async Task AGroupNumberInTextIsLeftOutWhereNoRowsMakeAGroup()
     {
         byte[] report = Nested();
-        report = ReportDocument.Open(report).InsertControl(new("", Section(Layout(report), "Group header 0"), "Text", "Number", new(6400, 0, 3000, 240), "No. {Group Number} here"));
+        foreach (string section in new[] { "Group header 0", "Group header 1", "Details", "Group footer 1", "Group footer 0" })
+            report = ReportDocument.Open(report).InsertControl(new("", Section(Layout(report), section), "Text", "Number " + section, new(6400, 0, 3000, 240), "No. {Group Number} here"));
         var data = Rows(1);
         data["rows"] = new JsonArray();
         var (pages, _) = await Print(report, data);

@@ -79,9 +79,10 @@ internal sealed class PrintSpecialFields : IDisposable
             if (field.ResultType == "String" && layout.ConstantFormulas.TryGetValue(field.Name, out string? function))
             {
                 constants.Add((field, field.FormulaText));
-                string value = NextValue();
-                aliases.Add(new(value, value, Literal(null, ConstantText(function, layout)), false, false));
-                field.FormulaText = "\"" + value + "\"";
+                string value = NextValue(), text = ConstantText(function, layout);
+                aliases.Add(new(value, value, Literal(null, text), false, false));
+                // The converter writes Crystal's tab stops where it finds a tab in the formula.
+                field.FormulaText = "\"" + value + "\"" + (text.Contains('\t') ? " // Chr(9)" : "");
             }
 
         bool Renamed(string source) => shared.Contains(source) || Value(source, layout, printed, null) != null || IsGroupNumber(source);
@@ -146,7 +147,9 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private static readonly ReportDefinition addedDates = new()
     {
-        Fields = [.. SpecialFieldFunction.Added.Where(IsDate).Select(name => new FormulaField { Name = name, ResultType = "Date" })]
+        // The converter reads no format for a time, only the date format beside it.
+        Fields = [.. SpecialFieldFunction.Added.Where(name => SpecialFieldFunction.FindAdded(name)!.Value.Type == 9)
+            .Select(name => new FormulaField { Name = name, ResultType = "Date" })]
     };
 
     private static string Formatted(string value, string format) => $"Format({value}, \"{format.Replace("\"", "\"\"")}\")";
@@ -213,6 +216,7 @@ internal sealed class PrintSpecialFields : IDisposable
                 if (!text.Value.Contains(alias.Name, StringComparison.Ordinal) && !text.Value.Contains(alias.Value, StringComparison.Ordinal)) continue;
                 string expression = alias.CountsGroups ? "CStr(" + PrintGroupNumbers.At(text.Parent!) + ")" : alias.Expression;
                 string field = "Fields!" + alias.Name + ".Value", literal = "\"" + alias.Value + "\"", unread = "{@" + alias.Name + "}";
+                if ((alias.CountsRecords || alias.CountsGroups) && text.Parent!.Ancestors(ns + "Textbox").FirstOrDefault()?.Attribute("Name") is { } box) counters.Add(box.Value + "_NoRows");
                 // The converter writes the text in some cells of a group footer as it stands, with the field's name in it.
                 if (text.Value.Contains(unread, StringComparison.Ordinal))
                 {
@@ -225,7 +229,6 @@ internal sealed class PrintSpecialFields : IDisposable
                 foreach (string part in new[] { field, literal })
                     text.Value = text.Value.Replace($"IIf(IsNothing({part}), \"\", {part})", part, StringComparison.Ordinal);
                 if (!text.Value.Contains(field, StringComparison.Ordinal) && !text.Value.Contains(literal, StringComparison.Ordinal)) continue;
-                if ((alias.CountsRecords || alias.CountsGroups) && text.Parent!.Ancestors(ns + "Textbox").FirstOrDefault()?.Attribute("Name") is { } box) counters.Add(box.Value + "_NoRows");
                 text.Value = text.Value == "=" + field || text.Value == "=" + literal ? "=" + expression
                     : text.Value.Replace(field, expression, StringComparison.Ordinal).Replace(literal, expression, StringComparison.Ordinal);
             }

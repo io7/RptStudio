@@ -18,10 +18,10 @@ public static class SubreportPreview
         // from the original main report, including when the user opens a tab later.
         var startedAt = path[0]?.StartedAtUnixSeconds;
         var layout = ReportDocument.OpenForPrint(template);
-        DateTime? started = startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : null;
+        var started = startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : DateTime.Now;
         var clock = PrintClock.Read(data, layout.FixedPrintClock, started);
         // The main print read this child's rows with its own.
-        var read = DataClock.Read(data, started ?? DateTime.Now);
+        var read = DataClock.Read(data, started);
         string scope = "";
         foreach (var target in path)
         {
