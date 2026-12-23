@@ -54,7 +54,11 @@ public static class ParameterValueLists
                 throw new ArgumentException($"Enter a value in row {number} of the list before you add more values.");
             }
             string value;
-            try { value = shape.Canonical(row.Value, $"value in row {number} of the list"); }
+            try
+            {
+                value = shape.Canonical(row.Value, $"value in row {number} of the list");
+                if (type is "Number" or "Currency") Exact(row.Value, value, $"row {number} of the list");
+            }
             catch (ArgumentException) when (replace)
             {
                 dropped.Add(row.Value);
@@ -152,15 +156,35 @@ public static class ParameterValueLists
             new($"A list of values can hold up to {MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
     }
 
-    // A number parameter keeps a double. A key with more digits than that would change, and two such keys could become
-    // one, so it is refused. "1.50" and "100.0000" keep their value and pass.
+    // A number parameter keeps a double, and the report stores it times 100. A key that would change on the way, and two
+    // keys that would become one, are refused. "1.50" and "100.0000" keep their value and pass.
     private static void Exact(string given, string canonical, string where)
     {
-        const NumberStyles style = NumberStyles.Float;
-        if (decimal.TryParse(given.Trim(), style, CultureInfo.InvariantCulture, out decimal exact) &&
-            decimal.TryParse(canonical, style, CultureInfo.InvariantCulture, out decimal kept) && exact != kept)
+        string? exact = DecimalForm(given), kept = DecimalForm(canonical);
+        if (exact == null || kept == null) return;
+        if (exact != kept || NativeParameterRecord.StoredNumber(canonical) != canonical)
             throw new ArgumentException($"The value {ParameterDefinition.Show(given.Trim())} on {where} has more digits than a number parameter keeps. " +
                 "Use a String parameter for this column.");
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex DecimalText =
+        new(@"\A([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,9}))?\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The exact decimal value of a number's text, as sign, significant digits and exponent, so that "1.50", "15e-1" and
+    /// "1.5" match and no range limits the comparison. Null for text that is not a decimal number.
+    /// </summary>
+    internal static string? DecimalForm(string text)
+    {
+        var match = DecimalText.Match(text.Trim());
+        string whole = match.Groups[2].Value, fraction = match.Groups[3].Value;
+        if (!match.Success || whole.Length + fraction.Length == 0) return null;
+        string digits = (whole + fraction).TrimStart('0');
+        long exponent = (match.Groups[4].Success ? long.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture) : 0) - fraction.Length;
+        if (digits.Length == 0) return "0";
+        int zeros = digits.Length - digits.TrimEnd('0').Length;
+        string sign = match.Groups[1].Value == "-" ? "-" : "";
+        return sign + digits[..^zeros] + "e" + (exponent + zeros).ToString(CultureInfo.InvariantCulture);
     }
 
     // The two spellings of zero are one value, as the dialog's own check compares them.

@@ -134,6 +134,7 @@ public sealed class ParameterListTests : IDisposable
         Assert.Equal([("10", "North"), ("20", "North"), ("30", "South")], Rows(result));
         Assert.Equal("Added 3 values from region.code. Rows without a value were left out.", result.Message);
         Assert.Equal([("1.5", null), ("2.25", null)], Rows(Fetch(path, "Number", "rate", null)));
+        Assert.Equal([("North", "North"), ("Nowhere", "Nowhere"), ("South", "South")], Rows(Fetch(path, "String", "name", "name")));
         Assert.Equal([("2024-01-15", null), ("2024-02-01", null), ("2024-03-01", null)], Rows(Fetch(path, "Date", "opened", null)));
         // A text key keeps the database's spelling of a number.
         Assert.Equal([("10", null), ("20", null), ("30", null)], Rows(Fetch(path, "String", "code", null)));
@@ -177,17 +178,22 @@ public sealed class ParameterListTests : IDisposable
         string query = SqlServerReportSource.ValuesQuery([table], table, "Amount due", "Kunde");
         // Text groups by its exact characters, so a case-insensitive collation keeps "a01" and "A01" and both labels.
         Assert.Equal("""
-            SELECT TOP (10001) CONVERT(decimal(19,4), t.[Amount due]) AS [v], MIN(t.[Kunde]) AS [l]
+            SELECT TOP (20001) CONVERT(decimal(19,4), t.[Amount due]) AS [v], MIN(t.[Kunde]) AS [l]
             FROM [billing].[Open ]]orders] AS t
             GROUP BY t.[Amount due], HASHBYTES('SHA2_256', CONVERT(nvarchar(max), t.[Kunde]))
             ORDER BY CASE WHEN CONVERT(decimal(19,4), t.[Amount due]) IS NULL THEN 1 ELSE 0 END, [v], [l]
             """, query);
         Assert.Equal("""
-            SELECT TOP (10001) MIN(t.[Kunde]) AS [v]
+            SELECT TOP (20001) MIN(t.[Kunde]) AS [v]
             FROM [billing].[Open ]]orders] AS t
             GROUP BY HASHBYTES('SHA2_256', CONVERT(nvarchar(max), t.[Kunde]))
             ORDER BY CASE WHEN MIN(t.[Kunde]) IS NULL THEN 1 ELSE 0 END, [v]
             """, SqlServerReportSource.ValuesQuery([table], table, "Kunde", null));
+        // One column can be both the values and the labels.
+        Assert.EndsWith("""
+            GROUP BY t.[Kunde]
+            ORDER BY CASE WHEN t.[Kunde] IS NULL THEN 1 ELSE 0 END, [v]
+            """, SqlServerReportSource.ValuesQuery([table with { Columns = [new("Kunde", "Integer", "int")] }], table, "Kunde", "Kunde"));
         Assert.Throws<InvalidDataException>(() => SqlServerReportSource.ValuesQuery([table with { Id = 32 }], table, "Kunde", null));
         Assert.Throws<InvalidDataException>(() => SqlServerReportSource.ValuesQuery([table], table, "Kunde", "Missing"));
     }
@@ -266,7 +272,7 @@ public sealed class ParameterListTests : IDisposable
     public void SqlServerReadsTimesAndZonedTimesAsText()
     {
         SqlServerObject table = new(5, "dbo", "shift", false, [new("starts", "Text", "time"), new("stamped", "Text", "datetimeoffset")], 0);
-        Assert.Contains("SELECT TOP (10001) CONVERT(nvarchar(16), t.[starts]) AS [v], CONVERT(nvarchar(34), t.[stamped]) AS [l]",
+        Assert.Contains("SELECT TOP (20001) CONVERT(nvarchar(16), t.[starts]) AS [v], CONVERT(nvarchar(34), t.[stamped]) AS [l]",
             SqlServerReportSource.ValuesQuery([table], table, "starts", "stamped"));
         Assert.Contains("GROUP BY t.[starts], CONVERT(nvarchar(34), t.[stamped])", SqlServerReportSource.ValuesQuery([table], table, "starts", "stamped"));
         Assert.Equal(new TimeSpan(8, 30, 0), SqlServerReportSource.ValueCell("time", "08:30:00.0000000"));
@@ -306,8 +312,24 @@ public sealed class ParameterListTests : IDisposable
             more.CommandText = "INSERT INTO region VALUES (10001, NULL)";
             more.ExecuteNonQuery();
         }
-        Assert.Equal("The column has more than 10,000 values. The list is unchanged.",
+        Assert.Equal("A list of values can hold up to 10,000 values. The list is unchanged.",
             Assert.Throws<ArgumentException>(() => Fetch(path, "Number", "code", "name")).Message);
+    }
+
+    [Fact]
+    public void TwoSpellingsOfOneNumberCountAsOneValue()
+    {
+        // A column that ignores trailing spaces holds "1" and "1 ": two texts, one number.
+        string path = Database("CREATE TABLE region (code TEXT COLLATE RTRIM)",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) INSERT INTO region SELECT CAST(i AS TEXT) FROM n",
+            "INSERT INTO region VALUES ('1 ')");
+        var result = Fetch(path, "Number", "code", null);
+        Assert.Equal(ParameterValueLists.MaxValues, result.Values.Count);
+        Assert.EndsWith("1 repeated row with the same value and label was added once.", result.Message);
+        string many = Database("CREATE TABLE region (code INTEGER)",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20001) INSERT INTO region SELECT i FROM n");
+        Assert.Equal("The column has more than 10,000 values. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Fetch(many, "Number", "code", null)).Message);
     }
 
     [Fact]
@@ -321,6 +343,21 @@ public sealed class ParameterListTests : IDisposable
         // The same keys stay whole as text.
         Assert.Equal(["100000000000000001", "100000000000000002"], Fetch(path, "String", "code", null).Values.Select(v => v.Value));
         Assert.Equal([("1.5", null), ("100", null), ("1000", null)], Rows(Import("Number", "1.50\n100.0000\n1e3")));
+    }
+
+    [Fact]
+    public void ANumberKeyMustSurviveTheReportsStorage()
+    {
+        // The report stores a list number times 100: these two keys would read back as one.
+        Assert.StartsWith("The value \"600000000000000", Refused("Number", "6000000000000002\n6000000000000003"));
+        // Beyond the range of a decimal, the check still compares the exact value.
+        Assert.Equal("The value \"100000000000000000000000000001\" on line 1 has more digits than a number parameter keeps. Use a String parameter for this column. The list is unchanged.",
+            Refused("Number", "100000000000000000000000000001\n100000000000000000000000000002"));
+        // A row typed before the type changed to Number is checked too; Replace drops it.
+        Assert.Equal("The value \"9007199254740993\" on row 1 of the list has more digits than a number parameter keeps. Use a String parameter for this column. The list is unchanged.",
+            Refused("Number", "9007199254740992", [new("9007199254740993")]));
+        Assert.Equal([("9007199254740992", null)], Rows(Import("Number", "9007199254740992", replace: true, current: [new("9007199254740993")])));
+        Assert.Equal([("0.29", null), ("-0", null), ("1E+300", null)], Rows(Import("Number", "0.29\n-0\n1e300")));
     }
 
     private static ParameterListResult Limited(string type, string csv, string? min = null, string? max = null, int? shortest = null, int? longest = null) =>
@@ -390,6 +427,38 @@ public sealed class ParameterListTests : IDisposable
         Assert.Empty((await PrintedReport.RenderAsync(saved, Customers("{\"city\":\"NORTH\"}"))).Warnings);
         Assert.Empty((await PrintedReport.RenderAsync(saved, Customers("{\"City\":\"LIMA\"}"), JsonDocument.Parse("{\"City\":\"SOUTH\"}").RootElement)).Warnings);
         Assert.Equal([LimaWarning], (await PrintedReport.RenderAsync(file, Customers("{\"City\":\"NORTH\"}"), JsonDocument.Parse("{\"City\":\"LIMA\"}").RootElement)).Warnings);
+    }
+
+    [Fact]
+    public async Task AnAnswerToASubreportIsCheckedAgainstItsOwnList()
+    {
+        var parent = ReportDocument.Open(Fixture("ReportCustomer.rpt"));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] report = parent.InsertControl(new("", details, "Subreport", "Child", new(0, 600, 9000, 600)) { Report = CityList(), ReportName = "Cities.rpt" });
+        JsonElement Input(string city) => JsonDocument.Parse(
+            "{\"rows\":[{\"CustomerID\":1,\"CustomerName\":\"Alder\",\"CustomerCity\":\"NORTH\"}],\"subreports\":{\"Child\":[{\"CustomerID\":2,\"CustomerName\":\"Birch\",\"CustomerCity\":\"SOUTH\"}]}," +
+            "\"subreportParameters\":{\"Child\":{\"City\":\"" + city + "\"}}}").RootElement;
+        string warning = Assert.Single((await PrintedReport.RenderAsync(report, Input("LIMA"))).Warnings);
+        Assert.StartsWith("The answer \"LIMA\" for 'City' in '", warning);
+        Assert.EndsWith("' is not in its list of values. The report uses it as given.", warning);
+        Assert.Empty((await PrintedReport.RenderAsync(report, Input("SOUTH"))).Warnings);
+    }
+
+    [Fact]
+    public async Task ANumberAnswerComparesByItsExactValue()
+    {
+        byte[] numbers = CityList("DiscreteAndRange", "Number", "1", "2");
+        string Warning(string value) => $"The answer \"{value}\" for 'City' is not in its list of values. The report uses it as given.";
+        Assert.Equal([Warning("5")], (await PrintedReport.RenderAsync(numbers, Customers("{\"City\":[{\"lower\":5,\"upper\":5.0}]}"))).Warnings);
+        Assert.Empty((await PrintedReport.RenderAsync(numbers, Customers("{\"City\":[{\"lower\":1.0,\"upper\":1}, 2.00]}"))).Warnings);
+        Assert.Equal([Warning("1.0000000000000000000000000001")],
+            (await PrintedReport.RenderAsync(numbers, Customers("{\"City\":[{\"lower\":1.0000000000000000000000000001,\"upper\":1.0000000000000000000000000001}]}"))).Warnings);
+        // A range that leaves out its only value selects nothing, so it is no answer to warn about.
+        Assert.Empty((await PrintedReport.RenderAsync(numbers, Customers("{\"City\":[{\"lower\":5,\"upper\":5,\"includeUpper\":false}]}"))).Warnings);
+        byte[] one = CityList("Discrete", "Number", "1");
+        Assert.Equal([Warning("1.0000000000000000000000000001")],
+            (await PrintedReport.RenderAsync(one, Customers("{\"City\":1.0000000000000000000000000001}"))).Warnings);
+        Assert.Empty((await PrintedReport.RenderAsync(one, Customers("{\"City\":1.000}"))).Warnings);
     }
 
     [Fact]

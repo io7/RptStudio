@@ -61,13 +61,15 @@ public static partial class SqlServerReportSource
         var (valueSelect, valueGroup) = Field(value);
         var labelField = label == null ? default : Field(label);
         string columns = $"{valueSelect} AS [v]" + (label == null ? "" : $", {labelField.Select} AS [l]");
-        string groups = valueGroup + (label == null ? "" : ", " + labelField.Group);
-        // Rows without a value come last, so the limit counts only values.
+        // One column can give both the values and the labels. SQL Server refuses it twice in ORDER BY (error 169).
+        bool labelled = label != null && label.Name != value.Name;
+        string groups = valueGroup + (labelled ? ", " + labelField.Group : "");
+        // Rows without a value come last, so the limit counts only values (ParameterListSources.ValuesQuery).
         return $"""
-            SELECT TOP ({ParameterValueLists.MaxValues + 1}) {columns}
+            SELECT TOP ({ParameterListSources.ReadLimit}) {columns}
             FROM {Quote(source.Schema)}.{Quote(source.Name)} AS t
             GROUP BY {groups}
-            ORDER BY CASE WHEN {valueSelect} IS NULL THEN 1 ELSE 0 END, [v]{(label == null ? "" : ", [l]")}
+            ORDER BY CASE WHEN {valueSelect} IS NULL THEN 1 ELSE 0 END, [v]{(labelled ? ", [l]" : "")}
             """;
     }
 }

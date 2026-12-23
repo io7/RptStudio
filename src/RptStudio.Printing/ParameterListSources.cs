@@ -77,6 +77,8 @@ public static class ParameterListSources
             new(request.MinValue, request.MaxValue, request.MinLength, request.MaxLength));
     }
 
+    internal const int ReadLimit = 2 * ParameterValueLists.MaxValues + 1;
+
     internal static ArgumentException TooLarge() =>
         new($"Choose a file of {ParameterValueLists.MaxFileBytes / (1024 * 1024)} MiB or less. The list is unchanged.");
 
@@ -101,13 +103,17 @@ public static class ParameterListSources
 
     // Group by the exact text, so that a column whose collation ignores case or trailing spaces still gives each spelling
     // and each label of a key. Rows without a value come last, so the limit counts only values.
+    // Two spellings can still be one key of the parameter's type ("1" and "1 " as numbers), so the query reads up to
+    // twice the limit, and the list counts the keys.
     internal static string ValuesQuery(string table, string value, string? label)
     {
         static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
         string columns = Quote(value) + (label == null ? "" : ", " + Quote(label));
-        string groups = Quote(value) + " COLLATE BINARY" + (label == null ? "" : ", " + Quote(label) + " COLLATE BINARY");
-        return $"SELECT {columns} FROM main.{Quote(table)} GROUP BY {groups} ORDER BY {Quote(value)} IS NULL, {columns} " +
-            $"LIMIT {ParameterValueLists.MaxValues + 1}";
+        bool labelled = label != null && label != value;
+        string order = labelled ? columns : Quote(value);
+        string groups = Quote(value) + " COLLATE BINARY" + (labelled ? ", " + Quote(label!) + " COLLATE BINARY" : "");
+        return $"SELECT {columns} FROM main.{Quote(table)} GROUP BY {groups} ORDER BY {Quote(value)} IS NULL, {order} " +
+            $"LIMIT {ReadLimit}";
     }
 
     internal static IReadOnlyList<ParameterListRow> Read(System.Data.Common.DbDataReader reader, bool labelled, string type,
@@ -126,7 +132,7 @@ public static class ParameterListSources
                 rows.Add(new(null, null, where));
                 continue;
             }
-            if (++values > ParameterValueLists.MaxValues)
+            if (++values >= ReadLimit)
                 throw new ArgumentException($"The column has more than {ParameterValueLists.MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
             rows.Add(new(value, labelled ? Text(Cell(1), "String", where, label: true) : null, where));
         }
