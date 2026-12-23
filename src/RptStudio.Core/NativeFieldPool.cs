@@ -123,6 +123,53 @@ internal sealed class NativeFieldPool
         return Checked(result);
     }
 
+    /// <summary>
+    /// Remove entries and move each later entry of their pools down, with every stored reference to it. Null when a
+    /// removed entry is still in use, or when a text that is not a name of the entry it would point at
+    /// (<paramref name="names"/>) is stored like a reference to one that moves: neither can be renumbered safely.
+    /// </summary>
+    internal byte[]? Retire(IReadOnlyDictionary<Kind, int[]> removed, Func<Kind, int, string, bool> names)
+    {
+        var kinds = removed.Where(r => r.Value.Length > 0).ToDictionary(r => r.Key.Pool, r => (Kind: r.Key, Slots: r.Value, Count: Count(r.Key)));
+        byte[] result = (byte[])payload.Clone();
+        foreach (var (reference, pool, slot, name) in AllReferences(payload))
+        {
+            if (!kinds.TryGetValue(pool, out var entry) || slot >= entry.Count || slot < entry.Slots.Min()) continue;
+            bool named = names(entry.Kind, slot, name);
+            if (entry.Slots.Contains(slot))
+            {
+                if (named) return null;
+                continue;
+            }
+            if (!named) return null;
+            Renumber(result, [reference], slot - entry.Slots.Count(s => s < slot));
+        }
+        // The references are renumbered in place, so the records keep their offsets.
+        return new NativeFieldPool(result, records, manager, end, census)
+            .Edit(kinds.Values.SelectMany(k => k.Slots.Select(slot => (k.Kind, slot, (byte[]?)null))), []);
+    }
+
+    // Every stored String(name) + pool byte + u16 slot, whatever the name. The length's first bytes are zero, so they show
+    // the XOR mask. A value descriptor (tag 113) stores a name and then its type and width, which can look the same.
+    private static IEnumerable<(Reference Reference, byte Pool, int Slot, string Name)> AllReferences(byte[] payload)
+    {
+        for (int at = 0; at + 9 <= payload.Length; at++)
+        {
+            byte mask = payload[at];
+            if (payload[at + 1] != mask) continue;
+            int length = (payload[at + 2] ^ mask) << 8 | (payload[at + 3] ^ mask), nul = at + 3 + length, slotAt = nul + 2;
+            if (length < 2 || slotAt + 2 > payload.Length || payload[nul] != mask ||
+                at >= 8 && payload[at - 7] == mask && (payload[at - 8] ^ 0xf8 ^ 113) == mask) continue;
+            var text = new byte[length - 1];
+            for (int i = 0; i < text.Length; i++) text[i] = (byte)(payload[at + 4 + i] ^ mask);
+            if (text.Any(b => b < 0x20)) continue;
+            int slot = (payload[slotAt] ^ mask) << 8 | (payload[slotAt + 1] ^ mask), twin = slotAt + 8;
+            bool hasTwin = twin + 2 <= payload.Length && payload.AsSpan(slotAt + 2, 6).IndexOfAnyExcept(mask) < 0 &&
+                ((payload[twin] ^ mask) << 8 | (payload[twin + 1] ^ mask)) == slot;
+            yield return (new(at, slotAt, mask, hasTwin ? twin : null), (byte)(payload[nul + 1] ^ mask), slot, Encoding.UTF8.GetString(text));
+        }
+    }
+
     private void WriteCount(byte[] target, Kind kind, int count)
     {
         if (count is < 0 or > ushort.MaxValue) throw new ArgumentException("The field list cannot hold another field of this kind.");

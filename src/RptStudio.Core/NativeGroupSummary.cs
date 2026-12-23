@@ -5,16 +5,24 @@ namespace RptStudio.Core;
 
 /// <summary>A summary for the footer of one group. <see cref="Parameter"/> is the N of a ranked calculation or the P
 /// of a percentile. With <see cref="WholeReport"/> the report footer receives the total over every record instead; the
-/// group then only names the report or subreport.</summary>
-public sealed record NewGroupSummary(string GroupId, string Field, string Function, int? Parameter = null, bool WholeReport = false);
+/// group then only names the report or subreport. <see cref="PercentageOf"/> shows the value as a percentage of the same
+/// calculation for a group outside this one, by its identifier, or for the whole report, by <see cref="Report"/>.</summary>
+public sealed record NewGroupSummary(string GroupId, string Field, string Function, int? Parameter = null, bool WholeReport = false,
+    string? PercentageOf = null)
+{
+    public const string Report = "Report";
+}
 public sealed record SummarySource(string Source, bool Numeric);
 
 public sealed record GroupSummaryFunction(string Name, string Label, bool NumericOnly, string? Argument = null)
 {
     internal byte Operation { get; init; }
     internal string Prefix { get; init; } = Name;
+    /// <summary>Whether a group can show it as a percentage of a larger group or the report. Every percentage in the
+    /// reports that Crystal saved is one of a sum.</summary>
+    public bool CanBePercentage { get; init; }
 
-    internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true);
+    internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true) { CanBePercentage = true };
     internal static readonly GroupSummaryFunction[] All = [
         Sum,
         new("Average", "Average", true) { Operation = 1, Prefix = "Avg" },
@@ -85,19 +93,26 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
 
     internal bool CanPlace(NativeSection section) => appendOffset < section.Header;
 
-    internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request)
+    /// <summary>Add a summary to a footer. <paramref name="shareOf"/> is the number of the group whose total a
+    /// percentage divides by, 0 the whole report.</summary>
+    internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request, int? shareOf)
     {
+        if (CrossTabCalculation.TwoFieldName(request.Function) is { } missing)
+            throw new ArgumentException($"RptStudio cannot add {missing} to a group or report footer: no report saved by Crystal shows how it is stored there. Use a running total instead.");
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
-        var function = Functions.FirstOrDefault(f => f.Name == request.Function);
+        var function = GroupSummaryFunction.All.FirstOrDefault(f => f.Name == request.Function);
+        if (function is { Name: "Minimum" or "Maximum" } && source is { Numeric: false })
+            throw new ArgumentException($"RptStudio adds a {function.Name.ToLowerInvariant()} only for a number field: no report saved by Crystal shows how a group summary stores one of text or dates.");
         if (function == null || source == null || function.NumericOnly && !source.Numeric)
             throw new ArgumentException("Choose a supported summary function and a compatible report field.");
+        if (shareOf != null && !function.CanBePercentage)
+            throw new ArgumentException($"RptStudio adds a percentage only of a sum: no report saved by Crystal shows how a percentage of the {function.Label.ToLowerInvariant()} is stored.");
         int parameter = function.Check(request.Parameter);
         var measure = part.DatabaseFields.Resolve(source.Source);
-        var definition = NativeGroupRecords.Summary(measure, group.Level, function, parameter);
-        int slot = Array.FindIndex(definitions, r => part.Payload.AsSpan(r.StreamOffset, 8 + r.Data.Length).SequenceEqual(definition));
-        bool append = slot < 0;
-        if (append && definitions.Length == ushort.MaxValue) throw new ArgumentException("The summary field pool is full.");
-        if (append) slot = definitions.Length;
+        var added = new List<byte[]>();
+        // Crystal stores the total that a percentage divides by as a summary of its own, before the percentage.
+        if (shareOf is int divisor) Slot(NativeGroupRecords.Summary(measure, divisor - 1, function));
+        int slot = Slot(NativeGroupRecords.Summary(measure, group.Level, function, parameter, shareOf));
         var footer = layout.Sections[group.FooterSection];
         var section = part.WritableSections[footer.FileIndex];
         var objects = footer.Objects.Where(o => o.GridId == null).ToArray();
@@ -109,15 +124,26 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         do { name = FormattableString.Invariant($"GroupSummary{n++}"); } while (names.Contains(name));
         var placement = new NewControl(part.Scope, group.FooterSection, "Field", name,
             new(0, (int)top, Math.Clamp(layout.WidthTwips, 1, 3600), 240));
-        var bytes = section.InsertPayload(part, placement, new(function.Caption(source.Source, parameter), slot), 2);
-        if (append)
+        string caption = (shareOf == null ? "" : "Percentage of ") + function.Caption(source.Source, parameter);
+        var bytes = section.InsertPayload(part, placement, new(caption, slot), 2, percentage: shareOf != null);
+        if (added.Count > 0)
         {
-            if ((long)bytes.Length + definition.Length > ContentsCodec.MaxPayloadSize)
+            if (bytes.Length + added.Sum(d => (long)d.Length) > ContentsCodec.MaxPayloadSize)
                 throw new InvalidDataException("The summary exceeds the report design size limit.");
-            BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(countOffset), (ushort)((definitions.Length + 1) ^ 0x0101));
-            bytes = [..bytes.AsSpan(0, appendOffset), ..definition, ..bytes.AsSpan(appendOffset)];
+            BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(countOffset), (ushort)((definitions.Length + added.Count) ^ 0x0101));
+            bytes = [..bytes.AsSpan(0, appendOffset), ..added.SelectMany(d => d), ..bytes.AsSpan(appendOffset)];
         }
         TextRecord.ValidateFrames(bytes);
         return ContentsCodec.Encode(bytes, part.Envelope);
+
+        // The slot of an equal definition that the report already has, or of a new one after the last.
+        int Slot(byte[] definition)
+        {
+            int existing = Array.FindIndex(definitions, r => part.Payload.AsSpan(r.StreamOffset, 8 + r.Data.Length).SequenceEqual(definition));
+            if (existing >= 0) return existing;
+            if (definitions.Length + added.Count >= ushort.MaxValue) throw new ArgumentException("The summary field pool is full.");
+            added.Add(definition);
+            return definitions.Length + added.Count - 1;
+        }
     }
 }

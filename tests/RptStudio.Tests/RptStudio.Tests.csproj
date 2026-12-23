@@ -112,6 +112,7 @@
     <None Include="../fixtures/meridian/SummaryCustomers.json" Link="SummaryCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedOrders.rpt" Condition="Exists('../../artifacts/test-inputs/SavedOrders.rpt')" Link="SavedOrders.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedChildLines.rpt" Condition="Exists('../../artifacts/test-inputs/SavedChildLines.rpt')" Link="SavedChildLines.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../artifacts/test-inputs/PercentageOfCountry.rpt" Condition="Exists('../../artifacts/test-inputs/PercentageOfCountry.rpt')" Link="PercentageOfCountry.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/legacy85/*.rpt" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/legacy85/*.json" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

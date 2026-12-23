@@ -274,21 +274,89 @@ public sealed class CrossTabLevelTests
         Assert.Equal("Count of Sales.City", Grid(ReportDocument.Open(counted)).CrossTab!.Measures[0].Label);
     }
 
-    [Fact]
-    public void ALevelIsRemovedOnlyWhileTheGridsEntriesComeLast()
+    // Entries that follow the grid's own in the field list: another grid's, a chart's, and a formula that is placed
+    // and that another formula reads.
+    private static ReportDocument Surround(ReportDocument doc)
     {
-        var first = Insert();
-        int footer = first.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
-        var two = ReportDocument.Open(first.InsertCrossTab(new("", footer, "Second", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")));
-        var grids = two.Layout.Sections.SelectMany(s => s.Objects).Where(o => o.CrossTab != null).ToArray();
-        Assert.Equal(2, grids.Length);
-        Assert.NotEqual(grids[0].CrossTab!.Description, grids[1].CrossTab!.Description);
-        var target = new FormatTarget("", grids[0].FormatIndex!.Value) { CrossTabExpert = true };
-        var error = Assert.Throws<ArgumentException>(() => two.SetObjectFormat(new(target, [new("ColumnLevel2", "")])));
-        Assert.Contains("last ones", error.Message, StringComparison.Ordinal);
-        // Adding a level and moving levels still work.
-        var moved = ReportDocument.Open(two.SetObjectFormat(new(target, [new("ColumnLevel1", "Sales.Quarter"), new("ColumnLevel2", "Sales.Year")])));
-        Assert.Equal(["Sales.Quarter", "Sales.Year"], moved.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CrossTab != null).CrossTab!.Columns.Select(a => a.Field));
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        doc = ReportDocument.Open(doc.InsertCrossTab(new("", Section("Report footer"), "Second", 0, 0, ["Sales.Channel", "Sales.Region"], ["Sales.Year"], "Sales.Amount")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section("Report footer"), "Chart", "Trend", new(0, 3000, 7000, 4000))
+            { Chart = new("Bar", "Sales.Region", [new("Sales.Amount")]) }));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Double", "Crystal", "Number", "{Sales.Amount} * 2")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Triple", "Crystal", "Number", "{@Double} + {Sales.Amount}")));
+        foreach (string name in new[] { "Double", "Triple" })
+            doc = ReportDocument.Open(doc.InsertControl(new("", Section("Details"), "Field", name, new(name == "Double" ? 0 : 1500, 0, 1400, 240))
+                { BindingKind = "Formula", Binding = "@" + name }));
+        return doc;
+    }
+
+    private static LayoutObject Named(ReportDocument doc, string name) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+
+    private static ReportDocument WithoutLevels(ReportDocument doc, params string[] keys) => ReportDocument.Open(doc.SetObjectFormat(new(
+        new FormatTarget("", Named(doc, "SalesGrid").FormatIndex!.Value) { CrossTabExpert = true }, keys.Select(k => new PropertyEdit(k, "")).ToArray())));
+
+    [Theory]
+    [InlineData("ColumnLevel2")]
+    [InlineData("RowLevel2")]
+    [InlineData("RowLevel2", "ColumnLevel2")]
+    public async Task ALevelIsRemovedAfterOtherFieldsWereAdded(params string[] keys)
+    {
+        // Removing the level first and then adding the rest gives the same design as the other order.
+        var expected = Surround(WithoutLevels(Insert(), keys));
+        var actual = WithoutLevels(Surround(Insert()), keys);
+        Assert.Equal(Design(expected), Design(actual));
+
+        var printed = await PrintedReport.RenderAsync(actual.SaveDesign(new()), Data(Records));
+        Assert.Empty(printed.Warnings);
+        // Ashby's first record is 100, so its formulas print 200 and 300.
+        Assert.Contains("200.00 300.00", string.Join('\n', Lines(printed.Pdf, 1).Concat(Lines(printed.Pdf, 2))));
+    }
+
+    [Fact]
+    public async Task ADeletedGridTakesItsFieldEntriesWithIt()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+        var before = Surround(Insert());
+        Assert.Contains(before.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        var after = ReportDocument.Open(before.DeleteControl(Named(before, "SalesGrid").Id));
+
+        // Its four order formulas, four group names and one summary are gone, and only those.
+        static int[] Census(ReportDocument doc)
+        {
+            var payload = Design(doc);
+            var pool = NativeFieldPool.Locate(payload, Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload))!;
+            return new[] { NativeFieldPool.Database, NativeFieldPool.Formula, NativeFieldPool.GroupName, NativeFieldPool.Summary }.Select(pool.Count).ToArray();
+        }
+        Assert.Equal(Census(before).Zip([0, 4, 4, 1], (n, own) => n - own), Census(after));
+        Assert.DoesNotContain(after.Layout.ReportFields, f => f.Source.EndsWith("#257 Order", StringComparison.Ordinal) || f.Source.EndsWith("#258 Order", StringComparison.Ordinal));
+
+        // The other objects keep their fields and their numbers.
+        Assert.Equal(Named(before, "Second").CrossTab!.Description, Named(after, "Second").CrossTab!.Description);
+        Assert.Equal(before.PreviewCrossTab(Named(before, "Second").Id, Data(Records).GetRawText()).Rows,
+            after.PreviewCrossTab(Named(after, "Second").Id, Data(Records).GetRawText()).Rows);
+        Assert.Equal(Named(before, "Trend").Detail, Named(after, "Trend").Detail);
+        var printed = await PrintedReport.RenderAsync(after.SaveDesign(new()), Data(Records));
+        Assert.Empty(printed.Warnings);
+        Assert.Contains("200.00 300.00", string.Join('\n', Lines(printed.Pdf, 1)));
+
+        // The number is free again, and a new grid is written as in a report that never had one.
+        var alone = Insert();
+        var empty = ReportDocument.Open(alone.DeleteControl(Grid(alone).Id));
+        Assert.Equal(Census(blank), Census(empty));
+        Assert.Contains(ReportDocument.Open(empty.InsertCrossTab(new("", Header(empty), "Again", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")))
+            .Layout.ReportFields, f => f.Source == "@Row #257 Order");
+    }
+
+    // A field placed elsewhere still shows the order formula, so a deleted grid leaves its entries.
+    [Fact]
+    public void ADeletedGridLeavesTheEntriesThatAnotherObjectUses()
+    {
+        var doc = Insert();
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        doc = ReportDocument.Open(doc.InsertControl(new("", footer, "Field", "RegionOrder", new(0, 0, 1600, 240)) { BindingKind = "Formula", Binding = "@Row #257 Order" }));
+        var deleted = ReportDocument.Open(doc.DeleteControl(Grid(doc).Id));
+        Assert.Contains(deleted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.Equal("@Row #257 Order", Named(deleted, "RegionOrder").Binding);
     }
 
     [Fact]
@@ -337,6 +405,21 @@ public sealed class CrossTabLevelTests
         var error = Assert.Throws<ArgumentException>(() => Change(shared, ("RowLevel1", "Sales.Channel")));
         Assert.Contains("Another object uses", error.Message, StringComparison.Ordinal);
         Assert.Equal(["Sales.Channel", "Sales.City"], Grid(Change(doc, ("RowLevel1", "Sales.Channel"))).CrossTab!.Rows.Select(a => a.Field));
+    }
+
+    // Crystal's Cross-Tab Expert has these calculations. No stored example shows how a cross-tab keeps them.
+    [Theory]
+    [InlineData("Percentage", "a percentage")]
+    [InlineData("WeightedAverage", "a weighted average")]
+    [InlineData("Correlation", "a correlation")]
+    [InlineData("Covariance", "a covariance")]
+    public void ACalculationWithoutAStoredExampleIsRefusedByName(string function, string name)
+    {
+        var doc = Insert();
+        var error = Assert.Throws<ArgumentException>(() => Change(doc, ("SummaryCalculation", function)));
+        Assert.Contains($"cannot show {name} in a cross-tab", error.Message, StringComparison.Ordinal);
+        error = Assert.Throws<ArgumentException>(() => doc.InsertCrossTab(new("", Header(doc), "", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount") { Function = function }));
+        Assert.Contains($"cannot show {name} in a cross-tab", error.Message, StringComparison.Ordinal);
     }
 
     // The order formulas take their names from the grid number. A formula of the same name stays the only one.

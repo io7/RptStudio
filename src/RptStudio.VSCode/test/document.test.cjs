@@ -1310,6 +1310,26 @@ test('group summaries preserve selection, pending order and disk bytes across re
   assert.equal(total((await Report.open(uri)).layout).detail, 'Count of customer.name');
 });
 
+test('a group percentage names the total it divides by and follows undo and redo', async t => {
+  const {doc, uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt'));
+  const {id, level} = doc.layout.groups[0];
+  assert.equal(level, 0);
+  assert.deepEqual(doc.layout.summaryFunctions.filter(f => f.canBePercentage).map(f => f.name), ['Sum']);
+  const summary = {groupId:id,field:'customer.credit_limit',function:'Sum',percentageOf:'Report'};
+  // A group is not a share of itself, and no stored report shows a percentage of an average.
+  await assert.rejects(doc.insertSummary({...summary,percentageOf:id},doc.epoch), /outside this one/);
+  await assert.rejects(doc.insertSummary({...summary,function:'Average'},doc.epoch), /a percentage of the average/);
+  const edit = await doc.insertSummary(summary,doc.epoch);
+  const share = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'GroupSummary1')?.detail;
+  const detail = 'Percentage of Sum of customer.credit_limit · Share of the report total';
+  assert.equal(share(doc.layout), detail);
+  await edit.undo();
+  assert.equal(share(doc.layout), undefined);
+  await edit.redo();
+  await doc.save(uri, true);
+  assert.equal(share((await Report.open(uri)).layout), detail);
+});
+
 for (const action of ['undo','redo']) for (const saveAs of [false,true]) {
   test(`group summary ${action} during ${saveAs ? 'Save As' : 'Save'} reaches the reopened report`, async t => {
     const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt');

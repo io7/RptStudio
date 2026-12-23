@@ -18,6 +18,8 @@ internal sealed partial class TemplateView
     private readonly ComboBox summaryFunction = new(), summaryField = new();
     private readonly Label summaryArgumentLabel = new();
     private readonly TextBox summaryArgument = new() { MinWidth = 60, MaxLength = 5 };
+    private readonly Label summaryShowLabel = new() { Content = "Show as" };
+    private readonly ComboBox summaryShow = new() { MaxWidth = 300 };
     private readonly Button addSummary = new() { Content = "Add summary" }, addReportTotal = new() { Content = "Add report total" };
     private readonly Action<TemplateGroupSummary> insertSummary;
     private readonly RadioButton ascending = new() { Content = "_Ascending", Margin = new Thickness(0, 4, 12, 4) };
@@ -51,6 +53,12 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(summaryArgument, "RptStudioSummaryArgument");
         summaryOptions.Children.Add(summaryArgumentLabel);
         summaryOptions.Children.Add(summaryArgument);
+        summaryShowLabel.Target = summaryShow;
+        AutomationProperties.SetLabeledBy(summaryShow, summaryShowLabel);
+        AutomationProperties.SetAutomationId(summaryShow, "RptStudioSummaryShow");
+        summaryShow.SelectionChanged += (_, _) => addReportTotal.IsEnabled = SummaryTotal() == null;
+        summaryOptions.Children.Add(summaryShowLabel);
+        summaryOptions.Children.Add(summaryShow);
         AutomationProperties.SetAutomationId(addSummary, "RptStudioAddSummary");
         AutomationProperties.SetAutomationId(addReportTotal, "RptStudioAddReportTotal");
         addSummary.Click += (_, _) => AddSummary(wholeReport: false);
@@ -70,11 +78,21 @@ internal sealed partial class TemplateView
         }
     }
 
+    // The total that a percentage divides by: the whole report or a group outside this one. Null shows the value.
+    private sealed class SummaryDisplay(string label, string? total)
+    {
+        public string? Total { get; } = total;
+        public override string ToString() => label;
+    }
+
+    private string? SummaryTotal() => summaryShow.Visibility == Visibility.Visible ? (summaryShow.SelectedItem as SummaryDisplay)?.Total : null;
+
     private void AddSummary(bool wholeReport)
     {
         if (selectedGroup is not { } group || !(wholeReport ? current.CanSummarizeReport : group.CanAddSummary) || readOnly || showingPreview ||
             summaryFunction.SelectedItem is not TemplateSummaryFunction function || summaryField.SelectedItem is not string field) return;
-        var summary = new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function.Name, WholeReport = wholeReport };
+        var summary = new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function.Name, WholeReport = wholeReport,
+            PercentageOf = wholeReport ? null : SummaryTotal() };
         if (function.Argument != null)
         {
             var (minimum, maximum) = function.Argument == "Rank" ? (1, 65535) : (0, 100);
@@ -93,6 +111,8 @@ internal sealed partial class TemplateView
     {
         if (summaryFunction.SelectedItem is not TemplateSummaryFunction function) return;
         summaryArgumentLabel.Visibility = summaryArgument.Visibility = function.Argument == null ? Visibility.Collapsed : Visibility.Visible;
+        summaryShowLabel.Visibility = summaryShow.Visibility = function.CanBePercentage && selectedGroup?.CanAddSummary == true ? Visibility.Visible : Visibility.Collapsed;
+        addReportTotal.IsEnabled = SummaryTotal() == null;
         if (function.Argument != null && !Equals(summaryArgument.Tag, function.Argument))
         {
             summaryArgument.Tag = function.Argument;
@@ -115,8 +135,14 @@ internal sealed partial class TemplateView
             addSummary.Visibility = group!.CanAddSummary ? Visibility.Visible : Visibility.Collapsed;
             addReportTotal.Visibility = current.CanSummarizeReport ? Visibility.Visible : Visibility.Collapsed;
             summaryOptions.IsEnabled = !readOnly && !showingPreview;
+            summaryShow.ItemsSource = new[] { new SummaryDisplay("Value", null), new SummaryDisplay("Percentage of the report total", "Report") }
+                .Concat(current.Groups.Where(g => g.Level < group.Level)
+                    .Select(g => new SummaryDisplay("Percentage of the total for each " + g.Field, g.Id))).ToArray();
+            summaryShow.SelectedIndex = 0;
             summaryFunction.ItemsSource = current.SummaryFunctions;
             summaryFunction.SelectedIndex = 0;
+            // The first function can already be the selected one, with another group's choices.
+            UpdateSummaryFields();
         }
         intervalOptions.Visibility = group?.CanEditInterval == true ? Visibility.Visible : Visibility.Collapsed;
         if (group == null) return;

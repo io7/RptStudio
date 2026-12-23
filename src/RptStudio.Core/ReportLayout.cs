@@ -51,8 +51,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
     internal (string Source, int ModelIndex)? PlacedSummary { get; init; }
-    internal byte? SummaryOperation { get; init; }
-    internal int SummaryParameter { get; init; }
+    internal (PrintedSummary Definition, int ModelIndex)? PrintedSummary { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
@@ -253,6 +252,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
+        // The caption of a percentage does not name the total it divides by.
+        string Divisor(PrintedSummary summary) => summary.ShareOf switch
+        {
+            0 => " · Share of the report total",
+            int number when report.Groups.FirstOrDefault(g => g.Level == number - 1) is { } outer =>
+                " · Share of the total for each " + (outer.TableName.Length > 0 ? outer.TableName + "." : "") + outer.FieldName,
+            _ => ""
+        };
+
         var reportNumbers = string.IsNullOrEmpty(report.Language) ? CultureInfo.CurrentCulture.NumberFormat :
             CultureInfo.GetCultureInfo(report.Language).NumberFormat;
 
@@ -343,6 +351,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { Detail = summary };
                 if (control.SummarySlot is int summarySlot && part.ReportFields.SummarySource(summarySlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
+                if (function == AggregateFunction.Percentage && control.SummarySlot is int shareSlot &&
+                    part.ReportFields.PrintedStatistic(shareSlot) is { } share)
+                    display = display with { Detail = summary + Divisor(share), PrintedSummary = (share, modelIndex) };
                 // The model drops the table name. Read the full source from the stored reference.
                 const string sumPrefix = "Sum of ";
                 if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type is SectionType.GroupFooter or SectionType.ReportFooter &&
@@ -360,7 +371,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 control is { SummarySlot: int statisticSlot, Reference: { } statisticSummary } &&
                 part.ReportFields.PrintedStatistic(statisticSlot) is { } statistic)
             {
-                display = display with { Detail = statisticSummary, SummaryOperation = statistic.Operation, SummaryParameter = statistic.Parameter };
+                display = display with { Detail = statisticSummary + (statistic.Second is { } second ? " · Second field " + second : ""),
+                    PrintedSummary = (statistic, modelIndex) };
                 if (part.ReportFields.SummarySource(statisticSlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
             }

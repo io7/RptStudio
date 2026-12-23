@@ -217,7 +217,7 @@ public sealed class StoredCrossTabSummaryTests
     }
 
     [Theory]
-    [InlineData(10, 0, "unsupported summary")]
+    [InlineData(10, 0, "a correlation")]
     [InlineData(63, 0, "unsupported summary")]
     [InlineData(14, 101, "invalid summary parameter")]
     [InlineData(15, 0, "invalid summary parameter")]

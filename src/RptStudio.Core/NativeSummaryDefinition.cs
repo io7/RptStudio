@@ -4,11 +4,22 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
+// What printing needs to calculate one placed summary itself. ShareOf is the number of the group whose total a
+// percentage divides by, 0 the whole report. Problem says why the value cannot be calculated.
+internal sealed record PrintedSummary(byte Operation, int Parameter = 0, int? ShareOf = null, string? Second = null, string? Problem = null)
+{
+    internal bool TwoFields => Operation is 10 or 11 or 12;
+}
+
 // Tag 126 is shared by ordinary summaries (127) and running totals (128).
 // The enclosing record determines how to fill the unused second input.
 internal sealed record NativeSummaryDefinition(string Name, byte Operation, int Parameter,
     NativeSummaryDefinition.Reference Summarized, NativeSummaryDefinition.Reference Secondary)
 {
+    /// <summary>For a percentage, the number of the group whose total it is a share of: 1 the outermost, 0 the whole
+    /// report. Null for an ordinary summary. The calculation itself stays in <see cref="Operation"/>.</summary>
+    internal int? ShareOf { get; init; }
+
     internal static NativeSummaryDefinition? Read(byte[] data)
     {
         if (!NativeDatabaseFields.Nested(data, 113, out var definition) ||
@@ -19,13 +30,19 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
         int parameter = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 2));
         at += 4;
         return ReadReference(data, ref at) is { } first && ReadReference(data, ref at) is { } second
-            ? new(name, operation, parameter, first, second) : null;
+            ? new(name, operation, parameter, first, second) { ShareOf = Share(data.AsSpan(at)) } : null;
     }
+
+    // After the second reference: Int16 0 and two more bytes, or for a percentage Int16 1, the Int16 number of the
+    // group and the two bytes. Twelve public reports saved by Crystal have the second form in a group section.
+    private static int? Share(ReadOnlySpan<byte> tail) =>
+        tail.Length == 6 && BinaryPrimitives.ReadInt16BigEndian(tail) == 1 ? BinaryPrimitives.ReadUInt16BigEndian(tail[2..]) : null;
 
     internal byte[] Encode(NativeDatabaseFields.StorageType result)
     {
         var value = Frame(113, [..String(Name), result.Type, ..UInt16(result.Width), ..String(""), ..Int32(result.ByteLength)]);
-        return Frame(126, [..value, Operation, 0, ..UInt16(Parameter), ..Summarized.Encode(), ..Secondary.Encode(), ..Int32(0)]);
+        byte[] share = ShareOf is int level ? [..UInt16(1), ..UInt16(level), 0, 0] : Int32(0);
+        return Frame(126, [..value, Operation, 0, ..UInt16(Parameter), ..Summarized.Encode(), ..Secondary.Encode(), ..share]);
     }
 
     internal sealed record Reference(string Name, byte Pool, int Slot)

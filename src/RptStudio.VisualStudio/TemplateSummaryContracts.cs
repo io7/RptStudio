@@ -17,6 +17,7 @@ internal sealed class TemplateSummaryFunction
     [DataMember] public string Label { get; set; } = "";
     [DataMember] public bool NumericOnly { get; set; }
     [DataMember] public string? Argument { get; set; }
+    [DataMember] public bool CanBePercentage { get; set; }
     public override string ToString() => Label;
 }
 

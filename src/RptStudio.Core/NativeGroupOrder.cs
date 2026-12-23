@@ -7,6 +7,8 @@ namespace RptStudio.Core;
 public sealed record LayoutGroup(string Id, string Field, string Order, bool CanEditOrder, int HeaderSection)
 {
     public bool CanAddSummary { get; init; }
+    /// <summary>0 for the outermost group. A summary can be a percentage of the total for a group with a lower level.</summary>
+    public int Level { get; init; }
     public bool CanEditInterval { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Interval { get; init; }
@@ -118,7 +120,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             part.GroupConditions[id] = group.Condition.ToString();
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
-                CanAddSummary = canPlace,
+                CanAddSummary = canPlace, Level = group.Level,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null
             };
         }).ToArray();

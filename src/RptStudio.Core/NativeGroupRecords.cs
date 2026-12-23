@@ -64,12 +64,13 @@ internal static class NativeGroupRecords
     }
 
     // The trailing word names the summary's group, 1 the outermost. Level -1 stores 0, the whole report.
-    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0)
+    // A percentage also names the group whose total it divides by, 0 the whole report.
+    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0, int? shareOf = null)
     {
         // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
         NativeDatabaseFields.StorageType resultType = function.Operation is 6 or 9 ? new(4, 4, 4) : new(6, 8, 8);
         var definition = new NativeSummaryDefinition("", function.Operation, parameter,
-            NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)).Encode(resultType);
+            NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)) { ShareOf = shareOf }.Encode(resultType);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }
 

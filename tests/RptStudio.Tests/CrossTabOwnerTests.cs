@@ -120,10 +120,12 @@ public sealed class CrossTabOwnerTests
     }
 
     [Theory]
-    [InlineData(10)]
-    [InlineData(19)]
-    [InlineData(255)]
-    public async Task AnUnknownOperationIsRefused(int operation)
+    [InlineData(10, "a correlation of")]
+    [InlineData(11, "a covariance of")]
+    [InlineData(12, "a weighted average of")]
+    [InlineData(19, "unsupported summary operation")]
+    [InlineData(255, "unsupported summary operation")]
+    public async Task AnOperationThatACrossTabCannotCalculateIsRefused(int operation, string message)
     {
         byte[] report = Edit(Renumber(92), (payload, records) =>
         {
@@ -136,9 +138,9 @@ public sealed class CrossTabOwnerTests
         });
         var doc = ReportDocument.Open(report);
         var preview = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, Rows, 0));
-        Assert.Contains("unsupported summary operation", preview.Message);
+        Assert.Contains(message, preview.Message);
         var print = await Assert.ThrowsAsync<InvalidDataException>(() => Print(report));
-        Assert.Contains("unsupported summary operation", print.Message);
+        Assert.Contains(message, print.Message);
     }
 
     [Theory]

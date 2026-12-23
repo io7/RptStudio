@@ -1,0 +1,397 @@
+using System.Globalization;
+using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+using static RptStudio.Core.NativeControlWriter;
+using static RptStudio.Tests.NativeReportFixture;
+
+namespace RptStudio.Tests;
+
+public sealed class GroupPercentageTests
+{
+    // Region and city are the two group levels. The footers print in this order: Alpha, Beta, North, Delta, Gamma,
+    // South, then the report. Every expected value is worked out from these rows with exact fractions:
+    //   North 17 (Alpha 12, Beta 5), South 10 (Delta nothing, Gamma 10), report 27.
+    private static readonly (string Region, string City, decimal? Amount, decimal? Weight, string? Item)[] Sales =
+    [
+        ("North", "Alpha", 2, 1, "pear"), ("North", "Alpha", 2, 2, "apple"), ("North", "Alpha", 8, 5, "fig"), ("North", "Alpha", null, 4, null),
+        ("North", "Beta", 5, 3, "kiwi"),
+        ("South", "Delta", null, 2, null),
+        ("South", "Gamma", 10, 4, "plum"), ("South", "Gamma", null, 1, "lime")
+    ];
+    private const int WeightSlot = 3, ItemSlot = 4;
+    private const string Share = "Percentage of Sum of sales.amount";
+
+    private static byte[] TwoLevels()
+    {
+        byte[] bytes = ReportDocument.CreateFromTable("sales", [new("region", TableColumnType.Text), new("city", TableColumnType.Text),
+            new("amount", TableColumnType.Number), new("weight", TableColumnType.Number), new("item", TableColumnType.Text)]);
+        bytes = ReportDocument.Open(bytes).InsertGroup(new("", "sales.region", "Ascending"));
+        return ReportDocument.Open(bytes).InsertGroup(new("", "sales.city", "Ascending"));
+    }
+
+    private static Dictionary<string, object?>[] Rows(IEnumerable<(string Region, string City, decimal? Amount, decimal? Weight, string? Item)> sales) =>
+        sales.Select(s => new Dictionary<string, object?>
+        {
+            ["sales.region"] = s.Region, ["sales.city"] = s.City, ["sales.amount"] = s.Amount, ["sales.weight"] = s.Weight, ["sales.item"] = s.Item
+        }).ToArray();
+
+    private static byte[] Add(byte[] bytes, NewGroupSummary summary) => ReportDocument.Open(bytes).InsertGroupSummary(summary);
+
+    // A summary as Crystal would store it, for those that RptStudio reads but does not write.
+    private static byte[] Stored(byte[] bytes, int level, bool whole, string caption, byte operation, string field = "sales.amount",
+        int? shareOf = null, (string Name, int Slot)? second = null, NativeDatabaseFields.StorageType? result = null)
+    {
+        bytes = Add(bytes, new(":g" + level, field, "Count", WholeReport: whole));
+        return ReplaceContents(bytes, "", envelope =>
+        {
+            byte[] payload = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(payload);
+            var stored = records.Last(r => r.Tag == 127);
+            Assert.True(NativeDatabaseFields.Nested(stored.Data, 126, out var body));
+            var definition = NativeSummaryDefinition.Read(body)! with { Operation = operation, ShareOf = shareOf };
+            if (second is var (name, slot)) definition = definition with { Secondary = new(name, 0, slot) };
+            byte[] summary = Frame(127, [..definition.Encode(result ?? new(6, 8, 8)), ..stored.Data.AsSpan(stored.Data.Length - 4)]);
+            var placed = records.Single(r => r.Tag == 159 && Caption(r) == "Count of " + field);
+            int at = 8 + placed.ParseChildren()[0].Data.Length;
+            placed.ReadMutf8String(at, out int size);
+            byte[] control = Frame(159, [..placed.Data.AsSpan(0, at), ..String(caption), ..placed.Data.AsSpan(at + size)]);
+            int next = stored.StreamOffset + 8 + stored.Data.Length;
+            return ContentsCodec.Encode([..payload.AsSpan(0, stored.StreamOffset), ..summary, ..payload.AsSpan(next, placed.StreamOffset - next),
+                ..control, ..payload.AsSpan(placed.StreamOffset + 8 + placed.Data.Length)], envelope);
+        });
+    }
+
+    private static string? Caption(TslvRecord placed) => placed.ReadMutf8String(8 + placed.ParseChildren()[0].Data.Length, out _);
+
+    // Each footer gets the calculation and, below it, the record count, which shows where a blank result belongs.
+    private static byte[] InEveryFooter(Func<byte[], int, bool, byte[]> add)
+    {
+        byte[] bytes = TwoLevels();
+        foreach (var (level, whole) in new[] { (1, false), (0, false), (0, true) })
+            bytes = Add(add(bytes, level, whole), new(":g" + level, "sales.city", "Count", WholeReport: whole));
+        return bytes;
+    }
+
+    private static string[] WithCounts(params string?[] values)
+    {
+        string[] counts = ["4", "1", "5", "1", "2", "3", "8"];
+        return values.SelectMany((value, i) => value == null ? new[] { counts[i] } : [value, counts[i]]).ToArray();
+    }
+
+    private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    private static string[] Numbers(string text) => Lines(text).Where(line => char.IsAsciiDigit(line[0])).ToArray();
+
+    private static async Task<PrintedReport> Print(byte[] report, object rows) =>
+        await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+
+    private static (byte Operation, int? ShareOf, int Group)[] Definitions(byte[] report, string scope = "") =>
+        TslvReader.ReadAll(ContentsCodec.Decode(StreamBytes(report, scope))).Where(r => r.Tag == 127).Select(r =>
+        {
+            Assert.True(NativeDatabaseFields.Nested(r.Data, 126, out var body));
+            var definition = NativeSummaryDefinition.Read(body)!;
+            return (definition.Operation, definition.ShareOf, r.Data[^1] | r.Data[^2] << 8);
+        }).ToArray();
+
+    [Fact, InvariantCulture]
+    public async Task APercentageDividesByTheTotalThatItsSettingNames()
+    {
+        byte[] saved = Add(TwoLevels(), new(":g1", "sales.amount", "Sum", PercentageOf: NewGroupSummary.Report));
+        saved = Add(saved, new(":g1", "sales.amount", "Sum", PercentageOf: ":g0"));
+        saved = Add(saved, new(":g0", "sales.amount", "Sum", PercentageOf: NewGroupSummary.Report));
+
+        var print = await Print(saved, Rows(Sales));
+        Assert.Empty(print.Warnings);
+        // City of the report, city of its region; and for each region its share of the report.
+        Assert.Equal(["44.44%", "70.59%", "18.52%", "29.41%", "62.96%", "0.00%", "0.00%", "37.04%", "100.00%", "37.04%"],
+            Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        // The description names the denominator, which the stored caption leaves out.
+        Assert.Equal([Share + " · Share of the report total", Share + " · Share of the total for each sales.region", Share + " · Share of the report total"],
+            ReportDocument.Open(saved).Layout.Sections.SelectMany(s => s.Objects).Where(o => o.Binding == Share)
+                .OrderBy(o => o.Name, StringComparer.Ordinal).Select(o => o.Detail));
+    }
+
+    [Fact]
+    public void APercentageIsStoredAsInTheReportsThatCrystalSaved()
+    {
+        // The plain total comes first, then the percentage with its flag and the number of the group it divides by.
+        byte[] saved = Add(TwoLevels(), new(":g1", "sales.amount", "Sum", PercentageOf: ":g0"));
+        Assert.Equal([((byte)0, null, 1), ((byte)0, 1, 2)], Definitions(saved));
+        // The report total already has a definition, so only the percentage is added.
+        saved = Add(Add(TwoLevels(), new(":g0", "sales.amount", "Sum", WholeReport: true)), new(":g0", "sales.amount", "Sum", PercentageOf: "Report"));
+        Assert.Equal([((byte)0, null, 0), ((byte)0, 0, 1)], Definitions(saved));
+        byte[] again = Add(saved, new(":g0", "sales.amount", "Sum", PercentageOf: "Report"));
+        Assert.Equal(Definitions(saved), Definitions(again));
+
+        // pct_base_innergroup.rpt (rpt-rs 3f5beb51): the tail of the definition, the field's own binding and its
+        // number format, with two decimals and a floating percent sign after the number.
+        var records = TslvReader.ReadAll(Payload(saved));
+        Assert.True(NativeDatabaseFields.Nested(records.Last(r => r.Tag == 127).Data, 126, out var body));
+        Assert.Equal("FFFF000100000000", Convert.ToHexString(body.AsSpan(body.Length - 8)));
+        int placed = records.FindIndex(r => r.Tag == 159 && Caption(r) == Share);
+        Assert.Equal("0002000100000000000000010200", Convert.ToHexString([..records[placed].Data.AsSpan(records[placed].Data.Length - 13), 0]));
+        var format = records.Skip(placed).TakeWhile(r => r.Tag != 160).ToArray();
+        Assert.Equal("00000000", Convert.ToHexString(format.Single(r => r.Tag == 241).ParseChildren()[0].Data));
+        Assert.All(format.Where(r => r.Tag == 249), number => Assert.Equal(
+            "0000010001000100020902000003000000022C00000000022E00000000022500000000000000000000113C44656661756C7420466F726D61743E00000000000001000000000100",
+            Convert.ToHexString(number.ParseChildren()[0].Data)));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AZeroTotalAZeroValueAndNoValueAreThreeResults()
+    {
+        byte[] saved = TwoLevels();
+        foreach (string total in new[] { "Report", ":g0" }) saved = Add(saved, new(":g1", "sales.amount", "Sum", PercentageOf: total));
+        saved = Stored(saved, 1, false, "Percentage of Average of sales.amount", 1, shareOf: 0);
+        saved = Add(saved, new(":g1", "sales.city", "Count"));
+
+        // North totals 0 and the report 4, so only the shares of North have nothing to divide by. Gamma is 0 of 4, and Zeta has no amount.
+        var print = await Print(saved, Rows([("North", "Alpha", 5, 1, null), ("North", "Beta", -5, 1, null),
+            ("South", "Gamma", 0, 1, null), ("South", "Omega", 4, 1, null), ("South", "Zeta", null, 1, null)]));
+        // The average of the report is 4 / 4 = 1.
+        Assert.Equal(["North", "Alpha", "125.00%", "500.00", "1", "Beta", "-125.00%", "-500.00", "1",
+            "South", "Gamma", "0.00%", "0.00%", "0.00", "1", "Omega", "100.00%", "100.00%", "400.00", "1", "Zeta", "0.00%", "0.00%", "1"],
+            Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        print = await Print(saved, Rows(Sales.Take(1)));
+        Assert.Equal(["North", "Alpha", "100.00%", "100.00%", "100.00", "1"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        print = await Print(saved, Array.Empty<object>());
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    public static TheoryData<string, int, string?[]> StoredPercentages => new()
+    {
+        { "Average", 1, ["74.07", "92.59", "78.70", null, "185.19", "185.19", "100.00"] },
+        { "Maximum", 4, ["80.00", "50.00", "80.00", null, "100.00", "100.00", "100.00"] },
+        { "Minimum", 5, ["100.00", "250.00", "100.00", null, "500.00", "500.00", "100.00"] },
+        { "Count", 6, ["60.00", "20.00", "80.00", "0.00", "20.00", "20.00", "100.00"] },
+        { "DistinctCount", 9, ["50.00", "25.00", "75.00", "0.00", "25.00", "25.00", "100.00"] },
+        // The report's median is 5.
+        { "Median", 13, ["40.00", "100.00", "70.00", null, "200.00", "200.00", "100.00"] }
+    };
+
+    // The converter reads only the caption and printed the share of the sum for all of these.
+    [Theory, InvariantCulture]
+    [MemberData(nameof(StoredPercentages))]
+    public async Task AStoredPercentageUsesItsOwnCalculation(string function, int operation, string?[] expected)
+    {
+        byte[] saved = InEveryFooter((bytes, level, whole) =>
+            Stored(bytes, level, whole, $"Percentage of {function} of sales.amount", (byte)operation, shareOf: 0));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(WithCounts(expected), Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AStoredPercentageOfATextCountUsesTheItemsWithAValue()
+    {
+        byte[] saved = InEveryFooter((bytes, level, whole) =>
+            Stored(bytes, level, whole, "Percentage of Count of sales.item", 6, "sales.item", shareOf: 0, result: new(4, 4, 4)));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Equal(WithCounts("50.00%", "16.67%", "66.67%", "0.00%", "33.33%", "33.33%", "100.00%"), Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    public static TheoryData<string, int, string?[]> TwoFieldSummaries => new()
+    {
+        { "Weighted average", 12, ["5.75", "5.00", "5.55", null, "10.00", "10.00", "6.73"] },
+        // As running totals do: the covariance divides by the number of pairs, and values that do not vary correlate as 1.
+        { "Covariance", 11, ["4.67", "0.00", "3.56", null, "0.00", "0.00", "4.00"] },
+        { "Correlation", 10, ["0.97", "1.00", "0.97", null, "1.00", "1.00", "0.88"] }
+    };
+
+    [Theory, InvariantCulture]
+    [MemberData(nameof(TwoFieldSummaries))]
+    public async Task AStoredSummaryOfTwoFieldsPrintsItsValue(string name, int operation, string?[] expected)
+    {
+        // No stored example shows the caption, so the value must not depend on it.
+        foreach (string caption in new[] { $"{name} of sales.amount", $"{name} of sales.amount with sales.weight" })
+        {
+            byte[] saved = InEveryFooter((bytes, level, whole) =>
+                Stored(bytes, level, whole, caption, (byte)operation, second: ("sales.weight", WeightSlot)));
+            var print = await Print(saved, Rows(Sales));
+            Assert.Empty(print.Warnings);
+            Assert.Equal(WithCounts(expected), Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+            Assert.Contains(ReportDocument.Open(saved).Layout.Sections.SelectMany(s => s.Objects), o => o.Detail == caption + " · Second field sales.weight");
+        }
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ARecordWithoutAWeightDoesNotCount()
+    {
+        byte[] saved = Stored(TwoLevels(), 1, false, "Weighted average of sales.amount", 12, second: ("sales.weight", WeightSlot));
+        // Alpha is (4 × 1 + 10 × 3) / 4, and the weights of Beta add up to zero.
+        var print = await Print(saved, Rows([("North", "Alpha", 4, 1, null), ("North", "Alpha", 10, 3, null), ("North", "Alpha", 100, null, null),
+            ("North", "Beta", 7, 2, null), ("North", "Beta", 9, -2, null)]));
+        Assert.Equal(["North", "Alpha", "8.50", "Beta"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    [Fact]
+    public async Task ASummaryThatCannotBeCalculatedIsNamedAndLeftBlank()
+    {
+        byte[] text = Stored(TwoLevels(), 1, false, "Weighted average of sales.amount", 12, second: ("sales.item", ItemSlot));
+        var print = await Print(text, Rows(Sales));
+        Assert.Equal("Not printed: Weighted average of sales.amount in Group footer 1. RptStudio calculates it only from two number fields of the database.",
+            Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        // The first group cannot be a share of the group inside it.
+        byte[] inner = Stored(TwoLevels(), 0, false, Share, 0, shareOf: 2);
+        print = await Print(inner, Rows(Sales));
+        Assert.Contains("divides by the total of a group that does not enclose it", Assert.Single(print.Warnings));
+        Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        byte[] weighted = Stored(TwoLevels(), 1, false, "Weighted average of sales.amount", 12, second: ("sales.weight", WeightSlot));
+        var rows = Rows(Sales);
+        foreach (var row in rows) row.Remove("sales.weight");
+        print = await Print(weighted, rows);
+        Assert.Contains("no column for sales.weight", Assert.Single(print.Warnings));
+    }
+
+    [Theory, InvariantCulture]
+    [InlineData("Min", 5, "apple", "kiwi", "apple", "lime", "lime", "apple")]
+    [InlineData("Max", 4, "pear", "kiwi", "pear", "plum", "plum", "plum")]
+    public async Task AStoredExtremeOfTextPrintsTheText(string prefix, int operation, params string[] expected)
+    {
+        byte[] saved = TwoLevels();
+        foreach (var (level, whole) in new[] { (1, false), (0, false), (0, true) })
+            saved = Stored(saved, level, whole, prefix + " of sales.item", (byte)operation, "sales.item", result: new(11, 255, 510));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Equal(expected, Lines(PrintedReport.ReadPage(print.Pdf, 1).Text).Where(l => char.IsLower(l[0])));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task PercentagesWorkInASubreport()
+    {
+        byte[] parent = ReportDocument.CreateBlank();
+        int footer = ReportDocument.Open(parent).Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        parent = ReportDocument.Open(parent).InsertControl(new("", footer, "Subreport", "Sales", new(0, 0, 8000, 600))
+        {
+            Report = TwoLevels(), ReportName = "Sales.rpt"
+        });
+        string child = Assert.Single(ReportDocument.Open(parent).Layout.Subreports).Id;
+        parent = Add(parent, new(child + ":g1", "sales.amount", "Sum", PercentageOf: child + ":g0"));
+        parent = Add(parent, new(child + ":g0", "sales.amount", "Sum", PercentageOf: "Report"));
+        Assert.Throws<ArgumentException>(() => Add(parent, new(child + ":g1", "sales.amount", "Sum", PercentageOf: ":g0")));
+
+        var print = await Print(parent, new { rows = Array.Empty<object>(), subreports = new Dictionary<string, object> { [child] = Rows(Sales) } });
+        Assert.Empty(print.Warnings);
+        Assert.Equal(["70.59%", "29.41%", "62.96%", "0.00%", "100.00%", "37.04%"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+    }
+
+    // The cross-tab tests' sales report with a weight for each record: groups for region and city, and the grid of
+    // region and city by year and quarter in the same file. The grid's totals are the sums that the shares divide.
+    [Fact, InvariantCulture]
+    public async Task SharesWeightsAndTheCrossTabAgreeInOneReport()
+    {
+        object[][] records = [
+            ["East", "Ashby", 2025, "Q1", 100, 1], ["East", "Ashby", 2025, "Q2", 50, 2], ["East", "Ashby", 2026, "Q1", 70, 3], ["East", "Ashby", 2026, "Q1", 30, 1],
+            ["East", "Brook", 2025, "Q2", 20, 4], ["East", "Brook", 2026, "Q2", 0, 5],
+            ["West", "Cliff", 2025, "Q1", 200, 2], ["West", "Cliff", 2026, "Q2", 40, 8], ["West", "Dale", 2026, "Q1", 60, 3], ["West", "Dale", 2026, "Q2", -10, 1],
+            ["West", "Cliff", 2025, "Q4", 5, 5]];
+        var rows = records.Select(r => new Dictionary<string, object>
+        {
+            ["Sales.Region"] = r[0], ["Sales.City"] = r[1], ["Sales.Year"] = r[2], ["Sales.Quarter"] = r[3], ["Sales.Amount"] = r[4], ["Sales.Units"] = r[5]
+        }).ToArray();
+        byte[] report = ReportDocument.CreateFromTable("Sales", [new("Region", TableColumnType.Text), new("City", TableColumnType.Text),
+            new("Year", TableColumnType.Integer), new("Quarter", TableColumnType.Text), new("Amount", TableColumnType.Number), new("Units", TableColumnType.Number)]);
+        report = ReportDocument.Open(report).InsertGroup(new("", "Sales.Region", "Ascending"));
+        report = ReportDocument.Open(report).InsertGroup(new("", "Sales.City", "Ascending"));
+        report = Add(report, new(":g1", "Sales.Amount", "Sum", PercentageOf: "Report"));
+        report = Add(report, new(":g1", "Sales.Amount", "Sum", PercentageOf: ":g0"));
+        report = Add(report, new(":g0", "Sales.Amount", "Sum", PercentageOf: "Report"));
+        foreach (var (level, whole) in new[] { (1, false), (0, false), (0, true) })
+            report = Stored(report, level, whole, "Weighted average of Sales.Amount", 12, "Sales.Amount", second: ("Sales.Units", 5));
+        var doc = ReportDocument.Open(report);
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        report = doc.InsertCrossTab(new("", footer, "Grid", 0, 1000, ["Sales.Region", "Sales.City"], ["Sales.Year", "Sales.Quarter"], "Sales.Amount"));
+        report = ReportDocument.Open(report).SaveDesign(new());
+
+        string[] expected = ["44.25%", "92.59%", "62.86", "3.54%", "7.41%", "8.89", "47.79%", "32.50",
+            "43.36%", "83.05%", "49.67", "8.85%", "16.95%", "42.50", "52.21%", "48.16", "41.00"];
+        async Task<string[]> Groups(byte[] saved)
+        {
+            var print = await Print(saved, rows);
+            Assert.Empty(print.Warnings);
+            // The report footer, with the grid or without it, starts the last page or ends the only one.
+            int pages = PrintedReport.ReadPage(print.Pdf, 1).Count;
+            return Enumerable.Range(1, pages).SelectMany(p => Numbers(PrintedReport.ReadPage(print.Pdf, p).Text)).Take(expected.Length).ToArray();
+        }
+        Assert.Equal(expected, await Groups(report));
+        doc = ReportDocument.Open(report);
+        var grid = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        Assert.Equal(["250.00", "20.00", "270.00", "245.00", "50.00", "295.00", "565.00"],
+            doc.PreviewCrossTab(grid.Id, JsonSerializer.Serialize(rows)).Rows.Select(r => r[^1]));
+        // The group's names and order formulas come before the grid's, and stay when the grid goes.
+        Assert.Equal(expected, await Groups(doc.DeleteControl(grid.Id)));
+    }
+
+    // VS Code sends camel case and Visual Studio Pascal case.
+    [Theory]
+    [InlineData("insertSummary", "groupId", "field", "function", "percentageOf")]
+    [InlineData("InsertSummary", "GroupId", "Field", "Function", "PercentageOf")]
+    public void BothEditorsSendTheTotal(string edit, string groupId, string field, string function, string percentageOf)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        Assert.Equal([0, 1], doc.Layout.Groups.Select(g => g.Level));
+        Assert.Equal("Sum", Assert.Single(doc.Layout.SummaryFunctions, f => f.CanBePercentage).Name);
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["revision"] = doc.Layout.Revision,
+            [edit] = new Dictionary<string, object> { [groupId] = ":g1", [field] = "sales.amount", [function] = "Sum", [percentageOf] = ":g0" }
+        });
+        byte[] saved = JsonSerializer.Deserialize<NativeEdit>(json, NativeEdit.JsonOptions(versioned: false))!.Apply(doc);
+        Assert.Equal([((byte)0, null, 1), ((byte)0, 1, 2)], Definitions(saved));
+    }
+
+    [Theory]
+    [InlineData("sales.amount", "WeightedAverage", null, "a weighted average")]
+    [InlineData("sales.amount", "Correlation", null, "a correlation")]
+    [InlineData("sales.amount", "Covariance", null, "a covariance")]
+    [InlineData("sales.item", "Minimum", null, "a minimum only for a number field")]
+    [InlineData("sales.item", "Maximum", null, "a maximum only for a number field")]
+    [InlineData("sales.amount", "Average", "Report", "a percentage of the average")]
+    [InlineData("sales.city", "Count", "Report", "a percentage of the count")]
+    public void ASummaryWithoutAStoredExampleIsRefusedByName(string field, string function, string? percentageOf, string name)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        var error = Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(":g1", field, function, PercentageOf: percentageOf)));
+        Assert.Contains(name, error.Message);
+        Assert.Contains("no report saved by Crystal", error.Message);
+    }
+
+    [Theory]
+    [InlineData(":g0", ":g0", false)]
+    [InlineData(":g0", ":g1", false)]
+    [InlineData(":g1", ":g2", false)]
+    [InlineData(":g1", "", false)]
+    [InlineData(":g0", "Report", true)]
+    public void APercentageNeedsALargerTotal(string group, string percentageOf, bool wholeReport)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(group, "sales.amount", "Sum", WholeReport: wholeReport, PercentageOf: percentageOf)));
+    }
+
+    // The vendor's notes record what Crystal printed for the first country's cities in this report: 27.33%, 32.46% and
+    // 40.22% of their country. The rows are the ones saved in the file.
+    [PublicPercentageTest, InvariantCulture]
+    public async Task ACrystalReportPrintsTheSharesThatCrystalPrinted()
+    {
+        byte[] report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, PublicPercentageTestAttribute.File));
+        Assert.Equal([((byte)0, null, 2), ((byte)0, 2, 3)], Definitions(report));
+        var print = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(Array.Empty<object>()), useSavedRows: true);
+        Assert.Equal(["27.33%", "32.46%", "40.22%"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text).Take(3));
+    }
+}
+
+public sealed class PublicPercentageTestAttribute : FactAttribute
+{
+    internal const string File = "PercentageOfCountry.rpt";
+    public PublicPercentageTestAttribute()
+    {
+        if (!System.IO.File.Exists(Path.Combine(AppContext.BaseDirectory, File)))
+            Skip = "Run node tools/get-saved-rows-fixture.cjs --inputs once, then rebuild the tests.";
+    }
+}

@@ -133,6 +133,7 @@ internal static partial class PrintMissingColumns
                     }
                     foreach (string formula in item.Chart?.FormulaInputs ?? []) Field(formula, true);
                     // A placement keeps the table name that the converted model drops.
+                    if (item.PrintedSummary?.Definition.Second is { } second) Field(second, true);
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
                     else if (item.Kind is "Field" or "BLOB field" && item.PlacedSpecial == null) Field(item.Binding, false);
                     foreach (var rule in item.AppliedFormatRules) Formula(rule.Expression, false);
