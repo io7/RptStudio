@@ -14,6 +14,8 @@ internal static class PrintStoredPictures
     {
         var warnings = new List<string>();
         var drawn = new Dictionary<ImageObject, string?>(ReferenceEqualityComparer.Instance);
+        // Several objects can place one stored picture. They share its bytes, which are decoded and checked once.
+        var ready = new Dictionary<PictureResource, (byte[]? Bytes, string? Problem)>(ReferenceEqualityComparer.Instance);
         var visited = new HashSet<(ReportDefinition, bool)>();
         Visit(report, layout, "", "", true);
         return warnings;
@@ -27,7 +29,7 @@ internal static class PrintStoredPictures
                     bool hidden = PrintMissingColumns.Hidden(section) || PrintMissingColumns.Hidden(item), shown = printed && !hidden;
                     if (item is ImageObject { Source: ImageSourceKind.Embedded } picture)
                     {
-                        if (!drawn.TryGetValue(picture, out var warning)) drawn.Add(picture, warning = Draw(picture, scope, where, hidden));
+                        if (!drawn.TryGetValue(picture, out var warning)) drawn.Add(picture, warning = Draw(picture, scope, where, hidden, ready));
                         if (shown && warning != null) warnings.Add(warning);
                     }
                     else if (item is SubreportObject { Report: { } child } sub)
@@ -42,15 +44,24 @@ internal static class PrintStoredPictures
         }
     }
 
-    private static string? Draw(ImageObject picture, ReportLayout layout, string where, bool hidden)
+    private static string? Draw(ImageObject picture, ReportLayout layout, string where, bool hidden,
+        Dictionary<PictureResource, (byte[]? Bytes, string? Problem)> ready)
     {
         var stored = layout.Pictures.GetValueOrDefault(picture.EmbeddingIndex.ToString(System.Globalization.CultureInfo.InvariantCulture));
         string? problem = stored == null ? PictureResource.NoPicture : stored.Problem;
-        if (stored?.TransparentPng is { } transparent) (picture.ImageData, picture.MimeType) = (transparent, "image/png");
-        else if (stored?.Bytes is { } bytes) (picture.ImageData, picture.MimeType) = (bytes, stored.StoredMimeType);
+        if (stored?.DataUrl != null)
+        {
+            if (!ready.TryGetValue(stored, out var checkedPicture))
+            {
+                byte[] bytes = stored.TransparentPng ?? stored.Bytes!;
+                ready.Add(stored, checkedPicture = (bytes, Decode(bytes)));
+            }
+            (picture.ImageData, problem) = checkedPicture;
+            picture.MimeType = stored.TransparentPng == null ? stored.StoredMimeType : "image/png";
+        }
         // The parser draws a metafile itself on Windows. It hands over any other picture without a check of its size.
         else if (problem is PictureResource.TooLarge or PictureResource.Damaged) picture.ImageData = null;
-        if (picture.ImageData != null) problem = Decode(picture.ImageData);
+        else if (picture.ImageData != null) problem = Decode(picture.ImageData);
 
         var ole = stored?.Ole;
         string name = (ole == null ? "The picture" : ole.Linked ? "The linked OLE object" : "The embedded OLE object") +
@@ -59,7 +70,7 @@ internal static class PrintStoredPictures
             ? " RptStudio never opens the linked file." : $" RptStudio never opens the linked file {ole.Source}.";
         if (problem == null) return link.Length == 0 ? null : $"{name} prints the picture that the report stores.{link}";
         if (problem == Partial) return $"{name} {PictureResource.Damaged}. Part of it can be missing.{link}";
-        if (problem == PictureResource.Metafile && OperatingSystem.IsWindows()) problem = PictureResource.Damaged;
+        if (problem == PictureResource.Metafile && OperatingSystem.IsWindows()) problem = PictureResource.BadMetafile;
         picture.ImageData = hidden ? null : EmptyFrame(picture.Bounds);
         picture.MimeType = "image/png";
         return $"{name} {problem}, so its frame prints empty.{link}";
@@ -73,14 +84,15 @@ internal static class PrintStoredPictures
         using var data = SKData.CreateCopy(bytes);
         using var codec = SKCodec.Create(data);
         if (codec == null) return PictureResource.Damaged;
+        if ((long)codec.Info.Width * codec.Info.Height > PictureResource.MaxPixels) return PictureResource.TooLarge;
         using var pixels = new SKBitmap();
         if (!pixels.TryAllocPixels(new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul)))
             return PictureResource.TooLarge;
         return codec.GetPixels(pixels.Info, pixels.GetPixels()) switch
         {
+            SKCodecResult.Success => null,
             SKCodecResult.IncompleteInput or SKCodecResult.ErrorInInput => Partial,
-            SKCodecResult.InvalidInput => PictureResource.Damaged,
-            _ => null
+            _ => PictureResource.Damaged
         };
     }
 

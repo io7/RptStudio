@@ -36,12 +36,13 @@ internal static class NativeSubreport
         }
     }
 
-    private const int MaxStorageDepth = 64;
+    internal const int MaxStorageDepth = 64;
 
     // A damaged directory can nest without end, or name the same sectors many times. Copying and deleting are
-    // recursive, so measure first. A sound file holds each 128-byte entry and each stream once.
-    internal static void CheckStorage(Storage document)
+    // recursive, so measure first. A sound file holds each 128-byte entry and each stream once. Returns the depth.
+    internal static int CheckStorage(Storage document, int maxDepth = MaxStorageDepth)
     {
+        int deepest = 0;
         int entries = ReportDocument.MaxFileSize / 128;
         long bytes = ReportDocument.MaxFileSize;
         var pending = new Stack<(Storage Storage, int Depth)>();
@@ -50,12 +51,16 @@ internal static class NativeSubreport
         {
             foreach (var entry in item.Storage.EnumerateEntries())
             {
-                if (entry.Type != EntryType.Storage) bytes -= entry.Length;
-                if (--entries < 0 || bytes < 0 || item.Depth == MaxStorageDepth)
+                bool isStorage = entry.Type == EntryType.Storage;
+                if (!isStorage) bytes -= entry.Length;
+                if (--entries < 0 || bytes < 0 || !isStorage && entry.Length < 0 || item.Depth == maxDepth)
                     throw new InvalidDataException("The report holds an object that is damaged or nested too deeply.");
-                if (entry.Type == EntryType.Storage) pending.Push((item.Storage.OpenStorage(entry.Name), item.Depth + 1));
+                if (!isStorage) continue;
+                pending.Push((item.Storage.OpenStorage(entry.Name), item.Depth + 1));
+                deepest = Math.Max(deepest, item.Depth + 1);
             }
         }
+        return deepest;
     }
 
     internal static void CopyStorage(Storage document, Storage embedded)

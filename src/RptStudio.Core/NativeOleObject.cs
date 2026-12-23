@@ -10,7 +10,7 @@ namespace RptStudio.Core;
 // It never starts a program, loads the object's class, opens the linked file or looks inside nested storages.
 //
 // Layouts: [MS-OLEDS] 2.3.3 (\1Ole), 2.3.4 (\2OlePres000) and 2.3.8 (\1CompObj), and [MS-OSHARED] 2.3.7.3,
-// 2.3.7.5 and 2.3.7.8 for the monikers that name a linked file.
+// 2.3.7.5 and 2.3.7.8 for the monikers that name a linked file. A linked object that Crystal 10.2 stored matches them.
 internal sealed record NativeOleObject(bool Linked, string? Type, string? Source)
 {
     private const int MaxLinkStream = 256 * 1024, MaxTypeStream = 4096, MaxPath = 32767, MaxShown = 260;
@@ -20,11 +20,11 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     private static readonly Guid ItemMoniker = new("00000304-0000-0000-c000-000000000046");
     private static readonly Guid CompositeMoniker = new("00000309-0000-0000-c000-000000000046");
 
-    internal static NativeOleObject Read(Storage storage)
+    internal static NativeOleObject Read(Storage storage, Guid type, ref int read)
     {
-        var link = new Cursor(Load(storage, "\u0001Ole", MaxLinkStream));
+        var link = new Cursor(Load(storage, "\u0001Ole", MaxLinkStream, ref read));
         bool valid = link.Int32() == 0x02000001;
-        bool linked = valid && (link.Int32() & 1) != 0 || storage.EntryInfo.CLSID == StandardLink;
+        bool linked = valid && (link.Int32() & 1) != 0 || type == StandardLink;
         string? source = null;
         if (linked && valid)
         {
@@ -33,13 +33,18 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             string? relative = Moniker(ref link);
             source = Moniker(ref link) ?? relative;
         }
-        return new(linked, Shown(UserType(Load(storage, "\u0001CompObj", MaxTypeStream))), Shown(source));
+        return new(linked, Shown(UserType(Load(storage, "\u0001CompObj", MaxTypeStream, ref read))), Shown(source));
     }
 
-    /// <summary>The first stored presentation that the editors and the PDF can draw, as a complete BMP file.</summary>
+    /// <summary>
+    /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file. An object can also
+    /// store an icon or a thumbnail. That stands in only when it has no picture of its content, drawable or not.
+    /// </summary>
     internal static byte[]? Presentation(Storage storage, int maxSize, ref int read, out string? problem)
     {
         problem = null;
+        byte[]? other = null;
+        string? otherProblem = null;
         for (int i = 0; i < MaxPresentations; i++)
         {
             if (!storage.TryOpenStream(FormattableString.Invariant($"\u0002OlePres{i:000}"), out var stream)) continue;
@@ -53,24 +58,80 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             }
             var data = new Cursor(bytes);
             int marker = data.Int32();
-            if (marker == 0) continue; // A cache entry without a picture
+            if (marker == 0 && !data.Failed) continue; // A cache entry without a picture
             int format = marker is -1 or -2 ? data.Int32() : 0;
             if (marker is not (-1 or -2)) data.Take(marker);
             // The size of the target device counts its own four bytes.
             data.Take(data.Int32() - 4);
-            data.Take(24); // Aspect, index, flags, a reserved field and the extent
+            bool isContent = data.Int32() == 1;
+            data.Take(20); // Index, flags, a reserved field and the extent
             var picture = data.Take(data.Int32());
             if (data.Failed || picture.Length == 0) { problem ??= PictureResource.Damaged; continue; }
-            if (format != 8) // CF_DIB
+            var (bitmap, wrong) = Draw(format, picture);
+            if (!isContent)
             {
-                problem ??= format is 3 or 14 ? PictureResource.Metafile : PictureResource.UnknownFormat;
+                other ??= bitmap;
+                otherProblem ??= wrong;
                 continue;
             }
-            string? wrong = PictureResource.Damaged;
-            if (Bitmap(picture) is { } bitmap && (wrong = PictureResource.Check(bitmap)) == null) return bitmap;
             problem ??= wrong;
+            if (bitmap == null) continue;
+            problem = null;
+            return bitmap;
         }
-        return null;
+        if (problem == null && other == null) problem = otherProblem;
+        return problem == null ? other : null;
+    }
+
+    private static (byte[]? Bitmap, string? Problem) Draw(int format, ReadOnlySpan<byte> picture)
+    {
+        const int metafile = 3, dib = 8, enhancedMetafile = 14; // Clipboard formats
+        if (format == metafile)
+        {
+            picture = OnlyBitmap(picture);
+            if (picture.IsEmpty) return (null, PictureResource.Metafile);
+        }
+        else if (format != dib) return (null, format == enhancedMetafile ? PictureResource.Metafile : PictureResource.UnknownFormat);
+        if (Bitmap(picture) is not { } bitmap) return (null, PictureResource.Damaged);
+        string? wrong = PictureResource.Check(bitmap);
+        return wrong == null ? (bitmap, null) : (null, wrong);
+    }
+
+    // An object made from a picture stores a metafile that only draws that picture, with the record META_DIBSTRETCHBLT
+    // or META_STRETCHDIB of [MS-WMF]. Empty when the metafile draws anything else, or a part of the picture.
+    private static ReadOnlySpan<byte> OnlyBitmap(ReadOnlySpan<byte> metafile)
+    {
+        var data = new Cursor(metafile);
+        data.Take(18); // The header: type, sizes, version and object count
+        ReadOnlySpan<byte> found = [];
+        ReadOnlySpan<byte> origin = [0, 0, 0, 0], extent = [];
+        while (true)
+        {
+            long words = (uint)data.Int32();
+            int function = data.UInt16();
+            if (function == 0 && !data.Failed) return found;
+            if (words is < 3 or > int.MaxValue / 2) return [];
+            var record = new Cursor(data.Take((int)(words - 3) * 2));
+            if (data.Failed) return [];
+            switch (function)
+            {
+                case 0x0103 or 0x0107 or 0x0106 or 0x0104 or 0x0102 or 0x0201 or 0x0209: break; // Modes and colors
+                case 0x020b when found.IsEmpty: origin = record.Take(4); break;
+                case 0x020c when found.IsEmpty: extent = record.Take(4); break;
+                case 0x0b41 or 0x0f43 when found.IsEmpty && extent.Length == 4:
+                    if (record.Int32() != 0x00cc0020 || function == 0x0f43 && record.UInt16() != 0) return []; // Copy the source, RGB colors
+                    int height = record.UInt16(), width = record.UInt16(), from = record.Int32();
+                    var size = record.Take(4);
+                    var place = record.Take(4);
+                    found = record.Rest;
+                    // The whole picture has to fill the whole window, the same way up.
+                    if (from != 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
+                        BinaryPrimitives.ReadInt32LittleEndian(found[4..]) != width ||
+                        Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(found[8..])) != height) return [];
+                    break;
+                default: return [];
+            }
+        }
     }
 
     // A stored bitmap has no file header. Add the one that its own fields describe.
@@ -94,17 +155,19 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         return file;
     }
 
-    // No stored report shows the record and the storage that Crystal writes for either type, so neither is written.
+    // No stored report shows an embedded object. The only linked one has data in its link that the published format
+    // does not explain. RptStudio writes neither until every part of a stored one is understood.
     internal static string InsertRefusal(string kind) => $"RptStudio cannot insert {(kind == LinkedKind ? "a linked" : "an embedded")} OLE object. " +
-        "It has no stored Crystal report that shows how one is written. Insert a picture of the object instead.";
+        "It does not know every part of how Crystal stores one. Insert a picture of the object instead.";
     internal const string EmbeddedKind = "Embedded OLE object", LinkedKind = "Linked OLE object";
 
-    private static byte[] Load(Storage storage, string name, int limit)
+    private static byte[] Load(Storage storage, string name, int limit, ref int read)
     {
         if (!storage.TryOpenStream(name, out var stream)) return [];
         using (stream)
         {
             var bytes = new byte[(int)Math.Min(stream.Length, limit)];
+            read += bytes.Length;
             stream.ReadExactly(bytes);
             return bytes;
         }
@@ -138,21 +201,19 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             return data.Failed ? null : delimiter + item;
         }
         if (type != FileMoniker) return null;
-        int parents = data.UInt16(), length = data.Int32();
+        data.Take(2); // The number of parent folders, which the path also has as text
+        int length = data.Int32();
         if (length > MaxPath) return null;
         string path = Ansi(data.Take(length));
         data.Take(24); // Server length, version and reserved fields
-        int wide = data.Int32();
-        if (wide > 0)
-        {
-            var name = new Cursor(data.Take(wide));
-            int bytes = name.Int32();
-            name.Take(2);
-            var text = name.Take(bytes);
-            if (!name.Failed) path = Encoding.Unicode.GetString(text);
-        }
-        if (data.Failed || path.Length == 0) return null;
-        return string.Concat(Enumerable.Repeat(@"..\", Math.Min(parents, MaxMonikers))) + path;
+        if (data.Failed) return null;
+        // The Unicode path follows only when the first one cannot hold every character.
+        var name = new Cursor(data.Take(data.Int32()));
+        int bytes = name.Int32();
+        bool isPath = name.UInt16() == 3;
+        var text = name.Take(bytes);
+        if (isPath && text.Length > 0) path = Encoding.Unicode.GetString(text);
+        return path.Length == 0 ? null : path;
     }
 
     private static string? UserType(byte[] stream)
@@ -197,6 +258,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     {
         private ReadOnlySpan<byte> rest = bytes;
         internal bool Failed { get; private set; }
+        internal readonly ReadOnlySpan<byte> Rest => rest;
 
         internal ReadOnlySpan<byte> Take(int length)
         {

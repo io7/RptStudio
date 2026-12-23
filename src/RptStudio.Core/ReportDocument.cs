@@ -274,9 +274,11 @@ public sealed partial class ReportDocument
             var design = section.Delete(part, control, removedChild);
             if (control.Embedding is int slot)
             {
+                bool erase = NativeOleErasure.IsSafe(part, slot, WriteCopy);
                 return WriteContents(part, storage =>
                 {
-                    NativePicture.RemoveUnused(storage, part, slot);
+                    if (erase) NativeOleErasure.Remove(storage, slot);
+                    else NativePicture.RemoveUnused(storage, part, slot);
                     return design;
                 });
             }

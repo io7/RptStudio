@@ -98,42 +98,14 @@ internal sealed record NativePicture(byte[] Bitmap, int Width, int Height)
     internal static void RemoveUnused(Storage parent, ReportDefinitionPart part, int slot)
     {
         string name = FormattableString.Invariant($"Embedding {slot}");
-        if (!part.Pictures.TryGetValue(slot, out var resource) || !resource.IsOle && !resource.IsStaticBitmap ||
-            part.Records.Count(r => r.Tag == 189 && r.Data.Length >= 4 && r.ReadInt32BE(0) == slot) != 1 ||
-            !parent.TryOpenStorage(name, out var storage)) return;
-        // The placement goes in any case. Data that is too damaged to walk stays, unreferenced, as it cannot be freed safely.
-        if (resource.IsOle && !TryErase(storage)) return;
-        if (resource.IsOle || storage.EntryInfo.CLSID == StaticDib &&
+        if (part.Pictures.TryGetValue(slot, out var resource) && resource.IsStaticBitmap && IsLastReference(part, slot) &&
+            parent.TryOpenStorage(name, out var storage) && storage.EntryInfo.CLSID == StaticDib &&
             storage.EnumerateEntries().Select(e => e.Name).SequenceEqual(["CONTENTS"], StringComparer.OrdinalIgnoreCase))
             parent.Delete(name);
     }
 
-    // Deleting a storage only frees its sectors. A document that the user removed must not stay in the file.
-    private static bool TryErase(Storage removed)
-    {
-        try { Erase(removed); return true; }
-        catch (Exception ex) when (ex is InvalidDataException or FileFormatException or IOException or ArgumentException or InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    private static void Erase(Storage removed)
-    {
-        NativeSubreport.CheckStorage(removed);
-        var pending = new Stack<Storage>([removed]);
-        byte[] zeros = new byte[65536];
-        while (pending.TryPop(out var storage))
-        {
-            foreach (var entry in storage.EnumerateEntries())
-            {
-                if (entry.Type == EntryType.Storage) { pending.Push(storage.OpenStorage(entry.Name)); continue; }
-                using var stream = storage.OpenStream(entry.Name);
-                for (long left = stream.Length; left > 0; left -= zeros.Length)
-                    stream.Write(zeros, 0, (int)Math.Min(left, zeros.Length));
-            }
-        }
-    }
+    internal static bool IsLastReference(ReportDefinitionPart part, int slot) =>
+        part.Records.Count(r => r.Tag == 189 && r.Data.Length >= 4 && r.ReadInt32BE(0) == slot) == 1;
 
     internal static int FindSlot(ReportDefinitionPart part, Storage storage)
     {

@@ -3,6 +3,8 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
@@ -147,6 +149,101 @@ public sealed class OleObjectTests
             Assert.Equal(Snapshot(original, "Embedding " + slot), Snapshot(saved, "Embedding " + slot));
     }
 
+    // In a damaged file, two objects can name the same sectors. Removing one must not change the other.
+    [Fact]
+    public void DeletingAnObjectLeavesSharedSectorsAlone()
+    {
+        byte[] report = Create(("First", s => Embedded(s, "Invented worksheet", Presentation(8, Dib(60, 60, (1, 2, 3))))),
+            ("Second", s => Embedded(s, "Invented worksheet", Presentation(8, Dib(60, 60, (4, 5, 6))))));
+        int shared = 0;
+        ChangeEntry(report, "\u0002OlePres000", 1, (file, at) => shared = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(at + 116)));
+        report = ChangeEntry(report, "\u0002OlePres000", 0, (file, at) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 116), shared));
+        var doc = ReportDocument.Open(report);
+        Assert.Equal(doc.Layout.Pictures["1"].DataUrl, doc.Layout.Pictures["2"].DataUrl);
+        foreach (string name in new[] { "First", "Second" })
+        {
+            string kept = name == "First" ? "Embedding 2" : "Embedding 1";
+            byte[] saved = doc.DeleteControl(Find(doc, name).Id);
+            Assert.Equal(Snapshot(report, kept), Snapshot(saved, kept));
+            Assert.Single(ReportDocument.Open(saved).Layout.Pictures);
+        }
+    }
+
+    [Theory]
+    [InlineData("CONTENTS")]
+    [InlineData("\u0002OlePres000")]
+    public async Task AStreamThatClaimsTwoGigabytesIsRefusedBeforeItIsRead(string name)
+    {
+        byte[] report = ChangeEntry(Create(("Sheet", s =>
+        {
+            s.CLSID = InventedClass;
+            Add(s, name, Presentation(8, Dib(60, 60, (1, 2, 3))));
+        })), name, 0, (file, at) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 120), 0x7fff0000));
+        long before = GC.GetTotalAllocatedBytes();
+        var result = await PrintedReport.RenderAsync(report, Rows);
+        Assert.Contains("so its frame prints empty.", Assert.Single(result.Warnings));
+        var doc = ReportDocument.Open(report);
+        _ = doc.SaveDesign(new() { Bounds = { [Find(doc, "Sheet").Id] = new(0, 0, 1440, 1440) } });
+        Assert.InRange(GC.GetTotalAllocatedBytes() - before, 0, 1_000_000_000);
+        Assert.Empty(ReportDocument.Open(doc.DeleteControl(Find(doc, "Sheet").Id)).Layout.Pictures);
+        Assert.Throws<InvalidDataException>(() => ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Subreport", "Child", new(0, 0, 3000, 600)) { Report = report, ReportName = "Child" }));
+    }
+
+    // The parser loads this stream whatever its size, also when the presentation has a problem of its own.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APictureWithTooManyPixelsIsNotDrawn(bool presentation)
+    {
+        byte[] dib = WideDib();
+        byte[] report = Create(("Sheet", s =>
+        {
+            Embedded(s, "Invented worksheet", presentation ? Presentation(17, new byte[60]) : null);
+            Add(s, "CONTENTS", [.."BM"u8, ..I32(dib.Length + 14), 0, 0, 0, 0, ..I32(62), ..dib]);
+        }));
+        const string problem = "has a stored picture that is too large to draw";
+        Assert.EndsWith($"\nIt {problem}.", Find(ReportDocument.Open(report), "Sheet").Detail);
+        Assert.Equal([$"The embedded OLE object \"Sheet\" {problem}, so its frame prints empty."], (await PrintedReport.RenderAsync(report, Rows)).Warnings);
+    }
+
+    [Fact]
+    public void ObjectsWithOnePictureShareItsBytes()
+    {
+        var doc = ReportDocument.Open(Create(("Sheet", s => Embedded(s, "Invented worksheet", Presentation(8, Dib(4, 2, (1, 2, 3)))))));
+        ImageObject Place() => new() { Source = ImageSourceKind.Embedded, EmbeddingIndex = 1 };
+        var (first, second) = (Place(), Place());
+        var section = new Section();
+        section.Objects.AddRange([first, second]);
+        var report = new ReportDefinition();
+        report.Sections.Add(section);
+        Assert.Empty(PrintStoredPictures.Apply(report, doc.Layout));
+        Assert.NotNull(first.ImageData);
+        Assert.Same(first.ImageData, second.ImageData);
+    }
+
+    // The data that was read for nothing counts too, or many objects could name one large stream.
+    [Fact]
+    public void AnUnusedStreamCountsAgainstThePictureLimit()
+    {
+        using var memory = new MemoryStream();
+        using var root = RootStorage.Create(memory);
+        byte[] damaged = new byte[1 << 20];
+        "BM"u8.CopyTo(damaged);
+        Add(root, "CONTENTS", damaged);
+        Add(root, "\u0002OlePres000", Presentation(8, Dib(4, 2, (1, 2, 3))));
+        var found = PictureResource.Read(root, 1 << 24);
+        Assert.NotNull(found.DataUrl);
+        Assert.InRange(found.BudgetLength, 1 << 20, 1 << 21);
+    }
+
+    [Fact]
+    public void ALinkIsKnownByItsClassWhenItsStreamIsMissing()
+    {
+        string detail = Find(ReportDocument.Open(Create(("Plan", s => Add(s, "\u0001CompObj", CompObj(LinkClass, "Invented drawing"))))), "Plan").Detail!;
+        Assert.Equal("Linked object: Invented drawing\nLinked file: not readable. RptStudio never opens it.\nIt has no stored picture.", detail);
+    }
+
     [Theory]
     [InlineData("Embedded OLE object", "an embedded OLE object")]
     [InlineData("Linked OLE object", "a linked OLE object")]
@@ -240,7 +337,7 @@ public sealed class OleObjectTests
         Assert.EndsWith($"\nIt {problem}.", Find(ReportDocument.Open(report), "Sheet").Detail);
         var result = await PrintedReport.RenderAsync(report, Rows);
         // These bytes are no metafile, so Windows cannot draw them either.
-        if (format != 17 && OperatingSystem.IsWindows()) problem = "has a damaged stored picture";
+        if (format != 17 && OperatingSystem.IsWindows()) problem = "has a stored Windows metafile that RptStudio cannot draw";
         Assert.Equal([$"The embedded OLE object \"Sheet\" {problem}, so its frame prints empty."], result.Warnings);
     }
 
@@ -256,7 +353,34 @@ public sealed class OleObjectTests
         Assert.StartsWith("data:image/bmp;", doc.Layout.Pictures["1"].DataUrl);
     }
 
-    public static TheoryData<string, byte[], string> DamagedPictures()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMetafileThatOnlyDrawsAPictureIsDrawnOnEverySystem(bool device)
+    {
+        byte[] dib = Dib(40, 20, (24, 151, 64)), metafile = Metafile(dib, device);
+        byte[] report = Create(("Plan", s => Linked(s, "Invented drawing", PlanFile, Presentation(3, metafile), icon: true)));
+        Assert.Equal(dib, ReportDocument.Open(report).Layout.Pictures["1"].Bytes![14..]);
+        Assert.Contains("prints the picture that the report stores", Assert.Single((await PrintedReport.RenderAsync(report, Rows)).Warnings));
+
+        // The icon does not stand in for a picture that cannot be drawn. It is used when there is nothing else.
+        string? Shown(byte[] changed) => ReportDocument.Open(Create(("Plan", s => Linked(s, "Invented drawing", PlanFile, Presentation(3, changed), icon: true))))
+            .Layout.Pictures["1"].DataUrl;
+        Assert.NotNull(Shown(metafile));
+        int blit = metafile.Length - 6 - dib.Length; // The bitmap is the end of the last record but one.
+        foreach (int at in new[] { 23, blit - (device ? 22 : 20), blit - 2, blit - 4, blit - 6, blit - 8, blit - 10, blit - 12, blit - 14, blit - 16, blit + 4, blit + 8 })
+        {
+            byte[] changed = (byte[])metafile.Clone();
+            changed[at]++;
+            Assert.Null(Shown(changed));
+        }
+        for (int length = 0; length < metafile.Length; length += 7) Assert.Null(Shown(metafile[..length]));
+        var icon = ReportDocument.Open(Create(("Plan", s => Linked(s, "Invented drawing", PlanFile, null, icon: true))));
+        Assert.StartsWith("data:image/bmp;", icon.Layout.Pictures["1"].DataUrl);
+    }
+
+    // xUnit writes out the arguments of every theory when it looks for tests, so the bytes are made in the test itself.
+    private static byte[] DamagedPicture(string name)
     {
         byte[] Changed(int at, int value)
         {
@@ -265,28 +389,38 @@ public sealed class OleObjectTests
             return Presentation(8, dib);
         }
         byte[] good = Presentation(8, Dib(40, 20, (1, 2, 3)));
-        byte[] length = (byte[])good.Clone();
-        BinaryPrimitives.WriteInt32LittleEndian(length.AsSpan(36), int.MaxValue);
-        byte[] device = (byte[])good.Clone();
-        BinaryPrimitives.WriteInt32LittleEndian(device.AsSpan(8), int.MinValue);
-        // One bit a pixel: 100 million pixels in a file of 12 MiB.
+        switch (name)
+        {
+            case "two bytes": return good[..2];
+            case "cut header": return good[..20];
+            case "no data": return good[..40];
+            case "cut off": return good[..^1];
+            case "huge claim": return Changed(4, 60_000);
+            case "negative": return Changed(4, -40);
+            case "header": return Changed(0, int.MaxValue);
+            case "colors": return Changed(32, int.MaxValue);
+            case "length": BinaryPrimitives.WriteInt32LittleEndian(good.AsSpan(36), int.MaxValue); return good;
+            case "device": BinaryPrimitives.WriteInt32LittleEndian(good.AsSpan(8), int.MinValue); return good;
+            default: return Presentation(8, WideDib());
+        }
+    }
+
+    // One bit a pixel: 99 million pixels in 12 MiB.
+    private static byte[] WideDib()
+    {
         byte[] wide = new byte[40 + 8 + 12_500_000];
         I32(40).CopyTo(wide, 0); I32(10_000).CopyTo(wide, 4); I32(9_900).CopyTo(wide, 8);
         wide[12] = wide[14] = 1;
-        return new()
-        {
-            { "no data", good[..40], "has a damaged stored picture" }, { "cut off", good[..^1], "has a damaged stored picture" },
-            { "cut header", good[..20], "has a damaged stored picture" }, { "length", length, "has a damaged stored picture" },
-            { "device", device, "has a damaged stored picture" }, { "huge claim", Changed(4, 60_000), "has a damaged stored picture" },
-            { "negative", Changed(4, -40), "has a damaged stored picture" }, { "header", Changed(0, int.MaxValue), "has a damaged stored picture" },
-            { "colors", Changed(32, int.MaxValue), "has a damaged stored picture" }, { "too many pixels", Presentation(8, wide), "has a stored picture that is too large to draw" }
-        };
+        return wide;
     }
 
-    [Theory, MemberData(nameof(DamagedPictures))]
-    public async Task ADamagedOrOversizedPictureLeavesAnEmptyFrame(string name, byte[] presentation, string problem)
+    [Theory]
+    [InlineData("two bytes"), InlineData("cut header"), InlineData("no data"), InlineData("cut off"), InlineData("huge claim"), InlineData("negative")]
+    [InlineData("header"), InlineData("colors"), InlineData("length"), InlineData("device")]
+    [InlineData("too many pixels", "has a stored picture that is too large to draw")]
+    public async Task ADamagedOrOversizedPictureLeavesAnEmptyFrame(string name, string problem = "has a damaged stored picture")
     {
-        byte[] report = Create((name, s => Embedded(s, "Invented worksheet", presentation)));
+        byte[] report = Create((name, s => Embedded(s, "Invented worksheet", DamagedPicture(name))));
         var doc = ReportDocument.Open(report);
         Assert.Null(doc.Layout.Pictures["1"].DataUrl);
         var result = await PrintedReport.RenderAsync(report, Rows);
@@ -347,7 +481,8 @@ public sealed class OleObjectTests
     public void ALinkToARangeAnAnsiPathAndARelativePathAreReadable()
     {
         Assert.Equal(new string('x', 260) + "…", Source(Link(new string('x', 30_000))));
-        byte[] ansi = FileMoniker(@"C:\Bøker.xls", unicode: false), relative = FileMoniker("Budget.xls");
+        // The path of a relative one has its parent folders as text. Their number is stored as well.
+        byte[] ansi = FileMoniker(@"C:\Bøker.xls", unicode: false), relative = FileMoniker(@"..\..\Budget.xls");
         relative[16] = 2;
         byte[] item = [..new Guid("00000304-0000-0000-c000-000000000046").ToByteArray(), ..I32(2), .."!\0"u8, ..I32(12), .."Sheet1!R1C1\0"u8];
         byte[] range = [..new Guid("00000309-0000-0000-c000-000000000046").ToByteArray(), ..I32(2), ..ansi, ..item];
@@ -356,6 +491,13 @@ public sealed class OleObjectTests
         Assert.Equal(@"C:\Bøker.xls!Sheet1!R1C1", Source(Stream(relative, range)));
         Assert.Equal(@"..\..\Budget.xls", Source(Stream(relative, [])));
         Assert.Null(Source(Stream([], [])));
+        // A path that ends early keeps what came first, and other data after it is no path.
+        Assert.Equal(@"C:\Bøker.xls", Source(Stream(ansi[..^4], [])));
+        byte[] other = FileMoniker(@"C:\Budget.xls");
+        other[^(2 * @"C:\Budget.xls".Length + 2)] = 4;
+        Assert.Equal(@"C:\Budget.xls", Source(Stream(other, [])));
+        other[^1] = 0x21;
+        Assert.Equal(@"C:\Budget.xls", Source(Stream(other, [])));
     }
 
     private static string? Source(byte[] link)
@@ -363,7 +505,9 @@ public sealed class OleObjectTests
         using var memory = new MemoryStream();
         using var root = RootStorage.Create(memory);
         Add(root, "\u0001Ole", link);
-        var ole = NativeOleObject.Read(root);
+        int read = 0;
+        var ole = NativeOleObject.Read(root, LinkClass, ref read);
+        Assert.Equal(link.Length, read);
         Assert.True(ole.Linked);
         return ole.Source;
     }
@@ -375,6 +519,7 @@ public sealed class OleObjectTests
         {
             Embedded(s, "Invented worksheet", Presentation(8, Dib(4, 2, (1, 2, 3))));
             for (int i = 0; i < 100; i++) s = s.CreateStorage("A");
+            Add(s, "Bottom", "The deepest inert content"u8.ToArray());
         }));
         var doc = ReportDocument.Open(report);
         byte[] saved = doc.SaveDesign(new() { Bounds = { [Find(doc, "Deep").Id] = new(0, 0, 1440, 1440) } });
@@ -384,8 +529,10 @@ public sealed class OleObjectTests
         var error = Assert.Throws<InvalidDataException>(() => ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
             new("", 0, "Subreport", "Child", new(0, 0, 3000, 600)) { Report = report, ReportName = "Child" }));
         Assert.Contains("nested too deeply", error.Message);
-        // The user can still remove it. Only the unreferenced data stays, since it cannot be walked to its end.
-        Assert.DoesNotContain(ReportDocument.Open(doc.DeleteControl(Find(doc, "Deep").Id)).Layout.Sections.SelectMany(s => s.Objects),
-            o => o.Kind == "OLE object");
+        // The user can still remove it, with its content.
+        byte[] removed = doc.DeleteControl(Find(doc, "Deep").Id);
+        Assert.Empty(ReportDocument.Open(removed).Layout.Pictures);
+        Assert.True(report.AsSpan().IndexOf("The deepest inert content"u8) > 0);
+        Assert.Equal(-1, removed.AsSpan().IndexOf("The deepest inert content"u8));
     }
 }

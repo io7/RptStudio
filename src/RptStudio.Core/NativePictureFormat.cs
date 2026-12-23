@@ -96,7 +96,7 @@ internal sealed class NativePictureFormat
             !rec.Data.AsSpan(16).ContainsAnyExcept((byte)0));
     }
 
-    // RptStudio does not know the natural size of an OLE object. Its stored scale follows its size in proportion.
+    // The scale of an OLE object is its size divided by the extent of its presentation, so it follows the size in proportion.
     internal static void ResizeObject(ReportDefinitionPart part, ControlRecord control, byte[] payload, ObjectBounds after)
     {
         if (control.Embedding is not int slot || part.Pictures.GetValueOrDefault(slot)?.IsOle != true ||

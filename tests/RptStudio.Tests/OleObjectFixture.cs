@@ -18,7 +18,7 @@ internal static class OleObjectFixture
     // One object of each type, a link with neither a file nor a picture, and an object without a picture.
     internal static byte[] Acceptance() => Create(
         ("Budget", s => Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40))))),
-        ("Plan", s => Linked(s, "Invented drawing", PlanFile, Presentation(8, Dib(40, 20, (24, 151, 64))))),
+        ("Plan", s => Linked(s, "Invented drawing", PlanFile, Presentation(3, Metafile(Dib(40, 20, (24, 151, 64)))), icon: true)),
         ("Contract", s => Linked(s, "Invented document", ContractFile, null)),
         ("Worksheet", s => Embedded(s, "Invented worksheet", null)));
 
@@ -61,16 +61,19 @@ internal static class OleObjectFixture
     private static Storage Child(Storage parent, string name)
     {
         var storage = parent.CreateStorage(name);
+        // The library can reuse the directory entry of a deleted storage with its class.
+        storage.CLSID = Guid.Empty;
         storage.CreationTime = storage.ModifiedTime = DateTime.FromFileTimeUtc(0);
         return storage;
     }
 
-    internal static void Linked(Storage storage, string type, string path, byte[]? presentation)
+    internal static void Linked(Storage storage, string type, string path, byte[]? presentation, bool icon = false)
     {
         storage.CLSID = LinkClass;
         Add(storage, "\u0001Ole", Link(path));
         Add(storage, "\u0001CompObj", CompObj(LinkClass, type));
         if (presentation != null) Add(storage, "\u0002OlePres000", presentation);
+        if (icon) Add(storage, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4));
     }
 
     internal static void Add(Storage storage, string name, byte[] data, Action<byte[]>? edit = null)
@@ -103,8 +106,9 @@ internal static class OleObjectFixture
             ..I32(1), 0, ..I32(0x71b239f4), ..I32(wide.Length / 2), ..wide, ..I32(0), ..I32(0)];
     }
 
-    internal static byte[] Presentation(int format, byte[] data) =>
-        [..I32(-1), ..I32(format), ..I32(4), ..I32(1), ..I32(-1), ..I32(2), ..I32(0), ..I32(5080), ..I32(2540), ..I32(data.Length), ..data];
+    // The aspect is 1 for the content of the object and 4 for its icon.
+    internal static byte[] Presentation(int format, byte[] data, int aspect = 1) =>
+        [..I32(-1), ..I32(format), ..I32(4), ..I32(aspect), ..I32(-1), ..I32(2), ..I32(0), ..I32(5080), ..I32(2540), ..I32(data.Length), ..data];
 
     // A 24-bit bitmap of one color without the 14-byte file header, as a presentation stores it.
     internal static byte[] Dib(int width, int height, (byte Red, byte Green, byte Blue) color)
@@ -117,11 +121,36 @@ internal static class OleObjectFixture
         return [..I32(40), ..I32(width), ..I32(height), 1, 0, 24, 0, ..I32(0), ..I32(pixels.Length), ..new byte[16], ..pixels];
     }
 
+    // A Windows metafile that draws one bitmap over its whole window, bottom row last, as Paint makes it.
+    internal static byte[] Metafile(byte[] dib, bool device = false)
+    {
+        byte[] Record(ushort function, params byte[] data) => [..I32(3 + data.Length / 2), ..BitConverter.GetBytes(function), ..data];
+        byte[] size = [dib[4], dib[5]], height = [dib[8], dib[9]], up = BitConverter.GetBytes((short)-BitConverter.ToInt16(height));
+        byte[] place = [..height, ..size, 0, 0, 0, 0, ..up, ..size, 0, 0, 0, 0];
+        byte[] draw = device ? Record(0x0f43, [..I32(0x00cc0020), 0, 0, ..place, ..dib]) : Record(0x0b41, [..I32(0x00cc0020), ..place, ..dib]);
+        byte[] body = [..Record(0x0103, 8, 0), ..Record(0x020c, [..up, ..size]), ..Record(0x020b, 0, 0, 0, 0), ..draw, ..Record(0)];
+        return [1, 0, 9, 0, 0, 3, ..I32(9 + body.Length / 2), 0, 0, ..I32(draw.Length / 2), 0, 0, ..body];
+    }
+
     internal static byte[] I32(int value)
     {
         var bytes = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
         return bytes;
+    }
+
+    // Damages the directory entry of the stream with this name, counted from the first one in the file.
+    internal static byte[] ChangeEntry(byte[] file, string name, int nth, Action<byte[], int> edit)
+    {
+        byte[] wanted = new byte[64], copy = (byte[])file.Clone();
+        Encoding.Unicode.GetBytes(name).CopyTo(wanted, 0);
+        for (int at = 512; at < copy.Length; at += 128)
+        {
+            if (!copy.AsSpan(at, 64).SequenceEqual(wanted) || copy[at + 66] != 2 || nth-- > 0) continue;
+            edit(copy, at);
+            return copy;
+        }
+        throw new InvalidOperationException("The file has no such entry.");
     }
 
     // Every entry below one storage with its class, state bits, times and bytes.

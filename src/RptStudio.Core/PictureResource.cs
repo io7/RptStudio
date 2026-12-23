@@ -11,7 +11,8 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
     // What the object says when the editors and the PDF have no picture of it to draw. Follows its name in a sentence.
     internal const string NoPicture = "has no stored picture", Damaged = "has a damaged stored picture",
         TooLarge = "has a stored picture that is too large to draw", UnknownFormat = "has a stored picture in a format that RptStudio cannot draw",
-        Metafile = "stores its picture as a Windows metafile, which RptStudio draws only when it prints on Windows";
+        Metafile = "stores its picture as a Windows metafile, which RptStudio draws only when it prints on Windows",
+        BadMetafile = "has a stored Windows metafile that RptStudio cannot draw";
     // A 600 dpi letter-size scan has 34 million pixels. A few bytes can claim any number of them.
     internal const long MaxPixels = 64L * 1024 * 1024;
 
@@ -110,7 +111,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
                 }
             }
             isOle = type != Guid.Empty && type != StaticMetafile && type != NativePicture.StaticDib;
-            ole = NativeOleObject.Read(storage);
+            ole = NativeOleObject.Read(storage, type, ref read);
             isOle |= ole.Linked;
             if (!isOle) ole = null;
 
@@ -119,7 +120,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             if (presentation)
             {
                 bytes = NativeOleObject.Presentation(storage, maxSize, ref read, out string? other);
-                if (bytes == null) return new(null, isOle) { Ole = ole, Problem = other ?? problem ?? NoPicture, BudgetLength = read };
+                if (bytes == null) return new(null, isOle) { Ole = ole, Problem = problem ?? other ?? NoPicture, BudgetLength = read };
                 mime = "image/bmp";
             }
 
@@ -131,7 +132,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             return new(url, isOle)
             {
                 Size = size, TransparentPng = png, StoredMimeType = mime, Ole = ole,
-                BudgetLength = Math.Max(url.Length, prefix.Length + (bytes!.Length + 2) / 3 * 4)
+                BudgetLength = Math.Max(read, Math.Max(url.Length, prefix.Length + (bytes!.Length + 2) / 3 * 4))
             };
         }
         // Damage inside one object leaves the rest of the report readable.
@@ -163,7 +164,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             var bytes = new byte[(int)contents.Length];
             signature.CopyTo(bytes);
             contents.ReadExactly(bytes.AsSpan(8));
-            read = bytes.Length;
+            read += bytes.Length;
             return Check(bytes) is { } problem ? (null, null, problem) : (bytes, mime, null);
         }
     }
