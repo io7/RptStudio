@@ -21,8 +21,17 @@ public sealed record ParameterListSource
     public string? LabelColumn { get; init; }
 }
 
-/// <summary>Fill the dialog's list: its current rows, Append or Replace, its default value for the message, and one source.</summary>
-public sealed record ParameterListRequest(string Type, ParameterListValue[]? Current, bool Replace, string? DefaultValue, ParameterListSource Source);
+/// <summary>
+/// Fill the dialog's list: its current rows, Append or Replace, its default value for the message, and one source. The
+/// dialog's minimum and maximum value and length, when it has them, apply to every new value.
+/// </summary>
+public sealed record ParameterListRequest(string Type, ParameterListValue[]? Current, bool Replace, string? DefaultValue, ParameterListSource Source)
+{
+    public string? MinValue { get; init; }
+    public string? MaxValue { get; init; }
+    public int? MinLength { get; init; }
+    public int? MaxLength { get; init; }
+}
 
 public static class ParameterListSources
 {
@@ -64,7 +73,8 @@ public static class ParameterListSources
             name = source.Object?.Name + "." + source.ValueColumn;
             rows = SqlServerReportSource.ValueRows(source.SqlServer!, source.Object, source.ValueColumn, source.LabelColumn, request.Type);
         }
-        return ParameterValueLists.Merge(request.Type, request.Current, rows, request.Replace, name, request.DefaultValue);
+        return ParameterValueLists.Merge(request.Type, request.Current, rows, request.Replace, name, request.DefaultValue,
+            new(request.MinValue, request.MaxValue, request.MinLength, request.MaxLength));
     }
 
     internal static ArgumentException TooLarge() =>
@@ -79,27 +89,46 @@ public static class ParameterListSources
         var label = labelColumn == null ? null : source?.Columns.SingleOrDefault(c => c.Name == labelColumn);
         if (source == null || value == null || labelColumn != null && label == null)
             throw new InvalidDataException("The table or its columns have changed. Choose the table again.");
-        static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
         using var connection = SqlitePreviewData.LocalDatabase(path);
         SqlitePreviewData.OpenReadOnly(connection);
         using var transaction = connection.BeginTransaction(deferred: true);
         using var query = connection.CreateCommand();
         query.Transaction = transaction;
-        string columns = Quote(value.Name) + (label == null ? "" : ", " + Quote(label.Name));
-        query.CommandText = $"SELECT DISTINCT {columns} FROM main.{Quote(source.Name)} ORDER BY {columns} LIMIT {ParameterValueLists.MaxValues + 1}";
+        query.CommandText = ValuesQuery(source.Name, value.Name, label?.Name);
         using var reader = query.ExecuteReader();
         return Read(reader, label != null, type);
     }
 
-    internal static IReadOnlyList<ParameterListRow> Read(System.Data.Common.DbDataReader reader, bool labelled, string type)
+    // Group by the exact text, so that a column whose collation ignores case or trailing spaces still gives each spelling
+    // and each label of a key. Rows without a value come last, so the limit counts only values.
+    internal static string ValuesQuery(string table, string value, string? label)
+    {
+        static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
+        string columns = Quote(value) + (label == null ? "" : ", " + Quote(label));
+        string groups = Quote(value) + " COLLATE BINARY" + (label == null ? "" : ", " + Quote(label) + " COLLATE BINARY");
+        return $"SELECT {columns} FROM main.{Quote(table)} GROUP BY {groups} ORDER BY {Quote(value)} IS NULL, {columns} " +
+            $"LIMIT {ParameterValueLists.MaxValues + 1}";
+    }
+
+    internal static IReadOnlyList<ParameterListRow> Read(System.Data.Common.DbDataReader reader, bool labelled, string type,
+        Func<int, object?, object?>? convert = null)
     {
         var rows = new List<ParameterListRow>();
+        int read = 0, values = 0;
         while (reader.Read())
         {
-            if (rows.Count == ParameterValueLists.MaxValues)
+            string where = "row " + (++read).ToString(CultureInfo.InvariantCulture);
+            object? Cell(int column) => convert == null ? reader.GetValue(column) : convert(column, reader.GetValue(column));
+            // A row without a value is left out, whatever its label holds.
+            string? value = Text(Cell(0), type, where);
+            if (value == null)
+            {
+                rows.Add(new(null, null, where));
+                continue;
+            }
+            if (++values > ParameterValueLists.MaxValues)
                 throw new ArgumentException($"The column has more than {ParameterValueLists.MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
-            string where = "row " + (rows.Count + 1).ToString(CultureInfo.InvariantCulture);
-            rows.Add(new(Text(reader.GetValue(0), type, where), labelled ? Text(reader.GetValue(1), "String", where, label: true) : null, where));
+            rows.Add(new(value, labelled ? Text(Cell(1), "String", where, label: true) : null, where));
         }
         return rows;
     }

@@ -26,7 +26,8 @@ internal sealed partial class TemplateView
         string text;
         try
         {
-            using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
+            // No byte order mark may choose another encoding: a UTF-16 file is refused, as in VS Code.
+            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
             text = reader.ReadToEnd();
         }
         catch (DecoderFallbackException) { throw new InvalidDataException("Save the file as UTF-8 text. The list is unchanged."); }
@@ -37,7 +38,7 @@ internal sealed partial class TemplateView
     {
         var picker = new OpenFileDialog { Title = "Fetch values from SQLite", Filter = "SQLite databases (*.sqlite;*.sqlite3;*.db)|*.sqlite;*.sqlite3;*.db" };
         if (picker.ShowDialog(owner) != true) return null;
-        var schema = await EngineClient.InspectSqliteAsync(picker.FileName);
+        var schema = await EngineClient.InspectSqliteAsync(picker.FileName, token);
         if (token.IsCancellationRequested || ChooseListColumns(owner, schema.Tables, "SQLite") is not var (table, value, label)) return null;
         return new TemplateParameterListSource { Sqlite = picker.FileName, Table = table.Name, ValueColumn = value.Name, LabelColumn = label?.Name };
     }

@@ -475,6 +475,8 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         // The SQL Server source carries the chosen object as the catalog sent it. FileCommands.ParameterList reads it this way, then connects.
         request.Replace = true;
         request.DefaultValue = "B02";
+        request.MinLength = 2;
+        request.MaxLength = 8;
         request.Source = new()
         {
             SqlServer = new() { Server = @"tcp:fictional-sql01\LEDGER,1433", Database = "Regnskap/Øst" }, ValueColumn = "Kundenr", LabelColumn = "Navn",
@@ -482,6 +484,7 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         };
         var sent = (await Framed([], Host.EngineJson.Serialize(request))).Request().Change<ParameterListRequest>();
         Assert.Equal(("String", true, "B02"), (sent.Type, sent.Replace, sent.DefaultValue));
+        Assert.Equal((2, 8, null, null), (sent.MinLength, sent.MaxLength, sent.MinValue, sent.MaxValue));
         Assert.Equal([new("A01", "Strategic"), new ParameterListValue("Z99", null)], sent.Current!);
         Assert.Equal(new SqlServerDatabase(@"tcp:fictional-sql01\LEDGER,1433", "Regnskap/Øst"), sent.Source.SqlServer);
         Assert.Equal((1205, "dbo", "Kunder/Øst", false, 0), (sent.Source.Object!.Id, sent.Source.Object.Schema, sent.Source.Object.Name, sent.Source.Object.IsView, sent.Source.Object.Skipped));

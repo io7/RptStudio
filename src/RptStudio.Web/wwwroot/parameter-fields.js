@@ -192,11 +192,19 @@ function showParameterDefinition(entry, save, restoreFocus, fillList) {
     filling = true;
     modal.form.inert = true;
     modal.status.textContent = kind === "csv" ? "Choose a CSV file…" : "Choose the values…";
-    const current = [...rows.rows].map(row => ({value: parameterValueText(type.value, row.cells[0].firstElementChild),
-      description: readText(row.cells[1].firstElementChild) || null}));
-    const fallback = defaultValue.disabled || defaultValue.value === "" ? null : parameterValueText(type.value, defaultValue);
     try {
-      const result = await fillList(kind, {type: type.value, current, replace: replace.box.checked, defaultValue: fallback});
+      const kindOfValue = type.value;
+      const current = [...rows.rows].map(row => ({value: parameterValueText(kindOfValue, row.cells[0].firstElementChild),
+        description: readText(row.cells[1].firstElementChild) || null}));
+      const fallback = defaultValue.disabled || defaultValue.value === "" ? null : parameterValueText(kindOfValue, defaultValue);
+      // Each new value must meet the dialog's limits, as OK checks them.
+      const limits = kindOfValue !== "String" && kindOfValue !== "Boolean";
+      const bound = input => limits && input.value !== "" ? parameterValueText(kindOfValue, input) : null;
+      const strings = kindOfValue === "String";
+      const request = {type: kindOfValue, current, replace: replace.box.checked, defaultValue: fallback,
+        minValue: bound(minValue), maxValue: bound(maxValue),
+        minLength: strings ? whole(minLength, "minimum length") : null, maxLength: strings ? whole(maxLength, "maximum length") : null};
+      const result = await fillList(kind, request);
       if (!modal.dialog.open) return;
       if (!result) { modal.status.textContent = "Nothing was added. The list is unchanged."; return; }
       rows.replaceChildren();

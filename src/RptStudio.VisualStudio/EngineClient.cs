@@ -18,8 +18,8 @@ internal static class EngineClient
     public static Task CreateUpgradedCopyAsync(UpgradeRequest request) =>
         RunAsync(Array.Empty<byte>(), "upgrade-copy", Serialize(request));
 
-    public static async Task<SqliteSchema> InspectSqliteAsync(string path) =>
-        Deserialize<SqliteSchema>(await RunAsync(Array.Empty<byte>(), "sqlite-schema", Serialize(path)).ConfigureAwait(false));
+    public static async Task<SqliteSchema> InspectSqliteAsync(string path, CancellationToken token = default) =>
+        Deserialize<SqliteSchema>(await RunAsync(Array.Empty<byte>(), "sqlite-schema", Serialize(path), token).ConfigureAwait(false));
 
     public static Task CreateSqliteReportAsync(SqliteCreation request) =>
         RunAsync(Array.Empty<byte>(), "new-sqlite-report", Serialize(request));

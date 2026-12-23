@@ -6,6 +6,9 @@ namespace RptStudio.Core;
 /// <summary>A row that a fetch or an import offers for a list of values. <c>Where</c> names it in a message, as "line 3" or "row 3".</summary>
 public sealed record ParameterListRow(string? Value, string? Description, string Where);
 
+/// <summary>The dialog's minimum and maximum value and length, which each fetched or imported value must meet, as OK checks.</summary>
+public sealed record ParameterListLimits(string? MinValue, string? MaxValue, int? MinLength, int? MaxLength);
+
 /// <summary>The list of values after a fetch or an import, and a sentence that says what changed.</summary>
 public sealed record ParameterListResult(IReadOnlyList<ParameterListValue> Values, string Message);
 
@@ -21,26 +24,47 @@ public static class ParameterValueLists
     /// <summary>The largest file that Import reads.</summary>
     public const int MaxFileBytes = 1024 * 1024;
 
+    /// <summary>The most text, values and labels together, that a list may hold after a fetch or an import.</summary>
+    public const int MaxListBytes = 1024 * 1024;
+
     public static ParameterListResult Merge(string type, IReadOnlyList<ParameterListValue>? current, IEnumerable<ParameterListRow> incoming,
-        bool replace, string source, string? defaultValue = null)
+        bool replace, string source, string? defaultValue = null, ParameterListLimits? limits = null)
     {
         if (!ParameterTypeRules.IsKnownType(type ?? ""))
             throw new ArgumentException("Choose a parameter type: String, Number, Currency, Boolean, Date, Time or DateTime.");
-        var shape = new ParameterDefinition { Name = "List", Type = type! };
+        var shape = new ParameterDefinition
+        {
+            Name = "List", Type = type!, MinValue = Label(limits?.MinValue), MaxValue = Label(limits?.MaxValue),
+            MinLength = limits?.MinLength, MaxLength = limits?.MaxLength
+        };
 
-        // The dialog drops a row with neither a value nor a description, as OK does.
+        // The dialog drops a row with neither a value nor a description, as OK does. Replace drops every row, so a row
+        // that OK would refuse, as after a change of type, leaves the list with the others.
         var list = new List<ParameterListValue>();
         var listed = new Dictionary<string, int>(StringComparer.Ordinal);
+        var dropped = new List<string>();
         int number = 0;
         foreach (var row in current ?? [])
         {
             number++;
             if (row is null || string.IsNullOrEmpty(row.Value) && string.IsNullOrEmpty(row.Description)) continue;
             if (string.IsNullOrEmpty(row.Value))
+            {
+                if (replace) continue;
                 throw new ArgumentException($"Enter a value in row {number} of the list before you add more values.");
-            string value = shape.Canonical(row.Value, $"value in row {number} of the list");
+            }
+            string value;
+            try { value = shape.Canonical(row.Value, $"value in row {number} of the list"); }
+            catch (ArgumentException) when (replace)
+            {
+                dropped.Add(row.Value);
+                continue;
+            }
             if (!listed.TryAdd(Key(type!, value), list.Count))
+            {
+                if (replace) continue;
                 throw new ArgumentException($"The list of values has {ParameterDefinition.Show(value)} twice. Remove one before you add more values.");
+            }
             list.Add(new(value, Label(row.Description)));
         }
 
@@ -59,6 +83,8 @@ public static class ParameterValueLists
                 continue;
             }
             string value = shape.Canonical(row.Value, "value on " + row.Where);
+            if (type is "Number" or "Currency") Exact(row.Value, value, row.Where);
+            shape.CheckLimits(value, row.Where);
             if (label != null) ParameterDefinition.CheckText(label, "label on " + row.Where);
             string key = Key(type!, value);
             if (first.TryGetValue(key, out var earlier))
@@ -68,7 +94,7 @@ public static class ParameterValueLists
                 throw new ArgumentException($"The value {ParameterDefinition.Show(value)} has two labels: {ParameterDefinition.Show(before ?? "")} on {earlier.Where} " +
                     $"and {ParameterDefinition.Show(label ?? "")} on {row.Where}. Give each value one label.");
             }
-            if (offered.Count == MaxValues) throw TooMany();
+            if (offered.Count >= MaxValues) throw TooMany();
             first.Add(key, (offered.Count, row.Where));
             offered.Add(new(value, label));
         }
@@ -79,7 +105,7 @@ public static class ParameterValueLists
         if (replace)
         {
             result = offered;
-            var removed = list.Where(v => !first.ContainsKey(Key(type!, v.Value))).Select(v => v.Value).ToArray();
+            var removed = list.Where(v => !first.ContainsKey(Key(type!, v.Value))).Select(v => v.Value).Concat(dropped).ToArray();
             message.Append($"Replaced the list with {Count(offered.Count, "value")} from {source}.");
             if (removed.Length > 0)
                 message.Append(" Removed: ").Append(string.Join(", ", removed.Take(5).Select(ParameterDefinition.Show)))
@@ -97,7 +123,7 @@ public static class ParameterValueLists
                     else kept++;
                     continue;
                 }
-                if (result.Count == MaxValues) throw TooMany();
+                if (result.Count >= MaxValues) throw TooMany();
                 result.Add(value);
                 added++;
             }
@@ -107,6 +133,9 @@ public static class ParameterValueLists
             if (kept > 0)
                 message.Append($" {Count(kept, "value")} in the list already {(kept == 1 ? "keeps its" : "keep their")} current label. Use Replace the list to take the new labels.");
         }
+        // The dialog sends the list back with every later request and with OK, so it stays well inside their limits.
+        if (result.Sum(v => (long)Encoding.UTF8.GetByteCount(v.Value) + Encoding.UTF8.GetByteCount(v.Description ?? "")) > MaxListBytes)
+            throw new ArgumentException($"A list of values can hold up to {MaxListBytes / (1024 * 1024)} MiB of values and labels. The list is unchanged.");
         if (merged > 0) message.Append($" {Count(merged, "repeated row")} with the same value and label {(merged == 1 ? "was" : "were")} added once.");
         if (blank) message.Append(" Rows without a value were left out.");
         if (!string.IsNullOrEmpty(defaultValue))
@@ -121,6 +150,17 @@ public static class ParameterValueLists
 
         static ArgumentException TooMany() =>
             new($"A list of values can hold up to {MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
+    }
+
+    // A number parameter keeps a double. A key with more digits than that would change, and two such keys could become
+    // one, so it is refused. "1.50" and "100.0000" keep their value and pass.
+    private static void Exact(string given, string canonical, string where)
+    {
+        const NumberStyles style = NumberStyles.Float;
+        if (decimal.TryParse(given.Trim(), style, CultureInfo.InvariantCulture, out decimal exact) &&
+            decimal.TryParse(canonical, style, CultureInfo.InvariantCulture, out decimal kept) && exact != kept)
+            throw new ArgumentException($"The value {ParameterDefinition.Show(given.Trim())} on {where} has more digits than a number parameter keeps. " +
+                "Use a String parameter for this column.");
     }
 
     // The two spellings of zero are one value, as the dialog's own check compares them.

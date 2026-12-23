@@ -84,7 +84,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts);
         NativeParameterPrompt.RequireAnswers(layout, overrides.Parameters.Keys.Select(n => "?" + n), PrintParameters.Uses(parsed.Report, layout));
-        string[] unlisted = PrintListAnswers.Warnings(data, prompts).ToArray();
+        string[] unlisted = PrintListAnswers.Warnings(template, data, rangeEdits, prompts).ToArray();
         // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);

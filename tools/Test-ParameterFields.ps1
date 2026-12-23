@@ -67,6 +67,25 @@ function Test-ParameterFields([string]$source) {
     Import-List $conflict
     Wait-For { (Dialog-Status) -clike 'The value "W" has two labels: *The list is unchanged.' } 'the refused file message' | Out-Null
     if ((Listed-Values) -cne 'N,S') { throw "The refused file changed the list to $(Listed-Values)." }
+    # A UTF-16 file is refused, as in VS Code, even with a byte order mark.
+    $wide = Join-Path $temp 'wide.csv'
+    [IO.File]::WriteAllText($wide, "U,Unicode`r`n", [Text.UnicodeEncoding]::new($false, $true))
+    Import-List $wide
+    Wait-For { (Dialog-Status) -ceq 'Save the file as UTF-8 text. The list is unchanged.' } 'the UTF-16 file message' | Out-Null
+    if ((Listed-Values) -cne 'N,S') { throw "The UTF-16 file changed the list to $(Listed-Values)." }
+    # Replace names the default value that leaves the list. Importing the regions again restores it.
+    Set-DialogValue 'RptStudioParameterDefault' 'N'
+    $replace = (FormatControl 'RptStudioParameterReplace').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    $replace.Toggle()
+    $south = Join-Path $temp 'south.csv'
+    [IO.File]::WriteAllText($south, "S,South`r`n", [Text.UTF8Encoding]::new($false))
+    Import-List $south
+    Wait-For { (Dialog-Status) -ceq 'Replaced the list with 1 value from south.csv. Removed: "N". The default value "N" is not in the list.' } 'the missing default message' | Out-Null
+    Import-List $regions
+    Wait-For { (Dialog-Status) -ceq 'Replaced the list with 2 values from regions.csv. 1 repeated row with the same value and label was added once.' } 'the restored list' | Out-Null
+    if ((Listed-Values) -cne 'N,S') { throw "Replace listed $(Listed-Values). Expected N,S." }
+    $replace.Toggle()
+    Set-DialogValue 'RptStudioParameterDefault' ''
     Import-List $null
     Wait-For { (Dialog-Status) -ceq 'Nothing was added. The list is unchanged.' } 'the cancelled import message' | Out-Null
     if ((Listed-Values) -cne 'N,S') { throw "The cancelled import changed the list to $(Listed-Values)." }

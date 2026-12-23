@@ -139,7 +139,7 @@ public sealed class ParameterListTests : IDisposable
         Assert.Equal([("10", null), ("20", null), ("30", null)], Rows(Fetch(path, "String", "code", null)));
         Assert.Equal("Enter the value on row 1 as a number, for example 1.5. The list is unchanged.",
             Assert.Throws<ArgumentException>(() => Fetch(path, "Number", "name", null)).Message);
-        Assert.Equal("The value \"20\" has two labels: \"2024-01-15\" on row 3 and \"2024-02-01\" on row 4. Give each value one label. The list is unchanged.",
+        Assert.Equal("The value \"20\" has two labels: \"2024-01-15\" on row 2 and \"2024-02-01\" on row 3. Give each value one label. The list is unchanged.",
             Assert.Throws<ArgumentException>(() => Fetch(path, "Number", "code", "opened")).Message);
         Assert.Equal("The table or its columns have changed. Choose the table again. The list is unchanged.",
             Assert.Throws<InvalidDataException>(() => Fetch(path, "Number", "code", "missing")).Message);
@@ -175,12 +175,19 @@ public sealed class ParameterListTests : IDisposable
     {
         SqlServerObject table = new(31, "billing", "Open ]orders", true, [new("Amount due", "Currency", "money"), new("Kunde", "Text", "nvarchar")], 2);
         string query = SqlServerReportSource.ValuesQuery([table], table, "Amount due", "Kunde");
+        // Text groups by its exact characters, so a case-insensitive collation keeps "a01" and "A01" and both labels.
         Assert.Equal("""
-            SELECT DISTINCT TOP (10001) CONVERT(decimal(19,4), t.[Amount due]) AS [v], t.[Kunde] AS [l]
+            SELECT TOP (10001) CONVERT(decimal(19,4), t.[Amount due]) AS [v], MIN(t.[Kunde]) AS [l]
             FROM [billing].[Open ]]orders] AS t
-            ORDER BY [v], [l]
+            GROUP BY t.[Amount due], HASHBYTES('SHA2_256', CONVERT(nvarchar(max), t.[Kunde]))
+            ORDER BY CASE WHEN CONVERT(decimal(19,4), t.[Amount due]) IS NULL THEN 1 ELSE 0 END, [v], [l]
             """, query);
-        Assert.EndsWith("ORDER BY [v]", SqlServerReportSource.ValuesQuery([table], table, "Kunde", null));
+        Assert.Equal("""
+            SELECT TOP (10001) MIN(t.[Kunde]) AS [v]
+            FROM [billing].[Open ]]orders] AS t
+            GROUP BY HASHBYTES('SHA2_256', CONVERT(nvarchar(max), t.[Kunde]))
+            ORDER BY CASE WHEN MIN(t.[Kunde]) IS NULL THEN 1 ELSE 0 END, [v]
+            """, SqlServerReportSource.ValuesQuery([table], table, "Kunde", null));
         Assert.Throws<InvalidDataException>(() => SqlServerReportSource.ValuesQuery([table with { Id = 32 }], table, "Kunde", null));
         Assert.Throws<InvalidDataException>(() => SqlServerReportSource.ValuesQuery([table], table, "Kunde", "Missing"));
     }
@@ -255,6 +262,148 @@ public sealed class ParameterListTests : IDisposable
         Assert.Equal(Text(both), Text(stale));
     }
 
+    [Fact]
+    public void SqlServerReadsTimesAndZonedTimesAsText()
+    {
+        SqlServerObject table = new(5, "dbo", "shift", false, [new("starts", "Text", "time"), new("stamped", "Text", "datetimeoffset")], 0);
+        Assert.Contains("SELECT TOP (10001) CONVERT(nvarchar(16), t.[starts]) AS [v], CONVERT(nvarchar(34), t.[stamped]) AS [l]",
+            SqlServerReportSource.ValuesQuery([table], table, "starts", "stamped"));
+        Assert.Contains("GROUP BY t.[starts], CONVERT(nvarchar(34), t.[stamped])", SqlServerReportSource.ValuesQuery([table], table, "starts", "stamped"));
+        Assert.Equal(new TimeSpan(8, 30, 0), SqlServerReportSource.ValueCell("time", "08:30:00.0000000"));
+        Assert.Equal(new TimeSpan(8, 30, 0), SqlServerReportSource.ValueCell("time", "08:30:00"));
+        Assert.Equal("08:30:00", ParameterListSources.Text(SqlServerReportSource.ValueCell("time", "08:30:00.0000000"), "Time", "row 1"));
+        Assert.Equal("The value on row 1 has fractions of a second. A parameter value keeps whole seconds. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => ParameterListSources.Text(SqlServerReportSource.ValueCell("time", "08:30:00.5000000"), "Time", "row 1")).Message);
+        Assert.Equal("x", SqlServerReportSource.ValueCell("nvarchar", "x"));
+    }
+
+    [Fact]
+    public void ACollationThatIgnoresCaseOrSpacesKeepsEveryKeyAndLabel()
+    {
+        string path = Database("CREATE TABLE region (code TEXT COLLATE NOCASE, name TEXT COLLATE NOCASE, tag TEXT COLLATE RTRIM)",
+            "INSERT INTO region VALUES ('a01','Alpha','x'),('A01','Alpha','x '),('B02','North','y'),('B02','NORTH','y')");
+        Assert.Equal(["A01", "B02", "a01"], Fetch(path, "String", "code", null).Values.Select(v => v.Value).Order(StringComparer.Ordinal));
+        Assert.Equal(["x", "x ", "y"], Fetch(path, "String", "tag", null).Values.Select(v => v.Value).Order(StringComparer.Ordinal));
+        string refused = Assert.Throws<ArgumentException>(() => Fetch(path, "String", "code", "name")).Message;
+        Assert.StartsWith("The value \"B02\" has two labels: ", refused);
+        Assert.Contains("\"North\"", refused);
+        Assert.Contains("\"NORTH\"", refused);
+    }
+
+    [Fact]
+    public void RowsWithoutAValueDoNotCountAndTheirLabelIsNotRead()
+    {
+        string path = Database("CREATE TABLE region (code INTEGER, name TEXT)",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) INSERT INTO region SELECT i, NULL FROM n",
+            "INSERT INTO region VALUES (NULL, x'01'), (NULL, 'Nowhere')");
+        var result = Fetch(path, "Number", "code", "name");
+        Assert.Equal(ParameterValueLists.MaxValues, result.Values.Count);
+        Assert.EndsWith("Rows without a value were left out.", result.Message);
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var more = db.CreateCommand();
+            more.CommandText = "INSERT INTO region VALUES (10001, NULL)";
+            more.ExecuteNonQuery();
+        }
+        Assert.Equal("The column has more than 10,000 values. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Fetch(path, "Number", "code", "name")).Message);
+    }
+
+    [Fact]
+    public void ANumberKeyThatWouldLoseDigitsIsRefused()
+    {
+        Assert.Equal("The value \"9007199254740993\" on line 2 has more digits than a number parameter keeps. Use a String parameter for this column. The list is unchanged.",
+            Refused("Number", "1\n9007199254740993"));
+        string path = Database("CREATE TABLE region (code INTEGER)", "INSERT INTO region VALUES (100000000000000001), (100000000000000002)");
+        Assert.Equal("The value \"100000000000000001\" on row 1 has more digits than a number parameter keeps. Use a String parameter for this column. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Fetch(path, "Number", "code", null)).Message);
+        // The same keys stay whole as text.
+        Assert.Equal(["100000000000000001", "100000000000000002"], Fetch(path, "String", "code", null).Values.Select(v => v.Value));
+        Assert.Equal([("1.5", null), ("100", null), ("1000", null)], Rows(Import("Number", "1.50\n100.0000\n1e3")));
+    }
+
+    private static ParameterListResult Limited(string type, string csv, string? min = null, string? max = null, int? shortest = null, int? longest = null) =>
+        ParameterListSources.Fill(new(type, [new("2"), new("3")], true, null, new() { Csv = csv }) { MinValue = min, MaxValue = max, MinLength = shortest, MaxLength = longest });
+
+    [Fact]
+    public void NewValuesMeetTheDialogsLimits()
+    {
+        Assert.Equal("The value \"20\" on line 2 is outside the minimum and maximum values. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Limited("Number", "5\n20", "1", "10")).Message);
+        Assert.Equal([("5", null), ("10", null)], Rows(Limited("Number", "5\n10", "1", "10")));
+        Assert.Equal("The value \"2023-12-31\" on line 1 is outside the minimum and maximum values. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Limited("Date", "2023-12-31", "2024-01-01", "2024-12-31")).Message);
+        Assert.Equal("The value \"abcd\" on line 1 must have at most 3 characters. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Limited("String", "abcd", shortest: 2, longest: 3)).Message);
+        Assert.Equal("The value \"a\" on line 1 must have at least 2 characters. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Limited("String", "a", shortest: 2, longest: 3)).Message);
+        Assert.Equal("Enter the minimum value as a number, for example 1.5. The list is unchanged.",
+            Assert.Throws<ArgumentException>(() => Limited("Number", "5", "one", "10")).Message);
+    }
+
+    [Fact]
+    public void ReplaceDropsRowsThatNoLongerFitTheType()
+    {
+        // The rows were typed for a String parameter before the type changed to Number.
+        var result = Import("Number", "1\n2", replace: true, current: [new("North"), new("South"), new("", "Label only"), new("5"), new("5.0")]);
+        Assert.Equal([("1", null), ("2", null)], Rows(result));
+        Assert.Equal("Replaced the list with 2 values from regions.csv. Removed: \"5\", \"North\", \"South\".", result.Message);
+        Assert.Equal("Enter the value in row 1 of the list as a number, for example 1.5. The list is unchanged.",
+            Refused("Number", "1", [new("North")]));
+    }
+
+    [Fact]
+    public void TheListStaysInsideTheSizeTheDialogCanSendBack()
+    {
+        string label = new('x', 60_000);
+        var current = Enumerable.Range(1, 18).Select(i => new ParameterListValue(i.ToString(System.Globalization.CultureInfo.InvariantCulture), label)).ToArray();
+        Assert.Equal("A list of values can hold up to 1 MiB of values and labels. The list is unchanged.", Refused("Number", "100", current));
+        Assert.Equal([("100", null)], Rows(Import("Number", "100", replace: true, current: current)));
+        var full = Enumerable.Range(1, ParameterValueLists.MaxValues + 1).Select(i => new ParameterListValue(i.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+        Assert.Equal("A list of values can hold up to 10,000 values. The list is unchanged.", Refused("Number", "0", full));
+    }
+
+    private static byte[] CityList(string kind = "Discrete", string type = "String", params string[] values)
+    {
+        var doc = ReportDocument.Open(Fixture("ReportCustomer.rpt"));
+        return doc.SetParameter(new("", "Create", Definition: new()
+        {
+            Name = "City", Type = type, AllowCustomValues = false, AllowMultipleValues = kind != "Discrete", ValueKind = kind,
+            Values = (values.Length == 0 ? ["NORTH", "SOUTH"] : values).Select(v => new ParameterListValue(v)).ToArray()
+        }));
+    }
+
+    private static JsonElement Customers(string? answers = null) => JsonDocument.Parse(
+        "{\"rows\":[{\"CustomerID\":1,\"CustomerName\":\"Alder\",\"CustomerCity\":\"NORTH\"}]" + (answers == null ? "" : ",\"parameters\":" + answers) + "}").RootElement;
+
+    private const string LimaWarning = "The answer \"LIMA\" for 'City' is not in its list of values. The report uses it as given.";
+
+    [Fact]
+    public async Task AnAnswerSavedInTheReportIsCheckedAgainstItsList()
+    {
+        byte[] file = CityList();
+        int id = ReportDocument.Open(file).Layout.Inputs!.Prompts["City"].Id;
+        byte[] saved = SubreportImportTests.WithSavedCity(file, id);
+        Assert.Equal([LimaWarning], (await PrintedReport.RenderAsync(saved, Customers())).Warnings);
+        // A given answer and a preview edit come before the saved one.
+        Assert.Empty((await PrintedReport.RenderAsync(saved, Customers("{\"city\":\"NORTH\"}"))).Warnings);
+        Assert.Empty((await PrintedReport.RenderAsync(saved, Customers("{\"City\":\"LIMA\"}"), JsonDocument.Parse("{\"City\":\"SOUTH\"}").RootElement)).Warnings);
+        Assert.Equal([LimaWarning], (await PrintedReport.RenderAsync(file, Customers("{\"City\":\"NORTH\"}"), JsonDocument.Parse("{\"City\":\"LIMA\"}").RootElement)).Warnings);
+    }
+
+    [Fact]
+    public async Task APointInARangeAnswerAndAZonedTimeAreCheckedToo()
+    {
+        byte[] both = CityList("DiscreteAndRange");
+        Assert.Equal([LimaWarning], (await PrintedReport.RenderAsync(both, Customers("{\"City\":[{\"lower\":\"LIMA\",\"upper\":\"LIMA\"}]}"))).Warnings);
+        Assert.Empty((await PrintedReport.RenderAsync(both, Customers("{\"City\":[{\"lower\":\"A\",\"upper\":\"Z\"}]}"))).Warnings);
+        byte[] moments = CityList("Discrete", "DateTime", "2024-01-15T08:30:00");
+        Assert.Equal(["The answer \"2024-01-16T08:30:00\" for 'City' is not in its list of values. The report uses it as given."],
+            (await PrintedReport.RenderAsync(moments, Customers("{\"City\":\"2024-01-16T08:30:00Z\"}"))).Warnings);
+        Assert.Empty((await PrintedReport.RenderAsync(moments, Customers("{\"City\":\"2024-01-15T08:30:00.000Z\"}"))).Warnings);
+    }
+
     // The VS Code host sends camelCase JSON to the worker with --web and reads camelCase back.
     [Fact]
     public async Task TheEngineCommandAnswersWithTheListAndChangesNothing()
@@ -268,6 +417,9 @@ public sealed class ParameterListTests : IDisposable
         var refused = await Run("""{"type":"String","current":[],"replace":false,"source":{"csv":"A,x\nA,y"},"server":"x"}""");
         Assert.Equal(1, refused.Exit);
         Assert.Contains("server", refused.Error);
+        // The web dialog sends its limits in camelCase.
+        refused = await Run("""{"type":"Number","current":[],"replace":false,"minValue":"1","maxValue":"10","minLength":null,"maxLength":null,"source":{"csv":"20"}}""");
+        Assert.Equal((1, "The value \"20\" on line 1 is outside the minimum and maximum values. The list is unchanged."), (refused.Exit, refused.Error));
         refused = await Run("""{"type":"String","current":[],"replace":false,"source":{"csv":"A,x\nA,y"}}""");
         Assert.Equal((1, "The value \"A\" has two labels: \"x\" on line 1 and \"y\" on line 2. Give each value one label. The list is unchanged."),
             (refused.Exit, refused.Error));

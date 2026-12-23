@@ -132,6 +132,23 @@ public sealed record ParameterDefinition
 
     internal static string Show(string value) => "\"" + value + "\"";
 
+    /// <summary>
+    /// Check one canonical list value against the minimum and maximum value and length, as OK checks each row. A limit the
+    /// dialog does not offer for the type is not checked here; OK refuses it.
+    /// </summary>
+    internal void CheckLimits(string value, string where)
+    {
+        if (ParameterTypeRules.AllowsValueBounds(Type) &&
+            (MinValue != null && Compare(value, Canonical(MinValue, "minimum value")) < 0 ||
+             MaxValue != null && Compare(value, Canonical(MaxValue, "maximum value")) > 0))
+            throw new ArgumentException($"The value {Show(value)} on {where} is outside the minimum and maximum values.");
+        if (!ParameterTypeRules.AllowsLengthLimits(Type)) return;
+        if (MinLength is int shortest && value.Length < shortest)
+            throw new ArgumentException($"The value {Show(value)} on {where} must have at least {shortest} characters.");
+        if (MaxLength is int longest && value.Length > longest)
+            throw new ArgumentException($"The value {Show(value)} on {where} must have at most {longest} characters.");
+    }
+
     /// <summary>Parse invariant value text for this type and return it in canonical form.</summary>
     internal string Canonical(string text, string what)
     {

@@ -424,6 +424,18 @@ internal sealed partial class TemplateView
         async Task FillAsync(string kind, Button origin)
         {
             if (filling != null) return;
+            // Read the dialog before it is disabled: a disabled panel also disables the fields inside it.
+            string valueType = TypeValue();
+            bool lengths = ParameterTypeRules.AllowsLengthLimits(valueType), limits = ParameterTypeRules.AllowsValueBounds(valueType);
+            if (!WholeNumber(minLength, "minimum length", lengths, out int? shortest) || !WholeNumber(maxLength, "maximum length", lengths, out int? longest)) return;
+            var request = new TemplateParameterListRequest
+            {
+                Type = valueType, Replace = replaceList.IsChecked == true,
+                Current = rows.Select(r => new TemplateParameterValue { Value = r.Value.Text, Description = r.Description.Text.Length == 0 ? null : r.Description.Text }).ToArray(),
+                DefaultValue = defaultBlock.IsEnabled && defaultValue.Text.Length > 0 ? defaultValue.Text : null,
+                MinValue = Bound(minValue), MaxValue = Bound(maxValue), MinLength = shortest, MaxLength = longest
+            };
+            string? Bound(TextBox box) => limits && box.Text.Length > 0 ? box.Text : null;
             using var pending = new CancellationTokenSource();
             filling = pending;
             content.IsEnabled = ok.IsEnabled = false;
@@ -437,14 +449,11 @@ internal sealed partial class TemplateView
                     "sqlite" => await ChooseSqliteList(window, pending.Token),
                     _ => ChooseSqlServerList(window, pending.Token)
                 };
-                if (source == null || pending.IsCancellationRequested) { status("Nothing was added. The list is unchanged."); return; }
+                if (pending.IsCancellationRequested) { status("Fetch stopped. The list is unchanged."); return; }
+                if (source == null) { status("Nothing was added. The list is unchanged."); return; }
                 status(kind == "csv" ? "Reading the file…" : "Reading values…");
-                var answer = await EngineClient.FillParameterListAsync(new TemplateParameterListRequest
-                {
-                    Type = TypeValue(), Replace = replaceList.IsChecked == true, Source = source,
-                    Current = rows.Select(r => new TemplateParameterValue { Value = r.Value.Text, Description = r.Description.Text.Length == 0 ? null : r.Description.Text }).ToArray(),
-                    DefaultValue = defaultBlock.IsEnabled && defaultValue.Text.Length > 0 ? defaultValue.Text : null
-                }, pending.Token);
+                request.Source = source;
+                var answer = await EngineClient.FillParameterListAsync(request, pending.Token);
                 if (pending.IsCancellationRequested) { status("Fetch stopped. The list is unchanged."); return; }
                 rows.Clear();
                 foreach (var value in answer.Values) AddRow(value.Value, value.Description, layout: false);

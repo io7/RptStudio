@@ -16,8 +16,10 @@ async function fillParameterList(kind, request) {
   const source = await choose();
   if (!source) return;
   const current = request.current.map(row => ({value:String(row?.value ?? ''), description:row?.description == null ? null : String(row.description)}));
-  const body = {type:request.type, current, replace:request.replace === true,
-    defaultValue:typeof request.defaultValue === 'string' ? request.defaultValue : null, source};
+  const text = value => typeof value === 'string' ? value : null;
+  const whole = value => Number.isInteger(value) ? value : null;
+  const body = {type:request.type, current, replace:request.replace === true, defaultValue:text(request.defaultValue),
+    minValue:text(request.minValue), maxValue:text(request.maxValue), minLength:whole(request.minLength), maxLength:whole(request.maxLength), source};
   return vscode.window.withProgress({
     location:vscode.ProgressLocation.Notification, cancellable:true,
     title:kind === 'csv' ? 'Reading the list of values…' : 'Fetching the list of values…'

@@ -82,6 +82,10 @@ internal sealed class TemplateParameterListRequest
     [DataMember] public bool Replace { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? DefaultValue { get; set; }
     [DataMember] public TemplateParameterListSource Source { get; set; } = new();
+    [DataMember(EmitDefaultValue = false)] public string? MinValue { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? MaxValue { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? MinLength { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? MaxLength { get; set; }
 }
 
 [DataContract]

@@ -11,29 +11,63 @@ public static partial class SqlServerReportSource
         WithConnection(database, connection =>
         {
             using var command = connection.CreateCommand();
-            command.CommandText = ValuesQuery(Catalog(connection), table, valueColumn, labelColumn);
+            var catalog = Catalog(connection);
+            command.CommandText = ValuesQuery(catalog, table, valueColumn, labelColumn);
             command.CommandTimeout = 20;
+            var (_, value, label) = ResolveValues(catalog, table, valueColumn, labelColumn);
+            string?[] kinds = [value.SqlType, label?.SqlType];
             using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
-            return ParameterListSources.Read(reader, labelColumn != null, type);
+            return ParameterListSources.Read(reader, labelColumn != null, type, (column, cell) => ValueCell(kinds[column], cell));
         });
 
+    // ODBC has no type for time, so the query reads it as text, and this turns it back into a time of day.
+    internal static object? ValueCell(string? sqlType, object? cell) =>
+        sqlType == "time" && cell is string text
+            ? TimeSpan.ParseExact(text, [@"hh\:mm\:ss", @"hh\:mm\:ss\.FFFFFFF"], System.Globalization.CultureInfo.InvariantCulture)
+            : cell;
+
     // Resolve the object and both columns against a fresh catalog on the same connection. The report supplies no SQL.
-    internal static string ValuesQuery(SqlServerObject[] catalog, SqlServerObject? table, string? valueColumn, string? labelColumn)
+    private static (SqlServerObject Source, SqlServerColumn Value, SqlServerColumn? Label) ResolveValues(SqlServerObject[] catalog,
+        SqlServerObject? table, string? valueColumn, string? labelColumn)
     {
         if (table == null || valueColumn == null) throw new InvalidDataException("Choose a SQL Server table or view and a column for the values.");
         var source = catalog.SingleOrDefault(t => t.Id == table.Id && t.Schema == table.Schema && t.Name == table.Name && t.IsView == table.IsView);
         var value = source?.Columns.SingleOrDefault(c => c.Name == valueColumn);
         var label = labelColumn == null ? null : source?.Columns.SingleOrDefault(c => c.Name == labelColumn);
         if (source == null || value == null || labelColumn != null && label == null) throw Changed();
+        return (source, value, label);
+    }
+
+    internal static string ValuesQuery(SqlServerObject[] catalog, SqlServerObject? table, string? valueColumn, string? labelColumn)
+    {
+        var (source, value, label) = ResolveValues(catalog, table, valueColumn, labelColumn);
         static string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
-        // Money keeps its four decimals as a decimal. A bit stays a bit, so a Boolean list reads true and false.
-        static string Field(SqlServerColumn column, string alias) => column.SqlType is "money" or "smallmoney"
-            ? $"CONVERT(decimal(19,4), t.{Quote(column.Name)}) AS [{alias}]" : $"t.{Quote(column.Name)} AS [{alias}]";
-        string columns = Field(value, "v") + (label == null ? "" : ", " + Field(label, "l"));
+        // Text groups by its exact characters, so a collation that ignores case or trailing spaces cannot merge two keys
+        // or hide a second label; every row of a group has the same text, so MIN reads it. Money keeps its four decimals
+        // as a decimal. A bit stays a bit, so a Boolean list reads true and false. ODBC cannot read time and
+        // datetimeoffset, so they are read as text, with the offset.
+        static (string Select, string Group) Field(SqlServerColumn column)
+        {
+            string name = "t." + Quote(column.Name);
+            return column.SqlType switch
+            {
+                "nvarchar" or "varchar" or "nchar" or "char" => ($"MIN({name})", $"HASHBYTES('SHA2_256', CONVERT(nvarchar(max), {name}))"),
+                "money" or "smallmoney" => ($"CONVERT(decimal(19,4), {name})", name),
+                "time" => ($"CONVERT(nvarchar(16), {name})", name),
+                "datetimeoffset" => ($"CONVERT(nvarchar(34), {name})", $"CONVERT(nvarchar(34), {name})"),
+                _ => (name, name)
+            };
+        }
+        var (valueSelect, valueGroup) = Field(value);
+        var labelField = label == null ? default : Field(label);
+        string columns = $"{valueSelect} AS [v]" + (label == null ? "" : $", {labelField.Select} AS [l]");
+        string groups = valueGroup + (label == null ? "" : ", " + labelField.Group);
+        // Rows without a value come last, so the limit counts only values.
         return $"""
-            SELECT DISTINCT TOP ({ParameterValueLists.MaxValues + 1}) {columns}
+            SELECT TOP ({ParameterValueLists.MaxValues + 1}) {columns}
             FROM {Quote(source.Schema)}.{Quote(source.Name)} AS t
-            ORDER BY [v]{(label == null ? "" : ", [l]")}
+            GROUP BY {groups}
+            ORDER BY CASE WHEN {valueSelect} IS NULL THEN 1 ELSE 0 END, [v]{(label == null ? "" : ", [l]")}
             """;
     }
 }
