@@ -144,6 +144,16 @@ internal sealed partial class PrintVariables
     [GeneratedRegex(@"(?<=^=?|& |Replace\(CStr\()Globals!(?:TotalPages|PageNumber)(?=\)| &|$)")]
     private static partial Regex JoinedPages();
 
+    // The mark of a cell whose text is a formula of its own. That text is worked out again for the page it prints on.
+    internal bool ComputesText(string? tooltip)
+    {
+        string start = "=\"" + prefix;
+        if (tooltip?.StartsWith(start, StringComparison.Ordinal) != true) return false;
+        int end = tooltip.IndexOf('|', start.Length);
+        return end > 0 && int.TryParse(tooltip.AsSpan(start.Length, end - start.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int id) &&
+            id < placements.Count && placements[id].Scripts.Any(s => s >= 0 && scripts[s].Property == null && !tabScripts.Contains(s) && !savedLayoutDefaults.Contains(s));
+    }
+
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,

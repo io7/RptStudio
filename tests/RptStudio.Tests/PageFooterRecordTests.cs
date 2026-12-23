@@ -75,10 +75,14 @@ public sealed class PageFooterRecordTests
         }
     }
 
-    [Fact]
-    public async Task AFullPageShowsTheRecordAndThePageOfItsOwnFooter()
+    [Theory]
+    [InlineData(null)]
+    // The rule and the amount share one mark, which holds the names of two records.
+    [InlineData("if Previous({customer.name}) = \"none\" then crRed else crBlue")]
+    public async Task AFullPageShowsTheRecordAndThePageOfItsOwnFooter(string? colour)
     {
         byte[] report = WithFormula(Report("label", 0), "Number", "{customer.credit_limit} * 1000 + PageNumber");
+        if (colour != null) report = Format(report, "FootAmount", new PropertyEdit("FontColor", Formula: colour, Syntax: "Crystal"));
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(70))).Pdf);
         int last = pdf.GetPage(1).GetWords().Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
         Assert.Equal([$"{last * 10000 + 1:#,##0}.00", "700,002.00"], (await Amounts(report, 70)));
@@ -87,6 +91,7 @@ public sealed class PageFooterRecordTests
     [Theory]
     [InlineData("RecordNumber", "1.00", "9.00")]
     [InlineData("Sum({customer.credit_limit})", "450.00", "450.00")]
+    [InlineData("{customer.credit_limit} * 1000 + PageNumber", "10,001.00", "90,002.00")]
     public async Task ACoverPageShowsAValueThatIsKnownBeforeTheFirstRecord(string formula, string first, string second)
     {
         byte[] report = WithFormula(Report("label", 0), "Number", formula);

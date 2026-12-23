@@ -56,7 +56,7 @@ internal sealed partial class PrintPageFooterRecords
         internal int Page { get; set; } = -1;
     }
 
-    internal string Rewrite(string rdl)
+    internal string Rewrite(string rdl, PrintVariables? variables = null)
     {
         plan = null;
         if (!rdl.Contains("FooterRowsAtBottomOfPage", StringComparison.Ordinal)) return rdl;
@@ -108,6 +108,9 @@ internal sealed partial class PrintPageFooterRecords
             // The text, its style, its link, and the marks that other passes leave in the tooltip and
             // the bookmark. Each part is judged by itself, so one that is unknown leaves the others.
             var value = Look("Value");
+            // PrintVariables works this text out from the tooltip, with the number of its page.
+            if (variables?.ComputesText(item.Element(ns + "ToolTip")?.Value) == true)
+                value = value.Known ? value with { Page = false } : new(false, false, true);
             var bookmark = Look("Bookmark");
             var parts = new Parts(box && Shows(value, true), box && Shows(Look("Style"), false), Shows(Look("ToolTip"), false), Shows(bookmark, box),
                 Shows(Look("Action"), false), value.Record && value.Page, bookmark.Record && bookmark.Page);
@@ -186,7 +189,7 @@ internal sealed partial class PrintPageFooterRecords
 
         bool ReadsPageCount(string expression, int depth) => OtherPageGlobal().IsMatch(expression) || Calculated(expression, depth, ReadsPageCount);
 
-        bool Accumulates(string expression, int depth) => depth > 0 && RunningTotal().IsMatch(expression) || Calculated(expression, depth, Accumulates);
+        bool Accumulates(string expression, int depth) => RunningTotal().IsMatch(expression) || Calculated(expression, depth, Accumulates);
 
         bool Calculated(string expression, int depth, Func<string, int, bool> test) => depth <= 8 && FieldReference().Matches(expression)
             .Any(match => fields.TryGetValue(match.Groups[1].Value, out var calculated) && calculated != null && test(calculated, depth + 1));
@@ -270,6 +273,7 @@ internal sealed partial class PrintPageFooterRecords
             {
                 var copy = Unseen(box, "P" + Number(id), next.PageNumbers[id].Bookmark ? $"({Expression(box, "Bookmark")[1..]})" : null);
                 copy.Element(ns + "Action")?.Remove();
+                if (!next.PageNumbers[id].Text) copy.SetElementValue(ns + "Value", "");
                 foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements).ToArray() ?? [])
                     if (style.Value.StartsWith('=') && (Reads(style.Value, 0) || Summarizes(style.Value))) style.Remove();
                 inside.Add(copy);
@@ -415,8 +419,8 @@ internal sealed partial class PrintPageFooterRecords
 
     // The expression without its totals of the whole table: aggregates with no scope, which in a table
     // footer cover the table, or with one of these scopes. Any other aggregate is left in. Local is
-    // true when one of the totals had no scope. A running value of the whole table goes with the
-    // record, as the record's number does.
+    // true when one of the totals had no scope. A running value of the whole table and a value of the
+    // record before it go with the record, as the record's number does.
     private static string WithoutTotals(string expression, string[] scopes, out bool local)
     {
         local = false;
@@ -431,7 +435,7 @@ internal sealed partial class PrintPageFooterRecords
             if (depth > 0) break;
             string inner = expression[from..(end - 1)];
             string? scope = LastScope().Match(inner) is { Success: true } named ? named.Groups[1].Value : null;
-            bool running = call.Value.StartsWith("RunningValue", StringComparison.OrdinalIgnoreCase);
+            bool running = RunningTotal().IsMatch(call.Value);
             if (scope == null && running || scope != null && !scopes.Contains(scope, StringComparer.OrdinalIgnoreCase) || Summary().IsMatch(inner) || PageGlobal().IsMatch(inner)) continue;
             local |= scope == null;
             string rest = running ? "RowNumber(Nothing)" : "0";
@@ -472,7 +476,7 @@ internal sealed partial class PrintPageFooterRecords
     [GeneratedRegex(@"\bRowNumber\s*\(\s*Nothing\s*\)", RegexOptions.IgnoreCase)]
     private static partial Regex RecordNumber();
 
-    [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|StDev|StDevP|Var|VarP|RunningValue)\s*\(", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|StDev|StDevP|Var|VarP|RunningValue|Previous)\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex Total();
 
     [GeneratedRegex(@"(?:^|,)\s*""([^""]*)""\s*$")]
