@@ -36,6 +36,10 @@ public sealed class NestedGroupDrawingTests
     [InlineData("Growing", "Growing")]
     [InlineData("Hidden", "Growing")]
     [InlineData("Growing", "Hidden")]
+    [InlineData("Cells", "Fixed")]
+    [InlineData("Fixed", "Cells")]
+    [InlineData("Cells", "Cells")]
+    [InlineData("Cells", "Hidden")]
     public Task EveryPieceRunsFromTheHeaderToTheEndOfItsGroup(string innerFooter, string outerFooter) =>
         CheckEveryPageBreak(innerFooter, outerFooter, embedded: false);
 
@@ -50,6 +54,10 @@ public sealed class NestedGroupDrawingTests
     [InlineData("Growing", "Growing")]
     [InlineData("Hidden", "Growing")]
     [InlineData("Growing", "Hidden")]
+    [InlineData("Cells", "Fixed")]
+    [InlineData("Fixed", "Cells")]
+    [InlineData("Cells", "Cells")]
+    [InlineData("Cells", "Hidden")]
     public Task EveryPieceInASubreportRunsFromTheHeaderToTheEndOfItsGroup(string innerFooter, string outerFooter) =>
         CheckEveryPageBreak(innerFooter, outerFooter, embedded: true);
 
@@ -67,10 +75,12 @@ public sealed class NestedGroupDrawingTests
         Assert.Equal(await Print(("A", "B"), ("C", "D")), await Print(("A", "B|C"), ("A|B", "C")));
     }
 
-    [Fact]
-    public async Task ADrawingThatExtendsToTheBottomOfAGrowingFooterEndsAtItsPrintedBottom()
+    [Theory]
+    [InlineData("Growing", 144)]
+    [InlineData("Cells", 124.5)]
+    public async Task ADrawingThatExtendsToTheBottomOfAGrowingFooterEndsAtItsPrintedBottom(string outerFooter, double height)
     {
-        using var input = new MemoryStream(Report("GroupDrawingsNested.rpt", "Fixed", "Growing"));
+        using var input = new MemoryStream(Report("GroupDrawingsNested.rpt", "Fixed", outerFooter));
         var report = RptParser.Parse(input).Report!;
         foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>().Where(s => s.EndSection?.GroupLevel == 0))
             shape.ExtendToBottomOfSection = true;
@@ -79,9 +89,9 @@ public sealed class NestedGroupDrawingTests
         Assert.Equal(3, pdf.NumberOfPages);
         var page = pdf.GetPage(3);
         double Baseline(string text) => page.Height - page.GetWords().Where(w => w.Text == text).Max(w => w.Letters[0].StartBaseLine.Y);
-        // The footer grows from 15 to 144 pt, so Strategic's header starts 144 pt below the footer's top.
+        // The footer grows from 15 pt, so Strategic's header starts that much below the footer's top.
         double header = Baseline("OuterStart"), footer = Baseline("OuterEnd");
-        Assert.Equal(144, header - footer, 1.0);
+        Assert.Equal(height, header - footer, 1.0);
         var (_, bottom) = Uprights(page, 0xC000A0).Select(u => (u.Top, u.Bottom)).First();
         var (next, _) = Uprights(page, 0xC000A0).Select(u => (u.Top, u.Bottom)).ElementAt(1);
         Assert.Equal(next - Offset, bottom, .2);
@@ -122,7 +132,7 @@ public sealed class NestedGroupDrawingTests
         {
             "OuterStart" => OuterHeader,
             "InnerStart" => InnerHeader,
-            "InnerEnd" when innerFooter == "Growing" => pages.SelectMany(p => p.Zip(p.Skip(1))).Where(e => e.First.Text == text).Min(e => Top(e.Second) - Top(e.First)),
+            "InnerEnd" when innerFooter is "Growing" or "Cells" => pages.SelectMany(p => p.Zip(p.Skip(1))).Where(e => e.First.Text == text).Min(e => Top(e.Second) - Top(e.First)),
             "InnerEnd" => Footer,
             _ => Row
         };
@@ -216,6 +226,11 @@ public sealed class NestedGroupDrawingTests
                 bytes = doc.SetObjectFormat(new(new FormatTarget("", Section: index), [new PropertyEdit("SectionSuppress", "true")]));
                 continue;
             }
+            if (state == "Cells")
+            {
+                bytes = PrintingCells(bytes, index, label);
+                continue;
+            }
             bytes = doc.InsertControl(new("", index, "Text", label, new(6700, 0, 1300, 220), label));
             if (state != "Growing") continue;
             bytes = ReportDocument.Open(bytes).InsertControl(new("", index, "Text", label + "Note", new(8200, 0, 1200, 200),
@@ -225,6 +240,23 @@ public sealed class NestedGroupDrawingTests
             bytes = doc.SetObjectFormat(new(new FormatTarget("", note.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true")]));
         }
         return bytes;
+    }
+
+    // A footer that fills the grid columns of the details, so the converter prints it as a row of
+    // cells. Every cell prints, and the text in the fourth can grow. The label is in the first.
+    private static byte[] PrintingCells(byte[] bytes, int footer, string label)
+    {
+        while (ReportDocument.Open(bytes).Layout.Sections[footer].Objects.FirstOrDefault() is { } old)
+            bytes = ReportDocument.Open(bytes).DeleteControl(old.Id);
+        (int Left, int Width)[] columns = [(0, 1800), (1800, 1000), (2800, 900), (3700, 1100), (4800, 1900), (6700, 1400), (8100, 1100), (9200, 1267)];
+        for (int n = 0; n < columns.Length; n++)
+        {
+            string text = n == 0 ? label : n == 3 ? string.Join(" ", Enumerable.Repeat("note", 24)) : $"Foot{n}";
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"{label}Cell{n}", new(columns[n].Left, 0, columns[n].Width, 240), text));
+        }
+        var filled = ReportDocument.Open(bytes);
+        var note = filled.Layout.Sections[footer].Objects.Single(o => o.Name == label + "Cell3");
+        return filled.SetObjectFormat(new(new FormatTarget("", note.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true")]));
     }
 
     private static byte[] WithoutDrawings(byte[] bytes)

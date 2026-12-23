@@ -70,6 +70,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         {
             Continuation.Complete(pages);
             FooterRecords.Complete(pages);
+            plan.Drawings?.ReadCellMarks(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
@@ -115,6 +116,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // tooltip marks in reverse order before applying variable formats.
             Continuation.Complete(pages);
             FooterRecords.Complete(pages);
+            plan.Drawings?.ReadCellMarks(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             Edges.ReadMarks(pages);
