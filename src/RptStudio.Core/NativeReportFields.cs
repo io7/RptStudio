@@ -109,12 +109,17 @@ internal sealed class NativeReportFields
         NativeDatabaseFields.Field? Declared(NativeSummaryDefinition.Reference reference) =>
             reference.Pool == 0 && part.DatabaseFields.FindDeclared(reference.Name) is { } found && found.Slot == reference.Slot ? found : null;
 
+        // Print finds a formula by its name. The stored slot must hold that formula.
+        bool IsFormula(NativeSummaryDefinition.Reference reference) => reference.Pool == 1 &&
+            pools[119].ElementAtOrDefault(reference.Slot) is { } entry &&
+            string.Equals(Named(entry, 118, formulas, "@"), "@" + reference.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
+
         // The population statistics and, for a number with a usable rank or percentile, the median, percentile, mode
         // and ranked values. The caption of a percentage leaves out the group it divides by, and a two-field
         // summary has no counterpart in the converter.
         PrintedSummary? Printed(NativeSummaryDefinition summary, NativeDatabaseFields.Field? field)
         {
-            if (field == null && summary.Summarized.Pool != 1 && (summary.ShareOf != null || summary.Operation is 10 or 11 or 12))
+            if (field == null && !IsFormula(summary.Summarized) && (summary.ShareOf != null || summary.Operation is 10 or 11 or 12))
                 return new(summary.Operation, Problem: "RptStudio cannot find the field that it is stored for.");
             if (summary.ShareOf != null && summary.Hierarchical)
                 return new(summary.Operation, Problem: "RptStudio does not calculate a percentage of a hierarchical summary.");

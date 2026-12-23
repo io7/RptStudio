@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -46,6 +47,7 @@ internal static class PrintGroupStatistics
     // the table stay attached to DatabaseField.TableName. Restore the real table name.
     internal static void NormalizeSources(ReportDefinition report, ReportLayout layout)
     {
+        var named = new List<string>();
         foreach (var band in layout.Sections)
         {
             if (band.FileIndex < 0 || band.FileIndex >= report.Sections.Count) continue;
@@ -81,11 +83,13 @@ internal static class PrintGroupStatistics
                             db.TableName.EndsWith(" " + table, StringComparison.OrdinalIgnoreCase) &&
                             !layout.DatabaseFields.Contains(db.TableName + "." + column, StringComparer.OrdinalIgnoreCase))
                             db.TableName = table;
-                    NameTable(source);
+                    named.Add(source);
                 }
-                if (summary.Second is { } second) NameTable(second);
+                if (summary.Second is { } second) named.Add(second);
             }
         }
+        // Only after every table name is restored, or a field without a table could take the name of one that comes later.
+        foreach (string source in named) NameTable(source);
 
         // When two tables have the column and nothing else reads it, the parsed field has no table.
         void NameTable(string source)
@@ -104,15 +108,18 @@ internal static class PrintGroupStatistics
         Bounds = field.Bounds, Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = suppress
     };
 
-    // Print names a dataset field by its column, with other characters than letters, digits and "_" made "_".
+    // Print names a dataset field by its column, without a first "@" or "#" and with other characters than letters,
+    // digits and "_" made "_".
     private static bool SharesPrintName(ReportDefinition report, string source)
     {
         int dot = source.IndexOf('.');
         if (dot <= 0) return false;
-        string table = source[..dot], column = source[(dot + 1)..], name = RdlConverter.SubreportRdlName("", column);
+        string table = source[..dot], column = source[(dot + 1)..], name = PrintedAs(column);
         return report.Fields.OfType<DatabaseField>().Any(f => f.TableName.Equals(table, StringComparison.OrdinalIgnoreCase) &&
             !f.ColumnName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase) &&
-            RdlConverter.SubreportRdlName("", f.ColumnName.TrimEnd()).Equals(name, StringComparison.OrdinalIgnoreCase));
+            PrintedAs(f.ColumnName.TrimEnd()).Equals(name, StringComparison.OrdinalIgnoreCase));
+
+        static string PrintedAs(string column) => RdlConverter.SubreportRdlName("", column.Length > 1 && column[0] is '@' or '#' ? column[1..] : column);
     }
 
     internal sealed class Scope : IDisposable
@@ -143,20 +150,23 @@ internal static class PrintGroupStatistics
                     }
                     string place = $"{obj.Detail} in {band.Name}";
                     replacements.Add((section, modelIndex, original));
-                    // The converter hides a suppressed field in most places, but not in a table's footer cell. Rewrite empties that one.
                     if (problem != null)
                     {
                         warnings.Add($"Not printed: {place}. {problem}");
-                        summary = summary with { Problem = problem };
+                        // A suppressed field still prints in a table's footer cell, and one with an unknown name prints the sum
+                        // of its column there. Leave a hidden, empty text in its place.
+                        section.Objects[modelIndex] = new TextObject
+                            { Name = original.Name, Bounds = original.Bounds, Format = original.Format, SuppressOverride = true };
+                        continue;
                     }
                     var target = (formats ??= new()).Target(original);
-                    if (summary is { Operation: 7 or 8, ShareOf: null, Problem: null }) target.PopulationStatistic = true;
+                    if (summary is { Operation: 7 or 8, ShareOf: null }) target.PopulationStatistic = true;
                     else Marked.GetValue(formats, _ => new(warnings)).Placements[original.Format.ForeColor!] = (summary, place);
-                    bool percentage = summary is { ShareOf: not null, Problem: null };
+                    bool percentage = summary.ShareOf != null;
                     // The stored Nth largest caption ends with a space.
                     section.Objects[modelIndex] = Copy(original, original.FieldName.TrimEnd(),
                         percentage ? AggregateFunction.Percentage : summary.Operation == 8 ? AggregateFunction.StandardDeviation : AggregateFunction.Variance,
-                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, problem != null ? true : original.SuppressOverride);
+                        percentage && summary.ShareOf > 0 ? summary.ShareOf - 1 : null, original.SuppressOverride);
                 }
             }
         }
@@ -192,8 +202,7 @@ internal static class PrintGroupStatistics
             var (summary, place) = color == null || marked == null ? default : marked.Placements
                 .Where(p => color.Contains(p.Key, StringComparison.Ordinal)).Select(p => p.Value).FirstOrDefault();
             string newExpr;
-            if (summary?.Problem != null) newExpr = "Nothing";
-            else if (percentage.Success)
+            if (percentage.Success)
             {
                 if (summary?.ShareOf is not int share) continue;
                 string field = percentage.Groups[1].Value;
@@ -308,34 +317,62 @@ internal static class PrintGroupStatistics
     {
         if (values is not IList first || others is not IList second || first.Count != second.Count)
             throw new InvalidDataException("Cannot read the summary rows.");
-        if (operation == 12 && TryAverage(first, second, out var average)) return average;
+        if (operation == 12) return WeightedAverage(first, second);
         var total = new RunningTotalAccumulator(operation, 0, RunningTotalAccumulator.Output.Value, new(ignoreCase: false));
         for (int i = 0; i < first.Count; i++) total.Add(Number(first[i]), Number(second[i]));
         return total.Result();
     }
 
-    // Weights that add up to zero have no average, but binary fractions such as 0.1 + 0.2 - 0.3 leave a remainder. Use
-    // decimals, from the shortest text of each number, as a cast keeps only 15 digits. False when a value does not fit.
-    private static bool TryAverage(IList values, IList weights, out object? average)
+    // Weights that add up to zero have no average, but binary fractions such as 0.1 + 0.2 - 0.3 leave a remainder. Add up
+    // whole numbers of a power of ten, from the shortest text of each number: they neither round, overflow nor underflow.
+    private static object? WeightedAverage(IList values, IList weights)
     {
-        average = null;
-        decimal sum = 0, weight = 0;
-        try
+        BigInteger sum = 0, weight = 0;
+        int sumPower = 0, weightPower = 0;
+        for (int i = 0; i < values.Count; i++)
         {
-            for (int i = 0; i < values.Count; i++)
-            {
-                if (Number(values[i]) is not { } value || Number(weights[i]) is not { } share) continue;
-                decimal x = Exact(value), w = Exact(share);
-                if (x == 0 && value != 0 || w == 0 && share != 0) return false;
-                sum += x * w;
-                weight += w;
-            }
-            if (weight != 0) average = sum / weight;
-            return true;
+            if (Number(values[i]) == null || Number(weights[i]) == null) continue;
+            var (x, xPower) = Exact(values[i]!);
+            var (w, wPower) = Exact(weights[i]!);
+            Add(ref sum, ref sumPower, x * w, xPower + wPower);
+            Add(ref weight, ref weightPower, w, wPower);
         }
-        catch (OverflowException) { return false; }
+        if (weight.IsZero) return null;
+        if (sum.IsZero) return 0m;
+        // Thirty digits are more than a decimal keeps.
+        int extra = Math.Max(0, 30 - (int)(BigInteger.Log10(BigInteger.Abs(sum)) - BigInteger.Log10(BigInteger.Abs(weight))));
+        string text = FormattableString.Invariant($"{sum * BigInteger.Pow(10, extra) / weight}E{sumPower - weightPower - extra}");
+        return decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal average)
+            ? average : double.Parse(text, CultureInfo.InvariantCulture);
 
-        static decimal Exact(double number) => decimal.Parse(number.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
+        static void Add(ref BigInteger total, ref int totalPower, BigInteger digits, int power)
+        {
+            if (power < totalPower)
+            {
+                total *= BigInteger.Pow(10, totalPower - power);
+                totalPower = power;
+            }
+            total += digits * BigInteger.Pow(10, power - totalPower);
+        }
+
+        static (BigInteger Digits, int Power) Exact(object number)
+        {
+            string text = number switch
+            {
+                double d => d.ToString("R", CultureInfo.InvariantCulture),
+                float f => f.ToString("R", CultureInfo.InvariantCulture),
+                _ => Convert.ToDecimal(number, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+            };
+            int e = text.IndexOf('E'), power = e < 0 ? 0 : int.Parse(text[(e + 1)..], CultureInfo.InvariantCulture);
+            string digits = e < 0 ? text : text[..e];
+            int point = digits.IndexOf('.');
+            if (point >= 0)
+            {
+                power -= digits.Length - point - 1;
+                digits = digits.Remove(point, 1);
+            }
+            return (BigInteger.Parse(digits, CultureInfo.InvariantCulture), power);
+        }
     }
 
     private static object? Evaluate(bool deviation, bool population, object? values)

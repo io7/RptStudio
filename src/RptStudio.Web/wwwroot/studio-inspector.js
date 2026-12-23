@@ -275,7 +275,7 @@ export function createInspector({
     argument.required = true;
     argumentLabel.append(argumentCaption, argument);
     const weightLabel = element("label", "Weight field"), weight = element("select");
-    for (const source of sources.filter(s => s.numeric)) weight.append(element("option", source.source));
+    for (const source of sources.filter(s => s.numeric)) weight.append(new Option(source.source, source.source));
     weightLabel.append(weight);
     // A percentage divides by the total for the whole report or for a group outside this one.
     const showLabel = element("label", "Show as"), show = element("select");
@@ -290,7 +290,7 @@ export function createInspector({
       field.replaceChildren();
       const fn = selected();
       for (const source of sources.filter(s => s.numeric || !fn.numericOnly || fn.textAndDates && s.textOrDate))
-        field.append(element("option", source.source));
+        field.append(new Option(source.source, source.source));
       if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
       weightLabel.hidden = weight.disabled = fn.argument !== "Weight";
       const kind = weight.disabled ? fn.argument : null;

@@ -273,9 +273,21 @@ public sealed class GroupPercentageTests
         // 0.1 + 0.2 - 0.3 is zero, although binary fractions leave a remainder.
         print = await Print(saved, Rows([("North", "Alpha", 1, 0.1m, null), ("North", "Alpha", 2, 0.2m, null), ("North", "Alpha", 3, -0.3m, null)]));
         Assert.Equal(["North", "Alpha"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
-        // A quarter is left of these weights. A cast to decimal, or a sum of the products in binary, loses digits of it.
-        print = await Print(saved, Rows([("North", "Alpha", 3, 100000000000000.25m, null), ("North", "Alpha", 3, -100000000000000m, null)]));
-        Assert.Equal(["North", "Alpha", "3.00"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        // The same with a product that no decimal holds.
+        print = await Print(saved, Rows([("North", "Alpha", 1e15m, 1e14m, null), ("North", "Alpha", 1e15m, -1e14m, null),
+            ("North", "Alpha", 1, 0.1m, null), ("North", "Alpha", 2, 0.2m, null), ("North", "Alpha", 3, -0.3m, null)]));
+        Assert.Equal(["North", "Alpha"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        // A small part is left of large weights, and a small weight still counts.
+        foreach (var (weights, value) in new (decimal[], string)[]
+        {
+            ([100000000000000.25m, -100000000000000m], "3.00"), ([0.0000000000000000000000000001m], "0.25"),
+            // Binary numbers do not hold the first weight. Rounded to an even number, it cancels the second.
+            ([9007199254740993m, -9007199254740992m], "3.00")
+        })
+        {
+            print = await Print(saved, Rows(weights.Select(w => ("North", "Alpha", (decimal?)decimal.Parse(value, CultureInfo.InvariantCulture), (decimal?)w, (string?)null))));
+            Assert.Equal(["North", "Alpha", value], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        }
     }
 
     [Fact]
@@ -322,6 +334,17 @@ public sealed class GroupPercentageTests
         var print = await Print(saved, Rows(Sales));
         Assert.StartsWith("Not printed: ", Assert.Single(print.Warnings));
         Assert.Equal(["2.00", "2.00", "8.00", "5.00", "10.00"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        // Nor does a summary of a field that is gone print the sum of the column above it.
+        foreach (byte operation in new byte[] { 0, 12 })
+        {
+            saved = Stored(doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 3600, 240)) { Binding = "sales.amount" }), 1, false,
+                operation == 0 ? "Percentage of Sum of sales.missing" : "Weighted avg of sales.missing with sales.weight", operation,
+                shareOf: operation == 0 ? 0 : null, second: operation == 0 ? null : ("sales.weight", WeightSlot), summarized: new("sales.missing", 0, 9));
+            print = await Print(saved, Rows(Sales));
+            Assert.Contains("cannot find the field", Assert.Single(print.Warnings));
+            Assert.Equal(["2.00", "2.00", "8.00", "5.00", "10.00"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        }
     }
 
     [Fact, InvariantCulture]
@@ -391,6 +414,14 @@ public sealed class GroupPercentageTests
             Assert.Contains(reason, Assert.Single(print.Warnings));
             Assert.Equal(["North", "Alpha", "Beta", "South", "Gamma"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
         }
+
+        // Neither the name nor the slot alone finds a formula.
+        foreach (var broken in new[] { reference with { Slot = 99 }, reference with { Slot = 0 }, reference with { Name = "@Missing" } })
+        {
+            print = await Print(Stored(formula, 1, false, "Percentage of Sum of @Double", 0, shareOf: 0, summarized: broken), rows);
+            Assert.Contains("cannot find the field", Assert.Single(print.Warnings));
+            Assert.Equal(["North", "Alpha", "Beta", "South", "Gamma"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        }
     }
 
     // Both tables have the weight's column, and nothing else in the report reads it.
@@ -422,6 +453,34 @@ public sealed class GroupPercentageTests
         Assert.Contains(expected, Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
     }
 
+    // The later summary restores its table's name. The first weight must not take that name for the other table's column.
+    [Fact, InvariantCulture]
+    public async Task EachWeightKeepsItsTableWhenALaterSummaryNamesIt()
+    {
+        byte[] saved = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt"));
+        int details = ReportDocument.Open(saved).Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        foreach (string weight in new[] { "cat_group.parent_id", "cat_class.parent_id" })
+        {
+            saved = ReportDocument.Open(saved).InsertControl(new("", details, "Field", "Weight", new(0, 500, 1400, 240)) { Binding = weight });
+            var placed = ReportDocument.Open(saved);
+            saved = placed.DeleteControl(placed.Layout.Sections[details].Objects.Single(o => o.Name == "Weight").Id);
+        }
+        string group = ReportDocument.Open(saved).Layout.Groups.Single(g => g.Field == "cat_class.name").Id;
+        saved = Add(saved, new(group, "product.product_id", "WeightedAverage", SecondaryField: "cat_class.parent_id"));
+        saved = Add(saved, new(group, "cat_class.parent_id", "PopulationVariance"));
+        saved = Add(saved, new(group, "product.product_id", "WeightedAverage", SecondaryField: "cat_group.parent_id"));
+        Dictionary<string, object> Row(int product, int inGroup, int inClass) => ReportDocument.Open(saved).Layout.DatabaseFields.ToDictionary(f => f, f => (object)(f switch
+        {
+            "product.product_id" => product, "cat_group.parent_id" => inGroup, "cat_class.parent_id" => inClass,
+            _ => f.EndsWith("_id", StringComparison.Ordinal) || f.EndsWith("price", StringComparison.Ordinal) ? 1 : "x"
+        }));
+        var print = await Print(saved, new[] { Row(1, 3, 1), Row(2, 1, 3) });
+        Assert.DoesNotContain(print.Warnings, w => w.StartsWith("Not printed", StringComparison.Ordinal));
+        string[] lines = Lines(PrintedReport.ReadPage(print.Pdf, 1).Text);
+        Assert.Contains("1.75", lines);
+        Assert.Contains("1.25", lines);
+    }
+
     [Fact]
     public void AShareOfAFieldThatPrintsUnderAnotherFieldsNameIsRefused()
     {
@@ -432,6 +491,15 @@ public sealed class GroupPercentageTests
         Assert.Contains("cannot calculate this weighted average", weighted.Message);
         var error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Net_Amount", "Sum", PercentageOf: "Report")));
         Assert.Contains("sales.Net_Amount and sales.Net-Amount print under the same name", error.Message, StringComparison.Ordinal);
+
+        report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("Item-Code", TableColumnType.Text),
+            new("Item_Code", TableColumnType.Text), new("@Rate", TableColumnType.Number), new("Rate", TableColumnType.Number), new("weight", TableColumnType.Number)]);
+        report = ReportDocument.Open(report).InsertGroup(new("", "sales.city", "Ascending"));
+        error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Item-Code", "Maximum")));
+        Assert.Contains("cannot calculate this maximum: sales.Item-Code and sales.Item_Code print under the same name", error.Message, StringComparison.Ordinal);
+        foreach (var (field, weight) in new[] { ("sales.@Rate", "sales.weight"), ("sales.Rate", "sales.weight"), ("sales.weight", "sales.@Rate") })
+            Assert.Contains("print under the same name", Assert.Throws<ArgumentException>(() =>
+                Add(report, new(":g0", field, "WeightedAverage", SecondaryField: weight))).Message, StringComparison.Ordinal);
     }
 
     [Fact]
