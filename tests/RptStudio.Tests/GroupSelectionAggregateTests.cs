@@ -79,7 +79,7 @@ public sealed class GroupSelectionAggregateTests
         }
 
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-        Assert.Empty(result.Warnings);
+        Assert.Contains("no column for invoice_payment_totals.paid_total.", Assert.Single(result.Warnings));
         using var pdf = PdfDocument.Open(result.Pdf);
         var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
         Assert.Equal(["INV-002302"], words.Where(w => w.StartsWith("INV-", StringComparison.Ordinal)));
@@ -136,7 +136,7 @@ public sealed class GroupSelectionAggregateTests
         var report = SelectGroups(ReportDocument.Open(formula), "Count({@HalfLimit}, {customer.tier}) = 0");
         using var rows = JsonDocument.Parse("""[{"customer.name":"Walnut","customer.tier":"West"}]""");
         var result = await PrintedReport.RenderAsync(report, rows.RootElement);
-        Assert.Empty(result.Warnings);
+        Assert.Contains("no column for customer.credit_limit.", Assert.Single(result.Warnings));
         using var pdf = PdfDocument.Open(result.Pdf);
         Assert.Contains("Walnut", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text));
     }
@@ -157,12 +157,13 @@ public sealed class GroupSelectionAggregateTests
         rows[0]![paid] = 1;
         Assert.Empty(await Invoices());
         foreach (var row in rows) row!.AsObject().Remove(paid);
-        Assert.Equal(["INV-000015", "INV-000016"], await Invoices());
+        Assert.Equal(["INV-000015", "INV-000016"], await Invoices(omitted: true));
 
-        async Task<string[]> Invoices()
+        async Task<string[]> Invoices(bool omitted = false)
         {
             var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-            Assert.Empty(result.Warnings);
+            if (omitted) Assert.Contains("no column for " + paid + ".", Assert.Single(result.Warnings));
+            else Assert.Empty(result.Warnings);
             using var pdf = PdfDocument.Open(result.Pdf);
             return pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)
                 .Where(w => w.StartsWith("INV-", StringComparison.Ordinal)).Order().ToArray();

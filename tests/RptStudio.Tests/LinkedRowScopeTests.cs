@@ -76,7 +76,8 @@ public sealed class LinkedRowScopeTests
             }
         }
         var result = await PrintedReport.RenderAsync(template, JsonSerializer.SerializeToElement(data));
-        Assert.Empty(result.Warnings);
+        if (scenario == "missing") Assert.Contains("no column for customer.customer_id.", Assert.Single(result.Warnings));
+        else Assert.Empty(result.Warnings);
         var text = string.Join("\n", Pages(result));
         Assert.Empty(BreakdownAmounts(text));
         Assert.Equal(scenario is "null" or "missing", text.Contains("$174.75"));

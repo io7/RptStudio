@@ -69,17 +69,23 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
         Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations,
-        PrintReportFooterBreaks footers)
+        PrintReportFooterBreaks footers, DateTime printed)
     {
+        var footerReports = report.Sections.Where(s => s.Type == SectionType.PageFooter).SelectMany(s => s.Objects)
+            .OfType<SubreportObject>().Select(s => s.Report).OfType<ReportDefinition>().ToHashSet();
         string Rewrite(ReportDefinition definition, string rdl, string scope)
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated, formats);
-            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
+            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
             updated = PrintGroupNames.DateCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
+            // A subreport in the page footer prints one page there, with its own page numbers. The converter
+            // writes them so, and the fields written since need the same.
+            if (footerReports.Contains(definition))
+                updated = updated.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
             updated = PrintChartText.Apply(layout, updated);
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
@@ -152,6 +158,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             using (var statistics = new PrintGroupStatistics.Scope())
             using (var fields = new PrintFormulaPlacements())
+            using (var specials = new PrintSpecialFields(printModel, scopes?.Keys.ToArray() ?? []))
             {
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
@@ -159,12 +166,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         PrintScripts.BindBooleanSelection(definition);
                         statistics.Mark(definition, scope.Layout, ref formats);
                         fields.Mark(definition, scope.Layout, ref formats);
+                        specials.Mark(definition, scope.Layout, printClock.Moment);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
+                specials.Rewrite(ref mainRdl, subreportRdls);
             }
-            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers);
+            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);
             mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.

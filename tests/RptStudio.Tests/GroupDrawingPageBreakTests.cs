@@ -767,6 +767,28 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
+    public async Task AGrowingFooterOfFilledCellsKeepsItsFill()
+    {
+        async Task<(double, double, double, double, string)[]> Fills(bool drawings)
+        {
+            byte[] report = FullFooter("FullFooterCounter", growingText: 3);
+            var doc = ReportDocument.Open(report);
+            int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+            report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionBackColor", "#EFFAF0")]));
+            if (!drawings)
+                while (ReportDocument.Open(report).Layout.Sections.Where(s => s.Name.StartsWith("Group", StringComparison.Ordinal))
+                    .SelectMany(s => s.Objects).FirstOrDefault(o => o.Kind is "Line" or "Box") is { } drawing)
+                    report = ReportDocument.Open(report).DeleteControl(drawing.Id);
+            using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, PvCountRows())).Pdf);
+            return pdf.GetPages().SelectMany(p => p.Paths.Where(x => x.IsFilled && x.FillColor != null).Select(x => (Box: x.GetBoundingRectangle()!.Value, Color: x.FillColor!.ToRGBValues().ToString())))
+                .Select(x => (Math.Round(x.Box.Left, 1), Math.Round(x.Box.Bottom, 1), Math.Round(x.Box.Width, 1), Math.Round(x.Box.Height, 1), x.Color)).Order().ToArray();
+        }
+        var (plain, drawn) = (await Fills(false), await Fills(true));
+        Assert.NotEmpty(plain);
+        Assert.True(plain.SequenceEqual(drawn), string.Join("\n", plain) + "\n---\n" + string.Join("\n", drawn));
+    }
+
+    [Fact]
     public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowKeepsTheLocalDrawings()
     {
         // FullFooterCounter with the text under the fourth column made long and set to Can Grow,

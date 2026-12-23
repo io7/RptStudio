@@ -281,6 +281,8 @@ public sealed class DataSetReportTests
         product.Columns.Add("currency_code", typeof(string));
         product.Columns.Add("unit_price", typeof(decimal));
         product.Columns.Add("image", typeof(string));
+        product.Columns.Add("description", typeof(string));
+        product.Columns.Add("weight_kg", typeof(decimal));
 
         const string imgA = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAHElEQVR4nGO8Ku/KQA3ARBVTRg0aNWjUoBFsEADgCQFZX2Y9nAAAAABJRU5ErkJggg==";
         const string imgB = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAHElEQVR4nGNkn1XMQA3ARBVTRg0aNWjUoBFsEAA2hwE0VRATiwAAAABJRU5ErkJggg==";
@@ -1306,6 +1308,8 @@ public sealed class DataSetReportTests
         mainCust.Columns.Add("CustomerName", typeof(string));
         mainCust.Columns.Add("CustomerCity", typeof(string));
         mainCust.Columns.Add("CustomerBalance", typeof(decimal));
+        mainCust.Columns.Add("CustomerCountry", typeof(string));
+        mainCust.Columns.Add("CustomerEmail", typeof(string));
         mainCust.Rows.Add(1, "ParentA", "CityA", 10m);
         mainCust.Rows.Add(2, "ParentB", "CityB", 20m);
 
@@ -1315,6 +1319,8 @@ public sealed class DataSetReportTests
         childCust.Columns.Add("CustomerName", typeof(string));
         childCust.Columns.Add("CustomerCity", typeof(string));
         childCust.Columns.Add("CustomerBalance", typeof(decimal));
+        childCust.Columns.Add("CustomerCountry", typeof(string));
+        childCust.Columns.Add("CustomerEmail", typeof(string));
         childCust.Rows.Add(11, "LineOne", "ParentA", 1m);
         childCust.Rows.Add(12, "LineTwo", "ParentA", 2m);
         childCust.Rows.Add(13, "LineAlt", "CityA", 3m);
@@ -1373,6 +1379,8 @@ public sealed class DataSetReportTests
             t.Columns.Add("CustomerName", typeof(string));
             t.Columns.Add("CustomerCity", typeof(string));
             t.Columns.Add("CustomerBalance", typeof(decimal));
+            t.Columns.Add("CustomerCountry", typeof(string));
+            t.Columns.Add("CustomerEmail", typeof(string));
             foreach (var r in rows) t.Rows.Add(r.Id, r.Name, r.City, r.Balance);
             return ds;
         }

@@ -47,7 +47,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,
-        TablePrintInput.PreparedDataSet? preparedDataSet = null)
+        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false)
     {
         using var input = new MemoryStream(template, writable: false);
         ReportDocument.CheckFileSize(input.Length);
@@ -75,6 +75,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
+        // A database or the saved rows supply every column they have. Only a caller can leave one out.
+        string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
         string guide = PrintData.Describe(parsed.Report);
         var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
@@ -109,7 +111,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
-        return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 

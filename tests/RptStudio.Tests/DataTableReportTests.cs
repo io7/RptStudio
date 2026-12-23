@@ -518,7 +518,7 @@ public sealed class DataTableReportTests
         // Confirm round-trip through RenderAsync with an ordinary report does not throw.
         byte[] template = CreateOrdinaryRowReport();
         var result = await DataTableReport.RenderAsync(template, rows);
-        Assert.Empty(result.Warnings);
+        Assert.Contains("no column for Entry.Amount, Entry.Code, Entry.Label, Entry.Sequence.", Assert.Single(result.Warnings));
     }
 
     [Fact]

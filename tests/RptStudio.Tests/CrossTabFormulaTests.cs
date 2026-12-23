@@ -414,7 +414,7 @@ public sealed class CrossTabFormulaTests
         using (var json = JsonDocument.Parse(onlyExcluded))
         {
             var pdf = await PrintedReport.RenderAsync(filtered, json.RootElement);
-            Assert.Empty(pdf.Warnings);
+            Assert.Contains("no column for invoice.due_date.", Assert.Single(pdf.Warnings));
             Assert.DoesNotContain("500.00", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
         }
 

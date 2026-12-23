@@ -19,7 +19,8 @@ public static class DataTableReport
     {
         ArgumentNullException.ThrowIfNull(template);
         using var data = TablePrintInput.FromTable(rows);
-        return await PrintedReport.RenderAsync(template, data.RootElement);
+        PrintData.CheckInputSize(data.RootElement);
+        return await PrintedReport.RenderCoreAsync(template, data.RootElement, null, declaredColumns: true);
     }
 }
 
@@ -53,6 +54,6 @@ public static class DataSetReport
     {
         ArgumentNullException.ThrowIfNull(template);
         var prepared = TablePrintInput.PrepareDataSet(data, subreports);
-        return await PrintedReport.RenderCoreAsync(template, default, null, preparedDataSet: prepared);
+        return await PrintedReport.RenderCoreAsync(template, default, null, preparedDataSet: prepared, declaredColumns: true);
     }
 }

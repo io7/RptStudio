@@ -68,14 +68,14 @@ public sealed class GridPreviewTablesTests
         // credit memo, empty region intersections, and colliding 'name' columns on 5 of the 6 tables.
         object[] invoices =
         [
-            new { invoice_id = 101, customer_id = 1, due_date = "2025-11-01", amount_gross = -2.25m },   // -1d -> Current, East
-            new { invoice_id = 102, customer_id = 2, due_date = "2025-10-31", amount_gross = 10.00m },   //  0d -> Current, West
-            new { invoice_id = 103, customer_id = 1, due_date = "2025-10-30", amount_gross = 25.50m },   //  1d -> 1-30, East
-            new { invoice_id = 104, customer_id = 3, due_date = "2025-10-01", amount_gross = 74.50m },   // 30d -> 1-30, North
-            new { invoice_id = 105, customer_id = 2, due_date = "2025-09-30", amount_gross = 300.00m },  // 31d -> 31-60, West
-            new { invoice_id = 106, customer_id = 2, due_date = "2025-09-01", amount_gross = 934.50m },  // 60d -> 31-60, West
-            new { invoice_id = 107, customer_id = 3, due_date = "2025-08-31", amount_gross = 50.00m },   // 61d -> 61-90, North
-            new { invoice_id = 108, customer_id = 1, due_date = "2025-08-01", amount_gross = 400.00m }   // 91d -> 90+, East
+            new { invoice_id = 101, customer_id = 1, due_date = "2025-11-01", amount_gross = -2.25m, currency_code = "USD" },   // -1d -> Current, East
+            new { invoice_id = 102, customer_id = 2, due_date = "2025-10-31", amount_gross = 10.00m, currency_code = "USD" },   //  0d -> Current, West
+            new { invoice_id = 103, customer_id = 1, due_date = "2025-10-30", amount_gross = 25.50m, currency_code = "USD" },   //  1d -> 1-30, East
+            new { invoice_id = 104, customer_id = 3, due_date = "2025-10-01", amount_gross = 74.50m, currency_code = "USD" },   // 30d -> 1-30, North
+            new { invoice_id = 105, customer_id = 2, due_date = "2025-09-30", amount_gross = 300.00m, currency_code = "USD" },  // 31d -> 31-60, West
+            new { invoice_id = 106, customer_id = 2, due_date = "2025-09-01", amount_gross = 934.50m, currency_code = "USD" },  // 60d -> 31-60, West
+            new { invoice_id = 107, customer_id = 3, due_date = "2025-08-31", amount_gross = 50.00m, currency_code = "USD" },   // 61d -> 61-90, North
+            new { invoice_id = 108, customer_id = 1, due_date = "2025-08-01", amount_gross = 400.00m, currency_code = "USD" }   // 91d -> 90+, East
         ];
         object[] customers = includeCollidingNames
             ? [new { customer_id = 1, city_id = 10, name = "Alpha Co" }, new { customer_id = 2, city_id = 20, name = "Beta Co" }, new { customer_id = 3, city_id = 30, name = "Gamma Co" }]

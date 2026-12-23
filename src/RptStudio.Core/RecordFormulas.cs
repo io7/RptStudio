@@ -135,6 +135,18 @@ internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateT
     private DateTime EvaluatedAt { get; init; } = StartedAt;
     internal string LocalTimeText => EvaluatedAt.ToString("T", CultureInfo.CurrentCulture);
 
+    // The clock as one value, for a date or time that the print engine formats itself.
+    internal DateTime Moment
+    {
+        get
+        {
+            var stored = PrintDateAndTime.From(Stored);
+            var date = Date ?? (stored.Date == null ? DateOnly.FromDateTime(StartedAt) : DateOnly.Parse(stored.Date, CultureInfo.InvariantCulture));
+            var time = Time ?? (stored.Time == null ? TimeOnly.FromDateTime(StartedAt) : TimeOnly.Parse(stored.Time, CultureInfo.InvariantCulture));
+            return date.ToDateTime(time);
+        }
+    }
+
     internal static PrintClock Read(JsonElement input = default, SavedReportClock? stored = null, DateTime? startedAt = null)
     {
         var evaluatedAt = DateTime.Now;

@@ -292,6 +292,7 @@ internal static class PrintData
         if (aliases.Length == 1 && required.Length == 1 && report.TableLinks.Count == 0 &&
             tables[required[0]].Columns.Cast<DataColumn>().All(c => !c.ColumnName.Contains('.')))
             return tables[required[0]];
+        var lacking = PrintMissingColumns.In(tables, report);
 
         foreach (var key in report.TableLinks.SelectMany(l => new[] { (Table: l.SourceTable, Column: l.SourceColumn), (Table: l.TargetTable, Column: l.TargetColumn) }).Distinct())
             if (tables.TryGetValue(key.Table, out var table) && table.Rows.Count > 0 && !table.Columns.Contains(key.Column))
@@ -319,6 +320,7 @@ internal static class PrintData
         }
         var joined = LinkedTables.Join(report.TableLinks, required, tables, remainingCells, maxRows);
         remainingCells -= (long)joined.Rows.Count * Math.Max(1, joined.Columns.Count);
+        PrintMissingColumns.Note(joined, lacking);
         return joined;
     }
 

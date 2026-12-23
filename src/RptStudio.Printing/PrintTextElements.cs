@@ -132,10 +132,10 @@ internal sealed class PrintTextElements
 
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
     // culture (RdlCulture), so the whole rewrite runs in the invariant one.
-    internal string Rewrite(ReportDefinition report, ReportLayout? layout, string rdl) =>
-        RdlCulture.Convert(() => RewriteRdl(report, layout, rdl));
+    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl) =>
+        RdlCulture.Convert(() => RewriteRdl(report, layout, printed, rdl));
 
-    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, string rdl)
+    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl)
     {
         if (layout == null || !scopes.TryGetValue(layout, out var names)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -193,7 +193,11 @@ internal sealed class PrintTextElements
                             fields.Add(reference, column);
                         // Text beside the reference selects the converter's joined date/number
                         // display and HTML escaping for the actual field or parameter value.
-                        string field = FieldValue(null, run.Text + "</span>", fields, groups, report.ReportComments, report.ReportTitle, parameters, format, e => HtmlValue(null, e));
+                        // A bare name is the special field, also when a parameter or a column shares it.
+                        bool special = PrintSpecialFields.IsName(reference);
+                        string field = FieldValue(null, run.Text + "</span>", special ? [] : fields, groups, report.ReportComments, report.ReportTitle,
+                            special ? [] : parameters, format, e => HtmlValue(null, e));
+                        if (PrintSpecialFields.Moment(reference, layout, printed, format(reference)) is { } moment) field = $"={HtmlValue(null, moment)} & \"</span>\"";
                         // The converter has already removed row-dependent fields from the no-record copy.
                         // Keep that decision for other embedded fields and supply this named field at print time.
                         string? blank = null;

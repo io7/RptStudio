@@ -117,24 +117,27 @@ internal static class PrintRunningTotalNames
     }
 
     // Inline fields in a caption use the same print names as placed fields.
+    private static TextObject Caption(TextObject text, Dictionary<string, string> aliases) =>
+        !text.Text.Contains("{#", StringComparison.Ordinal) ? text
+            : RenameFields(text, aliases.Keys.Max(name => name.Length) + 1,
+                source => source.StartsWith('#') && aliases.TryGetValue(source[1..], out string? alias) ? "#" + alias : null);
+
     // Offsets are in the original text. Keep each replacement together in the
     // run that opens it and move the following paragraphs by its length change.
-    private static TextObject Caption(TextObject text, Dictionary<string, string> aliases)
+    internal static TextObject RenameFields(TextObject text, int longest, Func<string, string?> rename)
     {
         string source = text.Text;
-        if (!source.Contains("{#", StringComparison.Ordinal)) return text;
         var rewritten = new StringBuilder(source.Length);
         var offsets = new int[source.Length + 1];
-        int maxName = aliases.Keys.Max(name => name.Length);
         int pos = 0;
         while (pos < source.Length)
         {
-            if (source[pos] == '{' && pos + 1 < source.Length && source[pos + 1] == '#')
+            if (source[pos] == '{')
             {
-                int end = source.IndexOf('}', pos + 2, Math.Min(source.Length - pos - 2, maxName + 1));
-                if (end >= 0 && aliases.TryGetValue(source[(pos + 2)..end], out string? alias))
+                int end = source.IndexOf('}', pos + 1, Math.Min(source.Length - pos - 1, longest + 1));
+                if (end >= 0 && rename(source[(pos + 1)..end]) is { } alias)
                 {
-                    rewritten.Append("{#").Append(alias).Append('}');
+                    rewritten.Append('{').Append(alias).Append('}');
                     while (pos <= end) offsets[++pos] = rewritten.Length;
                     continue;
                 }
@@ -147,7 +150,7 @@ internal static class PrintRunningTotalNames
 
         if (text.Runs.Count > 0 && string.Concat(text.Runs.Select(r => r.Text)) != source ||
             text.Paragraphs.Any(p => (uint)p.Start > (uint)source.Length))
-            throw new InvalidDataException($"Cannot match the formatting of {text.Name} to its running total.");
+            throw new InvalidDataException($"Cannot match the formatting of {text.Name} to its fields.");
         var runs = new List<TextRun>();
         int start = 0;
         foreach (var run in text.Runs)
@@ -165,7 +168,6 @@ internal static class PrintRunningTotalNames
         };
 
         Dictionary<string, T> RenameKeys<T>(Dictionary<string, T> formats) => formats.ToDictionary(
-            p => p.Key.StartsWith('#') && aliases.TryGetValue(p.Key[1..], out string? alias) ? "#" + alias : p.Key,
-            p => p.Value, formats.Comparer);
+            p => rename(p.Key) ?? p.Key, p => p.Value, formats.Comparer);
     }
 }
