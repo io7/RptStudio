@@ -485,6 +485,70 @@ impl Expansion<'_, '_> {
         Ok(())
     }
 
+    // Name what the print's own report engine evaluates differently, so that the print uses this one.
+    fn note_operation(&mut self, code: u8, left: &Node, right: &Node) {
+        if self.bindings.is_none() {
+            return;
+        }
+        let literal = |node: &Node| matches!(node.kind, NodeKind::Str(_));
+        // The report engine handles equality with a literal itself.
+        let compares = matches!(
+            code,
+            op::LT
+                | op::GT
+                | op::GE
+                | op::LE
+                | op::IN
+                | op::STARTS_WITH
+                | op::CASE_EQ
+                | op::CASE_NE
+        ) || matches!(code, op::EQ | op::NE) && !literal(left) && !literal(right);
+        let mut is_text = |node: &Node| {
+            super::script_result_type(node, self.lookup, &mut self.variable_types).to_scalar()
+                == ResultKind::String
+        };
+        let text_comparison = compares && (is_text(left) || is_text(right));
+        // The report engine also takes `%` for the remainder, whatever the divisor.
+        let zero_divisor = code == op::PERCENT
+            || matches!(code, op::SLASH | op::BACKSLASH | op::MOD)
+                && constant_value(right)
+                    .and_then(|v| v.as_number())
+                    .is_none_or(|n| n.round() == 0.0);
+        if let Some(bindings) = &mut self.bindings {
+            bindings.text_comparison |= text_comparison;
+            bindings.zero_divisor |= zero_divisor;
+        }
+    }
+
+    // A computed or invalid start or length in a text function. A valid constant needs no check.
+    fn note_text_function(&mut self, name: &str, args: &[Node]) {
+        if self.bindings.is_none() {
+            return;
+        }
+        let valid = |node: &Node, least: f64| {
+            constant_value(node)
+                .and_then(|v| v.as_number())
+                .is_some_and(|n| n >= least && n.fract() == 0.0)
+        };
+        let computed = match (name, args) {
+            ("left" | "right", [_, length]) => !valid(length, 0.0),
+            ("mid", [_, start]) | ("instrrev", [_, _, start, ..]) => !valid(start, 1.0),
+            ("mid", [_, start, length]) => !valid(start, 1.0) || !valid(length, 0.0),
+            // The start comes first. A text there is the shorter form without one.
+            ("instr", [first, _, _, ..]) => {
+                super::script_result_type(first, self.lookup, &mut self.variable_types)
+                    != ResultKind::String
+                    && !valid(first, 1.0)
+            }
+            _ => false,
+        };
+        if let Some(bindings) = &mut self.bindings {
+            bindings.computed_position |= computed;
+            // The report engine has no StrCmp.
+            bindings.text_comparison |= name == "strcmp";
+        }
+    }
+
     fn format_concatenated_currency(&mut self, node: &mut Node) {
         let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
         if let Some(bindings) = &mut self.bindings {
@@ -654,6 +718,7 @@ impl Expansion<'_, '_> {
                     if rpt_formula::is_record_nav(&key) {
                         return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
                     }
+                    self.note_text_function(&key, args);
                     if matches!(key.as_str(), "totext" | "cstr") {
                         self.check_numeric_text(args)?;
                         return Ok(());
@@ -891,6 +956,7 @@ impl Expansion<'_, '_> {
             NodeKind::Binary { op, left, right } => {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
+                self.note_operation(*op, left, right);
                 if *op == op::AMP {
                     self.format_concatenated_currency(left);
                     self.format_concatenated_currency(right);

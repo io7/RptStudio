@@ -108,6 +108,7 @@ internal static class PrintConditionalFormats
             internal bool SuppressEmptyCounter { get; set; }
             internal bool PopulationStatistic { get; set; }
             internal string? RecordErrorExpression { get; set; }
+            internal bool RecordErrorValue { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
             internal bool Suppressed { get; set; }
             internal string? SuppressedExpression { get; set; }
@@ -201,6 +202,13 @@ internal static class PrintConditionalFormats
 
         internal void MarkRecordError(FieldObject obj, string column) =>
             MarkRecordErrorExpression(obj, $"Fields!{column}.Value");
+
+        // The field's own value is the error, or an empty text.
+        internal void MarkRecordErrorValue(FieldObject obj)
+        {
+            MarkRecordErrorExpression(obj, "");
+            Target(obj).RecordErrorValue = true;
+        }
 
         internal void MarkRecordErrorExpression(FieldObject obj, string expression)
         {
@@ -480,6 +488,8 @@ internal static class PrintConditionalFormats
                         hiddenValue.Value = $"=IIF({hideWhen}, Nothing, {ValueExpression(hiddenValue)})";
                     if (target.RecordErrorExpression is string input && style.Parent is { Name.LocalName: "Textbox" } site)
                     {
+                        if (target.RecordErrorValue && site.Element(ns + "Value") is { } own)
+                            input = $"IIf(({ValueExpression(own)}) = \"\", Nothing, {ValueExpression(own)})";
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");
@@ -741,6 +751,15 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        // The formula engine decides a suppression that the report engine compares, divides or cuts text for differently.
+        // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
+        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && PrintScripts.MayNeedOperations(r.Formula.Text)).ToArray();
+        var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
+            .Where(p => PrintScripts.NeedsOperations(p.Second)).Select(p => p.First.Id).ToHashSet();
+        // The parameters here are the main report's. A subreport has its own values for each placement.
+        var comparedSuppression = suppressions.Where(r => writtenSuppression.Contains(r.Id) && (mainReport ||
+            !PrintGroupSelection.Dependencies(r.Formula, layout.Formulas, layout.Functions).Any(c => c.References.Any(input => input.Name.StartsWith('?')))))
+            .Select(r => r.Id).ToHashSet();
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
@@ -1024,6 +1043,7 @@ internal static class PrintConditionalFormats
                     var row = batch[r];
                     var answers = evaluated[r];
                     foreach (var (key, answer) in answers) NoteError(row, offset + r + 1, key, answer);
+                    comparedSuppression.RemoveWhere(key => answers.GetValueOrDefault(key) is null or { Error: not null, NativeError: false });
                     foreach (var element in elementTargets) row[element.Column!] = element.OpenSpan(answers);
                     foreach (var (obj, rule, key, primary, secondary) in objectColumns)
                     {
@@ -1096,6 +1116,7 @@ internal static class PrintConditionalFormats
             }
         }
 
+        rendererSuppression.ExceptWith(comparedSuppression);
         // Preserve the converter's own print-time handling if no row supplied a usable result.
         objectColumns.RemoveAll(column => !resolved.Contains(column.Key));
         // Bind synthetic columns onto model objects (apply colors first, then style tokens).
@@ -1197,7 +1218,7 @@ internal static class PrintConditionalFormats
             }
             return first;
         }
-        foreach (var group in sectionColumns.Where(item => !rendererSuppression.Contains(item.Key)).GroupBy(x => x.FileIndex))
+        foreach (var group in sectionColumns.Where(item => !rendererSuppression.Contains(item.Key) || writtenSuppression.Contains(item.Key)).GroupBy(x => x.FileIndex))
         {
             int idx = group.Key;
             var oldSection = report.Sections[idx];
@@ -1208,7 +1229,8 @@ internal static class PrintConditionalFormats
             foreach (var item in group)
             {
                 string field = "{" + item.Column + "}";
-                if (item.Rule.Property == "SectionBackColor") backFormula = field;
+                if (rendererSuppression.Contains(item.Key)) suppressFormula = suppressFormula == null ? null : ReportEngineFormulas.Write(suppressFormula, layout.Inputs);
+                else if (item.Rule.Property == "SectionBackColor") backFormula = field;
                 else if (item.Rule.Property == "SectionSuppress")
                 {
                     if (unresolvedSectionHooks.Contains(item.Key))

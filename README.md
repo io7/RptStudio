@@ -192,6 +192,10 @@ For a main report with a saved date or numeric parameter range, **Print preview*
 
 Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomers.json](tests/fixtures/RangeCustomers.json) to try it. The saved interval includes customer 10 and excludes customer 20. Preview JSON can also supply named main-report parameters, for example `"parameters": {"Customer interval": {"lower": 18, "upper": 20, "includeUpper": true}}`. A range prompt that accepts several values can take an array of intervals and single values, for example `[{"lower": "Bea", "upper": "Cia"}, "Ada"]`. In **Report parameters**, use **Add value**, **Add range** and **Remove** to change that list. In a record selection formula, both `{field} In {?param}` and `{field} = {?param}` keep the rows that match one of the values or fall inside one of the ranges. To exclude them, write `Not ({field} In {?param})`. Scalar parameters accept a number, string or Boolean.
 
+Text compares the same way in a single value, a list, a range, a `Case` and a parameter. The report option **Database Server is Case-Insensitive** decides whether `ADA` equals `Ada`, and trailing spaces never count. The rule holds in record and group selection, formulas, conditional formats, running totals and cross-tabs, and it does not depend on the language of the computer. `InStr` and `StrCmp` tell upper and lower case apart unless you ask them not to.
+
+If a formula divides by zero, **Print preview** stops and names the formula and the row, for example `@Margin on row 2: Division by zero.` Test the divisor first, as in `If {order.cost} = 0 Then 0 Else {order.profit} / {order.cost}`. A start position below 1 or a negative length in `Mid`, `Left`, `Right` or `InStr` stops the print in the same way.
+
 ## Formula Workshop
 
 Double-click a field, function or operator to insert it at the cursor. You can also select it and press Enter or choose **Insert**. Formula Workshop and the Format Editor's conditional formulas use the fields and custom functions from the active report or subreport. On a narrow screen, select **Report Fields**, **Functions** or **Operators** above the list.
@@ -301,7 +305,7 @@ If a grouping or number format formula reads a prompt such as `{?Area}`, put `"p
 
 In Visual Studio and VS Code, you can also supply the tables for the selected report under `tables`. Use the aliases and link columns shown in **Report tables and links**. Each input table and each join must fit within 5,000 rows. Both the input and the joined rows must fit within 1 MiB of JSON. For the browser editor, supply flat rows.
 
-The grid applies supported record selection formulas before it calculates totals. When you preview a subreport grid on its own, supply the child’s rows or tables directly. If its filter needs a link from the parent, put the value in `parameters`, for example `"parameters": {"Pm-customer.customer_id": 417}`. The grid asks for a missing key before it calculates totals. If the selection compares a field with a text range, use **Print preview** to check the result.
+The grid applies supported record selection formulas before it calculates totals. When you preview a subreport grid on its own, supply the child’s rows or tables directly. If its filter needs a link from the parent, put the value in `parameters`, for example `"parameters": {"Pm-customer.customer_id": 417}`. The grid asks for a missing key before it calculates totals.
 
 For a cross-tab grouped by day, supply dates as `YYYY-MM-DD`. The grid and printed report sort date fields in calendar order. By default, the labels use the computer’s short date format. Text fields still sort as text.
 

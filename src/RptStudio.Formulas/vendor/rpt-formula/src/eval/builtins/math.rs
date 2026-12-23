@@ -1,7 +1,7 @@
 //! Math and array-aggregate builtins.
 
 use super::{arg, map_numeric, mismatch, num_arg, opt_num};
-use crate::eval::{EvalError, Value};
+use crate::eval::{EvalContext, EvalError, Value};
 
 /// The math and array-aggregate builtins. Wrapped by [`super::Builtin::Math`] in the dispatch table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +34,12 @@ pub(super) enum MathFn {
 }
 
 /// Handle a math/aggregate builtin (routed here from [`super::call`]).
-pub(super) fn call(b: MathFn, name: &str, args: &[Value]) -> Result<Value, EvalError> {
+pub(super) fn call(
+    b: MathFn,
+    name: &str,
+    args: &[Value],
+    ctx: &dyn EvalContext,
+) -> Result<Value, EvalError> {
     use MathFn as B;
     match b {
         B::Abs => map_numeric(name, args, 0, f64::abs),
@@ -99,7 +104,7 @@ pub(super) fn call(b: MathFn, name: &str, args: &[Value]) -> Result<Value, EvalE
         B::Tan => Ok(Value::Number(num_arg(name, args, 0)?.tan())),
         B::Atn => Ok(Value::Number(num_arg(name, args, 0)?.atan())),
         // Array forms only; record-set aggregation needs the data pipeline.
-        B::Minimum | B::Maximum | B::Sum | B::Average | B::Count => aggregate(b, name, args),
+        B::Minimum | B::Maximum | B::Sum | B::Average | B::Count => aggregate(b, name, args, ctx),
         B::UBound => match arg(name, args, 0)? {
             Value::Array(a) => Ok(Value::Number(a.len() as f64)),
             v => Err(mismatch(name, v)),
@@ -125,7 +130,12 @@ fn opt_multiple(name: &str, args: &[Value]) -> Result<f64, EvalError> {
 
 /// `Minimum`/`Maximum`/`Sum`/`Average`/`Count` over an array argument. The record-set forms
 /// (`Sum({field}, {group})`) need the data pipeline and are reported as such.
-fn aggregate(builtin: MathFn, name: &str, args: &[Value]) -> Result<Value, EvalError> {
+fn aggregate(
+    builtin: MathFn,
+    name: &str,
+    args: &[Value],
+    ctx: &dyn EvalContext,
+) -> Result<Value, EvalError> {
     // Min/Max accept a range directly — its bounds are the extremes.
     if let [Value::Range { lo, hi, .. }] = args {
         if matches!(builtin, MathFn::Minimum | MathFn::Maximum) {
@@ -150,7 +160,7 @@ fn aggregate(builtin: MathFn, name: &str, args: &[Value]) -> Result<Value, EvalE
         MathFn::Minimum | MathFn::Maximum => {
             let mut best = non_null[0];
             for v in &non_null[1..] {
-                let ord = crate::eval::compare(v, best)?;
+                let ord = crate::eval::compare(v, best, ctx)?;
                 if (builtin == MathFn::Minimum && ord.is_lt())
                     || (builtin == MathFn::Maximum && ord.is_gt())
                 {

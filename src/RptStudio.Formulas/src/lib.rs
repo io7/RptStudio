@@ -1,5 +1,6 @@
 mod basic;
 mod culture;
+mod divisions;
 mod functions;
 mod print_state;
 mod ranges;
@@ -71,6 +72,9 @@ struct GroupField {
 struct Bindings {
     numeric_text: bool,
     array_operation: bool,
+    text_comparison: bool,
+    zero_divisor: bool,
+    computed_position: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
     assigned_names: HashSet<String>,
@@ -125,6 +129,11 @@ struct Request {
     #[serde(default, rename = "printModifications")]
     print_modifications: Vec<Option<SavedReportClock>>,
     nulls: Option<FormulaNulls>,
+    // The report's case option. Text comparisons follow it, and none is made without it.
+    #[serde(rename = "ignoreCase")]
+    ignore_case: Option<bool>,
+    #[serde(default, rename = "printIgnoreCase")]
+    print_ignore_case: Vec<Option<bool>>,
     #[serde(default, rename = "printNulls")]
     print_nulls: Vec<Option<FormulaNulls>>,
     #[serde(default, rename = "printScripts")]
@@ -175,6 +184,7 @@ struct Row<'a> {
     has_group_order: bool,
     selections: Option<&'a SelectionText>,
     nulls: Option<&'a FormulaNulls>,
+    ignore_case: Option<bool>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -267,7 +277,54 @@ impl Row<'_> {
     }
 }
 
+// The host orders text, so that a formula and the print's own ranges share one definition: trailing
+// spaces do not count, and case counts only when the report heeds it.
+#[cfg(target_arch = "wasm32")]
+fn compare_text(left: &str, right: &str, ignore_case: bool) -> std::cmp::Ordering {
+    #[link(wasm_import_module = "rptstudio")]
+    unsafe extern "C" {
+        fn compare_text(
+            left: *const u8,
+            left_length: usize,
+            right: *const u8,
+            right_length: usize,
+            ignore_case: u32,
+        ) -> i32;
+    }
+    // SAFETY: the host reads the two strings and returns. It keeps no pointer.
+    let order = unsafe {
+        compare_text(
+            left.as_ptr(),
+            left.len(),
+            right.as_ptr(),
+            right.len(),
+            u32::from(ignore_case),
+        )
+    };
+    order.cmp(&0)
+}
+
+// Native tests have no host. They get the same rule in plain character order.
+#[cfg(not(target_arch = "wasm32"))]
+fn compare_text(left: &str, right: &str, ignore_case: bool) -> std::cmp::Ordering {
+    let (left, right) = (left.trim_end_matches(' '), right.trim_end_matches(' '));
+    if ignore_case {
+        left.to_lowercase().cmp(&right.to_lowercase())
+    } else {
+        left.cmp(right)
+    }
+}
+
 impl EvalContext for Row<'_> {
+    fn compare_text(&self, left: &str, right: &str) -> Option<std::cmp::Ordering> {
+        self.ignore_case
+            .map(|ignore_case| compare_text(left, right, ignore_case))
+    }
+
+    fn ignores_text_case(&self) -> bool {
+        self.ignore_case == Some(true)
+    }
+
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
         self.variables(scope, name)?
             .borrow()
@@ -319,7 +376,8 @@ impl EvalContext for Row<'_> {
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
         if let Some(query) = name.strip_prefix(ranges::QUERY) {
             let argument = self.range_argument.take()?;
-            return match ranges::query(query, argument) {
+            let text = |a: &str, b: &str| self.compare_text(a, b).unwrap_or_else(|| a.cmp(b));
+            return match ranges::query(query, argument, &text) {
                 Ok(value) => Some(value),
                 Err(message) => {
                     self.error.borrow_mut().get_or_insert(message.into());
@@ -597,7 +655,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
         NullTreatment::Exception
     };
     let result = eval_with(ast, row, nulls).map_err(|error| RowError {
-        native: matches!(error, EvalError::Formula(_)),
+        native: matches!(error, EvalError::Formula(_) | EvalError::DivideByZero),
         message: error.to_string(),
     })?;
     Ok(match (formula.result_kind, result) {
@@ -988,6 +1046,7 @@ fn check(
     let custom = formula.function_name.as_deref();
     let (mut ast, mut diagnostics, scopes, offsets) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
+    let zero_division = divisions::reached(&ast, formula, &offsets);
     let record_layout = record_layout::analyze(&ast, formula.basic, functions);
     let lookup = |kind, name: &str| {
         types
@@ -1073,7 +1132,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -1165,6 +1224,11 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                     .print_nulls
                     .get(script.scope)
                     .and_then(Option::as_ref),
+                ignore_case: request
+                    .print_ignore_case
+                    .get(script.scope)
+                    .copied()
+                    .flatten(),
                 values,
                 shared: Some(&state.shared),
                 globals: Some(
@@ -1226,6 +1290,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             selections: request.selections.as_ref(),
             modification: request.modification.as_ref(),
             nulls: request.nulls.as_ref(),
+            ignore_case: request.ignore_case,
             values: row_values(record)?,
             shared: None,
             globals: None,
@@ -1290,7 +1355,7 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
 }
 
 // Each .NET preview owns its own Wasm instance. Only these two bounded, linear
-// memory buffers cross the boundary. The module has no host imports.
+// memory buffers cross the boundary. Its one host import orders two strings.
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };

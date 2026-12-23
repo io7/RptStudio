@@ -30,6 +30,49 @@ pub(super) enum StringFn {
     Asc,
 }
 
+/// A whole number that is at least `least`. A computed one may carry a rounding error.
+fn whole(n: f64, least: f64, message: &str) -> Result<usize, EvalError> {
+    let nearest = n.round();
+    if (n - nearest).abs() > 1e-9 || nearest < least {
+        return Err(EvalError::Formula(message.into()));
+    }
+    Ok(nearest as usize)
+}
+
+/// A 1-based start position. Crystal stops the formula at any other number.
+fn start_position(n: f64) -> Result<usize, EvalError> {
+    whole(n, 1.0, "Start position is less than 1 or not an integer.")
+}
+
+/// The number of characters to take. Crystal stops the formula at any other number.
+fn text_length(n: f64) -> Result<usize, EvalError> {
+    whole(
+        n,
+        0.0,
+        "String length is less than 0 or not an integer.",
+    )
+}
+
+/// The two texts of a search. A compare argument of 1 ignores case; the default heeds it.
+fn without_case(hay: String, needle: String, args: &[Value], compare: usize) -> (String, String) {
+    if opt_num(args, compare) != Some(1.0) {
+        return (hay, needle);
+    }
+    // One character stays one, so that a position in the folded text is one in the original.
+    let fold = |text: String| -> String {
+        text.chars()
+            .map(|c| {
+                let mut lower = c.to_lowercase();
+                match (lower.next(), lower.next()) {
+                    (Some(single), None) => single,
+                    _ => c,
+                }
+            })
+            .collect()
+    };
+    (fold(hay), fold(needle))
+}
+
 /// Handle a string builtin (routed here from [`super::call`]).
 pub(super) fn call(b: StringFn, name: &str, args: &[Value]) -> Result<Value, EvalError> {
     use StringFn as B;
@@ -43,12 +86,12 @@ pub(super) fn call(b: StringFn, name: &str, args: &[Value]) -> Result<Value, Eva
         B::TrimRight => Ok(Value::Str(str_arg(name, args, 0)?.trim_end().to_string())),
         B::Left => {
             let s = str_arg(name, args, 0)?;
-            let n = num_arg(name, args, 1)?.max(0.0) as usize;
+            let n = text_length(num_arg(name, args, 1)?)?;
             Ok(Value::Str(s.chars().take(n).collect()))
         }
         B::Right => {
             let s = str_arg(name, args, 0)?;
-            let n = num_arg(name, args, 1)?.max(0.0) as usize;
+            let n = text_length(num_arg(name, args, 1)?)?;
             let chars: Vec<char> = s.chars().collect();
             Ok(Value::Str(
                 chars[chars.len().saturating_sub(n)..].iter().collect(),
@@ -56,26 +99,26 @@ pub(super) fn call(b: StringFn, name: &str, args: &[Value]) -> Result<Value, Eva
         }
         B::Mid => {
             let s = str_arg(name, args, 0)?;
-            let start = (num_arg(name, args, 1)?.max(1.0) as usize) - 1; // 1-based
-            let it = s.chars().skip(start);
+            let start = start_position(num_arg(name, args, 1)?)?;
+            let it = s.chars().skip(start - 1);
             Ok(Value::Str(match args.get(2) {
-                Some(v) => it
-                    .take(v.as_number().map(|n| n.max(0.0) as usize).unwrap_or(0))
-                    .collect(),
+                Some(_) => it.take(text_length(num_arg(name, args, 2)?)?).collect(),
                 None => it.collect(),
             }))
         }
         B::InStr => {
-            // InStr(hay, needle) or InStr(start, hay, needle) — 1-based, 0 = absent.
-            let (start, hay, needle) = if args.first().and_then(Value::as_number).is_some() {
+            // InStr(hay, needle[, compare]) or InStr(start, hay, needle[, compare]) — 1-based, 0 = absent.
+            let (start, hay, needle, compare) = if args.first().and_then(Value::as_number).is_some() {
                 (
-                    num_arg(name, args, 0)?.max(1.0) as usize - 1,
+                    start_position(num_arg(name, args, 0)?)? - 1,
                     str_arg(name, args, 1)?,
                     str_arg(name, args, 2)?,
+                    3,
                 )
             } else {
-                (0, str_arg(name, args, 0)?, str_arg(name, args, 1)?)
+                (0, str_arg(name, args, 0)?, str_arg(name, args, 1)?, 2)
             };
+            let (hay, needle) = without_case(hay, needle, args, compare);
             let hay_chars: Vec<char> = hay.chars().collect();
             let hay_tail: String = hay_chars.iter().skip(start).collect();
             Ok(Value::Number(match hay_tail.find(needle.as_str()) {
@@ -86,13 +129,13 @@ pub(super) fn call(b: StringFn, name: &str, args: &[Value]) -> Result<Value, Eva
         }
         B::InStrRev => {
             // Last occurrence of `needle` in `hay`, 1-based (0 = absent). Optional `start`
-            // (1-based) caps the search to `hay[..start]`.
-            let hay = str_arg(name, args, 0)?;
-            let needle = str_arg(name, args, 1)?;
+            // (1-based) caps the search to `hay[..start]`. -1, the documented default, is the end.
+            let (hay, needle) =
+                without_case(str_arg(name, args, 0)?, str_arg(name, args, 1)?, args, 3);
             let hay_chars: Vec<char> = hay.chars().collect();
             let end = match opt_num(args, 2) {
-                Some(n) => (n.max(0.0) as usize).min(hay_chars.len()),
-                None => hay_chars.len(),
+                Some(n) if n != -1.0 => start_position(n)?.min(hay_chars.len()),
+                _ => hay_chars.len(),
             };
             let window: String = hay_chars[..end].iter().collect();
             Ok(Value::Number(match window.rfind(needle.as_str()) {

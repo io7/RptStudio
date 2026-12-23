@@ -89,6 +89,10 @@ internal static partial class PrintScripts
         !check.Identifiers.Any(t => t is "currentfieldvalue" or "whilereadingrecords" or "whileprintingrecords") &&
         check.References.All(r => r.Name.StartsWith('@') && layout.Formulas.ContainsKey(r.Name[1..]) && !r.After && r.Summary == null);
 
+    internal static bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) ||
+        FormulaDependencies.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
+        check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
+
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
     internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
@@ -132,12 +136,12 @@ internal static partial class PrintScripts
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
-            bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) ||
-                FormulaDependencies.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
-                check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
+            bool checkOperations = sources.Any(MayNeedOperations);
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
-            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
+            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false) =>
+                NeedsOperations(check) || NeedsCrystalTypes(check, convertNulls, currencyResult);
+            bool NeedsCrystalTypes(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
             {
                 // Check the individual expression when only a subscript or typed concatenation enabled parsing.
                 if (!checkScripts) return check.ArrayOperation || check.NumericText;
@@ -151,11 +155,12 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            if (checkScripts || checkCurrencyText || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkCurrencyText || checkOperations || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var crystalTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var printOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var interpretAfterRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -170,6 +175,7 @@ internal static partial class PrintScripts
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
+                    if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency")) crystalTypes.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
                         if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);
@@ -178,6 +184,7 @@ internal static partial class PrintScripts
                 }
                 // A caller needs every callee's context. Linked parameters are bound for each child invocation.
                 IncludeCallers(interpret);
+                IncludeCallers(crystalTypes);
                 IncludeCallers(printOnly);
                 interpret.ExceptWith(printOnly);
                 // Retrieval writes these values to the current row before ordinary formula projection.
@@ -220,21 +227,42 @@ internal static partial class PrintScripts
                     if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (NeedsRecordInterpreter(filter) || references.Any(interpret.Contains)))
                     {
-                        string name = "RptStudioRecordSelection";
+                        string name = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains) ? "RptStudioRecordSelection" : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
                         definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
                         string helper = "{@" + name + "}";
-                        definition.RecordSelectionFormula = link == null ? helper : link + " And " + helper;
+                        definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
                     }
+                    else definition.RecordSelectionFormula = ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs);
                 }
+                foreach (var field in fields.Where(f => printOnly.Contains(f.Name)))
+                    field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
+                        : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
                 if (interpret.Count > 0) needsInterpreter.Add(definition, interpret);
             }
+            foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
+                obj.SuppressFormula = ReportEngineFormulas.Write(obj.SuppressFormula!, scope.Inputs);
             foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
                 if (sub.Report != null && scope.Subreports.FirstOrDefault(s => s.Id.Split('/')[^1] ==
                     sub.SubdocumentIndex.ToString(CultureInfo.InvariantCulture)) is { } child) Visit(sub.Report, child.Layout);
         }
     }
+
+    // The report engine orders text by the machine's culture, heeds case and trailing spaces in some forms and drops
+    // others. It also prints the infinity sign for a division by zero and loses rows after an invalid text position.
+    internal static bool NeedsOperations(FormulaEngine.Check check) =>
+        check.Error == null && (check.TextComparison || check.ZeroDivisor || check.ComputedPosition);
+
+    internal static bool MayNeedOperations(string source) => OperationToken().Matches(source).Any(m => m.Groups[1].Success);
+
+    internal static IEnumerable<int> PercentSigns(string source) =>
+        OperationToken().Matches(source).Where(m => m.Groups[1].Value == "%").Select(m => m.Index);
+
+    // Skip quoted literals, comments and field references, as for the scripts below.
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|select|mid|left|right|instr|instrrev|strcmp)\b)""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OperationToken();
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue|timeserial)(?=\s*\())\b)""",

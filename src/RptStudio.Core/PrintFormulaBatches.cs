@@ -122,6 +122,7 @@ internal static partial class FormulaEngine
                 rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(), rules = Array.Empty<Rule>(),
                 reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText,
                 fixedPrint = printClock.Stored, preferInputs = true, printScripts = scripts, printNulls,
+                printIgnoreCase = scopes.Select(s => s.Inputs?.IgnoreTextCase),
                 printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions),
                 printSelections = scopes.Select(s => s.Selections), events = batch, culture = FormulaCulture.Current,
                 printState, saveValues

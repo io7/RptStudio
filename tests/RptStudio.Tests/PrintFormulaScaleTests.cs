@@ -71,7 +71,7 @@ public sealed class PrintFormulaScaleTests
                 "If RecordNumber = 700 Then 1 / 0 > 0 Else n <> 800", "Crystal")
         ]);
         var warning = Assert.Single(printed.Warnings);
-        Assert.Contains("division by zero", warning);
+        Assert.Contains("Division by zero.", warning);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
         var names = new List<string>();
         foreach (var page in pdf.GetPages())

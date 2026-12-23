@@ -304,7 +304,7 @@ public sealed class CrossTabRecordSelectionTests
     }
 
     [Fact]
-    public async Task TextRangeSelectionRequiresThePrintComparison()
+    public async Task ATextRangeSelectsTheSamePaddedRowAsPrint()
     {
         var template = ReportDocument.Open(InvoiceAging).SetParameter(new("", "Create",
             Definition: new ParameterDefinition { Name = "Area", Type = "String", ValueKind = "Range" }));
@@ -312,11 +312,8 @@ public sealed class CrossTabRecordSelectionTests
         var doc = ReportDocument.Open(report);
         string json = Payload([Invoice(101, "2025-11-01", "West  ", 12.25m, 0m)],
             new { Area = new { lower = "West", upper = "West" } });
-        // Print ignores trailing spaces, whereas the grid interpreter compares ordinal strings.
         Assert.Contains("12.25", await RenderPageTextAsync(report, json));
-        var error = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, json));
-        Assert.Contains("Area", error.Message);
-        Assert.Contains("print preview", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(doc.PreviewCrossTab(Grid(doc).Id, json).Rows, row => row.Any(cell => cell.Contains("12.25", StringComparison.Ordinal)));
     }
 
     [Theory]

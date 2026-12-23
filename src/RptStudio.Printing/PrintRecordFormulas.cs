@@ -120,7 +120,9 @@ internal static class PrintRecordFormulas
                 if (field == selectionField)
                 {
                     string diagnostic = $"Record selection on row {index + 1}: {answer.Error}";
-                    if (!linkedSelection) throw new ArgumentException(diagnostic);
+                    // The report engine printed a selection that is here for its comparisons only, and can still take what this one does not.
+                    bool compared = selectionField.StartsWith("@" + ReportEngineFormulas.ComparedSelection, StringComparison.Ordinal);
+                    if (!linkedSelection && (answer.NativeError || !compared)) throw new ArgumentException(diagnostic);
                     if (answer.NativeError)
                     {
                         // Keep the row eligible for the actual parent link. Only an invocation

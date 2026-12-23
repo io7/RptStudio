@@ -298,7 +298,7 @@ impl<'c> Evaluator<'c> {
             return Ok(l);
         }
         let r = self.eval(right)?;
-        apply_binary(code, l, r)
+        apply_binary(code, l, r, self.ctx)
     }
 
     fn eval_if(

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model.Fields;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -131,8 +132,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         return this;
     }
 
-    private static int CompareText(string left, string right, bool ignoreCase) =>
-        string.Compare(left.TrimEnd(' '), right.TrimEnd(' '), ignoreCase, CultureInfo.InvariantCulture);
+    private static int CompareText(string left, string right, bool ignoreCase) => FormulaEngine.CompareText(left, right, ignoreCase);
 
     internal bool ContainsText(string value, bool ignoreCase)
     {

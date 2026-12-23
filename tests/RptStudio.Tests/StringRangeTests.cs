@@ -122,9 +122,10 @@ public sealed class StringRangeTests
     [Theory]
     [InlineData("""{"lower":null,"upper":null}""", "Empty,Space,Alpha,Delta")]
     [InlineData("""{"lower":"","upper":""}""", "Empty,Space")]
-    [InlineData("""{"lower":null,"upper":"B"}""", "Null,Missing,Empty,Space,Alpha")]
+    [InlineData("""{"lower":null,"upper":"B"}""", "Empty,Space,Alpha")]
     [InlineData("""{"lower":"a","upper":null}""", "Alpha,Delta")]
-    public async Task TextRangesKeepExistingNullAndEmptyValueBehavior(string range, string expected)
+    // A null ends the selection formula, as SP40 does for a number, so no range holds it.
+    public async Task TextRangesHoldEmptyTextButNoNull(string range, string expected)
     {
         var rows = JsonSerializer.Deserialize<JsonElement>("""
             [{"CustomerID":1,"CustomerName":null,"CustomerCity":"Null"},
