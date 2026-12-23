@@ -195,6 +195,23 @@ public sealed class PrintJobTests
         Assert.DoesNotContain("does not list", (await service.Print(pdf, new("Office", "Edges"))).Message);
     }
 
+    // Status flags from winspool.h. Seconds is how long the job has been in the queue.
+    [Theory]
+    [InlineData(0x40, 1, 0, false, 0, "is out of paper")] // The job itself says so.
+    [InlineData(0x12, 1, 0, false, 0, "reports an error")]
+    [InlineData(0, 3, 0x1, false, 2, "is paused")]
+    [InlineData(0, 3, 0x80, false, 2, "is offline")]
+    [InlineData(0, 1, 0, true, 2, "is offline")]
+    [InlineData(0, 1, 0x1, false, 0, null)] // A new job gets a moment.
+    [InlineData(0x10, 1, 0x10, false, 20, null)] // It prints, from another tray than the empty one.
+    [InlineData(0, 2, 0x10, false, 20, null)] // It waits for the job before it.
+    [InlineData(0, 1, 0x10010, false, 20, null)] // The printer warms up.
+    [InlineData(0, 1, 0x40000, false, 3, null)]
+    [InlineData(0, 1, 0x40000, false, 6, "needs attention")]
+    [InlineData(0, 1, 0x20000, false, 20, null)] // Low toner prints.
+    public void APrintersFlagIsAFailureOnlyWhenItStopsThisJob(int job, int position, int printer, bool useOffline, int seconds, string? expected) =>
+        Assert.Equal(expected, PrinterState.Trouble(job, position, printer, useOffline, TimeSpan.FromSeconds(seconds)));
+
     // 0 is an empty side.
     [Theory]
     [InlineData("1,2,3", 2, true, false, "1,2,3,1,2,3")]
@@ -283,6 +300,22 @@ public sealed class PrintJobTests
         Assert.Equal("problem", unreachable.State);
         Assert.Contains("can still print: the command cancel is missing", unreachable.Message);
         Assert.DoesNotContain("Nothing was printed", unreachable.Message);
+    }
+
+    [PrintServiceFact]
+    public async Task AMissingCommandNeverHidesWhereTheJobIs()
+    {
+        byte[] pdf = await PaperEdgeReport.Print(false);
+        using var service = new PrintService();
+        service.Remove("lpstat");
+        var untold = await service.Print(pdf, new("Office", "Edges"));
+        Assert.Equal("left", untold.State);
+        Assert.Contains("as job Office-1. RptStudio cannot tell how it ended", untold.Message);
+        Assert.Contains("Look in the print queue before you print again", untold.Message);
+        // Without the list of papers nothing is sent.
+        service.Remove("lpoptions");
+        await Assert.ThrowsAsync<NotPrintedException>(() => service.Print(pdf, new("Office", "Edges")));
+        Assert.Equal(1, service.Jobs);
     }
 
     [PrintServiceFact]

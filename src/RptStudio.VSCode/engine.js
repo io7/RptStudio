@@ -37,7 +37,8 @@ function run(command, file, request, token, newClocks) {
       if (!job) return stop('Report operation cancelled.');
       clearTimeout(timer);
       timer = setTimeout(() => stop(PRINT_TIMEOUT), 90000);
-      child.stdin.end();
+      // Pages that have not left the editor yet must not arrive after the user has cancelled.
+      if (child.stdin.writableLength) child.stdin.destroy(); else child.stdin.end();
     });
     child.on('error', err => { failure ??= new Error(err.code === 'ENOENT' ? 'Install the .NET 10 runtime and make dotnet available on PATH.' : err.message); });
     child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err.message); });

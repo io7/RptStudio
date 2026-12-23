@@ -98,28 +98,20 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
             {
                 foreach (int number in order)
                 {
-                    if (stop.IsCancellationRequested)
-                    {
-                        AbortDoc(device);
-                        return Removed();
-                    }
+                    if (stop.IsCancellationRequested) return Abort(device, printer, id);
                     Check(StartPage(device));
                     if (number > 0) DrawPage(device, sheet, pages, number, job.FitToPage);
                     Check(EndPage(device));
                 }
                 // The last moment at which nothing of the job has to leave the queue.
-                if (stop.IsCancellationRequested)
-                {
-                    AbortDoc(device);
-                    return Removed();
-                }
+                if (stop.IsCancellationRequested) return Abort(device, printer, id);
                 changes.Start();
                 Check(EndDoc(device));
             }
             catch (Win32Exception error)
             {
                 bool removed;
-                try { removed = JobStatus(printer, id) is not int status || (status & (JobDeleting | JobDeleted)) != 0; }
+                try { removed = Job(printer, id) is not { } listed || (listed.Status & (JobDeleting | JobDeleted)) != 0; }
                 finally { AbortDoc(device); }
                 return removed ? RemovedByOthers(id, job) : new("problem", $"Printing on {job.Printer} stopped before the whole report was sent: {Reason(error.NativeErrorCode)} Look at the printer for pages that came out.");
             }
@@ -141,6 +133,13 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
 
     private static PrintOutcome Removed() => new("cancelled",
         "Printing was cancelled. The job was removed from the print queue. Pages that had already reached the printer can still come out.");
+    private static PrintOutcome Abort(nint device, nint printer, int id)
+    {
+        if (AbortDoc(device) > 0) return Removed();
+        int refused = Marshal.GetLastPInvokeError();
+        return Job(printer, id) == null ? Removed() : NotCancelled(id, refused);
+    }
+    private static PrintOutcome NotCancelled(int id, int error) => new("problem", $"Job {id} could not be cancelled and can still print: {Reason(error)}");
     private static PrintOutcome RemovedByOthers(int id, PrintJob job) => new("cancelled",
         $"Job {id} was removed from the print queue of {job.Printer} before it was finished. The report is not printed, or only a part of it.");
     private static NotPrintedException Failure(string what, int? error = null) => new($"{what}: {Reason(error ?? Marshal.GetLastPInvokeError())}");
@@ -170,19 +169,24 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         var mode = Mode(printer, job.Printer, job.Settings);
         Set(mode, job, pages, byDriver ? job.Copies : 1);
         mode = Mode(printer, job.Printer, mode);
-        // The driver can correct a number that it said it could make, for example for this paper.
-        if (byDriver && job.Copies > 1 && (Field(mode, 86) != job.Copies || pages.Numbers.Length > 1 && (Field(mode, 100) == 1) != job.Collate))
+        // The driver can correct or drop a number that it said it could make, for example for this paper.
+        if (byDriver && job.Copies > 1 && (DriverCopies(mode) != job.Copies || pages.Numbers.Length > 1 && Collates(mode) != job.Collate))
         {
             byDriver = false;
             Set(mode, job, pages, 1);
             mode = Mode(printer, job.Printer, mode);
         }
         if (byDriver) return (mode, pages.Numbers);
-        const int duplex = 0x1000;
-        bool twoSided = (BinaryPrimitives.ReadInt32LittleEndian(mode.AsSpan(72)) & duplex) != 0 && Field(mode, 94) is 2 or 3;
+        if (DriverCopies(mode) > 1)
+            throw new NotPrintedException($"The printer {job.Printer} sets the number of copies to {DriverCopies(mode)} itself. Print one copy at a time, or choose another printer.");
+        bool twoSided = Has(mode, 0x1000) && Field(mode, 94) is 2 or 3;
         return (mode, PrintPages.Order(pages.Numbers, job.Copies, job.Collate, twoSided));
     }
 
+    // A value in the settings counts only when its flag is set: DM_COPIES, DM_COLLATE, DM_DUPLEX.
+    private static bool Has(byte[] mode, int field) => (BinaryPrimitives.ReadInt32LittleEndian(mode.AsSpan(72)) & field) != 0;
+    private static int DriverCopies(byte[] mode) => Has(mode, 0x100) ? Field(mode, 86) : 1;
+    private static bool Collates(byte[] mode) => Has(mode, 0x8000) && Field(mode, 100) == 1;
     private static short Field(byte[] mode, int offset) => BinaryPrimitives.ReadInt16LittleEndian(mode.AsSpan(offset));
 
     // Sets orientation, paper and copies in the printer's settings.
@@ -247,21 +251,21 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
 
     private PrintOutcome Watch(nint printer, int id, JobChanges changes, PrintJob job, PrintPages pages, string note, CancellationToken stop)
     {
-        const int inPrinter = 0x10, printed = 0x80, complete = 0x1000;
+        const int printed = 0x80, complete = 0x1000, ended = printed | complete | JobDeleting | JobDeleted;
         var moment = TimeSpan.FromSeconds(1);
         TimeSpan? gone = null;
         string sent = $"Sent to {job.Printer}: {pages.Summary}.";
         for (var clock = Stopwatch.StartNew(); ; changes.Wait(50))
         {
             // A finished job leaves the queue at once. Its last status then comes from the notifications alone.
-            int? listed = JobStatus(printer, id);
-            int status = (listed ?? 0) | changes.Read();
+            var listed = Job(printer, id);
+            int status = (listed?.Status ?? 0) | changes.Read();
             if ((status & printed) != 0)
                 return new("completed", $"Printed on {job.Printer}: {pages.Summary}. The print queue reports job {id} as printed.{note}");
             if ((status & complete) != 0)
                 return new("left", $"{sent} The print queue has sent job {id} to the printer. Check the pages there.{note}");
             if ((status & (JobDeleting | JobDeleted)) != 0) return RemovedByOthers(id, job);
-            if (listed is not int current)
+            if (listed is not { } current)
             {
                 // The last notification can arrive after the job has left.
                 gone ??= clock.Elapsed;
@@ -273,12 +277,11 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
                 if (SetJob(printer, id, 0, 0, 5)) return Removed(); // JOB_CONTROL_DELETE
                 int refused = Marshal.GetLastPInvokeError();
                 // The job can end while the user reaches for the button.
-                if (JobStatus(printer, id) == null) continue;
-                return new("problem", $"Job {id} could not be cancelled and can still print: {Reason(refused)}");
+                if (Job(printer, id) is not { } still || (still.Status & ended) != 0) continue;
+                return NotCancelled(id, refused);
             }
-            string? trouble = First(JobTroubles, current);
-            // A printer can report an empty tray or a low toner while it prints from another one. That only counts for a job that stands still.
-            if (trouble == null && (current & inPrinter) == 0 && clock.Elapsed > moment) trouble = PrinterTrouble(printer);
+            string? trouble = PrinterState.Trouble(current.Status, current.Position, Info(printer, 6, buffer => Marshal.ReadInt32(buffer)), // PRINTER_INFO_6
+                (Info(printer, 5, buffer => Marshal.ReadInt32(buffer, 2 * nint.Size)) & 0x400) != 0, clock.Elapsed); // PRINTER_ATTRIBUTE_WORK_OFFLINE
             if (trouble != null)
                 return new("problem", $"Not printed: {job.Printer} {trouble}. Job {id} waits in the print queue and prints when the problem is solved, unless you delete it there.");
             if (clock.Elapsed >= watch)
@@ -350,22 +353,6 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         }
     }
 
-    // What a status says about a job or a printer that does not print. The first match counts.
-    private static readonly (int Mask, string Text)[] JobTroubles =
-        [(0x40, "is out of paper"), (0x20, "is offline"), (0x400, "needs attention"), (0x202, "reports an error"), (0x1, "has paused the job")];
-    private static readonly (int Mask, string Text)[] PrinterTroubles =
-        [(0x1080, "is offline"), (0x10, "is out of paper"), (0x8, "has a paper jam"), (0x1, "is paused"), (0x540842, "needs attention")];
-    private static string? First((int Mask, string Text)[] troubles, int status) => troubles.FirstOrDefault(t => (t.Mask & status) != 0).Text;
-
-    private static string? PrinterTrouble(nint printer)
-    {
-        int status = Info(printer, 6, buffer => Marshal.ReadInt32(buffer)); // PRINTER_INFO_6 is the status alone
-        // Windows marks an unplugged printer as "use offline" and leaves its status empty.
-        const int workOffline = 0x400;
-        bool offline = (Info(printer, 5, buffer => Marshal.ReadInt32(buffer, 2 * nint.Size)) & workOffline) != 0;
-        return offline ? "is offline" : First(PrinterTroubles, status);
-    }
-
     private static T? Info<T>(nint printer, int level, Func<nint, T> read)
     {
         GetPrinter(printer, level, 0, 0, out int size);
@@ -376,14 +363,14 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
     }
 
     // Null when the queue no longer has the job. Every other failure is an error, because the job can still print.
-    private static int? JobStatus(nint printer, int id)
+    private static JobInfo? Job(nint printer, int id)
     {
         for (int size = 0; ;)
         {
             nint buffer = Marshal.AllocHGlobal(size);
             try
             {
-                if (GetJob(printer, id, 1, buffer, size, out int needed)) return Marshal.PtrToStructure<JobInfo>(buffer).Status;
+                if (GetJob(printer, id, 1, buffer, size, out int needed)) return Marshal.PtrToStructure<JobInfo>(buffer);
                 int error = Marshal.GetLastPInvokeError();
                 if (error == ErrorInvalidParameter) return null;
                 if (error != ErrorInsufficientBuffer || needed <= size)
@@ -482,4 +469,28 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
     [DllImport("gdi32.dll", SetLastError = true)]
     private static extern int StretchDIBits(nint device, int left, int top, int width, int height, int sourceLeft, int sourceTop,
         int sourceWidth, int sourceHeight, nint pixels, in BitmapHeader header, int colors, int operation);
+}
+
+// Says why a waiting job does not print, from the status flags of the job and its printer.
+internal static class PrinterState
+{
+    private static readonly (int Mask, string Text)[] Job =
+        [(0x40, "is out of paper"), (0x20, "is offline"), (0x400, "needs attention"), (0x202, "reports an error"), (0x1, "has paused the job")];
+    // These stop every job. The others can concern a tray or a toner that this job does not use.
+    private static readonly (int Mask, string Text)[] Stopped = [(0x1080, "is offline"), (0x1, "is paused")];
+    private static readonly (int Mask, string Text)[] Needs = [(0x10, "is out of paper"), (0x8, "has a paper jam"), (0x540842, "needs attention")];
+    private const int JobPrinting = 0x10, PrinterActive = 0x1C700; // I/O, busy, printing, processing, initializing and warming up
+
+    // Windows marks an unplugged printer as "use offline" and leaves its status empty.
+    internal static string? Trouble(int job, int position, int printer, bool useOffline, TimeSpan waited)
+    {
+        if (First(Job, job) is { } own) return own;
+        if ((job & JobPrinting) != 0 || waited < TimeSpan.FromSeconds(1)) return null;
+        if (useOffline) return "is offline";
+        if (First(Stopped, printer) is { } stopped) return stopped;
+        bool next = position <= 1 && (printer & PrinterActive) == 0 && waited > TimeSpan.FromSeconds(5);
+        return next ? First(Needs, printer) : null;
+    }
+
+    private static string? First((int Mask, string Text)[] flags, int status) => flags.FirstOrDefault(f => (f.Mask & status) != 0).Text;
 }

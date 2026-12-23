@@ -54,8 +54,10 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
         while (true)
         {
             var (state, said) = Read(queue, id.Value);
-            if (stop.IsCancellationRequested && InQueue(state)) return Cancel(queue, id.Value, job, pages);
+            if (stop.IsCancellationRequested && InQueue(state)) return Cancel(queue, id.Value, job, pages, note);
             if (Finished(state, said, job, pages, id.Value) is { } outcome) return outcome with { Message = outcome.Message + note };
+            if (clock.Elapsed >= watch && state == "unknown")
+                return new("left", $"Sent to {job.Printer}: {pages.Summary}, as job {id.Value}. RptStudio cannot tell how it ended.{said} Look in the print queue before you print again.{note}");
             if (clock.Elapsed >= watch)
                 return new("waiting", $"Sent to {job.Printer}: {pages.Summary}. Job {id.Value} is still in the print queue and has not finished.{said}{note}");
             try { await Task.Delay(500, stop); }
@@ -64,14 +66,14 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
     }
 
 
-    private PrintOutcome Cancel(string queue, string id, PrintJob job, PrintPages pages)
+    private PrintOutcome Cancel(string queue, string id, PrintJob job, PrintPages pages, string note)
     {
         var cancelled = Run("cancel", [id]);
         if (cancelled.Exit == 0)
             return new("cancelled", "Printing was cancelled. The job was removed from the print queue. Pages that had already reached the printer can still come out.");
         // The job can end while the user reaches for the button.
         var (state, said) = Read(queue, id);
-        if (!InQueue(state) && Finished(state, said, job, pages, id) is { } outcome) return outcome;
+        if (!InQueue(state) && Finished(state, said, job, pages, id) is { } outcome) return outcome with { Message = outcome.Message + note };
         return new("problem", $"Job {id} could not be cancelled and can still print: {Reason(cancelled)}");
     }
 
@@ -116,6 +118,7 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
     private (string Media, bool Listed) Media(string printer, Paper paper)
     {
         var options = Run("lpoptions", ["-p", printer, "-l"]);
+        if (options.Exit == Missing) throw NoService("lpoptions");
         var sizes = options.Output.Split('\n').FirstOrDefault(l => l.StartsWith("PageSize/", StringComparison.Ordinal) ||
             l.StartsWith("media/", StringComparison.Ordinal))?.Split(':', 2)[^1].Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.TrimStart('*')).ToArray();
