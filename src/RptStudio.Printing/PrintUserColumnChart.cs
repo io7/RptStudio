@@ -115,6 +115,6 @@ internal static class PrintUserColumnChart
         556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584
     ];
 
-    private static double Width(string text, double size) =>
+    internal static double Width(string text, double size) =>
         text.Sum(c => c is >= ' ' and <= '~' ? Advances[c - ' '] : 556) * size / 1000;
 }

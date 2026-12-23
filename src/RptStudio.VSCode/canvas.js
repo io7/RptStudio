@@ -22,6 +22,8 @@ function movedBounds(original, start, endpoint, horizontalOnly, width, height, d
 }
 
 const NUDGE_STEP_PX = 1, NUDGE_LARGE_STEP_PX = 10;
+// A new chart is four inches wide and two high: a bar chart that the Chart Expert edits.
+const CHART_WIDTH = 5760, CHART_HEIGHT = 2880;
 
 // Arrow-key nudges share the same twip conversion, page/band clamping and endpoint limits as pointer drags.
 function nudgeBounds(original, start, endpoint, horizontalOnly, width, height, key, large = false) {
@@ -325,7 +327,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
     syncFieldTool();
   }
   picker.addEventListener('change', syncFieldTool);
-  for (const kind of ['Select','Text','Line','Diagonal','Box','Field','Picture','Subreport']) {
+  for (const kind of ['Select','Text','Line','Diagonal','Box','Field','Picture','Subreport','Chart']) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = kind;
@@ -589,9 +591,10 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
     const top = Math.max(0, Math.min(32767, Math.round(y * 15)));
     const width = slope ? size?.width ?? Math.max(1, Math.min(720, layout.widthTwips - left))
       : kind === 'Subreport' ? Math.max(1, Math.min(65535, layout.widthTwips - left))
+      : kind === 'Chart' ? Math.max(1, Math.min(CHART_WIDTH, layout.widthTwips - left))
       : kind === 'Picture' ? 0 : drawing ? 720 : 1440;
     const height = slope ? size?.height ?? Math.max(1, Math.min(360, layout.sections[index].heightTwips - top))
-      : kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : pictureField ? 1440 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
+      : kind === 'Subreport' ? 600 : kind === 'Chart' ? CHART_HEIGHT : kind === 'Picture' ? 0 : pictureField ? 1440 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
     const blank = kind === 'Subreport' && subreportSource.value === 'blank';
     const reportName = blank ? subreportName.value.trim() || undefined : undefined;
     choose('Select');
@@ -664,6 +667,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
       buttons.get('Subreport').disabled = Boolean(id) || !canInsert;
       buttons.get('Subreport').title = id ? 'Crystal subreports cannot contain another subreport' : 'Create a blank subreport or import a local Crystal report';
       buttons.get('Field').disabled = !canInsert || !picker.options.length;
+      buttons.get('Chart').disabled = Boolean(id) || !canInsert;
+      buttons.get('Chart').title = id ? 'RptStudio prints charts in the main report only'
+        : 'Place a bar chart in the report header or footer, then choose its type and fields in the Chart Expert';
       choose('Select');
     },
     band(node, index, heading) {

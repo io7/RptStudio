@@ -105,6 +105,9 @@ internal sealed partial class TemplateView
         subreportTool.IsEnabled = canPlace && main;
         subreportTool.ToolTip = main ? "Create a blank subreport or import a local Crystal report" : "Crystal subreports cannot contain another subreport";
         ToolTipService.SetShowOnDisabled(subreportTool, true);
+        chartTool.IsEnabled = canPlace && main;
+        chartTool.ToolTip = main ? ChartToolTip : "RptStudio prints charts in the main report only";
+        ToolTipService.SetShowOnDisabled(chartTool, true);
         newGroupTool.IsEnabled = canGroup;
         newGroupTool.ToolTip = canGroup ? (layout.Groups.Length > 0 ? "Add a group inside the innermost group" :
             "Group by a database field or stored numeric formula") : "This report’s stored design does not support group insertion";

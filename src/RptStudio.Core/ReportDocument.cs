@@ -204,6 +204,8 @@ public sealed partial class ReportDocument
         }
         if (request.Report != null || request.ReportName != null || request.CreateSubreport)
             throw new ArgumentException("Only a subreport placement takes a report source.");
+        if (request.Kind == "Chart" && request.Image == null) return InsertChart(part, layout, section, request);
+        if (request.Chart != null) throw new ArgumentException("Only a chart placement takes chart fields.");
         if (request.Kind == "Picture")
         {
             if (request.Binding != null || request.BindingKind != null || request.Text != null)
@@ -285,6 +287,7 @@ public sealed partial class ReportDocument
                     return design;
                 });
             }
+            if (control.Chart != null) return WriteContents(part, storage => RemoveChartTemplate(storage, part, control, design));
             return WriteContents(part, design);
         }
         throw new ArgumentException("The selected control could not be found.");

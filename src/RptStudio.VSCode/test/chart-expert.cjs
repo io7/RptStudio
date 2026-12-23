@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
 async function testChartExpert({openFile, closeFile, saveFile, history}, gallery) {
@@ -54,8 +55,54 @@ async function testChartExpert({openFile, closeFile, saveFile, history}, gallery
   await chart('CustomerPhoto').press('Shift+F10');
   assert.equal(await expert(view).count(), 0);
   await view.getByRole('menuitem', {name:'Format Object', exact:true}).press('Escape');
+
+  // The Chart tool places a bar chart in the report header. The Chart Expert sets its type and a second value.
+  const charts = () => view.locator('#sheet').getByRole('button', {name:/^Select Chart\d+$/})
+    .evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label').slice('Select '.length)));
+  const placed = new Set(await charts());
+  await view.getByRole('group', {name:'Report controls'}).getByRole('button', {name:'Chart', exact:true}).click();
+  await view.getByLabel('Report header section', {exact:true}).press('Enter');
+  let added;
+  await until(async () => (added = (await charts()).find(name => !placed.has(name))) != null, 'The Chart tool did not place a chart');
+  const name = added;
+  dialog = await open(name);
+  await dialog.getByRole('tab', {name:'Type', exact:true}).click();
+  assert.equal(await dialog.getByLabel('Printing', {exact:true}).textContent(), 'Printed by RptStudio');
+  await dialog.getByLabel('Chart type', {exact:true}).selectOption('Line');
+  await dialog.getByRole('tab', {name:'Data', exact:true}).click();
+  const first = await dialog.getByLabel('Value', {exact:true}).inputValue();
+  const second = dialog.getByLabel('Second value', {exact:true});
+  const choices = (await second.locator('option').allTextContents()).filter(v => v !== 'None');
+  const second2 = choices.find(v => v !== first) ?? choices[0];
+  await second.selectOption(second2);
+  await dialog.getByRole('button', {name:'OK', exact:true}).press('Enter');
+  await dialog.waitFor({state:'hidden'});
+  async function chartType() {
+    const expert = await open(name);
+    await expert.getByRole('tab', {name:'Type', exact:true}).click();
+    const type = await expert.getByLabel('Chart type', {exact:true}).inputValue();
+    await expert.getByRole('button', {name:'Cancel', exact:true}).press('Enter');
+    await expert.waitFor({state:'hidden'});
+    return type;
+  }
+  assert.equal(await chartType(), 'Line');
+  await history('Undo');
+  await until(async () => await chartType() === 'Bar', 'Undo did not restore the bar chart');
+  await history('Redo');
+  await until(async () => await chartType() === 'Line', 'Redo did not restore the line chart');
+  await saveFile(file);
+  await closeFile(file);
+  const stored = (await run('inspect', await fs.readFile(file))).sections.flatMap(s => s.objects).find(o => o.name === name).chart;
+  assert.deepEqual([stored.family, stored.styleCode, stored.subtype], ['Line', 1, 10]);
+  view = await openFile(file);
+  dialog = await open(name);
+  await dialog.getByRole('tab', {name:'Data', exact:true}).click();
+  assert.deepEqual([await dialog.getByLabel('Value', {exact:true}).inputValue(), await dialog.getByLabel('Second value', {exact:true}).inputValue()],
+    [first, second2]);
+  await dialog.getByRole('button', {name:'Cancel', exact:true}).press('Enter');
   await closeFile(file);
   console.log('Installed VS Code opened Chart Expert from a chart, canceled an edit, then saved, undid, redid and reopened all five native chart captions.');
+  console.log('Installed VS Code placed a chart with the Chart tool, changed its type and added a second value, then undid, redid, saved and reopened them.');
 }
 
 module.exports = {testChartExpert};

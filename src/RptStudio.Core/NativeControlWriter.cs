@@ -17,6 +17,7 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
     /// <summary>Extended mode: the later section a new diagonal line ends in, and its bottom there.</summary>
     public int? EndSection { get; init; }
     public int? EndBottomTwips { get; init; }
+    public NewChart? Chart { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
@@ -81,6 +82,12 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
     internal byte[] InsertDatabasePicture(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field field, int cache) =>
         ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.DatabasePicture(control, field, cache), field), part.Envelope);
+
+    internal byte[] InsertChart(ReportDefinitionPart part, NewControl control, byte[] body)
+    {
+        NativeChart.CheckOrder(part, End);
+        return AddRecords(part, control, NativeControlWriter.Chart(control, body), null);
+    }
 
     internal byte[] InsertSubreport(ReportDefinitionPart part, NewControl control, int ordinal)
     {
@@ -271,6 +278,16 @@ internal static class NativeControlWriter
             result.Write(Frame(tag + 1, []));
         }
         return result.ToArray();
+    }
+
+    // A chart: the 180 wrapper with its drawing header and the size of its preview in twips,
+    // then the placement, format and border every object has, the chart's own records and 181.
+    internal static byte[] Chart(NewControl control, byte[] body)
+    {
+        var (header, position) = Geometry(control);
+        byte[] drawing = Frame(174, [..header, ..Int32(0)]);
+        return [..Frame(180, [..Frame(179, drawing), ..UInt16(1440), ..UInt16(1440)]), ..position,
+            ..DefaultFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data), ..body, ..Frame(181, [])];
     }
 
     internal static (byte[] Header, byte[] Placement) Geometry(NewControl control)
