@@ -63,8 +63,9 @@ internal static class PrintListAnswers
     private static IEnumerable<string> Unlisted(NativeParameterPrompt prompt, JsonElement answer, string where)
     {
         var shape = new ParameterDefinition { Name = prompt.Name, Type = prompt.TypeName };
-        var listed = prompt.Choices!.Select(c => Canonical(shape, c, bound: false) ?? c).ToHashSet(StringComparer.Ordinal);
-        var items = answer.ValueKind == JsonValueKind.Array ? answer.EnumerateArray().ToArray() : [answer];
+        var listed = prompt.Choices!.Select(c => Listed(shape, c)).ToHashSet(StringComparer.Ordinal);
+        JsonElement[] items = [answer];
+        if (answer.ValueKind == JsonValueKind.Array) items = answer.EnumerateArray().ToArray();
         foreach (var item in items)
             if (Value(shape, item) is var (value, shown) && !listed.Contains(value))
                 yield return $"The answer \"{shown}\" for '{prompt.Name}'{where} is not in its list of values. The report uses it as given.";
@@ -96,12 +97,10 @@ internal static class PrintListAnswers
             item = tagged;
         if (item.ValueKind != JsonValueKind.Object)
         {
-            if (Text(item) is not { } text || Canonical(shape, text, item.ValueKind == JsonValueKind.Number) is not { } value) return null;
-            // A number shows as it was given; a long one is cut, so that a warning stays one short line.
-            string shown = shape.Type is "Number" or "Currency" ? text.Trim() : value;
-            if (shown.Length <= 64) return (value, shown);
-            int cut = char.IsHighSurrogate(shown[63]) ? 63 : 64;
-            return (value, shown[..cut] + "…");
+            if (Text(item) is not { } text) return null;
+            if (shape.Type is "Number" or "Currency") return Number(shape, item, text);
+            if (Canonical(shape, text) is not { } value) return null;
+            return (value, Cut(value));
         }
         JsonElement? lower = null, upper = null;
         foreach (var bound in item.EnumerateObject())
@@ -128,19 +127,38 @@ internal static class PrintListAnswers
     // seconds of the time as written, as NativeParameterPrompt.BindTemporal does.
     private static readonly string[] Temporal = ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"];
 
-    // A number compares by its exact value: "1.50" is the listed 1.5, and 1.0000000000000000000000000001 is not the listed 1.
-    // A JSON number is the decimal that the print binds, so 1.00000000000000000000000000001, which a decimal rounds to 1,
-    // is the listed 1. A listed value and a quoted answer keep their exact text.
-    private static string? Canonical(ParameterDefinition shape, string text, bool bound)
+    // A listed number keeps its exact value: "1.50" is the listed 1.5, and 1.0000000000000000000000000001 is not the listed 1.
+    private static string Listed(ParameterDefinition shape, string choice)
     {
-        if (shape.Type is "Number" or "Currency")
-        {
-            try { shape.Canonical(text, "answer"); }
-            catch (ArgumentException) { return null; }
-            if (bound && decimal.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal binds))
-                text = binds.ToString(CultureInfo.InvariantCulture);
-            return ParameterValueLists.DecimalForm(text) ?? text.Trim();
-        }
+        if (shape.Type is "Number" or "Currency") return ParameterValueLists.DecimalForm(choice) ?? choice;
+        return Canonical(shape, choice) ?? choice;
+    }
+
+    // A number answer as the print uses it. The print binds a JSON number as a decimal (JsonElement.GetDecimal), which can
+    // round it, and the warning shows that decimal. A quoted number stays as given.
+    private static (string Value, string Shown)? Number(ParameterDefinition shape, JsonElement item, string text)
+    {
+        string canonical;
+        try { canonical = shape.Canonical(text, "answer"); }
+        catch (ArgumentException) { return null; }
+        if (item.ValueKind == JsonValueKind.Number && item.TryGetDecimal(out decimal binds))
+            text = binds.ToString(CultureInfo.InvariantCulture);
+        if (ParameterValueLists.DecimalForm(text) is { } exact) return (exact, Cut(text.Trim()));
+        // A text that the number check reads but that is not plain digits (a trailing NUL character) counts as its number.
+        return (ParameterValueLists.DecimalForm(canonical) ?? canonical, canonical);
+    }
+
+    // A long answer is cut, so that a warning stays one short line, and never between the two halves of a character.
+    private static string Cut(string shown)
+    {
+        if (shown.Length <= 64) return shown;
+        int cut = 64;
+        if (char.IsHighSurrogate(shown[63])) cut = 63;
+        return shown[..cut] + "…";
+    }
+
+    private static string? Canonical(ParameterDefinition shape, string text)
+    {
         // A DateTime answer also takes a civil date at midnight, as the print reads it.
         if (shape.Type == "DateTime" && text.Length == 10) text += "T00:00:00";
         try

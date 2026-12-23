@@ -108,10 +108,13 @@ public static class ParameterListSources
     internal static string ValuesQuery(string table, string value, string? label)
     {
         static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
-        string columns = Quote(value) + (label == null ? "" : ", " + Quote(label));
-        bool labelled = label != null && label != value;
-        string order = labelled ? columns : Quote(value);
-        string groups = Quote(value) + " COLLATE BINARY" + (labelled ? ", " + Quote(label!) + " COLLATE BINARY" : "");
+        string columns = Quote(value), groups = Quote(value) + " COLLATE BINARY", order = Quote(value);
+        if (label != null) columns += ", " + Quote(label);
+        if (label != null && label != value)
+        {
+            groups += ", " + Quote(label) + " COLLATE BINARY";
+            order = columns;
+        }
         return $"SELECT {columns} FROM main.{Quote(table)} GROUP BY {groups} ORDER BY {Quote(value)} IS NULL, {order} " +
             $"LIMIT {ReadLimit}";
     }
@@ -124,7 +127,12 @@ public static class ParameterListSources
         while (reader.Read())
         {
             string where = "row " + (++read).ToString(CultureInfo.InvariantCulture);
-            object? Cell(int column) => convert == null ? reader.GetValue(column) : convert(column, reader.GetValue(column));
+            object? Cell(int column)
+            {
+                object? cell = reader.GetValue(column);
+                if (convert == null) return cell;
+                return convert(column, cell);
+            }
             // A row without a value is left out, whatever its label holds.
             string? value = Text(Cell(0), type, where);
             if (value == null)
@@ -135,7 +143,9 @@ public static class ParameterListSources
             if (++values >= ReadLimit)
                 throw new ArgumentException($"The source gives more than {(ReadLimit - 1).ToString("N0", CultureInfo.InvariantCulture)} different rows. " +
                     $"A list of values can hold up to {ParameterValueLists.MaxValues.ToString("N0", CultureInfo.InvariantCulture)} values. The list is unchanged.");
-            rows.Add(new(value, labelled ? Text(Cell(1), "String", where, label: true) : null, where));
+            string? description = null;
+            if (labelled) description = Text(Cell(1), "String", where, label: true);
+            rows.Add(new(value, description, where));
         }
         return rows;
     }
@@ -160,8 +170,8 @@ public static class ParameterListSources
             case DateTime moment:
                 if (label) return moment.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFF", invariant).TrimEnd('.');
                 if (moment.Ticks % TimeSpan.TicksPerSecond != 0) throw Fraction(where);
-                return moment.TimeOfDay == TimeSpan.Zero && type != "DateTime" ? moment.ToString("yyyy-MM-dd", invariant)
-                    : moment.ToString("yyyy-MM-ddTHH:mm:ss", invariant);
+                if (moment.TimeOfDay == TimeSpan.Zero && type != "DateTime") return moment.ToString("yyyy-MM-dd", invariant);
+                return moment.ToString("yyyy-MM-ddTHH:mm:ss", invariant);
             case TimeSpan span when span >= TimeSpan.Zero && span < TimeSpan.FromDays(1):
                 if (label) return span.ToString(@"hh\:mm\:ss\.FFFFFFF", invariant).TrimEnd('.');
                 if (span.Ticks % TimeSpan.TicksPerSecond != 0) throw Fraction(where);

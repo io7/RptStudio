@@ -131,8 +131,8 @@ public static class ParameterValueLists
                 result.Add(value);
                 added++;
             }
-            message.Append(added == 0 ? $"Every value from {source} is in the list already. The list is unchanged."
-                : $"Added {Count(added, "value")} from {source}.");
+            if (added == 0) message.Append($"Every value from {source} is in the list already. The list is unchanged.");
+            else message.Append($"Added {Count(added, "value")} from {source}.");
             if (added > 0 && present > 0) message.Append($" {Count(present, "value")} {(present == 1 ? "was" : "were")} in the list already.");
             if (kept > 0)
                 message.Append($" {Count(kept, "value")} in the list already {(kept == 1 ? "keeps its" : "keep their")} current label. Use Replace the list to take the new labels.");
@@ -184,7 +184,10 @@ public static class ParameterValueLists
         if (digits.Length == 0) return "0";
         string power = match.Groups[5].Value.TrimStart('0');
         if (power.Length > 9) return "~" + text.Trim();
-        long exponent = (power.Length == 0 ? 0 : long.Parse(power, CultureInfo.InvariantCulture)) * (match.Groups[4].Value == "-" ? -1 : 1) - fraction.Length;
+        long exponent = 0;
+        if (power.Length > 0) exponent = long.Parse(power, CultureInfo.InvariantCulture);
+        if (match.Groups[4].Value == "-") exponent = -exponent;
+        exponent -= fraction.Length;
         int zeros = digits.Length - digits.TrimEnd('0').Length;
         string sign = match.Groups[1].Value == "-" ? "-" : "";
         return sign + digits[..^zeros] + "e" + (exponent + zeros).ToString(CultureInfo.InvariantCulture);

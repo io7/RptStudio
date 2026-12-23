@@ -72,7 +72,9 @@ async function connectSqlServer(token) {
   if (!database || token?.isCancellationRequested) return;
   const connection = {server:server.trim(),database:database.trim()};
   const list = cancellation => run('sqlserver-schema',Buffer.alloc(0),connection,cancellation);
-  const catalog = token ? await list(token) : await vscode.window.withProgress({
+  let catalog;
+  if (token) catalog = await list(token);
+  else catalog = await vscode.window.withProgress({
     location:vscode.ProgressLocation.Notification, title:'Reading SQL Server tables and views…', cancellable:true
   }, async (_, cancellation) => {
     try { return await list(cancellation); }

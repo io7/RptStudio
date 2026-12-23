@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -472,6 +473,16 @@ public sealed class ParameterListTests : IDisposable
         // A listed value is not rounded to a decimal, and a quoted answer is not either: the print keeps the text.
         byte[] tiny = CityList("Discrete", "Number", "1E-29");
         Assert.Equal([Warning("0")], (await PrintedReport.RenderAsync(tiny, Customers("{\"City\":0}"))).Warnings);
+        // A JSON number is read as the print binds it, and the warning shows that value.
+        Assert.True(JsonDocument.Parse("1e-29").RootElement.TryGetDecimal(out decimal underflow));
+        Assert.Equal([Warning(underflow.ToString(CultureInfo.InvariantCulture))],
+            (await PrintedReport.RenderAsync(tiny, Customers("{\"City\":1e-29}"))).Warnings);
+        decimal rounded = JsonDocument.Parse("1.00000000000000000000000000005").RootElement.GetDecimal();
+        Assert.NotEqual(1m, rounded);
+        Assert.Equal([Warning(rounded.ToString(CultureInfo.InvariantCulture))],
+            (await PrintedReport.RenderAsync(one, Customers("{\"City\":1.00000000000000000000000000005}"))).Warnings);
+        // A quoted number with a character that the number check skips counts as its number.
+        Assert.Empty((await PrintedReport.RenderAsync(one, Customers("{\"City\":\"1\\u0000\"}"))).Warnings);
         byte[] zero = CityList("Discrete", "Number", "0");
         Assert.Equal([Warning("1e-29")], (await PrintedReport.RenderAsync(zero, Customers("{\"City\":\"1e-29\"}"))).Warnings);
         // A long answer is cut without splitting a character.

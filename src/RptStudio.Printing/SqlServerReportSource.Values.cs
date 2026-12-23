@@ -21,10 +21,11 @@ public static partial class SqlServerReportSource
         });
 
     // ODBC has no type for time, so the query reads it as text, and this turns it back into a time of day.
-    internal static object? ValueCell(string? sqlType, object? cell) =>
-        sqlType == "time" && cell is string text
-            ? TimeSpan.ParseExact(text, [@"hh\:mm\:ss", @"hh\:mm\:ss\.FFFFFFF"], System.Globalization.CultureInfo.InvariantCulture)
-            : cell;
+    internal static object? ValueCell(string? sqlType, object? cell)
+    {
+        if (sqlType != "time" || cell is not string text) return cell;
+        return TimeSpan.ParseExact(text, [@"hh\:mm\:ss", @"hh\:mm\:ss\.FFFFFFF"], System.Globalization.CultureInfo.InvariantCulture);
+    }
 
     // Resolve the object and both columns against a fresh catalog on the same connection. The report supplies no SQL.
     private static (SqlServerObject Source, SqlServerColumn Value, SqlServerColumn? Label) ResolveValues(SqlServerObject[] catalog,
@@ -59,7 +60,8 @@ public static partial class SqlServerReportSource
             };
         }
         var (valueSelect, valueGroup) = Field(value);
-        var labelField = label == null ? default : Field(label);
+        (string Select, string Group) labelField = default;
+        if (label != null) labelField = Field(label);
         string columns = $"{valueSelect} AS [v]" + (label == null ? "" : $", {labelField.Select} AS [l]");
         // One column can give both the values and the labels. SQL Server refuses it twice in ORDER BY (error 169).
         bool labelled = label != null && label.Name != value.Name;

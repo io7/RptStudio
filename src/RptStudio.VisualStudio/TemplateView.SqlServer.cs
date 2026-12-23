@@ -17,7 +17,8 @@ internal sealed partial class TemplateView
         if (layout != null && (required.Count is 0 or > 256 || layout.Subreports.Length != 0 ||
             required.Select(f => f.Split('.')[0]).Distinct().Count() != 1))
             throw new InvalidDataException("SQL Server preview needs one table or view with up to 256 fields and no subreports.");
-        Func<DatabaseTable[], DatabaseTable[]>? matching = layout == null ? null : catalog =>
+        Func<DatabaseTable[], DatabaseTable[]>? matching = null;
+        if (layout != null) matching = catalog =>
         {
             foreach (var table in catalog)
                 table.Columns = table.Columns.Where(c => required.Contains(table.Name + "." + c.Name)).ToArray();

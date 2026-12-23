@@ -34,7 +34,7 @@ internal sealed partial class TemplateView
         return new TemplateParameterListSource { Csv = text, FileName = Path.GetFileName(picker.FileName) };
     }
 
-    private static async Task<TemplateParameterListSource?> ChooseSqliteList(Window owner, CancellationToken token)
+    private static async Task<TemplateParameterListSource?> ChooseSqliteListAsync(Window owner, CancellationToken token)
     {
         var picker = new OpenFileDialog { Title = "Fetch values from SQLite", Filter = "SQLite databases (*.sqlite;*.sqlite3;*.db)|*.sqlite;*.sqlite3;*.db" };
         if (picker.ShowDialog(owner) != true) return null;

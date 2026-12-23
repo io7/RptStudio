@@ -196,14 +196,20 @@ function showParameterDefinition(entry, save, restoreFocus, fillList) {
       const kindOfValue = type.value;
       const current = [...rows.rows].map(row => ({value: parameterValueText(kindOfValue, row.cells[0].firstElementChild),
         description: readText(row.cells[1].firstElementChild) || null}));
-      const fallback = defaultValue.disabled || defaultValue.value === "" ? null : parameterValueText(kindOfValue, defaultValue);
+      let fallback = null;
+      if (!defaultValue.disabled && defaultValue.value !== "") fallback = parameterValueText(kindOfValue, defaultValue);
       // Each new value must meet the dialog's limits, as OK checks them.
       const limits = kindOfValue !== "String" && kindOfValue !== "Boolean";
-      const bound = input => limits && input.value !== "" ? parameterValueText(kindOfValue, input) : null;
-      const strings = kindOfValue === "String";
+      const bound = input => {
+        if (!limits || input.value === "") return null;
+        return parameterValueText(kindOfValue, input);
+      };
       const request = {type: kindOfValue, current, replace: replace.box.checked, defaultValue: fallback,
-        minValue: bound(minValue), maxValue: bound(maxValue),
-        minLength: strings ? whole(minLength, "minimum length") : null, maxLength: strings ? whole(maxLength, "maximum length") : null};
+        minValue: bound(minValue), maxValue: bound(maxValue), minLength: null, maxLength: null};
+      if (kindOfValue === "String") {
+        request.minLength = whole(minLength, "minimum length");
+        request.maxLength = whole(maxLength, "maximum length");
+      }
       const result = await fillList(kind, request);
       if (!modal.dialog.open) return;
       if (!result) { modal.status.textContent = "Nothing was added. The list is unchanged."; return; }

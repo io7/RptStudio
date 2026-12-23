@@ -446,7 +446,7 @@ internal sealed partial class TemplateView
                 var source = kind switch
                 {
                     "csv" => ChooseListFile(window),
-                    "sqlite" => await ChooseSqliteList(window, pending.Token),
+                    "sqlite" => await ChooseSqliteListAsync(window, pending.Token),
                     _ => ChooseSqlServerList(window, pending.Token)
                 };
                 if (pending.IsCancellationRequested) { status("Fetch stopped. The list is unchanged."); return; }
