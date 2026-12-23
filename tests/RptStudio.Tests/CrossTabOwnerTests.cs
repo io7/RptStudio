@@ -145,14 +145,16 @@ public sealed class CrossTabOwnerTests
         Assert.Contains(message, print.Message);
     }
 
-    // After the summary's second field, a report saved by Crystal has the bytes 0, 0, 0, 1, 0, 0 for a percentage.
-    [Fact]
-    public async Task APercentageIsNamedAndNotPrintedAsASum()
+    // After the summary's second field, a report saved by Crystal has the bytes 0, 0, 0, 1, 0, 0 or 0, 0, 0, 2, 0, 0 for a percentage.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task APercentageIsNamedAndNotPrintedAsASum(byte share)
     {
         byte[] report = Replace(Invoice, 127, record =>
         {
             Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
-            return NativeControlWriter.Frame(127, [..NativeControlWriter.Frame(126, [..body.AsSpan(0, body.Length - 4), 0, 0, 0, 1, 0, 0]), ..record.Data.AsSpan(8 + body.Length)]);
+            return NativeControlWriter.Frame(127, [..NativeControlWriter.Frame(126, [..body.AsSpan(0, body.Length - 4), 0, 0, 0, share, 0, 0]), ..record.Data.AsSpan(8 + body.Length)]);
         });
         var doc = ReportDocument.Open(report);
         string description = Grid(doc).CrossTab!.Description;

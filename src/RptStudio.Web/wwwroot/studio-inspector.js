@@ -274,6 +274,9 @@ export function createInspector({
     argument.step = "1";
     argument.required = true;
     argumentLabel.append(argumentCaption, argument);
+    const weightLabel = element("label", "Weight field"), weight = element("select");
+    for (const source of sources.filter(s => s.numeric)) weight.append(element("option", source.source));
+    weightLabel.append(weight);
     // A percentage divides by the total for the whole report or for a group outside this one.
     const showLabel = element("label", "Show as"), show = element("select");
     show.append(new Option("Value", ""), new Option("Percentage of the report total", "Report"));
@@ -289,7 +292,8 @@ export function createInspector({
       for (const source of sources.filter(s => s.numeric || !fn.numericOnly || fn.textAndDates && s.textOrDate))
         field.append(element("option", source.source));
       if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
-      const kind = fn.argument;
+      weightLabel.hidden = weight.disabled = fn.argument !== "Weight";
+      const kind = weight.disabled ? fn.argument : null;
       argumentLabel.hidden = argument.disabled = !kind;
       showLabel.hidden = show.disabled = !fn.canBePercentage || !group.canAddSummary;
       if (reportTotal) reportTotal.disabled = Boolean(percentage());
@@ -309,16 +313,17 @@ export function createInspector({
       button.type = "button";
       button.onclick = () => {
         const fn = selected();
-        if (fn.argument && !argument.reportValidity()) return;
+        if (!argument.disabled && !argument.reportValidity()) return;
         const summary = {groupId:group.id, field:field.value, function:fn.name};
-        if (fn.argument) summary.parameter = Number(argument.value);
+        if (!argument.disabled) summary.parameter = Number(argument.value);
+        if (!weight.disabled) summary.secondaryField = weight.value;
         if (wholeReport) summary.wholeReport = true;
         else if (percentage()) summary.percentageOf = percentage();
         operation(() => editorHost.insertSummary(summary));
       };
       return button;
     };
-    panel.append(operationLabel, fieldLabel, argumentLabel, showLabel);
+    panel.append(operationLabel, fieldLabel, argumentLabel, weightLabel, showLabel);
     if (group.canAddSummary) panel.append(addButton("Add summary", false));
     const reportTotal = layout.canSummarizeReport ? addButton("Add report total", true) : null;
     if (reportTotal) panel.append(reportTotal);

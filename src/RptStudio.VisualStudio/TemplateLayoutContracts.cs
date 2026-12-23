@@ -104,6 +104,7 @@ internal sealed class TemplateGroupSummary
     [DataMember(EmitDefaultValue = false)] public int? Parameter { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool WholeReport { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? PercentageOf { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? SecondaryField { get; set; }
 }
 
 [DataContract]

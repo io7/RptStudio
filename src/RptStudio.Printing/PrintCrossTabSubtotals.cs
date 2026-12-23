@@ -6,9 +6,9 @@ using RptStudio.Core;
 namespace RptStudio.Printing;
 
 // The converter totals only the outermost group of each axis: the grand totals. A cross-tab with
-// several levels on an axis also totals each outer group, after its inner groups (Crystal's
-// default; its "Suppress Subtotal" option is not decoded). In RDL that is a Subtotal on each
-// inner grouping. Its label is the one Crystal stores on the outer level, "Total" by default.
+// several levels on an axis also totals each outer group, after its inner groups, unless the
+// level has Crystal's "Suppress Subtotal" option. In RDL that is a Subtotal on each inner
+// grouping. Its label is the one Crystal stores on the outer level, "Total" by default.
 internal static class PrintCrossTabSubtotals
 {
     internal static bool Apply(XElement matrix, CrossTabDefinition grid, CrossTabObject? model)
@@ -21,17 +21,18 @@ internal static class PrintCrossTabSubtotals
         bool changed = false;
         // The converter prints a grand total first when its stored cell lies above or left of the data cell.
         var arrangement = grid.PreviewArrangement();
-        Add("Row", grid.Rows.Count, model?.RowLevels, arrangement.TotalAbove);
-        Add("Column", grid.Columns.Count, model?.ColumnLevels, arrangement.TotalLeft);
+        Add("Row", grid.Rows, model?.RowLevels, arrangement.TotalAbove);
+        Add("Column", grid.Columns, model?.ColumnLevels, arrangement.TotalLeft);
         return changed;
 
-        void Add(string kind, int fields, List<CrossTabAxisLevel>? levels, bool totalFirst)
+        void Add(string kind, IReadOnlyList<CrossTabAxis> fields, List<CrossTabAxisLevel>? levels, bool totalFirst)
         {
             var axes = matrix.Element(ns + (kind + "Groupings"))?.Elements(ns + (kind + "Grouping"))
                 .Select(g => g.Element(ns + ("Dynamic" + kind + "s"))).OfType<XElement>().ToArray();
-            if (axes == null || axes.Length != fields || fields < 2) return;
+            if (axes == null || axes.Length != fields.Count || fields.Count < 2) return;
             for (int k = 1; k < axes.Length; k++)
             {
+                if (fields[k - 1].SuppressSubtotal) continue;
                 var axis = axes[k];
                 if (axis.Element(ns + "Subtotal") != null || axis.Element(ns + "Grouping") is not { } grouping) continue;
                 // Copy the grand total's label box for its look, or this level's header box without one.

@@ -18,6 +18,8 @@ internal sealed partial class TemplateView
     private readonly ComboBox summaryFunction = new(), summaryField = new();
     private readonly Label summaryArgumentLabel = new();
     private readonly TextBox summaryArgument = new() { MinWidth = 60, MaxLength = 5 };
+    private readonly Label summaryWeightLabel = new() { Content = "Weight field" };
+    private readonly ComboBox summaryWeight = new() { MaxWidth = 300 };
     private readonly Label summaryShowLabel = new() { Content = "Show as" };
     private readonly ComboBox summaryShow = new() { MaxWidth = 300 };
     private readonly Button addSummary = new() { Content = "Add summary" }, addReportTotal = new() { Content = "Add report total" };
@@ -53,6 +55,11 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(summaryArgument, "RptStudioSummaryArgument");
         summaryOptions.Children.Add(summaryArgumentLabel);
         summaryOptions.Children.Add(summaryArgument);
+        summaryWeightLabel.Target = summaryWeight;
+        AutomationProperties.SetLabeledBy(summaryWeight, summaryWeightLabel);
+        AutomationProperties.SetAutomationId(summaryWeight, "RptStudioSummaryWeight");
+        summaryOptions.Children.Add(summaryWeightLabel);
+        summaryOptions.Children.Add(summaryWeight);
         summaryShowLabel.Target = summaryShow;
         AutomationProperties.SetLabeledBy(summaryShow, summaryShowLabel);
         AutomationProperties.SetAutomationId(summaryShow, "RptStudioSummaryShow");
@@ -93,7 +100,12 @@ internal sealed partial class TemplateView
             summaryFunction.SelectedItem is not TemplateSummaryFunction function || summaryField.SelectedItem is not string field) return;
         var summary = new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function.Name, WholeReport = wholeReport,
             PercentageOf = wholeReport ? null : SummaryTotal() };
-        if (function.Argument != null)
+        if (function.Argument == "Weight")
+        {
+            if (summaryWeight.SelectedItem is not string weight) return;
+            summary.SecondaryField = weight;
+        }
+        else if (function.Argument != null)
         {
             var (minimum, maximum) = function.Argument == "Rank" ? (1, 65535) : (0, 100);
             if (!int.TryParse(summaryArgument.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < minimum || n > maximum)
@@ -110,15 +122,21 @@ internal sealed partial class TemplateView
     private void UpdateSummaryFields()
     {
         if (summaryFunction.SelectedItem is not TemplateSummaryFunction function) return;
-        summaryArgumentLabel.Visibility = summaryArgument.Visibility = function.Argument == null ? Visibility.Collapsed : Visibility.Visible;
+        bool weighted = function.Argument == "Weight", number = function.Argument != null && !weighted;
+        summaryArgumentLabel.Visibility = summaryArgument.Visibility = number ? Visibility.Visible : Visibility.Collapsed;
+        summaryWeightLabel.Visibility = summaryWeight.Visibility = weighted ? Visibility.Visible : Visibility.Collapsed;
         summaryShowLabel.Visibility = summaryShow.Visibility = function.CanBePercentage && selectedGroup?.CanAddSummary == true ? Visibility.Visible : Visibility.Collapsed;
         addReportTotal.IsEnabled = SummaryTotal() == null;
-        if (function.Argument != null && !Equals(summaryArgument.Tag, function.Argument))
+        if (number && !Equals(summaryArgument.Tag, function.Argument))
         {
             summaryArgument.Tag = function.Argument;
             summaryArgumentLabel.Content = function.Argument == "Rank" ? "Rank" : "Percentile (0–100)";
             summaryArgument.Text = function.Argument == "Rank" ? "2" : "50";
         }
+        var numbers = current.SummarySources.Where(f => f.Numeric).Select(f => f.Source).ToArray();
+        var previousWeight = summaryWeight.SelectedItem as string;
+        summaryWeight.ItemsSource = numbers;
+        if (numbers.Length > 0) summaryWeight.SelectedIndex = Math.Max(0, Array.IndexOf(numbers, previousWeight));
         var previous = summaryField.SelectedItem as string;
         var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly || function.TextAndDates && f.TextOrDate).Select(f => f.Source).ToArray();
         summaryField.ItemsSource = fields;

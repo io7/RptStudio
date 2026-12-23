@@ -222,6 +222,47 @@ public sealed class GroupPercentageTests
     }
 
     [Fact, InvariantCulture]
+    public async Task AFooterShowsAWeightedAverage()
+    {
+        byte[] saved = InEveryFooter((bytes, level, whole) =>
+            Add(bytes, new(whole ? ":g0" : ":g" + level, "sales.amount", "WeightedAverage", WholeReport: whole, SecondaryField: "sales.weight")));
+        var print = await Print(saved, Rows(Sales));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(WithCounts("5.75", "5.00", "5.55", null, "10.00", "10.00", "6.73"), Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+
+        // As a report saved by Crystal stores it: the caption with both fields, a Number result, operation 12 and the weight
+        // as the second field, for group 1, group 2 and the whole report.
+        var records = TslvReader.ReadAll(Payload(saved));
+        Assert.Equal(3, records.Count(r => r.Tag == 159 && Caption(r) == "Weighted avg of sales.amount with sales.weight"));
+        var stored = records.Where(r => r.Tag == 127).Select(record =>
+        {
+            Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
+            Assert.True(NativeDatabaseFields.Nested(body, 113, out var type));
+            return (Definition: NativeSummaryDefinition.Read(body)!, Result: Convert.ToHexString(type.AsSpan(type.Length - 12)),
+                Tail: Convert.ToHexString(body.AsSpan(body.Length - 4)), Group: Convert.ToHexString(record.Data.AsSpan(record.Data.Length - 4)));
+        }).Where(d => d.Definition.Operation == 12).ToArray();
+        Assert.Equal(["00010000", "00010001", "00010002"], stored.Select(d => d.Group).Order());
+        Assert.All(stored, d =>
+        {
+            Assert.Equal(("sales.amount", "sales.weight", 0, WeightSlot),
+                (d.Definition.Summarized.Name, d.Definition.Secondary.Name, d.Definition.Secondary.Pool, d.Definition.Secondary.Slot));
+            Assert.Equal(("060008000000010000000008", "00000000"), (d.Result, d.Tail));
+        });
+    }
+
+    [Theory]
+    [InlineData("WeightedAverage", null, "Choose a number field for the weight.")]
+    [InlineData("WeightedAverage", "sales.item", "Choose a number field for the weight.")]
+    [InlineData("WeightedAverage", "sales.missing", "Choose a number field for the weight.")]
+    [InlineData("Average", "sales.weight", "Only a weighted average takes a second field.")]
+    public void OnlyAWeightedAverageTakesAWeight(string function, string? weight, string message)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() =>
+            doc.InsertGroupSummary(new(":g1", "sales.amount", function, SecondaryField: weight))).Message);
+    }
+
+    [Fact, InvariantCulture]
     public async Task ARecordWithoutAWeightDoesNotCount()
     {
         byte[] saved = Stored(TwoLevels(), 1, false, "Weighted average of sales.amount", 12, second: ("sales.weight", WeightSlot));
@@ -387,6 +428,8 @@ public sealed class GroupPercentageTests
         byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("Net-Amount", TableColumnType.Number),
             new("Net_Amount", TableColumnType.Number)]);
         report = ReportDocument.Open(report).InsertGroup(new("", "sales.city", "Ascending"));
+        var weighted = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Net_Amount", "WeightedAverage", SecondaryField: "sales.Net-Amount")));
+        Assert.Contains("cannot calculate this weighted average", weighted.Message);
         var error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Net_Amount", "Sum", PercentageOf: "Report")));
         Assert.Contains("sales.Net_Amount and sales.Net-Amount print under the same name", error.Message, StringComparison.Ordinal);
     }
@@ -566,7 +609,22 @@ public sealed class GroupPercentageTests
     }
 
     [Theory]
-    [InlineData("sales.amount", "WeightedAverage", null, "a weighted average")]
+    [InlineData("insertSummary", "secondaryField")]
+    [InlineData("InsertSummary", "SecondaryField")]
+    public void BothEditorsSendTheWeight(string edit, string secondaryField)
+    {
+        var doc = ReportDocument.Open(TwoLevels());
+        Assert.Equal("Weight", Assert.Single(doc.Layout.SummaryFunctions, f => f.Name == "WeightedAverage").Argument);
+        string json = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["revision"] = doc.Layout.Revision,
+            [edit] = new Dictionary<string, object> { ["groupId"] = ":g1", ["field"] = "sales.amount", ["function"] = "WeightedAverage", [secondaryField] = "sales.weight" }
+        });
+        byte[] saved = JsonSerializer.Deserialize<NativeEdit>(json, NativeEdit.JsonOptions(versioned: false))!.Apply(doc);
+        Assert.Equal([((byte)12, null, 2)], Definitions(saved));
+    }
+
+    [Theory]
     [InlineData("sales.amount", "Correlation", null, "a correlation")]
     [InlineData("sales.amount", "Covariance", null, "a covariance")]
     [InlineData("sales.amount", "Average", "Report", "a percentage of the average")]

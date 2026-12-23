@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Xml.Linq;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -116,6 +117,66 @@ public sealed class CrossTabLevelTests
             "100.00 0.00 100.00 250.00", "0.00 0.00 0.00 20.00", "100.00 0.00 100.00 270.00",
             "0.00 40.00 40.00 245.00", "60.00 -10.00 50.00 50.00", "60.00 30.00 90.00 295.00",
             "160.00 30.00 190.00 565.00"], Lines(printed.Pdf, 2));
+    }
+
+    // Crystal's Suppress Subtotal: the Int16 that starts 78 bytes before the end of an outer level's condition.
+    private static byte[] SuppressSubtotal(byte[] report, params string[] levels) => NativeReportFixture.ReplaceContents(report, "", envelope =>
+    {
+        var payload = ContentsCodec.Decode(envelope);
+        foreach (string level in levels)
+        {
+            var record = TslvReader.ReadAll(payload).Single(r => r.Tag == 229 && r.ReadMutf8String(0, out _) == level);
+            int at = record.Data.Length - 77;
+            Assert.Equal([0xff, 0xff, 0, 0, 0, 0], record.Data[(at - 5)..(at + 1)]);
+            payload[record.StreamOffset + 8 + at] ^= 1;
+        }
+        return ContentsCodec.Encode(payload, envelope);
+    });
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ASuppressedSubtotalIsLeftOutAndStaysSuppressed(bool rows, bool columns)
+    {
+        string[] levels = [..(rows ? new[] { "Sales.Region" } : []), ..(columns ? new[] { "Sales.Year" } : [])];
+        byte[] report = SuppressSubtotal(Insert().SaveDesign(new()), levels);
+        string[][] full = ExpectedPreview.Select(line => line.Split(" | ")).ToArray();
+        int[] kept = Enumerable.Range(0, full[0].Length).Where(i => !columns || !full[0][i].EndsWith("/ Total", StringComparison.Ordinal)).ToArray();
+        string[] expected = full.Where(line => !rows || !line[0].EndsWith("/ Total", StringComparison.Ordinal))
+            .Select(line => string.Join(" | ", kept.Select(i => line[i]))).ToArray();
+        Assert.Equal((rows ? 6 : 8, columns ? 7 : 9), (expected.Length, kept.Length));
+
+        // Another change to the grid keeps the option.
+        var doc = ReportDocument.Open(report);
+        Assert.Equal(expected, Preview(doc, Data(Records)));
+        doc = Change(doc, ("ShowGrid", "false"));
+        Assert.Equal(expected, Preview(doc, Data(Records)));
+        Assert.Equal(TslvReader.ReadAll(NativeReportFixture.Payload(report)).Where(r => r.Tag == 229).Select(r => Convert.ToHexString(r.Data)),
+            TslvReader.ReadAll(Design(doc)).Where(r => r.Tag == 229).Select(r => Convert.ToHexString(r.Data)));
+
+        var printed = await PrintedReport.RenderAsync(report, Data(Records));
+        Assert.Empty(printed.Warnings);
+        var lines = Enumerable.Range(1, PrintedReport.ReadPage(printed.Pdf, 1).Count).SelectMany(page => Lines(printed.Pdf, page)).ToArray();
+        Assert.Equal(PrintedWithout(rows, columns), lines);
+    }
+
+    // Worked out from ExpectedPreview. Without the year totals the grid fits on one sheet.
+    private static string[] PrintedWithout(bool rows, bool columns)
+    {
+        string[] lines = columns ? [
+            "2,025.00 2,026.00 Total", "Q1 Q2 Q4 Q1 Q2",
+            "East Ashby 100.00 50.00 0.00 100.00 0.00 250.00", "Brook 0.00 20.00 0.00 0.00 0.00 20.00",
+            "Total 100.00 70.00 0.00 100.00 0.00 270.00",
+            "West Cliff 200.00 0.00 5.00 0.00 40.00 245.00", "Dale 0.00 0.00 0.00 60.00 -10.00 50.00",
+            "Total 200.00 0.00 5.00 60.00 30.00 295.00", "Total 300.00 70.00 5.00 160.00 30.00 565.00"] : [
+            "2,025.00", "Q1 Q2 Q4 Total",
+            "East Ashby 100.00 50.00 0.00 150.00", "Brook 0.00 20.00 0.00 20.00",
+            "West Cliff 200.00 0.00 5.00 205.00", "Dale 0.00 0.00 0.00 0.00", "Total 300.00 70.00 5.00 375.00",
+            "2,026.00 Total", "Q1 Q2 Total",
+            "100.00 0.00 100.00 250.00", "0.00 0.00 0.00 20.00",
+            "0.00 40.00 40.00 245.00", "60.00 -10.00 50.00 50.00", "160.00 30.00 190.00 565.00"];
+        return rows && columns ? [..lines.Where((_, i) => i is not (4 or 7))] : lines;
     }
 
     private static string[] Lines(byte[] pdf, int page) => PrintedReport.ReadPage(pdf, page).Text

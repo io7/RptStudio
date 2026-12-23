@@ -6,9 +6,10 @@ namespace RptStudio.Core;
 /// <summary>A summary for the footer of one group. <see cref="Parameter"/> is the N of a ranked calculation or the P
 /// of a percentile. With <see cref="WholeReport"/> the report footer receives the total over every record instead; the
 /// group then only names the report or subreport. <see cref="PercentageOf"/> shows the value as a percentage of the same
-/// calculation for a group outside this one, by its identifier, or for the whole report, by <see cref="Report"/>.</summary>
+/// calculation for a group outside this one, by its identifier, or for the whole report, by <see cref="Report"/>.
+/// <see cref="SecondaryField"/> is the weight field of a weighted average.</summary>
 public sealed record NewGroupSummary(string GroupId, string Field, string Function, int? Parameter = null, bool WholeReport = false,
-    string? PercentageOf = null)
+    string? PercentageOf = null, string? SecondaryField = null)
 {
     public const string Report = "Report";
 }
@@ -47,12 +48,14 @@ public sealed record GroupSummaryFunction(string Name, string Label, bool Numeri
         new("NthLargest", "Nth largest", true, "Rank") { Operation = 15, Prefix = "Nth Largest" },
         new("NthSmallest", "Nth smallest", true, "Rank") { Operation = 16, Prefix = "Nth Smallest" },
         new("Mode", "Mode", true) { Operation = 17 },
-        new("NthMostFrequent", "Nth most frequent", true, "Rank") { Operation = 18, Prefix = "Nth Most Frequent" }
+        new("NthMostFrequent", "Nth most frequent", true, "Rank") { Operation = 18, Prefix = "Nth Most Frequent" },
+        new("WeightedAverage", "Weighted average", true, "Weight") { Operation = 12, Prefix = "Weighted avg" }
     ];
 
     // Crystal ends a cross-tab's Nth largest caption with a space. The parser reads that space into the field name
     // and then leaves the number without its format, so a group summary is written without it.
-    internal string Caption(string source, int parameter) =>
+    internal string Caption(string source, int parameter, string? weight = null) =>
+        weight != null ? $"{Prefix} of {source} with {weight}" :
         Operation >= 13 ? CrossTabCalculation.Find(Operation)!.Caption(source, parameter).TrimEnd() : Prefix + " of " + source;
 
     internal int Check(int? parameter) => Argument switch
@@ -105,26 +108,32 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
     /// percentage divides by, 0 the whole report.</summary>
     internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request, int? shareOf)
     {
-        if (CrossTabCalculation.TwoFieldName(request.Function) is { } missing)
+        var function = GroupSummaryFunction.All.FirstOrDefault(f => f.Name == request.Function);
+        if (function == null && CrossTabCalculation.TwoFieldName(request.Function) is { } missing)
             throw new ArgumentException($"RptStudio cannot add {missing} to a group or report footer: no report saved by Crystal has one placed there. Use a running total instead.");
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
-        var function = GroupSummaryFunction.All.FirstOrDefault(f => f.Name == request.Function);
         if (function is { TextAndDates: true } && source != null && !function.Takes(source))
             throw new ArgumentException($"RptStudio adds a {function.Name.ToLowerInvariant()} only for a number, text, date or date-time field: no report saved by Crystal shows how a group stores one of {source.Source}'s type.");
         if (function == null || source == null || !function.Takes(source))
             throw new ArgumentException("Choose a supported summary function and a compatible report field.");
         if (shareOf != null && !function.CanBePercentage)
             throw new ArgumentException($"RptStudio adds a percentage only of a sum: no report saved by Crystal shows how a percentage of the {function.Label.ToLowerInvariant()} is stored.");
+        var weight = Sources.SingleOrDefault(s => s.Source == request.SecondaryField);
+        if (function.Argument == "Weight" ? weight is not { Numeric: true } : request.SecondaryField != null)
+            throw new ArgumentException(function.Argument == "Weight" ? "Choose a number field for the weight." : "Only a weighted average takes a second field.");
         // Print reads "Net-Amount" and "Net_Amount" of one table as the same field.
         static string PrintedAs(string field) => field[..(field.IndexOf('.') + 1)] + NativeCrossTabLayout.PrintName(field[(field.IndexOf('.') + 1)..]);
-        if (shareOf != null && Sources.FirstOrDefault(s => s != source && PrintedAs(s.Source).Equals(PrintedAs(source.Source), StringComparison.OrdinalIgnoreCase)) is { } twin)
-            throw new ArgumentException($"RptStudio cannot calculate this percentage: {source.Source} and {twin.Source} print under the same name.");
+        if (shareOf != null || weight != null)
+            foreach (var used in new[] { source, weight }.OfType<SummarySource>())
+                if (Sources.FirstOrDefault(s => s != used && PrintedAs(s.Source).Equals(PrintedAs(used.Source), StringComparison.OrdinalIgnoreCase)) is { } twin)
+                    throw new ArgumentException($"RptStudio cannot calculate this {(weight != null ? "weighted average" : "percentage")}: {used.Source} and {twin.Source} print under the same name.");
         int parameter = function.Check(request.Parameter);
         var measure = part.DatabaseFields.Resolve(source.Source);
         var added = new List<byte[]>();
         // Crystal stores the total that a percentage divides by as a summary of its own, before the percentage.
         if (shareOf is int divisor) Slot(NativeGroupRecords.Summary(measure, divisor - 1, function));
-        int slot = Slot(NativeGroupRecords.Summary(measure, group.Level, function, parameter, shareOf));
+        int slot = Slot(NativeGroupRecords.Summary(measure, group.Level, function, parameter, shareOf,
+            weight == null ? null : part.DatabaseFields.Resolve(weight.Source)));
         var footer = layout.Sections[group.FooterSection];
         var section = part.WritableSections[footer.FileIndex];
         var objects = footer.Objects.Where(o => o.GridId == null).ToArray();
@@ -136,7 +145,7 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         do { name = FormattableString.Invariant($"GroupSummary{n++}"); } while (names.Contains(name));
         var placement = new NewControl(part.Scope, group.FooterSection, "Field", name,
             new(0, (int)top, Math.Clamp(layout.WidthTwips, 1, 3600), 240));
-        string caption = (shareOf == null ? "" : "Percentage of ") + function.Caption(source.Source, parameter);
+        string caption = (shareOf == null ? "" : "Percentage of ") + function.Caption(source.Source, parameter, weight?.Source);
         var bytes = section.InsertPayload(part, placement, new(caption, slot), 2, percentage: shareOf != null);
         if (added.Count > 0)
         {
