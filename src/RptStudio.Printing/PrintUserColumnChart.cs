@@ -6,9 +6,14 @@ namespace RptStudio.Printing;
 
 // A column chart in Crystal's user-defined style, as an upgraded report keeps it: one
 // colour per category, value gridlines and a key at the right. The proportions below
-// follow the chart's box and lettering as Crystal prints them.
+// follow the chart's box and lettering as Crystal prints them: read from two charts of
+// 798 x 390 points, and within 0.4 points on a third of 789 x 274 with other lettering.
 internal static class PrintUserColumnChart
 {
+    // Crystal draws the chart in pixels of 1/600 inch and places that drawing, lettering
+    // included, a little smaller than the object.
+    private const double Pixel = 0.12, Across = 0.99658, Down = 0.99517;
+
     internal static bool Replace(XElement plot, ChartObject chart, IReadOnlyList<(string Label, decimal Value)> columns)
     {
         XNamespace ns = plot.Name.Namespace;
@@ -22,7 +27,9 @@ internal static class PrintUserColumnChart
             string.IsNullOrWhiteSpace(chart.Title) || chart.Title.IndexOfAny(['\r', '\n', '\t']) >= 0 ||
             columns.Count == 0 || columns.Any(c => c.Label.IndexOfAny(['\r', '\n', '\t']) >= 0)) return false;
 
-        double title = Size(chart.TitleFont), key = Size(chart.LegendFont), value = Size(chart.ValueLabelFont);
+        // The category labels take the size of the key. Their own height in the drawing
+        // template is not used in this style.
+        double title = Size(chart.TitleFont) * Down, key = Size(chart.LegendFont) * Down, value = Size(chart.ValueLabelFont) * Down;
         if (title <= 0 || key <= 0 || value <= 0) return false;
 
         decimal max = columns.Max(c => c.Value);
@@ -36,17 +43,17 @@ internal static class PrintUserColumnChart
         var ticks = Enumerable.Range(0, divisions + 1)
             .Select(i => (i * step).ToString("0.############", CultureInfo.InvariantCulture)).ToArray();
 
-        // Crystal draws into a box a little smaller than the object.
-        double width = frameWidth * 0.99658, height = frameHeight * 0.99515;
-        double margin = width * 0.0117;
+        double width = frameWidth * Across, height = frameHeight * Down;
+        // Free space beside the key, above and below the lettering, and between an axis and its labels.
+        double side = width * 0.0117, edge = height * 0.027, gap = width * 0.0095;
         double labelWidth = columns.Max(c => Width(c.Label, key));
-        double swatch = key * 0.93, gap = key * 0.607, inset = margin + key * 0.22;
-        double legendWidth = Math.Max(inset + swatch + gap + labelWidth + margin + key * 0.89, width * 0.0835);
-        double legendLeft = width - margin - legendWidth;
-        double left = ticks.Max(t => Width(t, value)) + width * 0.0273, right = legendLeft - 5.9 - key * 0.4;
-        // The room under the axis grows with the length of a label turned by 45 degrees.
-        double top = title * 2.12, bottom = height - labelWidth * 0.707 - key * 1.91 - 6.8;
-        double pitch = key * 1.207, legendHeight = columns.Count * pitch + 17.2;
+        double swatch = key * 0.93, space = key * 0.607, inset = side + key * 0.22;
+        double legendWidth = Math.Max(inset + swatch + space + labelWidth + side + key * 0.89, width * 0.0835);
+        double legendLeft = width - side - legendWidth;
+        double left = width * 0.0179 + ticks.Max(t => Width(t, value)) + gap, right = legendLeft - width * 0.0075 - key * 0.4;
+        // The title has a margin on both sides. The room under the axis fits a label turned by 45 degrees.
+        double top = edge * 2 + title * 1.149, bottom = height - edge - key - labelWidth * 0.707 - gap;
+        double pitch = key * 1.207, legendHeight = columns.Count * key * 1.1765 + width * 0.0227;
         double slot = (right - left) / columns.Count;
         // Longer labels are turned or staggered by Crystal. Leave those to the engine.
         if (slot < labelWidth + 2 || Width(chart.Title, title) > width ||
@@ -58,23 +65,23 @@ internal static class PrintUserColumnChart
         var background = shapes.Draw("Rectangle", 0, 0, width, height, shapes.Fill("White"));
         shapes.Items = new XElement(ns + "ReportItems");
         background.Add(shapes.Items);
-        double rule = height * 0.00064;
-        Text(chart.Title, chart.TitleFont, title, 0, title * 1.393, width, "Center");
+        double rule = Pen(50);
+        Text(chart.Title, chart.TitleFont, title, 0, edge + title * 0.905, width, "Center");
         shapes.Draw("Rectangle", left, top, right - left, bottom - top, shapes.Stroke(rule));
-        shapes.Draw("Line", left, top, 0, bottom - top, shapes.Stroke(rule * 2));
         for (int i = 0; i <= divisions; i++)
         {
             double y = bottom - (bottom - top) * i / divisions;
             // This drawing style prints a rule at every tick even when the
             // standard chart's value-axis grid flag is clear.
-            shapes.Draw("Line", left, y, right - left, 0, shapes.Stroke(i == 0 ? rule * 2 : rule));
-            Text(ticks[i], chart.ValueLabelFont, value, 0, y + value * 0.36, left - width * 0.0095, "Right");
+            if (i > 0) shapes.Draw("Line", left, y, right - left, 0, shapes.Stroke(rule));
+            Text(ticks[i], chart.ValueLabelFont, value, 0, y + value * 0.36, left - gap, "Right");
         }
+        shapes.Draw("Rectangle", left, top, right - left, bottom - top, shapes.Stroke(Pen(100), "Left", "Bottom"));
         shapes.Items = foreground;
 
         double legendTop = (top + bottom - legendHeight) / 2;
         double first = legendTop + (legendHeight - (columns.Count - 1) * pitch - swatch) / 2;
-        shapes.Draw("Rectangle", legendLeft, legendTop, legendWidth, legendHeight, shapes.Stroke(0.05));
+        shapes.Draw("Rectangle", legendLeft, legendTop, legendWidth, legendHeight, shapes.Stroke(Pen(0)));
         for (int i = 0; i < columns.Count; i++)
         {
             var (label, amount) = columns[i];
@@ -82,18 +89,21 @@ internal static class PrintUserColumnChart
             string color = chart.Palette[i];
             if (bar > 0) shapes.Draw("Rectangle", left + slot * (i + 0.095), bottom - bar, slot * 0.81, bar, shapes.Fill(color));
             if (label.Length == 0) continue;
-            Text(label, chart.CategoryLabelFont, key, left + slot * i, bottom + key * 0.933 + 7.15, slot, "Center");
+            Text(label, chart.CategoryLabelFont, key, left + slot * i, bottom + gap + key * 0.905, slot, "Center");
         }
         for (int i = 0; i < columns.Count; i++)
         {
             double y = first + i * pitch;
             shapes.Draw("Rectangle", legendLeft + inset, y, swatch, swatch, shapes.Fill(chart.Palette[i]));
             if (columns[i].Label.Length == 0) continue;
-            double x = legendLeft + inset + swatch + gap;
+            double x = legendLeft + inset + swatch + space;
             Text(columns[i].Label, chart.LegendFont, key, x, y + key * 0.8, legendLeft + legendWidth - x, "Left");
         }
         plot.ReplaceWith(shapes.Frame);
         return true;
+
+        // A pen is stored in 1/32767ths of the chart's height and is at least one pixel wide.
+        double Pen(int units) => Math.Max(1, Math.Round(frameHeight / Pixel * units / 32767)) * Pixel * Down;
 
         // A textbox sets its first baseline Arial's ascent below its top.
         void Text(string text, ChartFont font, double size, double x, double baseline, double room, string align) =>

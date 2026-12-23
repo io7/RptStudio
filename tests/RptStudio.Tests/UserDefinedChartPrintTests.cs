@@ -68,14 +68,15 @@ public sealed class UserDefinedChartPrintTests
         var printed = pdf.GetPage(1);
         Assert.Empty(printed.GetImages());
         var words = printed.GetWords().ToArray();
-        Assert.Equal("Ticket totals", string.Join(" ", words.Where(w => w.Letters[0].PointSize == 20).Select(w => w.Text)));
+        // The lettering is a little smaller than its stored size, like the whole chart.
+        Assert.Equal("Ticket totals", string.Join(" ", words.Where(w => w.Letters[0].PointSize > 15).Select(w => w.Text)));
         // Under each column and again in the key; the unselected day is in neither.
         Assert.Equal(2, words.Count(w => w.Text == "3/1/2031"));
         Assert.Equal(2, words.Count(w => w.Text == "3/2/2031"));
         Assert.DoesNotContain(words, w => w.Text == "3/4/2031");
         // A highest total of 3 gives eight steps of 0.4.
         Assert.Equal(["3.2", "2.8", "2.4", "2", "1.6", "1.2", "0.8", "0.4", "0"],
-            words.Where(w => w.Letters[0].PointSize == 10).OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text));
+            words.Where(w => w.Letters[0].PointSize < 10.5).OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text));
 
         var columns = Columns(printed);
         Assert.Equal(2, columns.Length);
