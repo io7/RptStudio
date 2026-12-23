@@ -32,8 +32,10 @@ internal static class EngineTransport
         };
         using var process = Process.Start(start) ?? throw new IOException("Could not start the RptStudio report engine.");
         using var timeout = job ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(job ? 15 * 60 : 60));
-        using var stop = job ? token.Register(() =>
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (job) limit.CancelAfter(TimeSpan.FromMinutes(15));
+        else timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        using var stop = job ? limit.Token.Register(() =>
         {
             timeout.CancelAfter(TimeSpan.FromSeconds(90));
             try { process.StandardInput.Close(); }
@@ -56,12 +58,12 @@ internal static class EngineTransport
             await WriteInputAsync(input, report, request, clockOrigins, frameFile: job).ConfigureAwait(false);
             if (!job) input.Close();
         }
-        catch (ObjectDisposedException) when (token.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (limit.IsCancellationRequested) { }
         catch (IOException)
         {
             // An engine that rejects its input can close the pipe before the last write.
             await wait.ConfigureAwait(false);
-            if (process.ExitCode == 0 && !(job && token.IsCancellationRequested)) throw;
+            if (process.ExitCode == 0 && !(job && limit.IsCancellationRequested)) throw;
         }
         await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
         if (!job) token.ThrowIfCancellationRequested();

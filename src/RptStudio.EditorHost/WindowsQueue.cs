@@ -50,10 +50,23 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
     {
         var printing = Task.Run(() => Print(job, pdf, stop));
         await Task.WhenAny(printing, Task.Delay(Timeout.Infinite, stop));
-        // A printer that asks for a file name waits in StartDoc. Its window closes with this process, before there is a job.
-        for (int i = 0; i < 20 && !printing.IsCompleted; i++) await Task.Delay(100);
+        // A printer that asks for a file name waits in StartDoc, before there is a job. Its window belongs to the editor's window,
+        // which stays disabled until this one is closed. Ending the process instead would leave the editor locked.
+        for (int i = 0; i < 20 && !printing.IsCompleted; i++)
+        {
+            if (starting) CloseOwnWindows();
+            await Task.Delay(100);
+        }
         return starting && !printing.IsCompleted ? PrintOutcome.NothingSent : await printing;
     }
+
+    private static void CloseOwnWindows() => EnumWindows((window, _) =>
+    {
+        const int close = 0x10; // WM_CLOSE, which is Cancel in a dialog
+        GetWindowThreadProcessId(window, out int process);
+        if (process == Environment.ProcessId && IsWindowVisible(window)) PostMessage(window, close, 0, 0);
+        return true;
+    }, 0);
 
     private PrintOutcome Print(PrintJob job, byte[] pdf, CancellationToken stop)
     {
@@ -421,6 +434,15 @@ internal sealed class WindowsQueue(TimeSpan? watch = null) : IPrintQueue
         public int Compression, SizeImage, DotsX, DotsY, ColorsUsed, ColorsImportant;
     }
 
+    private delegate bool WindowCallback(nint window, nint state);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(WindowCallback callback, nint state);
+    [DllImport("user32.dll")]
+    private static extern int GetWindowThreadProcessId(nint window, out int process);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostMessage(nint window, int message, nint first, nint second);
     [DllImport("winspool.drv", EntryPoint = "EnumPrintersW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool EnumPrinters(int flags, string? name, int level, nint buffer, int size, out int needed, out int count);
     [DllImport("winspool.drv", EntryPoint = "GetDefaultPrinterW", CharSet = CharSet.Unicode, SetLastError = true)]

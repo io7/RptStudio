@@ -17,6 +17,7 @@ public static class RptStudioPrintTest {
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] static extern IntPtr SetText(IntPtr window, uint message, IntPtr count, string value);
     [DllImport("user32.dll", EntryPoint="SendMessageW")] static extern IntPtr Send(IntPtr window, uint message, IntPtr count, IntPtr value);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     static IntPtr Child(IntPtr dialog, int id) {
         IntPtr found = IntPtr.Zero;
         EnumChildWindows(dialog, (window, unused) => {
@@ -177,6 +178,7 @@ function Test-PrintJob {
                     } 'the file name window of Microsoft Print to PDF'
                     Start-Sleep -Milliseconds 700 # The window is found before it is in front.
                     if ([RptStudioPrintTest]::GetForegroundWindow() -ne $prompt) { throw 'The file name window opened behind another window.' }
+                    Write-Host "  Visual Studio is enabled behind the file name window: $([RptStudioPrintTest]::IsWindowEnabled([IntPtr]$ide.MainWindow.HWnd))"
                     if ($end -eq 'save') {
                         $target = Join-Path $temp 'printed.pdf'
                         Wait-For { [RptStudioTestAutomation]::SetFileName($prompt, $target) } "name of the printed file" | Out-Null
@@ -188,6 +190,8 @@ function Test-PrintJob {
                         elseif (![RptStudioTestAutomation]::CancelFileDialog($prompt)) { throw 'Could not cancel the file name.' }
                         Wait-PrintMessage '^Printing was cancelled\. Nothing was sent to the printer\.$'
                     }
+                    # Windows disables Visual Studio while the file name window is open.
+                    Wait-For { [RptStudioPrintTest]::IsWindowEnabled([IntPtr]$ide.MainWindow.HWnd) } "enabled Visual Studio window after $end" 10 | Out-Null
                 }
             } finally { Use-Printer $env:RPTSTUDIO_TEST_QUEUE }
         }

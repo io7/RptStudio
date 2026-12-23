@@ -32,14 +32,14 @@ function run(command, file, request, token, newClocks) {
     // A print job can take minutes to draw. Its worker removes the job from the queue when its input closes,
     // and then says how the job ended. Only a worker that does not answer is stopped.
     const job = command === 'print-job';
-    let timer = setTimeout(() => stop(job ? PRINT_TIMEOUT : 'The report engine timed out.'), job ? 15 * 60000 : 60000);
-    const cancellation = token?.onCancellationRequested(() => {
-      if (!job) return stop('Report operation cancelled.');
+    const cancelJob = () => {
       clearTimeout(timer);
       timer = setTimeout(() => stop(PRINT_TIMEOUT), 90000);
       // Pages that have not left the editor yet must not arrive after the user has cancelled.
       if (child.stdin.writableLength) child.stdin.destroy(); else child.stdin.end();
-    });
+    };
+    let timer = job ? setTimeout(cancelJob, 15 * 60000) : setTimeout(() => stop('The report engine timed out.'), 60000);
+    const cancellation = token?.onCancellationRequested(job ? cancelJob : () => stop('Report operation cancelled.'));
     child.on('error', err => { failure ??= new Error(err.code === 'ENOENT' ? 'Install the .NET 10 runtime and make dotnet available on PATH.' : err.message); });
     child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err.message); });
     child.stdout.on('data', chunk => {
