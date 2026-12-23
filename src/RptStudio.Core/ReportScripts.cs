@@ -136,6 +136,9 @@ internal static class ReportScripts
         if (!function && original is { Purpose: 0 } && ResultKind(original.ResultCode) != result &&
             UsedBySubreportLink(part, original, root))
             throw new ArgumentException("This formula is used by a subreport link and cannot change its result type.");
+        if (!function && original is { Purpose: 0 } && Numeric(ResultKind(original.ResultCode)) && !Numeric(result) &&
+            RunningTotalOptions.NumberTotalOf(part, "@" + original.Name) is { } total)
+            throw new ArgumentException($"The running total {{#{total}}} calculates with this formula and needs a number. Change the running total first.");
         var deps = new List<FormulaDependency>();
         var declarations = new List<byte[]>();
         int lastDb = -1;
@@ -197,6 +200,8 @@ internal static class ReportScripts
         }
         return false;
     }
+
+    private static bool Numeric(int resultKind) => Types[resultKind] is "Number" or "Currency";
 
     private static bool UsedBySubreportLink(ReportDefinitionPart part, NativeFormula formula, ReportDefinitionPart? root)
     {
