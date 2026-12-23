@@ -32,7 +32,7 @@ internal sealed class NativeTextContent
     {
         const string kept = " RptStudio keeps it as it is.";
         var control = part.Controls.ElementAtOrDefault(index);
-        if (control is not { Kind: "Text", GridId: null } || !part.WritableSections.ContainsKey(control.Section))
+        if (control == null || !CanEdit(part, control))
             throw new ArgumentException("Choose a text object in a writable section.");
         // The first 192 follows the object's own format records. Only records of the paragraphs come after it.
         var records = part.Records;
@@ -52,15 +52,23 @@ internal sealed class NativeTextContent
         return content;
     }
 
-    // A formula on the font of the caption sets every line, so its lines keep one style in print. A caption
-    // with a typed {name} prints as before: as the value of that field, in the style of one line.
-    internal static IReadOnlyList<LayoutTextElement>? UnevenLines(ReportDefinitionPart part, ControlRecord control)
+    internal static bool CanEdit(ReportDefinitionPart part, ControlRecord control) =>
+        control is { Kind: "Text", GridId: null, ParagraphCount: not null } && part.WritableSections.ContainsKey(control.Section);
+
+    internal static IReadOnlyList<LayoutTextElement>? CaptionLines(ReportDefinitionPart part, ControlRecord control)
     {
-        if (control.Caption is not { Count: > 1 } || control.GridId != null || HasFontFormula(part, control) ||
+        if (control.Caption is not { Count: > 1 } || control.GridId != null ||
             NativeTextElement.ReadAll(part.Payload, part.Records, control.Start, control.End, control.Id) is not var (elements, _)) return null;
         var lines = elements.Select(e => e.Describe(part, control.Id)).ToArray();
-        return !lines.Any(l => l.Text.Contains('{')) && lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font.Strikeout)).Distinct().Count() > 1 ? lines : null;
+        return lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font)).Distinct().Count() > 1 ? lines : null;
     }
+
+    // The converter prints the lines of a caption in their own fonts, but not in their own color or strikethrough.
+    // A formula on the font of the caption sets every line. A caption with a typed {name} prints as before: as the
+    // value of that field, in the style of one line.
+    internal static bool PrintsLinesApart(LayoutObject obj) => obj.CaptionLines is { } lines && !lines.Any(l => l.Text.Contains('{')) &&
+        lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font.Strikeout)).Distinct().Count() > 1 &&
+        obj.StoredFormatRules?.Any(r => FontKeys.Contains(r.Property)) != true;
 
     private static bool HasFontFormula(ReportDefinitionPart part, ControlRecord control) =>
         part.ObjectFormatRules.GetValueOrDefault(control)?.Any(r => FontKeys.Contains(r.Property)) == true;

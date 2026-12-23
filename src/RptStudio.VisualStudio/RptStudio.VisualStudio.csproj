@@ -26,6 +26,7 @@
     <Reference Include="UIAutomationTypes" />
     <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Design" />
+    <Reference Include="System.Windows.Forms" />
     <PackageReference Include="Microsoft.VisualStudio.Shell.15.0" Version="17.14.40264" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" PrivateAssets="all" Condition="'$(BuildVsix)' == 'true'" />
     <EmbeddedResource Include="FormatEditorTheme.xaml" LogicalName="RptStudio.FormatEditorTheme.xaml" />

@@ -406,6 +406,8 @@ EndGlobal
             Test-UpgradeHandoff
             . "$PSScriptRoot/Test-InsertCrossTab.ps1"
             Test-CrossTabHandoff "$root/artifacts/invoice-handoff/cross-tab"
+            . "$PSScriptRoot/Test-FormattedText.ps1"
+            Test-FormattedTextHandoff "$root/artifacts/invoice-handoff/formatted-text"
         }
         return
     }
@@ -682,6 +684,8 @@ EndGlobal
     }
     Write-Host 'Installed Visual Studio distinguished the literal and field font formulas, saved the second occurrence and reopened both independent sizes.'
     Close-Report $mixed
+    . "$PSScriptRoot/Test-FormattedText.ps1"
+    Test-FormattedText "$root/tests/fixtures/EmbeddedPrintCounter.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-DeleteControls.ps1"
     Test-DeleteControls "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"

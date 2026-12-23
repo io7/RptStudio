@@ -281,10 +281,11 @@ export function createReportRenderer({
           picture.src = layout.pictures[obj.pictureId].dataUrl;
           item.replaceChildren(picture);
         }
-        if (!state.preview && obj.textElements?.length) {
+        const runs = state.preview ? undefined : obj.textElements ?? (currentText(obj) === obj.text ? obj.captionLines : undefined);
+        if (runs?.length) {
           item.replaceChildren();
           let paragraph = 0;
-          for (const run of obj.textElements) {
+          for (const run of runs) {
             while (paragraph < run.paragraph) { item.append(document.createElement("br")); paragraph++; }
             const span = element("span", run.text);
             span.dataset.textElement = String(run.index);
@@ -294,7 +295,7 @@ export function createReportRenderer({
             span.style.fontStyle = run.font.italic ? "italic" : "normal";
             span.style.textDecoration = [run.font.underline && "underline",run.font.strikeout && "line-through"].filter(Boolean).join(" ") || "none";
             if (run.color) span.style.color = run.color;
-            span.oncontextmenu = e => textElementMenu(e, obj, run, item);
+            if (obj.textElements) span.oncontextmenu = e => textElementMenu(e, obj, run, item);
             item.append(span);
           }
           item.style.textDecoration = "none";

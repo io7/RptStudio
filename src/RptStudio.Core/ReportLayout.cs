@@ -16,10 +16,13 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool CanEditParagraphs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<LayoutTextElement>? TextElements { get; init; }
-    // The lines of a caption when they differ in color or strikethrough. The print sets each in its own
-    // style. The editors still edit such a caption as one text.
-    internal IReadOnlyList<LayoutTextElement>? CaptionElements { get; init; }
-    internal IReadOnlyList<LayoutTextElement>? PrintedElements => TextElements ?? CaptionElements;
+    /// <summary>The lines of a caption that differ in font or color. The editors still edit such a caption as one text.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LayoutTextElement>? CaptionLines { get; init; }
+    internal IReadOnlyList<LayoutTextElement>? PrintedElements => TextElements ?? (NativeTextContent.PrintsLinesApart(this) ? CaptionLines : null);
+    /// <summary>Edit Text Object can change the styles and the fields inside this text.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanFormatText { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal PlacedParameter? PlacedParameter { get; init; }
@@ -315,7 +318,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
                 FormatRules = ObjectRules(control),
                 TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray(),
-                CaptionElements = control == null ? null : NativeTextContent.UnevenLines(part, control) };
+                CaptionLines = control == null ? null : NativeTextContent.CaptionLines(part, control),
+                CanFormatText = control != null && NativeTextContent.CanEdit(part, control) };
             if (control != null && obj is FieldObject) display = NumberFormat(display, control, obj.Format);
             if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };

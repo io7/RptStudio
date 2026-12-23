@@ -26,6 +26,7 @@ app.MapPost("/api/preview-row", (HttpRequest request) => ProcessReport(request, 
 app.MapPost("/api/check-suppress", (HttpRequest request) => ProcessReport(request, "check-suppress"));
 app.MapPost("/api/check-format", (HttpRequest request) => ProcessReport(request, "check-format"));
 app.MapPost("/api/inspect-format", (HttpRequest request) => ProcessReport(request, "inspect-format"));
+app.MapPost("/api/inspect-text", (HttpRequest request) => ProcessReport(request, "inspect-text"));
 app.MapPost("/api/check-object-format", (HttpRequest request) => ProcessReport(request, "check-object-format"));
 app.MapPost("/api/check-script", (HttpRequest request) => ProcessReport(request, "check-script"));
 app.Run();
@@ -99,6 +100,9 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
             if (edits is null) return Results.BadRequest("Missing report edits.");
             result = document.SaveCopy(edits);
         }
+        if (action == "inspect-text")
+            return Results.Ok(ReportDocument.Open(result).InspectText(JsonSerializer.Deserialize<TextContentTarget>(form["target"].ToString(), options)
+                ?? throw new ArgumentException("Select a text object.")));
         if (action is "inspect-format" or "check-object-format")
         {
             var effective = ReportDocument.Open(result);
