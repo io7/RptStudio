@@ -91,6 +91,7 @@ public sealed class FixedSubreportTests
     [InlineData("TopLine", "crSingleLine", "NumberVar", false)]
     [InlineData("Suppress", "False", "NumberVar", false)]
     [InlineData("Suppress", "False", "Shared NumberVar", true)]
+    [InlineData("Suppress", "Length({@BasicHello}) = 0", "Shared NumberVar", true)]
     public async Task APictureThatTheBoxCutsLeavesTheOtherFormulasAlone(string property, string result, string variable, bool shares)
     {
         byte[] Format(byte[] file, string name, string key, string formula)
@@ -109,6 +110,35 @@ public sealed class FixedSubreportTests
         report = Format(report, "DetName", "Suppress", "{customer.name} = \"M2\"");
         if (shares) Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
         else Assert.Equal(["Customer", "M1", "Customer"], await Words(report, 6));
+    }
+
+    // The picture would set one variable and only read the other, which the main report keeps on its own.
+    [Fact]
+    public async Task APictureThatTheBoxCutsKeepsTheFormulasOfAVariableThatItOnlyReads()
+    {
+        static byte[] Suppress(byte[] file, string name, string formula)
+        {
+            var doc = ReportDocument.Open(file);
+            int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+            return doc.SetObjectFormat(new(new("", index), [new("Suppress", Formula: "WhilePrintingRecords; " + formula, Syntax: "Crystal")]));
+        }
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            var doc = ReportDocument.Open(child);
+            child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Picture", "Mark", new(8000, 0, 400, 240))
+                { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+            return Suppress(child, "Mark", "Shared NumberVar rate; Shared NumberVar total; total := rate; False");
+        });
+        var main = ReportDocument.Open(report);
+        report = main.InsertControl(new("", main.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Text", "Total", new(7000, 0, 900, 240), "Total"));
+        report = Suppress(report, "Total", "Shared NumberVar total; total > 5");
+        report = Suppress(report, "DetName", "Shared NumberVar rate; rate := 1; {customer.name} = \"M2\"");
+        var printed = await PrintedReport.RenderAsync(report, Data(6));
+        Assert.Contains("@Mark.Suppress", Assert.Single(printed.Warnings));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Contains("M1", words);
+        Assert.DoesNotContain("M2", words);
     }
 
     // A box that reaches past the subreport has the child converted again, at its full width.

@@ -104,13 +104,14 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
             }
 
         // A field that is turned, placed or indented in one place needs a cell of its own in each of them.
-        // PrintSpecialFields names the special fields, which can share the name of a column.
+        // PrintSpecialFields names the special fields, which can share the name of a column. A date or time of the
+        // print has the name of a formula by now (PlacedReportClocks) and is copied like one.
         var plan = formats;
         var originals = new Dictionary<FieldObject, FieldObject>();
-        var specials = layout.Sections.SelectMany(s => s.Objects, (s, o) => (s.FileIndex, o.PlacedSpecial?.ModelIndex)).Where(p => p.ModelIndex != null).ToHashSet();
+        var specials = layout.Sections.SelectMany(s => s.Objects, (s, o) => (s.FileIndex, o.PlacedSpecial?.ModelIndex, o.PlacedSpecial?.Source)).Where(p => p.ModelIndex != null).ToHashSet();
         foreach (var (section, band) in report.Sections.Index().Where(s => s.Item.Type == SectionType.Details))
             foreach (var group in band.Objects.Select((obj, index) => (Field: obj as FieldObject, Index: index))
-                .Where(p => p.Field is { SummaryFunction: null } && !specials.Contains((section, p.Index)))
+                .Where(p => p.Field is { SummaryFunction: null } && !specials.Contains((section, p.Index, p.Field.FieldName)))
                 .GroupBy(p => p.Field!.FieldName.TrimStart('@', '#'), StringComparer.OrdinalIgnoreCase).Where(g => g.Skip(1).Any()).ToArray())
             {
                 if (!group.Any(p => plan.Places(p.Field!))) continue;
@@ -276,12 +277,8 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
     private static extern string DataField(RdlConverter? _, DatabaseField field);
 
     private static bool UsesVariables(FormulaField formula) =>
-        Variable().IsMatch((formula.Syntax == FormulaSyntax.Basic ? BasicText() : CrystalText()).Replace(formula.FormulaText, "\"\""));
-    // Text, comments and field names.
-    [GeneratedRegex(@"""[^""]*""|'[^\r\n]*|\{[^}]*\}")]
-    private static partial Regex BasicText();
-    [GeneratedRegex(@"""[^""]*""|'[^']*'|//[^\r\n]*|\{[^}]*\}")]
-    private static partial Regex CrystalText();
-    [GeneratedRegex(@"var\b|\b(?:dim|local|global|shared)\b", RegexOptions.IgnoreCase)]
+        Variable().IsMatch(FormulaEvaluationTime.WithoutLiterals(new ReportFormula(formula.FormulaText, formula.Syntax == FormulaSyntax.Basic)));
+    // A declaration, outside the name of a field.
+    [GeneratedRegex(@"(?:var\b|\b(?:dim|local|global|shared)\b)(?![^{}]*\})", RegexOptions.IgnoreCase)]
     private static partial Regex Variable();
 }

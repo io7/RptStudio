@@ -342,25 +342,30 @@ internal sealed partial class PrintVariables
             var tabChecks = FormulaEngine.CheckFormulas(tabSources, functions: scope.Layout.Functions);
             // The format formulas that print preview leaves to the report. Only one that names a formula can call one.
             // One that hides or links a picture without an image does not run, so what it writes is missing too.
-            var kept = new List<(string Name, ReportFormula Source)>();
+            var kept = new List<(string Name, ReportFormula Source, bool Unprinted)>();
             foreach (var obj in scope.Layout.Sections.SelectMany(section => section.Objects))
             {
                 var rules = (obj.StoredFormatRules ?? []).Select(rule => (rule.Property, Source: rule.Expression));
                 if (obj.StoredSuppression is { } suppression) rules = rules.Append(("Suppress", suppression));
                 foreach (var (property, source) in rules)
-                    if ((source.Text.Contains("{@", StringComparison.Ordinal) || property is "Suppress" or "Hyperlink" && missing.Contains((obj.Name, obj.Bounds))) && !kept.Exists(rule => rule.Name == obj.Name + "." + property) &&
+                {
+                    bool unprinted = property is "Suppress" or "Hyperlink" && missing.Contains((obj.Name, obj.Bounds));
+                    if ((unprinted || source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => rule.Name == obj.Name + "." + property)) &&
                         !sites.Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
-                        kept.Add((obj.Name + "." + property, source));
+                        kept.Add((obj.Name + "." + property, source, unprinted));
+                }
             }
             var keptChecks = FormulaEngine.CheckFormulas(kept.Select(rule => rule.Source).ToArray(), functions: scope.Layout.Functions);
             var called = formulaCalls.ForPrinting(checks.Concat(tabChecks).Concat(sites.SelectMany(s => s.Rules).Select(r => r.Check)).Concat(keptChecks));
             for (int i = 0; i < kept.Count; i++)
             {
                 var caller = Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called);
+                // It only stops the formulas that wait for a variable that it sets.
+                if (kept[i].Unprinted) caller = caller with { Check = caller.Check with { References = [], Variables = [.. caller.Check.Variables.Where(v => v.Assigned)] } };
                 if (caller.Callees is [var callee, ..])
                     keptCallers.Add(caller with { CallError = caller.CallError ??
                         $"@{caller.Name}: a format formula or drilldown caption cannot call @{callee} in print preview." });
-                else if (!kept[i].Source.Text.Contains("{@", StringComparison.Ordinal))
+                else if (kept[i].Unprinted)
                     keptCallers.Add(caller with { CallError = $"@{caller.Name}: the formula of a picture that is not printed cannot set a variable in print preview." });
             }
             for (int i = 0; i < formulas.Length; i++) candidates.Add(Calling(new(scope, formulas[i].Key, formulas[i].Value, checks[i]), called));

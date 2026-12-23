@@ -115,6 +115,8 @@ public sealed partial class ObjectLookPrintTests
     [InlineData("@Double", "Formula", true, true, 3)]
     [InlineData("#credit_total", "Running total", false, true, 3)]
     [InlineData("Record Number", "Special", false, true, 3)]
+    [InlineData("Print Date", "Special", false, true, 3)]
+    [InlineData("Page Number", "Special", false, true, 3)]
     public async Task EachPlacementInARowPrintsTheValueOfTheField(string binding, string? kind, bool convertDatabaseNulls, bool convertOtherNulls, int rows)
     {
         byte[] report = Fixture("BasicSyntax.rpt");
