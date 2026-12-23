@@ -125,7 +125,26 @@ public sealed class OlapGridTests
         var layout = child ? Assert.Single(report.Layout.Subreports).Layout : report.Layout;
         Assert.Single(layout.Sections.SelectMany(s => s.Objects), o => o.OlapGrid != null);
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => PrintedReport.RenderAsync(file, default));
-        Assert.Contains("OLAP grid", error.Message);
+        string where = child ? $" in subreport \"{report.Layout.Subreports[0].Name}\"" : "";
+        Assert.Equal($"The OLAP grid \"SalesCube\"{where} was not printed: RptStudio cannot read the cube values for " +
+            "its rows Sales region and columns Fiscal year → Quarter. RptStudio made no PDF rather than print a grid without its values.",
+            error.Message);
+    }
+
+    [Fact]
+    public async Task AGridWithAnIncompleteLayoutNamesTheMissingRowsColumnsAndFilters()
+    {
+        var file = ReplaceContents(CreateSample(), "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var record = TslvReader.ReadAll(payload).First(r => r.Tag == 221);
+            payload[record.StreamOffset + 8 + record.Data.Length - 3] ^= 1;
+            return ContentsCodec.Encode(payload, encoded);
+        });
+        Assert.Null(ReportDocument.Open(file).Layout.Sections[0].Objects.Single(o => o.Kind == "OLAP grid").OlapGrid);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => PrintedReport.RenderAsync(file, default));
+        Assert.Equal("The OLAP grid \"SalesCube\" was not printed: its stored rows, columns and filters are incomplete. " +
+            "RptStudio made no PDF rather than print a grid without its values.", error.Message);
     }
 
     private static byte[] GridBytes(byte[] file)
