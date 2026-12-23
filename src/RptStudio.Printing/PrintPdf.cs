@@ -34,13 +34,18 @@ internal static class PrintPdf
     }
 
     // Clip outside the writer's text measurement. Its own ClipSides uses the same
-    // width for alignment, wrapping and clipping.
-    internal static async Task WritePages(Report report, MemoryStreamGen output, Pages pages, SubreportInk ink)
+    // width for alignment, wrapping and clipping. Without ink, nothing is clipped.
+    internal static async Task WritePages(Report report, MemoryStreamGen output, Pages pages, SubreportInk? ink = null)
     {
         using var writer = Create(report, output);
         using var wrapped = new BorrowedPages(report);
         foreach (Page page in pages)
         {
+            if (ink == null)
+            {
+                wrapped.AddPage(new UnclippedPage(page, writer));
+                continue;
+            }
             int number = ink.OnNextSheet.Count == 0 ? page.PageNumber : wrapped.Count + 1;
             wrapped.AddPage(new PrintablePage(page, number, pages.PageHeight, writer, ink));
             if (ink.OnNextSheet.Count > 0 && page.Cast<PageItem>().Any(ink.OnNextSheet.Contains))
@@ -51,15 +56,32 @@ internal static class PrintPdf
         await Renderer.GetMethod("End")!.CreateDelegate<Func<Task>>(writer)();
     }
 
+    private static readonly FieldInfo CurrentPage = Renderer.GetField("_currentPage", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new MissingFieldException(Renderer.FullName, "_currentPage");
+
+    // The writer draws an item before it asks for the next one.
+    private static IEnumerable<PageItem> WithLetterPairs(IEnumerable items, IDisposable writer)
+    {
+        var pairs = new PrintLetterPairs((PdfCanvas)CurrentPage.GetValue(writer)!);
+        foreach (PageItem item in items)
+        {
+            int start = pairs.Position;
+            yield return item;
+            pairs.Correct(start, item);
+        }
+    }
+
+    private sealed class UnclippedPage(Page source, IDisposable writer) : Page(source.PageNumber), IEnumerable
+    {
+        IEnumerator IEnumerable.GetEnumerator() => WithLetterPairs(source, writer).GetEnumerator();
+    }
+
     // The pinned PDF writer visits each page through IEnumerable. Keep the side
     // margins for all rows, with narrower local clips for embedded report content.
     private sealed class PrintablePage(Page source, int number, float height, IDisposable writer,
         SubreportInk ink, bool side = false)
         : Page(number), IEnumerable
     {
-        private static readonly FieldInfo CurrentPage = Renderer.GetField("_currentPage", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new MissingFieldException(Renderer.FullName, "_currentPage");
-
         private void ClipToMargins(PdfCanvas canvas)
         {
             // PDF page height is truncated to whole points. Measure the
@@ -86,7 +108,7 @@ internal static class PrintPdf
                     canvas.ClipRectangle(paper.LeftMarginTwips / 20f, 0,
                         (paper.WidthTwips - paper.LeftMarginTwips - paper.RightMarginTwips) / 20f, height);
                 }
-                foreach (var item in Items(canvas)) yield return item;
+                foreach (var item in WithLetterPairs(Items(canvas), writer)) yield return item;
             }
             finally { canvas.RestoreState(); }
         }

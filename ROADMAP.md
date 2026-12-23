@@ -140,6 +140,12 @@ Some lines have a horizontal direction but an end point in the group footer. Cry
 
 [SAP line and box formatting](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/475db6e96e041014910aba7db0e91070.html) · [SAP vertical lines](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/475da89d6e041014910aba7db0e91070.html)
 
+### Letter pairs in printed text
+
+A font lists pairs of letters that stand closer together, such as `To`. In the archived SP40 pages, text in Tahoma never uses that list. Arial and Times New Roman use it only inside a run of letters or a run of digits, and a space belongs to the run before it. `Invoice Aging` has a narrow space. `6:41:47 AM`, `Wednesday, April 28` and `Nr.Ped.` keep their full width. All 28,952 pairs in 888 archived PDFs follow this rule. RptStudio prints plain text in these three fonts the same way.
+
+The lines are corrected after the text is measured and broken, so text wraps and fields grow as before. We have no SP40 reference for other fonts, for signs other than a full stop or a comma, or for justified text: they print as before. Italic text follows the rule without a reference. Text with several styles prints without pairs. The result in Tahoma itself still needs a print on a machine that has the font. [Letter pair tests](tests/RptStudio.Tests/LetterPairPrintTests.cs) cover the spaces, aligned lines and decorations.
+
 ## How to verify a parity claim
 
 Start each new editing operation in Visual Studio on Windows. Repeat the same task in installed VS Code. Keep a focused regression test, a native save and reopen, and a check against the expected output. Record the report family, operation, editor and reference version. A `rpt-rs` readback already corroborates a sample label edit. Extend independent verification as each new write operation lands.
