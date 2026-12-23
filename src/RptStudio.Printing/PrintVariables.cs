@@ -136,6 +136,8 @@ internal sealed partial class PrintVariables
     // The number format and language of each total page count that stands alone.
     private readonly List<(string? Format, string? Language)> pageCounts = [];
     // Stand for the page number and the page count until the pages are complete.
+    // The converter's expression for the special field.
+    private const string PageNofM = "=\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages";
     private const char PageMark = '\uE0F1', CountMark = '\uE0F2', EndMark = '\uE0F3';
 
     // A page number or count that is the whole value or one part of a joined text.
@@ -176,8 +178,9 @@ internal sealed partial class PrintVariables
                 plan.pageCounts.Add((style?.Element(ns + "Format")?.Value, style?.Element(ns + "Language")?.Value));
             }
             // The text with the numbers of the layout goes along, to tell a whole text from one that is cut.
+            // The special field Page N of M goes without it and always prints whole.
             else label.SetElementValue(ns + "Bookmark", $"=\"{plan.pageLabel}|\" & " + JoinedPages().Replace(value[1..],
-                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {value[1..]} & \"{EndMark}\" & {rest}");
+                m => $"\"{(m.Value.EndsWith("PageNumber", StringComparison.Ordinal) ? PageMark : CountMark)}\"") + $" & \"{EndMark}\" & {(value == PageNofM ? "\"\"" : value[1..])} & \"{EndMark}\" & {rest}");
         }
         main = doc.ToString(SaveOptions.DisableFormatting);
         return plan;
@@ -1182,8 +1185,7 @@ internal sealed partial class PrintVariables
                         .Replace(CountMark.ToString(), count, StringComparison.Ordinal);
                     // The engine can have written its own page count since the layout. A text that a line limit
                     // or a frame has cut stays as it is.
-                    if (index.Length == 0 && text.Text != laidOut && text.Text != Numbered(n + 1, pages.Count.ToString(CultureInfo.InvariantCulture)) &&
-                        printed != $"Page {PageMark} of {CountMark}") continue;
+                    if (laidOut.Length > 0 && text.Text != laidOut && text.Text != Numbered(n + 1, pages.Count.ToString(CultureInfo.InvariantCulture))) continue;
                     text.Text = Numbered(label.Number, Format(JsonSerializer.SerializeToElement(label.Count), format, language));
                 }
             }

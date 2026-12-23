@@ -360,6 +360,21 @@ public sealed class SpecialFieldPlacementTests
             .Select(w => Math.Round(w.BoundingBox.Bottom)).Distinct().Count());
     }
 
+    [Fact]
+    public async Task ATextThatOnlyReadsLikePageNOfMKeepsItsLineLimit()
+    {
+        byte[] report = WithParameter(Sample("BasicSyntax.rpt"), "", "Prefix");
+        int header = Section(ReportDocument.Open(report).Layout, "Report header");
+        report = ReportDocument.Open(report).InsertControl(new("", header, "Text", "Caption", new(0, 0, 800, 480), "{?Prefix} {Page Number} of {Total Page Count}"));
+        var text = ReportDocument.Open(report).Layout.Sections[header].Objects.Single(o => o.Name == "Caption");
+        report = ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", text.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true"), new PropertyEdit("MaxLines", "1"),
+            .. new[] { "LeftLine", "RightLine", "TopLine", "BottomLine" }.Select(side => new PropertyEdit(side, "1"))]));
+        var page = Assert.Single(await Pages(report, System.Text.Json.Nodes.JsonNode.Parse("""{"rows":[{"name":"Alder","tier":"Key","credit_limit":1}],"parameters":{"Prefix":"Page"}}""")!));
+        var words = page.GetWords().Select(w => w.Text).ToArray();
+        Assert.Contains("Page", words);
+        Assert.DoesNotContain("of", words);
+    }
+
     // A conditional Can Grow in a Details row prints a text cut to its frame, or in pieces of one line each.
     [Theory]
     [InlineData(true)]

@@ -25,9 +25,8 @@ internal sealed class PrintSpecialFields : IDisposable
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
-    // The names and texts of all reports in the print. One pass replaces the temporary names in every one.
+    // The names of all reports in the print. One pass replaces the temporary names in every one.
     private readonly HashSet<string> used;
-    private readonly string[] texts;
     private readonly RdlConverter converter = new();
     private readonly List<(Section Band, int Index, ReportObject Original)> objects = [];
 
@@ -43,7 +42,6 @@ internal sealed class PrintSpecialFields : IDisposable
         PrinterBound(converter) = main.PrinterName != null;
         used = reports.SelectMany(r => r.Fields).SelectMany(f => f is DatabaseField column ? new[] { column.ColumnName, f.Name } : [f.Name])
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        texts = reports.SelectMany(r => r.Sections).SelectMany(s => s.Objects).OfType<TextObject>().Select(t => t.Text).ToArray();
     }
 
     internal static bool IsName(string source) => Expression(null, source, null, null) != null;
@@ -128,7 +126,7 @@ internal sealed class PrintSpecialFields : IDisposable
         while (true)
         {
             string name = string.Concat(source.Skip(1).Select(_ => letters[Random.Shared.Next(letters.Length)]));
-            if (used.Add(name) && !texts.Any(t => t.Contains(name, StringComparison.OrdinalIgnoreCase))) return name;
+            if (used.Add(name)) return name;
         }
     }
 
