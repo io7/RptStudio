@@ -35,6 +35,7 @@ public sealed class ComputedOperandTests
     [InlineData("WhilePrintingRecords; {Crew.Units} / Sum({Crew.Low})")]
     [InlineData("Choose(Count({Crew.Key}) - 4, 7, 1 / Sum({Crew.Low}))")]
     [InlineData("RecordNumber / (RecordNumber - 6)")]
+    [InlineData("PageNumber / (PageNumber - 1)")]
     [InlineData("Formula = Sum({Crew.Units}) / Sum({Crew.Low})", "Basic")]
     public async Task ASummaryThatIsZeroCannotDivide(string formula, string syntax = "Crystal")
     {
@@ -69,6 +70,7 @@ public sealed class ComputedOperandTests
     [InlineData("Sum({Crew.Units}) / Sum({Crew.Low})", "If Sum({Crew.Low}) = 0 Then 0 Else {@Margin}", null)]
     [InlineData("If Sum({Crew.Low}) = 0 Then 0 Else Sum({Crew.Units}) / Sum({Crew.Low})", "{@Margin} * 100", null)]
     [InlineData("{Crew.Units} / ({Crew.Low} - 1)", "{@Margin} * 100", "@Answer on row 3: ")]
+    [InlineData("WhilePrintingRecords; 1 / (RecordNumber - 6)", "WhilePrintingRecords; {@Margin} * 2", "@Margin: ")]
     public async Task ADivisionInsideAnotherFormulaCounts(string margin, string formula, string? error)
     {
         var doc = Formula(Open(New.SetScript(new("", "Margin", "Crystal", "Number", margin))), "Number", formula, section: "Report footer");
@@ -94,6 +96,30 @@ public sealed class ComputedOperandTests
         });
         if (error == null) Assert.Contains("50.00", (await PrintAsync(file, data)).Text);
         else Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(file, data))).Message);
+    }
+
+    // The report engine still divides, and catches the processor's fault. Before, the formula engine's library had
+    // taken over that fault, and a garbage collection after it could hang or end the process.
+    [Fact]
+    public async Task AFaultInTheReportEngineLeavesTheProcessIntact()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", "{Crew.Units} \\ {Crew.Low}")));
+        object zero = 0;
+        int caught = 0;
+        for (int round = 0; round < 800; round++)
+        {
+            await Task.Yield();
+            Below(round % 40, () => { try { _ = 5 / (int)zero; } catch (DivideByZeroException) { caught++; } });
+            Below(round % 59, () => GC.Collect(0));
+        }
+        Assert.Equal(800, caught);
+
+        static void Below(int depth, Action act)
+        {
+            object[] frame = [depth, act];
+            if (depth == 0) act(); else Below(depth - 1, act);
+            GC.KeepAlive(frame);
+        }
     }
 
     // The report engine lacks StrCmp and says so in the field, as before. That is no division.
@@ -141,6 +167,46 @@ public sealed class ComputedOperandTests
         error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(suppressed));
         Assert.EndsWith(Zero, error.Message);
         Assert.Contains("on row 2", error.Message);
+        // Units as a percentage of 40: only the last one is above 50.
+        suppressed = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: "{Crew.Units} % 40 > 50", Syntax: "Crystal")])));
+        Assert.Equal(31, Marked((await PrintAsync(suppressed)).Text));
+    }
+
+    [Theory]
+    [InlineData("{Crew.Units} / {Crew.Low} > 0")]
+    [InlineData("{Crew.Name} = {?Who} And {Crew.Units} / {Crew.Low} > 0")]
+    public async Task ASubreportSelectionThatDividesByZeroNamesTheRow(string selection)
+    {
+        var child = Select(Parameter(New, new() { Name = "Who", Type = "String" }), selection);
+        var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Who", TableColumnType.Text)])), "Details", "WhoField", "Lead.Who", null, 9000);
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200)) { Report = child.SaveDesign(new()), ReportName = "Lines.rpt" }));
+        if (selection.Contains("Who", StringComparison.Ordinal))
+            doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Who", "Lead.Who", "Add")]));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc.SaveDesign(new()), System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Lead.Who"] = "BEA" } }, subreports = new Dictionary<string, object?> { ["Lines"] = Rows() }
+        })));
+        Assert.EndsWith("ecord selection on row 2: " + Zero, error.Message);
+    }
+
+    // No record supplies an amount, so only a division among constants fails.
+    [Fact]
+    public async Task AReportWithoutRecordsReportsOnlyAConstantDivision()
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", "5 / (3 - 3)", section: "Report header"), rows: []));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+        foreach (string formula in new[] { "{Crew.Units} / {Crew.Low}", "Sum({Crew.Units}) / Sum({Crew.Low})" })
+            Assert.DoesNotContain("∞", (await PrintAsync(Formula(New, "Number", formula, section: "Report footer"), rows: [])).Text);
+    }
+
+    // The option Default Values for Nulls takes a null amount as zero, and the formula goes on to divide.
+    [Fact]
+    public async Task ANullAmountThatCountsAsZeroIsDivided()
+    {
+        var rows = Rows().Select(row => new Dictionary<string, object?>(row) { ["Crew.Units"] = null });
+        var doc = Place(Open(New.SetScript(new("", "Answer", "Crystal", "Number", "{Crew.Units} / (Sum({Crew.Low}) - Sum({Crew.Low}))") { DefaultValuesForNulls = true })),
+            "Details", "AnswerField", "@Answer", "Formula", 6000);
+        Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows))).Message);
     }
 
     // A null amount ends the formula before it divides.

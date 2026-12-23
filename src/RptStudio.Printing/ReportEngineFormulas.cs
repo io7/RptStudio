@@ -18,16 +18,21 @@ internal static partial class ReportEngineFormulas
     internal const string DividedSelection = "RptStudioDividedSelection";
 
     // An unanswered parameter lets every record through, as the converter's own filter does. The formula engine would
-    // select none, so give the comparisons that read one back to the report engine.
+    // select none, so give the comparisons that read one back to the report engine. It then divides for no record.
     internal static void RestoreUnanswered(ReportDefinition report, ReportLayout layout, PrintScripts.RecordFormulaNames? names, Func<ParameterField, bool> answered)
     {
-        if (names is not { Compared.Count: > 0 }) return;
+        if (names == null || names.Compared.Count + names.Divided.Count == 0) return;
         var open = report.Fields.OfType<ParameterField>().Where(p => !answered(p)).Select(p => "?" + p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (open.Count == 0) return;
-        foreach (var field in report.Fields.OfType<FormulaField>().Where(f => names.Compared.Contains(f.Name)).ToArray())
+        foreach (var field in report.Fields.OfType<FormulaField>().Where(f => names.Compared.Contains(f.Name) || f.Name.StartsWith(DividedSelection, StringComparison.Ordinal)).ToArray())
         {
             var source = layout.Formulas.GetValueOrDefault(field.Name) ?? new(field.FormulaText);
             if (!PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).Any(check => check.References.Any(r => open.Contains(r.Name)))) continue;
+            if (names.Divided.Remove(field.Name))
+            {
+                report.Fields.Remove(field);
+                continue;
+            }
             names.Remove(field.Name);
             field.FormulaText = field.Syntax == FormulaSyntax.Basic ? WriteBasic(field.FormulaText, layout.Inputs) : Write(field.FormulaText, layout.Inputs);
             if (!field.Name.StartsWith(ComparedSelection, StringComparison.Ordinal)) continue;

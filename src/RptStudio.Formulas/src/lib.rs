@@ -2282,6 +2282,8 @@ mod operation_tests {
             ("Sum({t.b}) / {t.a}", false, json!(zero("{t.a}"))),
             ("Switch({t.a} = 0, 7, True, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And ((True) And {})))", zero("{t.a}")))),
             ("Choose({t.b}, 1, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}}) = 2 And {}))", zero("{t.a}")))),
+            ("If {t.b} = \"\" Then 1 / {t.a} Else 0", false, json!(format!("(({{t.b}} = \"\") And {})", zero("{t.a}")))),
+            ("Previous({t.b}) / {t.a}", false, json!(zero("{t.a}"))),
             ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
         ] {
             let request = json!({

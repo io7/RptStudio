@@ -1344,7 +1344,7 @@ fn monthly_date_text(arg: Node, kind: rpt_formula::ResultKind, sequence: usize) 
 }
 
 // `{field} = ""` and `{field} <> ""`, in either order.
-fn empty_text_test(code: u8, left: &Node, right: &Node) -> bool {
+pub(super) fn empty_text_test(code: u8, left: &Node, right: &Node) -> bool {
     let field = |n: &Node| {
         matches!(
             n.kind,

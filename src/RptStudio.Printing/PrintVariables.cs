@@ -1166,6 +1166,8 @@ internal sealed partial class PrintVariables
         bool measuring = false, PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null,
         IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null)
     {
+        // An earlier pass can know fewer pages. The last one decides.
+        DivisionError = null;
         var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
         if (pageLabel != null)
         {
@@ -1445,9 +1447,11 @@ internal sealed partial class PrintVariables
             JsonElement Result(int index) => index == StaticResult || Missing(index) ? DefaultAttribute : computed[index];
             if (failure != null)
             {
-                // A value that divides by zero stops the print. A format keeps its saved setting.
-                if (cellsToFormat.SelectMany(cell => cell.Results).Where(Missing).Select(index => scripts[events[index].Script])
-                    .Any(script => script.Property is null or PrintTextElements.PrintedValue && failure == "@" + script.Name + PrintDivisions.Message)) DivisionError ??= failure;
+                // A value that divides by zero, itself or in a formula it calls, stops the print. A format keeps its saved setting.
+                bool Divides(Placement site, int id) => scripts[id].Property is null or PrintTextElements.PrintedValue &&
+                    (site.CallsByScript.GetValueOrDefault(id)?.Helpers ?? []).Select(h => h.Script).Append(id)
+                        .Any(script => failure == "@" + scripts[script].Name + PrintDivisions.Message);
+                if (cellsToFormat.Any(cell => cell.Results.Where(Missing).Any(index => Divides(placements[cell.Printed.Placement], events[index].Script)))) DivisionError = failure;
                 // Count each format once per placement, even when a cell spans pages.
                 var dropped = cellsToFormat.SelectMany(cell => cell.Results).Where(Missing)
                     .ToLookup(index => oneSymbolScripts.GetValueOrDefault(events[index].Script));

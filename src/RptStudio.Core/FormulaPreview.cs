@@ -33,9 +33,13 @@ internal static partial class FormulaEngine
     }
     internal static bool ReachedLimit(Exception ex) => ex.Data.Contains(LimitMark);
 
+    // Wasmtime's signal handlers take the processor fault of an integer division by zero away from .NET, also one in the
+    // report engine's own code. A later garbage collection then hangs or ends the process. Explicit checks need no handler.
+    internal static Config LimitedConfig() => new Config().WithFuelConsumption(true).WithSignalsBasedTraps(false);
+
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
-        using var config = new Config().WithFuelConsumption(true);
+        using var config = LimitedConfig();
         var engine = new Engine(config);
         using var source = typeof(FormulaEngine).Assembly.GetManifestResourceStream("RptStudio.Formulas.wasm")!;
         return (engine, Module.FromStream(engine, "report formulas", source));

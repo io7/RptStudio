@@ -84,6 +84,9 @@ internal static partial class PrintScripts
         return check.Identifiers.Any(ClockToken().IsMatch) || check.Calls.Any(ClockToken().IsMatch);
     }
 
+    internal static bool RecordIndependent(ReportFormula formula, ReportLayout layout) =>
+        PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check => RecordIndependent(check, layout));
+
     private static bool RecordIndependent(FormulaEngine.Check check, ReportLayout layout) =>
         check.Error == null && check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(check) && !FormulaDependencies.UsesPage(check) &&
         !check.Identifiers.Any(t => t is "currentfieldvalue" or "whilereadingrecords" or "whileprintingrecords") &&
@@ -247,7 +250,9 @@ internal static partial class PrintScripts
                     var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
                     if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         // A null field ends the formula, also in {field} <> "text". The report engine's filter keeps that record.
-                        (NeedsRecordInterpreter(filter) || filter is { Error: null, ExcludedText: true } || references.Any(interpret.Contains)))
+                        (NeedsRecordInterpreter(filter) || filter is { Error: null, ExcludedText: true } || references.Any(interpret.Contains) ||
+                            // Only the main report's own filter can be checked beside the report engine.
+                            definition != report && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains))))
                     {
                         string name = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains) ? "RptStudioRecordSelection" : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
@@ -297,13 +302,15 @@ internal static partial class PrintScripts
         var totals = scope.RunningTotalDefinitions;
         var bindings = objects.OfType<FieldObject>().Select(o => o.FieldName)
             .Concat(objects.OfType<CrossTabObject>().SelectMany(g => g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))))
-            .Concat(PrintData.Descendants(definition).SelectMany(s => s.Links.Keys))
-            .Concat(definition.Groups.Select(g => g.FieldName)).Concat(definition.SortFields.Select(s => s.FieldName))
+            .Concat(objects.OfType<SubreportObject>().SelectMany(s => s.Links.Values)).Concat(objects.OfType<ImageObject>().Select(o => o.FieldName))
+            .Concat(objects.OfType<ChartObject>().SelectMany(c => c.CategoryFields.Append(c.SeriesField)))
+            .Concat(definition.Groups.SelectMany(g => new[] { g.FieldName, g.TopN?.FieldName ?? "" })).Concat(definition.SortFields.Select(s => s.FieldName))
             .Concat(designs.SelectMany(o => o.Chart?.FormulaInputs ?? []))
             .Concat(totals.SelectMany(t => new[] { t.Summarized, t.Secondary, t.Evaluate.Field, t.Reset.Field }).OfType<string>());
         var texts = objects.OfType<TextObject>().Select(o => o.Text).Concat(objects.Select(o => o.SuppressFormula ?? ""))
             .Concat(scope.Sections.SelectMany(s => s.StoredFormatRules ?? []).Concat(designs.SelectMany(o => o.StoredFormatRules ?? [])).Select(r => r.Expression.Text))
             .Concat(designs.Select(o => o.StoredSuppression?.Text ?? "")).Concat(totals.SelectMany(t => new[] { t.Evaluate.Formula?.Text ?? "", t.Reset.Formula?.Text ?? "" }))
+            .Concat(objects.OfType<SubreportObject>().Select(s => s.OnDemandCaptionFormula ?? "")).Concat(definition.Groups.Select(g => g.SortOrderFormula ?? ""))
             .Append(selection).Append(definition.RecordSelectionFormula ?? "").Append(definition.GroupSelectionFormula ?? "");
         return bindings.Concat(texts.SelectMany(text => FormulaReference().Matches(text).Select(m => m.Groups[1].Value)))
             .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);

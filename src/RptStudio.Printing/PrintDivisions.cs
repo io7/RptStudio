@@ -26,8 +26,10 @@ internal sealed partial class PrintDivisions : IDisposable
             .Concat(InText(report, layout)).Where(p => layout.Formulas.ContainsKey(p.Name)).ToLookup(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (placed.Count == 0) return;
 
-        var names = layout.Formulas.Keys.ToArray();
-        var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => layout.Formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
+        // A null field ends a formula, unless the formula or the report takes it as zero or an empty text.
+        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => report.ConvertDatabaseNulls ? p.Value with { DefaultValuesForNulls = true } : p.Value, StringComparer.OrdinalIgnoreCase);
+        var names = formulas.Keys.ToArray();
+        var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
@@ -37,8 +39,8 @@ internal sealed partial class PrintDivisions : IDisposable
             var read = Closure(sites.Key).ToArray();
             // The formula engine reports the others with their row. It has no value for a subreport's parameter.
             if (!read.Any(PrintScripts.NeedsPrintContext) && (main || !read.Any(c => c.References.Any(r => r.Name.StartsWith('?')))) || read.Any(c => c.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) ||
-                !read.Any(c => c.ZeroDivisor) || PrintsAfterLayout(read) || Condition(sites.Key) is not { } condition) continue;
-            string marker = Add("String", $"If {condition} Then \"@{sites.Key.Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
+                !read.Any(c => c.ZeroDivisor) || PrintsAfterLayout(read, sites.Any(s => s.Section.Type == SectionType.PageFooter)) || Condition(sites.Key) is not { } condition) continue;
+            string marker = Add(sites.Key, "String", $"If {condition} Then \"@{sites.Key.Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
             foreach (var (section, _, bounds) in sites.DistinctBy(s => s.Section))
             {
                 var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
@@ -49,8 +51,10 @@ internal sealed partial class PrintDivisions : IDisposable
         }
 
         // The formula engine evaluates these on the finished pages, where the page count is known. It reports the division.
-        static bool PrintsAfterLayout(FormulaEngine.Check[] read) => read.Any(FormulaDependencies.UsesPage) ||
-            read.Any(c => FormulaDependencies.UsesRecord(c) || c.Variables.Count > 0) && !read.Any(c => c.References.Any(r => r.Summary != null));
+        bool PrintsAfterLayout(FormulaEngine.Check[] read, bool inFooter) =>
+            read.Any(c => c.Identifiers.Any(id => id is "pagenofm" or "totalpagecount")) ||
+            main && read.Any(FormulaDependencies.UsesPage) && (inFooter || read.Any(c => c.Identifiers.Contains("whileprintingrecords") || c.Calls.Any(layout.Functions.ContainsKey))) ||
+            read.Any(c => FormulaDependencies.UsesRecord(c) || c.Variables.Count > 0) && !read.Any(c => c.References.Any(r => r.Summary != null || r.Name.StartsWith('#')));
 
         IEnumerable<FormulaEngine.Check> Closure(string name)
         {
@@ -75,17 +79,17 @@ internal sealed partial class PrintDivisions : IDisposable
             {
                 if (Condition(match.Groups[1].Value) is not { } nested) return "False";
                 found = true;
-                return "{@" + Add("Boolean", nested) + "}";
+                return "{@" + Add(match.Groups[1].Value, "Boolean", nested) + "}";
             });
             text = ReportEngineFormulas.Write(text, layout.Inputs);
             return conditions[name] = found && ReportEngineFormulas.CanRead(text) ? text : null;
         }
 
-        string Add(string type, string text)
+        string Add(string source, string type, string text)
         {
             string name;
             do { name = "RptStudioDivision" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
-            var field = new FormulaField { Name = name, ResultType = type, FormulaText = text };
+            var field = new FormulaField { Name = name, ResultType = type, FormulaText = text, DefaultValuesForNulls = formulas[source].DefaultValuesForNulls };
             report.Fields.Add(field);
             fields.Add((report, field));
             return name;

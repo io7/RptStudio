@@ -1,3 +1,4 @@
+use super::functions::empty_text_test;
 use super::{Formula, basic};
 use rpt_formula::eval::is_summary_func;
 use rpt_formula::{Node, NodeKind, RefKind, op, tokenize};
@@ -10,6 +11,7 @@ pub(super) fn reached(ast: &Node, formula: &Formula, offsets: &basic::Offsets) -
         text: &formula.text,
         offsets,
         basic: formula.basic,
+        defaults: formula.default_values_for_nulls,
     };
     // A Case test has no text of its own.
     if tokenize(&formula.text, super::syntax(formula))
@@ -25,6 +27,8 @@ struct Source<'a> {
     text: &'a str,
     offsets: &'a basic::Offsets,
     basic: bool,
+    // Null fields count as zero or as an empty text.
+    defaults: bool,
 }
 
 impl Source<'_> {
@@ -51,8 +55,11 @@ impl Source<'_> {
         Some(either(parts))
     }
 
-    // The fields that a node reads whatever its branches do.
+    // The fields that end the formula where they are null, whatever the branches of the node do.
     fn reads(&self, node: &Node, fields: &mut Vec<String>) -> Option<()> {
+        if self.defaults {
+            return Some(());
+        }
         match &node.kind {
             NodeKind::Reference {
                 kind: RefKind::Field,
@@ -63,6 +70,8 @@ impl Source<'_> {
                     fields.push(field.into());
                 }
             }
+            // A null field counts as an empty text here.
+            NodeKind::Binary { op, left, right } if empty_text_test(*op, left, right) => {}
             NodeKind::Binary { op, left, right } => {
                 self.reads(left, fields)?;
                 if !matches!(*op, op::AND | op::OR) {
@@ -73,7 +82,8 @@ impl Source<'_> {
             NodeKind::Unary { expr, .. } => self.reads(expr, fields)?,
             NodeKind::Call { name, args } => match name.to_lowercase().as_str() {
                 "iif" | "switch" | "choose" => self.reads(args.first()?, fields)?,
-                // A summary reads every record, and a null test reads no value.
+                // These read another record, and a null test reads no value.
+                "previous" | "next" | "groupname" => {}
                 name if name.ends_with("isnull") || summarizes(name, args) => {}
                 _ => {
                     for arg in args {

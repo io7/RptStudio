@@ -57,6 +57,8 @@ internal static class PrintRecordFormulas
         // A report header can still print its formulas when the supplied tables have no records.
         if (!tables.Any(table => table.Rows.Count > 0))
         {
+            // A division among constants fails without a record too.
+            scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
             return;
         }
@@ -105,7 +107,7 @@ internal static class PrintRecordFormulas
         bool UsedForEverySelectedRow(string field)
         {
             if (selectedFields.Contains(field)) return true;
-            formulaAggregates ??= SummaryInputs(layout, placed.Select(g => g.Key).Concat(selectedFields));
+            formulaAggregates ??= SummaryInputs(layout, placed.Select(g => g.Key).Concat(inText.Select(g => g.Key)).Concat(selectedFields));
             return formulaAggregates.Contains(field);
         }
         foreach (var (table, sources) in sourceColumns)

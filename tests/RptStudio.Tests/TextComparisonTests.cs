@@ -143,13 +143,16 @@ public sealed class TextComparisonTests
     [InlineData("")]
     [InlineData(" And {Crew.Units} > 0")]
     [InlineData(" And {Crew.Name} >= \"a\"")]
-    public async Task ALinkedSubreportFindsItsRecordsByTheRule(string more)
+    [InlineData("", "@Wanted")]
+    public async Task ALinkedSubreportFindsItsRecordsByTheRule(string more, string source = "Lead.Who")
     {
         var lines = Select(Parameter(New, new() { Name = "Who", Type = "String" }), "{Crew.Name} = {?Who}" + more);
         var child = Formula(lines, "String", "If {Crew.Name} = {?Who} Then \"YES\" Else \"NO\"").SaveDesign(new());
         var doc = Place(Open(ReportDocument.CreateFromTable("Lead", [new("Who", TableColumnType.Text)])), "Details", "WhoField", "Lead.Who", null, 9000);
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 300, 11000, 1200)) { Report = child, ReportName = "Lines.rpt" }));
-        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Who", "Lead.Who", "Add")]));
+        // The report engine lacks StrCmp. Only the link reads this formula.
+        doc = Open(doc.SetScript(new("", "Wanted", "Crystal", "String", "If StrCmp({Lead.Who}, \"zzz\") <> 0 Then {Lead.Who} Else \"\"")));
+        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Who", source, "Add")]));
         var (text, _) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new
         {
             rows = new[] { "ADA", "bea ", "nobody", "IRIS" }.Select(who => new Dictionary<string, object?> { ["Lead.Who"] = who }),
@@ -184,9 +187,10 @@ public sealed class TextComparisonTests
     [Theory]
     [InlineData("{Crew.Name} = {?One}")]
     [InlineData("{Crew.Name} In [\"ADA\", {?One}]")]
+    [InlineData("{Crew.Units} / {Crew.Low} > {?Rate} And {Crew.Name} = {?One}")]
     public async Task AnUnansweredParameterSelectsEveryRecord(string condition)
     {
-        var (text, warnings) = await PrintAsync(Select(New, condition), new { });
+        var (text, warnings) = await PrintAsync(Select(Parameter(New, new() { Name = "Rate", Type = "Number" }), condition), new { });
         Assert.Equal(63, Marked(text));
         Assert.Contains(warnings, w => w.Contains("'One' is required", StringComparison.Ordinal));
     }
