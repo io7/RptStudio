@@ -323,7 +323,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
     {
         Begin("RDFontColour", name + " font");
         Version(1); Text("Arial"); Word(0); writer.Write((byte)34); Int(0);
-        Int(200); Int(15); Int(0); Int(400); Int(0); Version(); Word(0);
+        Int(200); Int(15); Int(0); Int(400); Mark(name + " colour"); Int(0); Version(); Word(0);
     }
 
     private void Label(string section, string name, int x, string text)

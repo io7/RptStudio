@@ -427,6 +427,9 @@ internal static partial class LegacyRecords
                 output.Write(pos190);
                 output.Write(fmt253);
                 output.Write(border237);
+                var elements = obj.Paragraphs.SelectMany(p => p.Elements).ToArray();
+                bool Kept(LegacyElement e) => e.Text != null || !fm.OmittedSummaries.ContainsKey(e.Field);
+                int position = -1;
                 foreach (var para in obj.Paragraphs)
                 {
                     output.Write(Frame(192, [
@@ -438,19 +441,24 @@ internal static partial class LegacyRecords
                     ]));
                     foreach (var elem in para.Elements)
                     {
+                        position++;
                         // The text around a left-out summary stays; the summary becomes an empty run.
+                        // The print takes the whole object's colour from its last run, so the empty run
+                        // borrows the font of the nearest element that stays.
                         string? kept = elem.Text;
+                        var font = elem.Font;
                         if (kept == null && fm.OmittedSummaries.TryGetValue(elem.Field, out string? summary))
                         {
                             string msg = $"The converted report omits the summary '{summary}' from the text object '{name}'.";
                             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
                             else notices.Add(new("Summary", msg));
                             kept = "";
+                            font = (elements[..position].LastOrDefault(Kept) ?? elements[(position + 1)..].FirstOrDefault(Kept))?.Font ?? font;
                         }
                         if (kept != null)
                         {
                             output.Write(Frame(194, [.. String(kept), .. Int32(0)]));
-                            WriteFontTriple(output, elem.Font, scaleForText: true, name, mode, notices, losses);
+                            WriteFontTriple(output, font, scaleForText: true, name, mode, notices, losses);
                             output.Write(Frame(195, []));
                         }
                         else

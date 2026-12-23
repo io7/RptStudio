@@ -218,6 +218,21 @@ public sealed class UpgradeDefinitionTests
         Assert.Equal(["7 20", "10 55", "42 88", printed], Lines(await PrintedReport.RenderAsync(upgrade.Bytes, Orders))[^4..]);
     }
 
+    // The print draws a text object in the colour of its last run. A red summary that is left out
+    // must not turn the remaining black text red.
+    [Fact]
+    public void TheTextAroundALeftOutSummaryKeepsItsColour()
+    {
+        string? Colour(params (string Position, ushort Value)[] words)
+        {
+            var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount", TotalInText = true };
+            var upgrade = LegacyConverter.Convert(Archive(writer, [("summary operation", 15), .. words]), LegacyConvertMode.Upgrade, Stamp);
+            return ReportDocument.Open(upgrade.Bytes).Layout.Sections.SelectMany(s => s.Objects)
+                .Single(o => o.Kind == "Text" && o.Text.StartsWith("Total", StringComparison.Ordinal)).Color;
+        }
+        Assert.Equal(Colour(), Colour(("grossText value colour", 0x00ff)));
+    }
+
     [Fact]
     public void AFormatReferenceToALeftOutSummaryCannotUpgradeSilently()
     {
