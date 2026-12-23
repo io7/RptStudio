@@ -47,12 +47,14 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,
-        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false)
+        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true)
     {
         using var input = new MemoryStream(template, writable: false);
         ReportDocument.CheckFileSize(input.Length);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
+        // A subreport printed on its own keeps the page its storage gives it.
+        if (mainReport) DefaultPageMargins.Apply(parsed);
         var layout = PlacedReportClocks.ForPrinting(ReportDocument.OpenForPrint(template), parsed.Report);
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);

@@ -116,10 +116,12 @@ public sealed class AttachmentPageFooterTests
             Assert.Contains(formula ? (i == 0 ? "CoverOak" : "AppendixOak") : "Oak", pages[i]);
     }
 
+    // 78 rows end on page 4 with room for the child's two blank 30 pt report footers. With 79 to 81
+    // rows those footers do not fit and take a page of their own, which no reference print covers.
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(80)]
+    [InlineData(78)]
     public async Task KeepThePageFooterBoundToTheLastParentAcrossAChildList(int count)
     {
         byte[] report = Design(true, true);

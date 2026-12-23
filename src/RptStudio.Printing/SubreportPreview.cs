@@ -44,7 +44,7 @@ public static class SubreportPreview
             bool hasAnswers = child.EnumerateEntries().Any(e => e.Name.StartsWith("ReportParametersStream ", StringComparison.Ordinal));
             data = ChildData(parsed.Report!, sub, data, target, layout, savedSelection, hasAnswers ? template : null);
         }
-        return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection);
+        return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection, mainReport: false);
     }
 
     private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target,

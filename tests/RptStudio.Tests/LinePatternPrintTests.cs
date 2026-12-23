@@ -331,6 +331,8 @@ public sealed class LinePatternPrintTests
     private static double LeftMargin(byte[] template)
     {
         using var input = new MemoryStream(template);
-        return RptParser.Parse(input).Report!.Page.LeftMarginTwips / 20.0;
+        var parsed = RptParser.Parse(input);
+        DefaultPageMargins.Apply(parsed);
+        return parsed.Report!.Page.LeftMarginTwips / 20.0;
     }
 }
