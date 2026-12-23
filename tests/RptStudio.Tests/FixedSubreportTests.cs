@@ -40,19 +40,23 @@ public sealed class FixedSubreportTests
         });
     }
 
-    private static async Task<PrintedReport> RenderPrinted(byte[] file, int count)
+    private static JsonElement Data(int count)
     {
         static Dictionary<string, object> Row(string name) => new()
         {
             ["customer.name"] = name, ["customer.account_code"] = (name[0] == 'M' ? "B" : "C") + name[1],
             ["customer.tier"] = name[0] == 'M' ? "A" : "B", ["customer.credit_limit"] = (name[1] - '0') * (name[0] == 'M' ? 1 : 11)
         };
-        var data = JsonSerializer.SerializeToElement(new
+        return JsonSerializer.SerializeToElement(new
         {
             rows = new[] { Row("M1"), Row("M2") },
             subreports = new Dictionary<string, object> { ["/1"] = Enumerable.Range(1, count).Select(i => Row("S" + i)).ToArray() }
         });
-        var printed = await PrintedReport.RenderAsync(file, data);
+    }
+
+    private static async Task<PrintedReport> RenderPrinted(byte[] file, int count)
+    {
+        var printed = await PrintedReport.RenderAsync(file, Data(count));
         Assert.Empty(printed.Warnings);
         return printed;
     }
@@ -82,23 +86,48 @@ public sealed class FixedSubreportTests
     }
 
     // The fixed box cuts the rows with their picture, whose formula has nothing to change then.
-    [Fact]
-    public async Task APictureThatTheBoxCutsLeavesTheOtherFormulasAlone()
+    // Only a formula that shares its variable waits for what it would write.
+    [Theory]
+    [InlineData("TopLine", "crSingleLine", "NumberVar", false)]
+    [InlineData("Suppress", "False", "NumberVar", false)]
+    [InlineData("Suppress", "False", "Shared NumberVar", true)]
+    public async Task APictureThatTheBoxCutsLeavesTheOtherFormulasAlone(string property, string result, string variable, bool shares)
     {
-        static byte[] Format(byte[] file, string name, string key, string formula)
+        byte[] Format(byte[] file, string name, string key, string formula)
         {
             var doc = ReportDocument.Open(file);
             int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
-            return doc.SetObjectFormat(new(new("", index), [new(key, Formula: "WhilePrintingRecords; NumberVar n; n := n + 1; " + formula, Syntax: "Crystal")]));
+            return doc.SetObjectFormat(new(new("", index), [new(key, Formula: $"WhilePrintingRecords; {variable} n; n := n + 1; " + formula, Syntax: "Crystal")]));
         }
         var report = Report("Report footer", 940, edit: child =>
         {
             var doc = ReportDocument.Open(child);
             child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Picture", "Mark", new(8000, 0, 400, 240))
                 { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
-            return Format(child, "Mark", "TopLine", "crSingleLine");
+            return Format(child, "Mark", property, result);
         });
-        Assert.Equal(["Customer", "M1", "Customer"], await Words(Format(report, "DetName", "Suppress", "{customer.name} = \"M2\""), 6));
+        report = Format(report, "DetName", "Suppress", "{customer.name} = \"M2\"");
+        if (shares) Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+        else Assert.Equal(["Customer", "M1", "Customer"], await Words(report, 6));
+    }
+
+    // A box that reaches past the subreport has the child converted again, at its full width.
+    [Fact]
+    public async Task ATurnedPlacementKeepsItsValueBesideABoxThatTheFrameCuts()
+    {
+        var report = Report("Report footer", 5000, edit: child =>
+        {
+            var doc = ReportDocument.Open(child);
+            var details = doc.Layout.Sections.Single(s => s.Name == "Details");
+            int band = doc.Layout.Sections.ToList().IndexOf(details);
+            var name = details.Objects.Single(o => o.Name == "DetName");
+            child = doc.InsertControl(new("", band, "Field", "Again", name.Bounds with { Left = 7000, Width = 900 }) { Binding = name.Binding });
+            child = ReportDocument.Open(child).InsertControl(new("", band, "Box", "Edge", new(8200, 0, 1500, 240)));
+            doc = ReportDocument.Open(child);
+            return doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Again").FormatIndex!.Value), [new("Rotation", "90")]));
+        });
+        using var pdf = await Render(report, 1);
+        Assert.Equal(3, string.Concat(pdf.GetPages().Select(p => p.Text)).Split("S1").Length);
     }
 
     // R-025/sap/clip/clip-C1-940.pdf and clip-C2-340.pdf. The page header

@@ -169,6 +169,17 @@ public sealed partial class ObjectLookPrintTests
         Assert.Equal((4 * count, count, 2 * count), (inks.Count(i => i.Stroke != null), inks.Count(i => i.Fill == "FFFF00"), inks.Count(i => i.Fill == "000000")));
     }
 
+    // A formula that reads no record has a result all the same.
+    [Fact]
+    public async Task APictureWithoutRecordsTakesTheResultOfAConstantFormula()
+    {
+        var report = Create().Set("LookPicture", [..Box, new("BackColor", "#FFFF00"), new("DropShadow", "true")]);
+        report.Set("LookPicture", new("BackColor", Syntax: "Crystal", Formula: "crRed"), new("DropShadow", Syntax: "Crystal", Formula: "False"));
+        var inks = Inks(await PrintAsync(report.Bytes, Rows()));
+        Assert.NotEmpty(inks.Where(i => i.Fill == "FF0000"));
+        Assert.DoesNotContain(inks, i => i.Fill is "FFFF00" or "000000");
+    }
+
     // Only the records of North have lines in the subreports, so a formula there has a column of results.
     [Fact]
     public async Task AFormulaThatMovesAPictureLeavesItsFrameInAnEmptySubreport()

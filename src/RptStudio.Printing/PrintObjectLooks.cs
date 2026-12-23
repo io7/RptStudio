@@ -145,8 +145,8 @@ internal sealed class PrintObjectLooks
         var format = look.Object.Format;
         var style = image.Element(ns + "Style");
         if (style == null) image.Add(style = new XElement(ns + "Style"));
-        // Without records the stored settings stand. The format has the column of a fill by then.
-        string? fill = withoutRecords ? look.Stored.Frame?.Fill : format.BackColor;
+        // Without records the stored settings stand in for a formula. The format has the column of a fill by then.
+        string? fill = withoutRecords && look.Columns.ContainsKey("BackColor") ? look.Stored.Frame?.Fill : format.BackColor;
         string Value(string property, string stored) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? $"=Fields!{column}.Value" : stored;
         static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
         style.SetElementValue(ns + "BorderStyle", "");
@@ -255,7 +255,7 @@ internal sealed class PrintObjectLooks
             }
             bool withoutRecords = item.Name.LocalName == "Image" && ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true;
             string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value") : fallback;
-            PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", look.Shadow || withoutRecords && look.Stored.Frame?.Shadow == true ? "\"1\"" : "\"0\"") +
+            PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", (withoutRecords && look.Columns.ContainsKey("DropShadow") ? look.Stored.Frame?.Shadow == true : look.Shadow) ? "\"1\"" : "\"0\"") +
                 " & \",\" & " + Column("DeltaX", "CStr({0})", "\"0\"") + " & \",\" & " + Column("DeltaWidth", "CStr({0})", "\"0\""));
         }
         return doc.ToString(SaveOptions.DisableFormatting);

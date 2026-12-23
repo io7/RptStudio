@@ -18,7 +18,8 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
     private readonly List<(ReportDefinition Report, ReportField Alias)> aliases = [];
     private readonly List<(string Name, ReportField Field)> copies = [];
     private readonly List<(ReportObject Picture, string Name)> renamed = [];
-    private const string CopyPrefix = "RptStudioPlacement";
+    // No report has a field of this name.
+    private readonly string copyPrefix = "RptStudioPlacement" + Guid.NewGuid().ToString("N") + "x";
 
     internal void Mark(ReportDefinition report, ReportLayout layout, ref PrintConditionalFormats.Plan? formats)
     {
@@ -103,9 +104,13 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
             }
 
         // A field that is turned, placed or indented in one place needs a cell of its own in each of them.
+        // PrintSpecialFields names the special fields, which can share the name of a column.
         var plan = formats;
-        foreach (var band in report.Sections.Where(s => s.Type == SectionType.Details))
-            foreach (var group in band.Objects.Select((obj, index) => (Field: obj as FieldObject, Index: index)).Where(p => p.Field is { SummaryFunction: null })
+        var originals = new Dictionary<FieldObject, FieldObject>();
+        var specials = layout.Sections.SelectMany(s => s.Objects, (s, o) => (s.FileIndex, o.PlacedSpecial?.ModelIndex)).Where(p => p.ModelIndex != null).ToHashSet();
+        foreach (var (section, band) in report.Sections.Index().Where(s => s.Item.Type == SectionType.Details))
+            foreach (var group in band.Objects.Select((obj, index) => (Field: obj as FieldObject, Index: index))
+                .Where(p => p.Field is { SummaryFunction: null } && !specials.Contains((section, p.Index)))
                 .GroupBy(p => p.Field!.FieldName.TrimStart('@', '#'), StringComparer.OrdinalIgnoreCase).Where(g => g.Skip(1).Any()).ToArray())
             {
                 if (!group.Any(p => plan.Places(p.Field!))) continue;
@@ -121,6 +126,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                         Name = field.Name, Bounds = field.Bounds, FieldName = source, Format = field.Format,
                         SuppressOverride = field.SuppressOverride, SuppressFormula = field.SuppressFormula
                     };
+                    originals.Add((FieldObject)band.Objects[index], field);
                 }
             }
 
@@ -145,7 +151,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                     };
                 }
                 else if (field.SuppressFormula is { Length: > 0 } &&
-                    PrintConditionalFormats.ObjectSuppressExpression(field, report) is { } expr)
+                    PrintConditionalFormats.ObjectSuppressExpression(originals.GetValueOrDefault(field, field), report) is { } expr)
                 {
                     if (expr.Equals("true", StringComparison.OrdinalIgnoreCase))
                     {
@@ -186,7 +192,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
         // The copy keeps all that the converter looks at, so both cells are written alike.
         (string Source, ReportField Copy)? Copied(string source)
         {
-            string name = CopyPrefix + (copies.Count + 1).ToString(CultureInfo.InvariantCulture);
+            string name = copyPrefix + (copies.Count + 1).ToString(CultureInfo.InvariantCulture);
             bool Named(ReportField field, char mark) => source.TrimStart(mark).Equals(field.Name.TrimStart(mark), StringComparison.OrdinalIgnoreCase);
             var field = source.FirstOrDefault() switch
             {
@@ -200,7 +206,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                 DatabaseField f => (ReportField)new DatabaseField { Name = name, ColumnName = name, TableName = f.TableName, DataType = f.DataType, DateOnly = f.DateOnly, Kind = f.Kind },
                 // A second writer of a variable would change what the first one prints.
                 FormulaField f => new FormulaField { Name = name, Kind = f.Kind, ResultType = f.ResultType, DateOnly = f.DateOnly, DefaultValuesForNulls = f.DefaultValuesForNulls,
-                    Syntax = f.Syntax, FormulaText = Variable().IsMatch(f.FormulaText) ? "{@" + f.Name.TrimStart('@') + "}" : f.FormulaText },
+                    Syntax = f.Syntax, FormulaText = UsesVariables(f) ? "{@" + f.Name.TrimStart('@') + "}" : f.FormulaText },
                 RunningTotalField f => new RunningTotalField { Name = name, Kind = f.Kind, DataType = f.DataType, SummarizedFieldName = f.SummarizedFieldName, Function = f.Function,
                     EvaluateOn = f.EvaluateOn, EvaluateCondition = f.EvaluateCondition, EvaluateGroup = f.EvaluateGroup,
                     ResetOn = f.ResetOn, ResetCondition = f.ResetCondition, ResetGroup = f.ResetGroup },
@@ -225,15 +231,15 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
 
     private string Rewrite(string rdl)
     {
-        if (!rdl.Contains(CopyPrefix, StringComparison.Ordinal)) return rdl;
+        if (!rdl.Contains(copyPrefix, StringComparison.Ordinal)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var ns = doc.Root!.Name.Namespace;
         static string Name(XElement item) => (string?)item.Attribute("Name") ?? "";
-        doc.Descendants().Where(e => (e.Name == ns + "Field" || e.Name == ns + "ReportParameter") && Name(e).StartsWith(CopyPrefix, StringComparison.Ordinal)).Remove();
+        doc.Descendants().Where(e => (e.Name == ns + "Field" || e.Name == ns + "ReportParameter") && Name(e).StartsWith(copyPrefix, StringComparison.Ordinal)).Remove();
         var fields = doc.Descendants(ns + "Field").ToArray();
         var read = new Dictionary<string, string>();
-        foreach (var text in doc.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains(CopyPrefix, StringComparison.Ordinal)).ToArray())
-            text.Value = CopyRead().Replace(text.Value, match =>
+        foreach (var text in doc.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains(copyPrefix, StringComparison.Ordinal)).ToArray())
+            text.Value = Regex.Replace(text.Value, $@"\b(Fields!|Parameters!)({copyPrefix}\d+)\b", match =>
             {
                 string name = match.Groups[2].Value;
                 if (!read.TryGetValue(name, out string? field)) read.Add(name, field = Original(copies.Find(c => c.Name == name).Field));
@@ -269,8 +275,13 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "QualifiedDataField")]
     private static extern string DataField(RdlConverter? _, DatabaseField field);
 
-    [GeneratedRegex(@"\b(Fields!|Parameters!)(" + CopyPrefix + @"\d+)\b")]
-    private static partial Regex CopyRead();
+    private static bool UsesVariables(FormulaField formula) =>
+        Variable().IsMatch((formula.Syntax == FormulaSyntax.Basic ? BasicText() : CrystalText()).Replace(formula.FormulaText, "\"\""));
+    // Text, comments and field names.
+    [GeneratedRegex(@"""[^""]*""|'[^\r\n]*|\{[^}]*\}")]
+    private static partial Regex BasicText();
+    [GeneratedRegex(@"""[^""]*""|'[^']*'|//[^\r\n]*|\{[^}]*\}")]
+    private static partial Regex CrystalText();
     [GeneratedRegex(@"var\b|\b(?:dim|local|global|shared)\b", RegexOptions.IgnoreCase)]
     private static partial Regex Variable();
 }

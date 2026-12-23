@@ -316,13 +316,12 @@ internal sealed partial class PrintVariables
         {
             var placed = scope.Definition.Sections.SelectMany(s => s.Objects).ToArray();
             var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-            // A fixed subreport frame cuts the sections below it, with their pictures. Print preview still refuses
-            // the other formulas when one that hides or links such a picture writes a variable that they may read.
+            // A suppressed picture has no image here, nor has one outside the fixed frame of its subreport.
             string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
-            var pictures = formats?.Images.GetValueOrDefault(scope.Stem) ?? [];
-            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(pictures.Where(image =>
-                rdl.Contains($"<Image Name=\"{image.Name}\"", StringComparison.Ordinal) ||
-                image.Rules.Any(rule => !PrintObjectLooks.FramesPicture(rule.Property) && rule.Check.Variables.Any(v => v.Assigned)))).ToArray();
+            bool HasImage(string name) => rdl.Contains($"<Image Name=\"{name}\"", StringComparison.Ordinal);
+            var missing = placed.OfType<ImageObject>().Where(p => !HasImage(formats?.PictureName(p) ?? RdlConverter.SubreportRdlName("", p.Name)))
+                .Select(p => (p.Name, p.Bounds)).ToHashSet();
+            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name))).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
@@ -342,22 +341,28 @@ internal sealed partial class PrintVariables
             var tabSources = tabs.Select(t => scope.Layout.Formulas[t.Field.TrimStart('@')]).ToArray();
             var tabChecks = FormulaEngine.CheckFormulas(tabSources, functions: scope.Layout.Functions);
             // The format formulas that print preview leaves to the report. Only one that names a formula can call one.
+            // One that hides or links a picture without an image does not run, so what it writes is missing too.
             var kept = new List<(string Name, ReportFormula Source)>();
             foreach (var obj in scope.Layout.Sections.SelectMany(section => section.Objects))
             {
                 var rules = (obj.StoredFormatRules ?? []).Select(rule => (rule.Property, Source: rule.Expression));
                 if (obj.StoredSuppression is { } suppression) rules = rules.Append(("Suppress", suppression));
                 foreach (var (property, source) in rules)
-                    if (source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => rule.Name == obj.Name + "." + property) &&
+                    if ((source.Text.Contains("{@", StringComparison.Ordinal) || property is "Suppress" or "Hyperlink" && missing.Contains((obj.Name, obj.Bounds))) && !kept.Exists(rule => rule.Name == obj.Name + "." + property) &&
                         !sites.Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
                         kept.Add((obj.Name + "." + property, source));
             }
             var keptChecks = FormulaEngine.CheckFormulas(kept.Select(rule => rule.Source).ToArray(), functions: scope.Layout.Functions);
             var called = formulaCalls.ForPrinting(checks.Concat(tabChecks).Concat(sites.SelectMany(s => s.Rules).Select(r => r.Check)).Concat(keptChecks));
             for (int i = 0; i < kept.Count; i++)
-                if (Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called) is { Callees: [var callee, ..] } caller)
+            {
+                var caller = Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called);
+                if (caller.Callees is [var callee, ..])
                     keptCallers.Add(caller with { CallError = caller.CallError ??
                         $"@{caller.Name}: a format formula or drilldown caption cannot call @{callee} in print preview." });
+                else if (!kept[i].Source.Text.Contains("{@", StringComparison.Ordinal))
+                    keptCallers.Add(caller with { CallError = $"@{caller.Name}: the formula of a picture that is not printed cannot set a variable in print preview." });
+            }
             for (int i = 0; i < formulas.Length; i++) candidates.Add(Calling(new(scope, formulas[i].Key, formulas[i].Value, checks[i]), called));
             for (int i = 0; i < tabs.Length; i++)
                 candidates.Add(Calling(new(scope, tabs[i].Field.TrimStart('@'), tabSources[i], tabChecks[i], Tab: tabs[i]), called));

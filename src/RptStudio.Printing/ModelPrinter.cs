@@ -180,8 +180,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
-                fields.Rewrite(ref mainRdl, subreportRdls);
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
+                fields.Rewrite(ref mainRdl, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);

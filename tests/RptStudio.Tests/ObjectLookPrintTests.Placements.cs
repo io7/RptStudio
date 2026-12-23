@@ -137,23 +137,39 @@ public sealed partial class ObjectLookPrintTests
             return ContentsCodec.Encode(payload, contents);
         });
         if (kind == "Running total") Assert.Equal("#credit_limit", Placed(report, "Formula1").Binding);
-        double left = Placed(report, "Formula1").Bounds.Left / 20d, right = Placed(report, "Formula2").Bounds.Left / 20d;
-        var data = System.Text.Json.JsonSerializer.SerializeToElement(new { rows = new double?[] { 21, null, 43 }.Select((limit, i) => new Dictionary<string, object?>
-            { ["customer.name"] = "N", ["customer.tier"] = "A", ["customer.account_code"] = "C", ["customer.credit_limit"] = limit, ["customer.customer_id"] = i + 1 }) });
-        double margin = (await Names(Twice(), "Al")).Min(l => l.X) - Placed(Twice(), First).Bounds.Left / 20d;
-        var plain = Values(await PrintAsync(report, data));
+        var data = Limits(21, null, 43);
+        var plain = await InEachPlace(report, data);
         Assert.Equal(rows, plain.First.Length);
         Assert.Equal(plain.First.Select(l => l.Text), plain.Second.Select(l => l.Text));
 
-        var turned = Values(await PrintAsync(Format(report, "Formula2", new PropertyEdit("Rotation", "90")), data));
+        var turned = await InEachPlace(Format(report, "Formula2", new PropertyEdit("Rotation", "90")), data);
         Assert.Equal(plain.First.Select(l => (l.Text, 0)), turned.First.Select(l => (l.Text, l.Degrees)));
         Assert.Equal(plain.Second.Select(l => (l.Text, 90)), turned.Second.Select(l => (l.Text, l.Degrees)));
+    }
 
-        (Line[] First, Line[] Second) Values(byte[] pdf)
-        {
-            var lines = Lines(pdf).Where(l => l.X > left + margin - 4 && l.Text.Any(char.IsDigit)).OrderBy(l => l.Page).ThenBy(l => l.Y).ToArray();
-            return (lines.Where(l => l.X < right + margin - 4).ToArray(), lines.Where(l => l.X >= right + margin - 4).ToArray());
-        }
+    // The value of each placement on each row, from the top down.
+    private static async Task<(Line[] First, Line[] Second)> InEachPlace(byte[] report, System.Text.Json.JsonElement data)
+    {
+        double margin = (await Names(Twice(), "Al")).Min(l => l.X) - Placed(Twice(), First).Bounds.Left / 20d - 4;
+        double left = Placed(report, "Formula1").Bounds.Left / 20d + margin, right = Placed(report, "Formula2").Bounds.Left / 20d + margin;
+        var lines = Lines(await PrintAsync(report, data)).Where(l => l.X > left && l.Text.Any(char.IsDigit)).OrderBy(l => l.Page).ThenBy(l => l.Y).ToArray();
+        return (lines.Where(l => l.X < right).ToArray(), lines.Where(l => l.X >= right).ToArray());
+    }
+
+    private static System.Text.Json.JsonElement Limits(params double?[] limits) => System.Text.Json.JsonSerializer.SerializeToElement(new { rows = limits.Select((limit, i) => new Dictionary<string, object?>
+        { ["customer.name"] = "N", ["customer.tier"] = "A", ["customer.account_code"] = "C", ["customer.credit_limit"] = limit, ["customer.customer_id"] = i + 1 }) });
+
+    // A number format has the converter write a field that a formula hides, also for a report without rows.
+    [Fact]
+    public async Task ASuppressFormulaReadsTheValueOfItsOwnPlacement()
+    {
+        byte[] report = Format(TwicePlaced(Fixture("BasicSyntax.rpt"), "customer.credit_limit", null, 900), "Formula2", new("Rotation", "90"),
+            new("DecimalPlaces", Syntax: "Crystal", Formula: "If CurrentFieldValue > 30 Then 1 Else 2"), new("Suppress", Syntax: "Crystal", Formula: "CurrentFieldValue > 50"));
+        var (first, second) = await InEachPlace(report, Limits(21, 65, 43));
+        Assert.Equal((3, 2), (first.Length, second.Length));
+        Assert.All(second, l => Assert.Equal(90, l.Degrees));
+        var (none, hidden) = await InEachPlace(report, Limits());
+        Assert.Empty(none.Concat(hidden));
     }
 
     // A line break at the end takes no room, and a tab stops where Crystal's does.
@@ -161,7 +177,7 @@ public sealed partial class ObjectLookPrintTests
     public async Task ACopyOfAFormulaKeepsItsTabsAndItsLastLineBreak()
     {
         byte[] report = TwicePlaced(ReportDocument.Open(Fixture("BasicSyntax.rpt")).SetScript(new("", "Both", "Crystal", "String",
-            "{customer.name} & Chr(9) & \"end\" & Chr(13) & Chr(10)")), "@Both", "Formula", 900);
+            "{customer.name} & Chr(9) & \"Local end\" & Chr(13) & Chr(10)")), "@Both", "Formula", 900);
         foreach (string name in new[] { "Formula1", "Formula2" }) report = Format(report, name, new PropertyEdit("VerticalAlignment", "8"));
         double left = Placed(report, "Formula1").Bounds.Left / 20d;
         var lines = Lines(await PrintAsync(report, System.Text.Json.JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object>
