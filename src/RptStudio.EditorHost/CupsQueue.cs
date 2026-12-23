@@ -56,9 +56,10 @@ internal sealed class CupsQueue(string folder = "", TimeSpan? watch = null) : IP
             var (state, said) = Read(queue, id.Value);
             if (stop.IsCancellationRequested && InQueue(state)) return Cancel(queue, id.Value, job, pages, note);
             if (Finished(state, said, job, pages, id.Value) is { } outcome) return outcome with { Message = outcome.Message + note };
-            if (clock.Elapsed >= watch && state == "unknown")
+            bool late = clock.Elapsed >= watch;
+            if (late && state == "unknown")
                 return new("left", $"Sent to {job.Printer}: {pages.Summary}, as job {id.Value}. RptStudio cannot tell how it ended.{said} Look in the print queue before you print again.{note}");
-            if (clock.Elapsed >= watch)
+            if (late)
                 return new("waiting", $"Sent to {job.Printer}: {pages.Summary}. Job {id.Value} is still in the print queue and has not finished.{said}{note}");
             try { await Task.Delay(500, stop); }
             catch (OperationCanceledException) { }

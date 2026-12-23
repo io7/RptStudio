@@ -209,8 +209,26 @@ public sealed class PrintJobTests
     [InlineData(0, 1, 0x40000, false, 3, null)]
     [InlineData(0, 1, 0x40000, false, 6, "needs attention")]
     [InlineData(0, 1, 0x20000, false, 20, null)] // Low toner prints.
-    public void APrintersFlagIsAFailureOnlyWhenItStopsThisJob(int job, int position, int printer, bool useOffline, int seconds, string? expected) =>
-        Assert.Equal(expected, PrinterState.Trouble(job, position, printer, useOffline, TimeSpan.FromSeconds(seconds)));
+    public void APrintersFlagIsAFailureOnlyWhenItStopsThisJob(int job, int position, int printer, bool useOffline, int seconds, string? expected)
+    {
+        var state = new PrinterState();
+        if (seconds > 0) Assert.Null(state.Trouble(job, position, printer, useOffline, TimeSpan.Zero));
+        Assert.Equal(expected, state.Trouble(job, position, printer, useOffline, TimeSpan.FromSeconds(seconds)));
+    }
+
+    [Fact]
+    public void AJobThatHasJustReachedTheFrontGetsTimeToStart()
+    {
+        const int paperOut = 0x10, printing = 0x400;
+        var state = new PrinterState();
+        Assert.Null(state.Trouble(0, 2, paperOut | printing, false, TimeSpan.FromSeconds(9)));
+        Assert.Null(state.Trouble(0, 1, paperOut, false, TimeSpan.FromSeconds(10)));
+        Assert.Null(state.Trouble(0, 1, paperOut, false, TimeSpan.FromSeconds(14)));
+        Assert.Equal("is out of paper", state.Trouble(0, 1, paperOut, false, TimeSpan.FromSeconds(15)));
+        // A short pause between two jobs starts the clock again.
+        Assert.Null(state.Trouble(0, 1, paperOut | printing, false, TimeSpan.FromSeconds(16)));
+        Assert.Null(state.Trouble(0, 1, paperOut, false, TimeSpan.FromSeconds(17)));
+    }
 
     // 0 is an empty side.
     [Theory]
