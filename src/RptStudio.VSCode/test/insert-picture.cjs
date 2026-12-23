@@ -42,8 +42,9 @@ async function testInsertPicture({page,openFile,closeFile,saveFile,history}, wor
     canvas.width=img.naturalWidth; canvas.height=img.naturalHeight;
     const ctx=canvas.getContext('2d'); ctx.drawImage(img,0,0);
     const scale=canvas.width/612;
+    // A new report prints with 18 pt margins.
     return [[18,9],[54,9],[18,27],[54,27]].map(([x,y]) =>
-      Array.from(ctx.getImageData((12+x)*scale,(12+y)*scale,1,1).data).slice(0,3));
+      Array.from(ctx.getImageData((18+x)*scale,(18+y)*scale,1,1).data).slice(0,3));
   });
   assert.deepEqual(colors,[[216,31,40],[24,151,64],[26,83,197],[255,228,142]]);
   await preview.getByRole('button',{name:'Save PDF…'}).click();

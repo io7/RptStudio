@@ -92,14 +92,15 @@ async function testSubreportNames({page,openFile,closeFile,saveFile}, file, data
   assert.equal(exported.text,await printed.textContent());
   assert.ok(await preview.getByRole('img').getAttribute('src')==='data:image/png;base64,'+exported.image,
     'The exported PDF differs from the displayed page');
-  // Measure the first ink in each repeated Customer ID heading on the Letter page.
+  // Measure the first ink in each repeated Customer ID heading on the Letter page. The report stores
+  // default margins and no printer, so it prints with 18 pt margins.
   const printedLefts = await view.evaluate(async encoded=>{
     const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'}));
     const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d');
     const scale=image.height/792;
     ctx.drawImage(image,0,0); image.close();
-    return [144.3,189.3,328.05,373.05].map(top=>{
-      const left=Math.round(13*scale),width=Math.round(70*scale),height=Math.round(10*scale);
+    return [150.3,195.3,334.05,379.05].map(top=>{
+      const left=Math.round(19*scale),width=Math.round(70*scale),height=Math.round(10*scale);
       const strip=ctx.getImageData(left,Math.round(top*scale),width,height).data;
       for(let x=0;x<width;x++)for(let y=0;y<height;y++){
         const p=(y*width+x)*4;
@@ -109,7 +110,7 @@ async function testSubreportNames({page,openFile,closeFile,saveFile}, file, data
     });
   },exported.image);
   for (const [index,x] of printedLefts.entries()) {
-    const expected=index%2===0?18:21; // Original margin, plus 60 twips for the narrow copy.
+    const expected=index%2===0?24:27; // Original margin, plus 60 twips for the narrow copy.
     assert.ok(x!==null && Math.abs(x-expected)<1,'Expected child heading at '+expected+'pt, observed '+x);
   }
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');

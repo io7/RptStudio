@@ -127,6 +127,7 @@ public sealed class SubreportEdgeTests
     }
 
     // This left-aligned gallery caption still has no matching reference print.
+    // The gallery stores default margins and no printer, so it prints with 18 pt margins.
     [Fact]
     public async Task ANarrowGalleryCaptionKeepsItsExistingInk()
     {
@@ -136,7 +137,7 @@ public sealed class SubreportEdgeTests
             rows = new[] { new { CustomerID = 1, CustomerName = "Parent", CustomerCity = "City", CustomerBalance = 10 } }
         });
         var printed = await PrintedReport.RenderAsync(file, data);
-        AssertVisible(printed, "ID", 59, 70);
+        AssertVisible(printed, "ID", 65, 76);
     }
 
     private static void AssertVisible(PrintedReport printed, string expected, double left, double right)
