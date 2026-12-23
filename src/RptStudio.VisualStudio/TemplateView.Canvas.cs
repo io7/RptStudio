@@ -170,7 +170,7 @@ internal sealed partial class TemplateView
             };
             toolbar.Children.Add(button);
         }
-        diagonalTool.ToolTip = "Draw from top left to bottom right in one section. SAP’s designer may straighten this line.";
+        diagonalTool.ToolTip = "Draw from top left to bottom right, in one section or from a group header to its group footer. SAP’s designer may straighten this line.";
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
         placementOptions.Children.Add(fieldPicker);
@@ -195,7 +195,7 @@ internal sealed partial class TemplateView
         else InsertAt((int)band.Tag, e.GetPosition(band));
     }
 
-    private void InsertAt(int section, Point point, Vector? size = null)
+    private void InsertAt(int section, Point point, Vector? size = null, (int Section, int Bottom)? end = null)
     {
         if (insertKind is not string kind || readOnly || showingPreview || !current.Sections[section].CanInsert) return;
         bool diagonal = kind == "Diagonal";
@@ -225,12 +225,15 @@ internal sealed partial class TemplateView
             {
                 width = (int)Math.Round(delta.X * CanvasMove.TwipsPerDip);
                 height = (int)Math.Round(delta.Y * CanvasMove.TwipsPerDip);
-                if (width <= 0 || height <= 0 || top + height > current.Sections[section].HeightTwips)
+                if (width <= 0 || height <= 0 || (top + height > current.Sections[section].HeightTwips && end == null))
                 {
                     selectTool.IsChecked = true;
-                    ShowError(width <= 0 || height <= 0 ? DownwardOnly : "Keep both ends of the diagonal in the same section.");
+                    ShowError(width <= 0 || height <= 0 ? DownwardOnly : "End the diagonal in this section or in the footer of its group.");
                     return;
                 }
+                // SAP's form of a line into a later section: its width, no height, and the end there.
+                if (top + height > current.Sections[section].HeightTwips) height = 0;
+                else end = null;
             }
         }
         bool blank = kind == "Subreport" && subreportSource.SelectedIndex == 1;
@@ -240,6 +243,7 @@ internal sealed partial class TemplateView
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = prefix + ordinal.ToString(CultureInfo.InvariantCulture),
             CreateSubreport = blank, ReportName = name, AllowDiagonalLines = diagonal,
+            EndSection = diagonal ? end?.Section : null, EndBottomTwips = diagonal ? end?.Bottom : null,
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
         if (blank && current.Subreports.Length > childCount) subreportName.Clear();
     }
@@ -365,10 +369,11 @@ internal sealed partial class TemplateView
             if (drawingLine is { } drawing)
             {
                 var delta = e.GetPosition(drawing.Band) - drawing.Start;
+                var end = LaterBandAt((int)drawing.Band.Tag, e.GetPosition(paper));
                 EndCanvasMove();
                 bool click = Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
                     Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance;
-                InsertAt((int)drawing.Band.Tag, drawing.Start, click ? null : delta);
+                InsertAt((int)drawing.Band.Tag, drawing.Start, click ? null : delta, end);
                 e.Handled = true;
                 return;
             }
@@ -500,6 +505,20 @@ internal sealed partial class TemplateView
             IsHitTestVisible = false, StrokeThickness = 2, Stroke = Brushes.RoyalBlue };
         band.Children.Add(guide);
         drawingLine = (band, start, guide);
+    }
+
+    // The later section under the pointer, and the end's distance from its top in twips.
+    // The later section level with the pointer, also when the pointer lies beside the paper.
+    private (int Section, int Bottom)? LaterBandAt(int start, Point onPaper)
+    {
+        foreach (var band in paper.Children.OfType<SectionCanvas>())
+        {
+            if (band is not { Tag: int section, IsVisible: true } || section <= start || section >= current.Sections.Length) continue;
+            double y = paper.TranslatePoint(onPaper, band).Y;
+            if (y < 0 || y > band.ActualHeight) continue;
+            return (section, (int)Math.Max(0, Math.Min(current.Sections[section].HeightTwips, Math.Round(y * CanvasMove.TwipsPerDip))));
+        }
+        return null;
     }
 
     private void EndCanvasMove()

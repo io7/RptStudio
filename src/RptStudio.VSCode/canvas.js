@@ -278,7 +278,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   tools.append(mode);
   mode.onchange = () => { mode.disabled = true; requestMode(mode.value === 'extended'); };
   const diagonal = buttons.get('Diagonal');
-  diagonal.title = 'Draw from top left to bottom right in one section. SAP’s designer may straighten this line.';
+  diagonal.title = 'Draw from top left to bottom right, in one section or from a group header to its group footer. SAP’s designer may straighten this line.';
   diagonal.hidden = true;
 
   function hideMenu() { menu.hidden = true; context = undefined; }
@@ -488,6 +488,18 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     event.preventDefault();
   });
 
+  // The later section under the pointer, and the end's distance from its top in twips.
+  const bandNodes = [];
+  function laterBand(start, clientY) {
+    for (let index = start + 1; index < layout.sections.length; index++) {
+      const node = bandNodes[index], rect = node?.getBoundingClientRect();
+      if (!rect || clientY < rect.top || clientY > rect.bottom) continue;
+      const scale = rect.width / node.offsetWidth;
+      const bottom = Math.round((clientY - rect.top) / scale * 15);
+      return {endSection:index, endBottomTwips:Math.max(0, Math.min(layout.sections[index].heightTwips, bottom))};
+    }
+    return undefined;
+  }
   function place(index, x, y, size) {
     if (tools.hidden || tool === 'Select' || !layout.sections[index]?.canInsert) return;
     const slope = tool === 'Diagonal';
@@ -510,6 +522,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     const reportName = blank ? subreportName.value.trim() || undefined : undefined;
     choose('Select');
     insert({scope, section:index, kind, name:prefix + i, binding, bindingKind, createSubreport:blank || undefined, reportName,
+      endSection:slope ? size?.endSection : undefined, endBottomTwips:slope ? size?.endBottomTwips : undefined,
       bounds:{left, top, width, height}});
   }
 
@@ -579,6 +592,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       choose('Select');
     },
     band(node, index, heading) {
+      bandNodes[index] = node;
       heading.addEventListener('focus', () => { selectedBand = index; });
       if (tools.hidden || !layout.sections[index].canInsert) return;
       node.tabIndex = 0;
@@ -594,11 +608,12 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
         guide.className = 'diagonal-guide';
         guide.style.left = x + 'px'; guide.style.top = y + 'px';
         node.append(guide);
-        drawing = {node, guide, rect, scale, x, y, pointer:event.pointerId};
+        drawing = {node, guide, scale, x, y, pointer:event.pointerId};
       }, true);
       function trackLine(event) {
         if (drawing?.node !== node || drawing.pointer !== event.pointerId) return;
-        const {rect, scale, x, y, guide} = drawing;
+        // The section's place now: the canvas can scroll while the line is drawn.
+        const {scale, x, y, guide} = drawing, rect = node.getBoundingClientRect();
         const dx = (event.clientX - rect.left) / scale - x, dy = (event.clientY - rect.top) / scale - y;
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 4) { guide.style.width = '0'; return; }
         guide.style.width = Math.hypot(dx, dy) + 'px';
@@ -615,8 +630,13 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
           choose('Select');
           notify('Draw the line from top left to bottom right. Upward diagonals are not supported.', true);
         } else if (size && Math.round(y * 15) + size.height > layout.sections[index].heightTwips) {
-          choose('Select');
-          notify('Keep both ends of the diagonal in the same section.', true);
+          // SAP's form of a line into a later section: its width, no height, and the end there.
+          const end = laterBand(index, event.clientY);
+          if (end) place(index, x, y, {width:size.width, height:0, ...end});
+          else {
+            choose('Select');
+            notify('End the diagonal in this section or in the footer of its group.', true);
+          }
         } else place(index, x, y, size);
       });
       node.addEventListener('click', event => {

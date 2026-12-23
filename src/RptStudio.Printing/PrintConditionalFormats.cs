@@ -27,6 +27,44 @@ internal static class PrintConditionalFormats
     private static readonly Func<ReportObject, ReportDefinition?, string?> ObjectSuppress =
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("ObjectSuppressExpression", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<ReportObject, ReportDefinition?, string?>>();
+    private static readonly System.Text.RegularExpressions.Regex BareFormatValue =
+        new(@"(""(?:[^""]|"""")*"")|(?<!First\()Fields!(RptStudioFormatValue\d+)\.Value", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly string[] DataRegions = ["Table", "List", "Matrix", "Chart", "Tablix", "CustomReportItem"];
+
+    // An item outside every data region reads a field from the report's only dataset. A
+    // subreport also has the one-row dataset the print gives it, so there the reference
+    // names no dataset and does not compile: a static heading with a conditional format
+    // stopped the whole subreport. Name the dataset that holds the value; its first row is
+    // what the bare reference reads in a report with one dataset.
+    internal static string ScopeOutsideDataRegions(string rdl)
+    {
+        if (!rdl.Contains("Fields!RptStudioFormatValue", StringComparison.Ordinal)) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var dataSets = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet").ToList() ?? [];
+        if (dataSets.Count < 2 || doc.Root.Element(ns + "Body") is not { } body) return rdl;
+        var owner = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var set in dataSets)
+            foreach (var field in set.Element(ns + "Fields")?.Elements(ns + "Field") ?? [])
+                if ((string?)field.Attribute("Name") is { } name && (string?)set.Attribute("Name") is { } setName)
+                    owner.TryAdd(name, setName);
+        bool changed = false;
+        // Only an expression reads a field, and never inside one of its string literals.
+        string Scope(string text) => BareFormatValue.Replace(text, m =>
+        {
+            if (m.Groups[1].Success || !owner.TryGetValue(m.Groups[2].Value, out string? set)) return m.Value;
+            changed = true;
+            return $"First({m.Value}, \"{set}\")";
+        });
+        foreach (var text in body.DescendantNodes().OfType<XText>().ToList())
+        {
+            if (!text.Value.TrimStart().StartsWith('=') ||
+                text.Parent!.AncestorsAndSelf().Any(a => DataRegions.Contains(a.Name.LocalName))) continue;
+            text.Value = Scope(text.Value);
+        }
+        return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+    }
+
     internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
     internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report) =>
