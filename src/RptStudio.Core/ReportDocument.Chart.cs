@@ -88,14 +88,17 @@ public sealed partial class ReportDocument
         return sorted[position] == numbers[position] ? numbers[position] : null;
     }
 
-    // A bar chart of the first text field, or else date field, by the first number field
-    // with a fraction, or else whole number field.
+    // A bar chart of the first text field, or else date field, or else another number field, by
+    // the first number field with a fraction, or else whole number field.
     private static NewChart DefaultChart(NativeDatabaseFields fields)
     {
         int Kind(string source) => NativeChart.TypeOf(fields.Resolve(source))?.Type ?? 0;
-        var values = NativeChart.Values(fields).OrderBy(s => Kind(s) is 2 or 3 ? 1 : 0).ToArray();
-        string? category = NativeChart.Categories(fields).Where(s => !values.Contains(s, StringComparer.Ordinal))
-            .OrderBy(s => Kind(s) switch { 11 => 0, 9 or 15 => 1, _ => 2 }).FirstOrDefault();
+        bool Whole(string source) => Kind(source) is >= 2 and <= 5;
+        var values = NativeChart.Values(fields).OrderBy(s => Whole(s) ? 1 : 0).ToArray();
+        // A year or a number of a week groups as well as a text does. Prefer whole numbers to amounts.
+        string? category = NativeChart.Categories(fields).Where(s => s != values.FirstOrDefault())
+            .OrderBy(s => Kind(s) switch { 11 => 0, 9 or 15 => 1, _ when !values.Contains(s, StringComparer.Ordinal) => 2, _ => Whole(s) ? 3 : 4 })
+            .FirstOrDefault();
         if (category == null || values.Length == 0)
             throw new ArgumentException("A chart needs a field to group on and a number field in this report.");
         return new("Bar", category, [new(values[0])]);

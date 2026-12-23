@@ -175,6 +175,32 @@ public sealed class RunningTotalFormulaPrintTests
         return expected.ToArray();
     }
 
+    // Crystal adds 0 for a formula that gives a text. The edit of a formula that the total does not name itself is
+    // allowed, so the preview says which formula it reads as 0.
+    [Theory]
+    [InlineData("Sum", "{@Net}", "#Checked: {@Copy} gives another type than a number. This running total reads each value that is not a number as 0.")]
+    [InlineData("WeightedAverage", "{@Net}", "#Checked: {@Copy} gives another type than a number. This running total reads each value that is not a number as 0.")]
+    [InlineData("Sum", "Length(ToText({@Net}))", null)]
+    [InlineData("Count", "{@Net}", null)]
+    public async Task ATotalOfAFormulaThatBecameATextWarns(string function, string copy, string? warning)
+    {
+        byte[] Script(byte[] report, string name, string body)
+        {
+            var doc = ReportDocument.Open(report);
+            return doc.SetScript(new("", name, "Crystal", "Auto", body) { Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == name)?.Ordinal });
+        }
+        var report = Script(Table(), "Net", "{ledger.id} * 2");
+        report = Script(report, "Copy", copy);
+        report = Edit(report, true, function == "WeightedAverage" ? new("", "Checked", "ledger.id", function, SecondaryField: "@Copy") : new("", "Checked", "@Copy", function));
+        report = Place(report, "", "Details", "Value", "#Checked", 0, kind: "Running total");
+        async Task<IReadOnlyList<string>> Warnings() => (await PrintedReport.RenderAsync(report,
+            JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = Rows() }))).Warnings;
+
+        Assert.Empty(await Warnings());
+        report = Script(report, "Net", "ToText({ledger.id})");
+        Assert.Equal(warning == null ? [] : [warning], await Warnings());
+    }
+
     private static async Task<string[]> Print(byte[] report)
     {
         var doc = ReportDocument.Open(report);

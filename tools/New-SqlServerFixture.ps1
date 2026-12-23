@@ -44,12 +44,21 @@ INSERT INTO dbo.Entries (SequenceNo, Label, Credit, ReferenceNo, Sent, Posted, N
     $command.CommandText = 'CREATE VIEW dbo.[Zero entries] AS SELECT Label FROM dbo.Entries WHERE SequenceNo < 0'
     $null = $command.ExecuteNonQuery()
     $command.CommandText = @'
+CREATE VIEW dbo.[Moments] AS
+SELECT SequenceNo, Sent AS [OnDate], CAST(Sent AS datetime2) AS [Midnight], CAST(Sent AS datetime) AS [Stamp], CAST(Sent AS smalldatetime) AS [Short],
+    DATEADD(minute, SequenceNo, CAST(Sent AS datetime2)) AS [Later],
+    CAST(DATEADD(ms, 250, CAST(Sent AS datetime2(3))) AS datetime2(3)) AS [Fraction], CAST(DATEADD(minute, SequenceNo, 0) AS time) AS [Clock],
+    TODATETIMEOFFSET(CAST(Sent AS datetime2), '+02:00') AS [Zoned]
+FROM dbo.Entries
+'@
+    $null = $command.ExecuteNonQuery()
+    $command.CommandText = @'
 CREATE VIEW dbo.[Too many] AS
 WITH Digits(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) AS v(n))
 SELECT TOP (10001) a.n AS Digit FROM Digits a CROSS JOIN Digits b CROSS JOIN Digits c CROSS JOIN Digits d CROSS JOIN Digits e
 '@
     $null = $command.ExecuteNonQuery()
-    Write-Host 'Created three fictional entries and three views in a private LocalDB instance.'
+    Write-Host 'Created three fictional entries and four views in a private LocalDB instance.'
 } finally { $db.Dispose() }
 $env:RPTSTUDIO_TEST_LOCALDB = $server
 "RPTSTUDIO_TEST_LOCALDB=$server" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
