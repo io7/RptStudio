@@ -121,15 +121,15 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         var weight = Sources.SingleOrDefault(s => s.Source == request.SecondaryField);
         if (function.Argument == "Weight" ? weight is not { Numeric: true } : request.SecondaryField != null)
             throw new ArgumentException(function.Argument == "Weight" ? "Choose a number field for the weight." : "Only a weighted average takes a second field.");
-        // Print can read "Net-Amount" and "Net_Amount" as the same field, and does not find a column such as "@Rate".
         if (shareOf != null || weight != null || !source.Numeric && function.TextAndDates)
             foreach (string used in new[] { source, weight }.OfType<SummarySource>().Select(s => s.Source))
             {
                 string kind = shareOf != null ? "percentage" : weight != null ? "weighted average" : function.Name.ToLowerInvariant();
+                if (!PrintedSummary.PrintReads(used))
+                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: it does not print a field name such as {used}.");
+                // Print can read "Net-Amount" and "Net_Amount" as the same field.
                 string column = used[(used.IndexOf('.') + 1)..], printed = NativeCrossTabLayout.PrintName(column);
-                if (column is ['@' or '#' or '?' or '%', ..])
-                    throw new ArgumentException($"RptStudio cannot calculate this {kind}: it does not print a column name such as {used}.");
-                if (part.DatabaseFields.Columns.Select(c => c.TrimEnd()).FirstOrDefault(c => !c.Equals(column, StringComparison.OrdinalIgnoreCase) &&
+                if (part.DatabaseFields.Columns.FirstOrDefault(c => !c.Equals(column, StringComparison.OrdinalIgnoreCase) &&
                     NativeCrossTabLayout.PrintName(c).Equals(printed, StringComparison.OrdinalIgnoreCase)) is { } twin)
                     throw new ArgumentException($"RptStudio cannot calculate this {kind}: {used} and the column {twin} print under the same name.");
             }

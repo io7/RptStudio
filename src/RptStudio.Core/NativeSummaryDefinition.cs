@@ -9,6 +9,16 @@ namespace RptStudio.Core;
 internal sealed record PrintedSummary(byte Operation, int Parameter = 0, int? ShareOf = null, string? Second = null, string? Problem = null)
 {
     internal bool TwoFields => Operation is 10 or 11 or 12;
+
+    /// <summary>Whether print finds this "table.column" or "@formula" by its name. With another period, as in a SQL command's
+    /// column "SUM(T.AMOUNT)", the mark of another kind of field or a space at an end, it can read another field.</summary>
+    internal static bool PrintReads(string source)
+    {
+        string[] names = source.StartsWith('@') ? [source[1..]] : source.Split('.');
+        return names.Length == (source.StartsWith('@') ? 1 : 2) &&
+            names.All(n => n.Length > 0 && n == n.Trim() && !n.Contains('.') && n[0] is not ('@' or '#' or '?' or '%'));
+    }
+
     /// <summary>The summarized database field or @formula, which a caption can misname.</summary>
     internal string? Source { get; init; }
     /// <summary>The number of the group that the summary is stored for, 0 the whole report.</summary>

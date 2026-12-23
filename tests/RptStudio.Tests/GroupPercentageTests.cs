@@ -358,7 +358,7 @@ public sealed class GroupPercentageTests
         saved = doc.InsertControl(new("", details, "Field", "Detail", new(0, 0, 3600, 240)) { Binding = "sales.amount" });
         var rows = new[] { 3m, 4m }.Select(a => new Dictionary<string, object?> { ["sales.@Rate"] = 9m, ["sales.city"] = "Alpha", ["sales.amount"] = a });
         foreach (var (summarized, reason) in new (NativeSummaryDefinition.Reference?, string)[]
-            { (null, "does not read a column name such as sales.@Rate"), (new("sales.missing", 0, 9), "cannot find the field") })
+            { (null, "does not read a field name such as sales.@Rate"), (new("sales.missing", 0, 9), "cannot find the field") })
         {
             var print = await Print(Stored(saved, 0, false, "Percentage of Sum of sales.@Rate", 0, "sales.@Rate", shareOf: 0, summarized: summarized), rows);
             Assert.Contains(print.Warnings, w => w.StartsWith("Not printed: Percentage", StringComparison.Ordinal) && w.Contains(reason, StringComparison.Ordinal));
@@ -378,6 +378,23 @@ public sealed class GroupPercentageTests
         var print = await Print(saved, Rows(Sales));
         Assert.Contains("stored as the summary of another group", Assert.Single(print.Warnings));
         Assert.DoesNotContain("shown", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    // The converted report can lack what a summary needs. Its borders and display rule go with it.
+    [Fact]
+    public void ASummaryThatTheConvertedReportCannotCalculateLosesItsStyle()
+    {
+        byte[] saved = Stored(TwoLevels(), 1, false, "Weighted average of sales.amount", 12, second: ("sales.weight", WeightSlot));
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(saved)).Report!;
+        PrintConditionalFormats.Plan? formats = null;
+        var warnings = new List<string>();
+        using var scope = new PrintGroupStatistics.Scope();
+        scope.Mark(report, ReportDocument.Open(saved).Layout, ref formats, warnings);
+        string marker = report.Sections.SelectMany(s => s.Objects).OfType<Majorsilence.Crystal.Model.Objects.FieldObject>()
+            .Single(f => f.SummaryFunction == Majorsilence.Crystal.Model.Fields.AggregateFunction.Variance).Format.ForeColor!;
+        string rdl = $"<Report><Textbox><Value>=Var(Fields!amount.Value)</Value><Style><Color>{marker}</Color><BorderStyle>Solid</BorderStyle></Style></Textbox></Report>";
+        Assert.Equal("<Report><Textbox><Value>=Nothing</Value></Textbox></Report>", PrintGroupStatistics.Rewrite(rdl, formats));
+        Assert.Contains("no column for its second field sales.weight", Assert.Single(warnings));
     }
 
     // A report footer without a field is laid out in another way: its texts would join in one line.
@@ -466,12 +483,18 @@ public sealed class GroupPercentageTests
             Assert.Equal(["North", "Alpha", "Beta", "South", "Gamma"], Lines(PrintedReport.ReadPage(print.Pdf, 1).Text));
         }
 
-        // A period in a formula's name does not make it a column of a table. The parser does not see that this formula is a
-        // number, and gives the percentage Crystal's default format.
-        byte[] dotted = ReportDocument.Open(TwoLevels()).SetScript(new("", "Double.#Used", "Crystal", "Number", "{sales.amount} * 2 + 1"));
-        print = await Print(Stored(dotted, 1, false, "Percentage of Sum of @Double.#Used", 0, shareOf: 0, summarized: reference with { Name = "@Double.#Used" }), rows);
-        Assert.Empty(print.Warnings);
-        Assert.Equal(["45.76%", "18.64%", "35.59%"], Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        // Print splits a name at its period, and gives two formulas one name when they differ only in such characters.
+        foreach (var (name, twin, reason) in new[] { ("Double.Used", null, "does not read a field name such as @Double.Used"),
+            ("Double-Used", "Double_Used", "prints under the same name as @Double-Used") })
+        {
+            byte[] other = TwoLevels();
+            if (twin != null) other = ReportDocument.Open(other).SetScript(new("", twin, "Crystal", "Number", "{sales.amount}"));
+            other = ReportDocument.Open(other).SetScript(new("", name, "Crystal", "Number", "{sales.amount} * 2 + 1"));
+            var named = reference with { Name = "@" + name, Slot = reference.Slot + (twin == null ? 0 : 1) };
+            print = await Print(Stored(other, 1, false, "Percentage of Sum of @" + name, 0, shareOf: 0, summarized: named), rows);
+            Assert.Contains(reason, Assert.Single(print.Warnings));
+            Assert.Empty(Numbers(PrintedReport.ReadPage(print.Pdf, 1).Text));
+        }
 
         // Neither the name nor the slot alone finds a formula.
         foreach (var broken in new[] { reference with { Slot = 99 }, reference with { Slot = 0 }, reference with { Name = "@Missing" } })
@@ -555,8 +578,8 @@ public sealed class GroupPercentageTests
         report = ReportDocument.Open(report).InsertGroup(new("", "sales.city", "Ascending"));
         error = Assert.Throws<ArgumentException>(() => Add(report, new(":g0", "sales.Item-Code", "Maximum")));
         Assert.Contains("cannot calculate this maximum: sales.Item-Code and the column Item_Code print under the same name", error.Message, StringComparison.Ordinal);
-        foreach (var (field, weight, reason) in new[] { ("sales.@Rate", "sales.weight", "does not print a column name such as sales.@Rate"),
-            ("sales.weight", "sales.@Rate", "does not print a column name such as sales.@Rate"),
+        foreach (var (field, weight, reason) in new[] { ("sales.@Rate", "sales.weight", "does not print a field name such as sales.@Rate"),
+            ("sales.weight", "sales.@Rate", "does not print a field name such as sales.@Rate"),
             ("sales._Rate", "sales.weight", "sales._Rate and the column @Rate print under the same name") })
             Assert.Contains(reason, Assert.Throws<ArgumentException>(() =>
                 Add(report, new(":g0", field, "WeightedAverage", SecondaryField: weight))).Message, StringComparison.Ordinal);

@@ -111,20 +111,21 @@ internal static class PrintGroupStatistics
     // What stands in for a summary that is not calculated. It has to be a field, as the converter lays out a report footer
     // without fields in another way, and one that the converter knows, as it prints the sum of a Details column in place of
     // an unknown field. The name of a column would put it in that column's footer cell, which ignores the suppression.
+    // Groups are numbered from 1, so nothing else has this name.
     private static FieldObject Hidden(FieldObject field) => new()
-        { Name = field.Name, FieldName = "Report Comments", Bounds = field.Bounds, SuppressOverride = true };
+        { Name = field.Name, FieldName = "Group #0 Name", Bounds = field.Bounds, SuppressOverride = true };
 
-    // Print names a dataset field by its column, with other characters than letters, digits and "_" made "_". It reads a
-    // column that starts with a mark of another kind of field without that mark, so it does not find it.
+    // Print names a dataset field by its column or formula, with other characters than letters, digits and "_" made "_".
     private static string? NameProblem(ReportDefinition report, string source)
     {
+        if (!PrintedSummary.PrintReads(source)) return $"The print does not read a field name such as {source}.";
         int dot = source.IndexOf('.');
-        if (dot <= 0 || source.StartsWith('@')) return null; // A formula
-        string table = source[..dot], column = source[(dot + 1)..], name = RdlConverter.SubreportRdlName("", column);
-        if (column.Length > 0 && column[0] is '@' or '#' or '?' or '%') return $"The print does not read a column name such as {source}.";
-        return report.Fields.OfType<DatabaseField>().Any(f => f.TableName.Equals(table, StringComparison.OrdinalIgnoreCase) &&
-            !f.ColumnName.TrimEnd().Equals(column, StringComparison.OrdinalIgnoreCase) &&
-            RdlConverter.SubreportRdlName("", f.ColumnName.TrimEnd()).Equals(name, StringComparison.OrdinalIgnoreCase))
+        var fields = dot < 0
+            ? report.Fields.OfType<FormulaField>().Select(f => f.Name.TrimStart('@'))
+            : report.Fields.OfType<DatabaseField>().Where(f => f.TableName.Equals(source[..dot], StringComparison.OrdinalIgnoreCase)).Select(f => f.ColumnName);
+        string name = source[(dot < 0 ? 1 : dot + 1)..], printed = RdlConverter.SubreportRdlName("", name);
+        return fields.Any(f => !f.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            RdlConverter.SubreportRdlName("", f).Equals(printed, StringComparison.OrdinalIgnoreCase))
             ? $"Another field of the report prints under the same name as {source}." : null;
     }
 
@@ -223,7 +224,9 @@ internal static class PrintGroupStatistics
             }
             string oldExpr = value.Value[1..];
             value.Value = "=" + newExpr;
-            if (style != null)
+            // Without its style, no border or display rule of a summary that is not calculated prints.
+            if (newExpr == "Nothing") style?.Remove();
+            else if (style != null)
             {
                 string pattern = @"\b" + Regex.Escape(oldExpr);
                 foreach (var element in style.Descendants())
