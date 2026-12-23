@@ -137,8 +137,16 @@ internal static class PrintAuthoredChart
             }
         }
         var list = groups.Values.ToArray();
-        var series = spec.Values.Select((value, s) => new Series(SeriesLabel(value),
-            list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
+        Series[] series;
+        try
+        {
+            series = spec.Values.Select((value, s) => new Series(SeriesLabel(value),
+                list.Select(g => Summarise(value.Operation, g.Values[s])).ToArray(), list.Select(g => g.Missing[s]).ToArray())).ToArray();
+        }
+        catch (OverflowException) { return (Data.Empty, "A value is too large for RptStudio to chart."); }
+        // No stack is higher than all values together. The axis needs room above it in a decimal.
+        if (series.SelectMany(s => s.Values).Sum(v => Math.Abs((double)(v ?? 0))) > MostValue)
+            return (Data.Empty, "A value is too large for RptStudio to chart.");
         return (new(list.Select(g => g.Label).ToArray(), series, uncategorised), null);
     }
 
@@ -188,15 +196,17 @@ internal static class PrintAuthoredChart
         _ => string.CompareOrdinal(a.GetType().Name, b.GetType().Name)
     };
 
+    private const double MostValue = 1e27;
+
     // The value axis: up to eight equal steps of 1, 2, 4 or 5 times a power of ten that
-    // include zero and every value.
+    // include zero and every value. A decimal has 28 decimal places, so the step stays above that.
     internal static (decimal Low, decimal High, decimal Step) Scale(decimal low, decimal high)
     {
         low = Math.Min(low, 0);
         high = Math.Max(high, 0);
         if (high == low) high = low + 1;
         decimal range = high - low;
-        int exponent = (int)Math.Floor(Math.Log10((double)range / 8));
+        int exponent = Math.Max((int)Math.Floor(Math.Log10((double)range / 8)), -26);
         decimal power = 1;
         for (int i = 0; i < Math.Abs(exponent); i++) power = exponent < 0 ? power / 10 : power * 10;
         foreach (decimal step in new[] { 1, 2, 4, 5, 10, 20, 40, 50, 100 }.Select(n => n * power))

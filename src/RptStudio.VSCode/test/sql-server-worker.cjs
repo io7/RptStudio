@@ -70,6 +70,18 @@ async function exercise(folder) {
   const entries = await view.print();
   assert.deepEqual(JSON.parse(entries.refreshedData).tables['Posted entries'].map(r => r.SequenceNo),[10,30]);
   console.log('Read both posted entries from the filtered view.');
+  const dates = await create('Moments','SequenceNo');
+  const moments = JSON.parse((await dates.print()).refreshedData).tables.Moments;
+  assert.deepEqual(moments.map(r => r.Midnight),['2026-10-07T00:00:00',null,'2026-10-09T00:00:00']);
+  for (const column of ['OnDate','Midnight','Later','Fraction','Clock','Zoned']) {
+    const list = await run('parameter-list',Buffer.alloc(0),{type:'String',current:[],replace:false,
+      source:{sqlServer:connection,object:dates.selection.table,valueColumn:column}});
+    assert.deepEqual(list.values.map(v => v.value),[...new Set(moments.map(r => r[column]).filter(v => v != null))].sort(),column);
+  }
+  const typed = await run('parameter-list',Buffer.alloc(0),{type:'Date',current:[],replace:false,
+    source:{sqlServer:connection,object:dates.selection.table,valueColumn:'Midnight'}});
+  assert.deepEqual(typed.values.map(v => v.value),['2026-10-07','2026-10-09']);
+  console.log('A text parameter offers each date and time as the report reads it.');
   const empty = await create('Zero entries','Label');
   const cleared = await empty.print();
   assert.equal(cleared.refreshMessage,'Loaded 0 rows from SQL Server.');

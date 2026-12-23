@@ -181,6 +181,23 @@ public sealed class ChartAuthoringPrintTests
         Assert.Contains(note, Text(page));
     }
 
+    // The axis of a very small value still has a step above zero, and a value that a decimal cannot
+    // add up or leave room above is named.
+    [Theory, InvariantCulture]
+    [InlineData("0.0000000000000000000000000001", "0.0000000000000000000000000001", null)]
+    [InlineData("0.00000000000000000000001", "0", null)]
+    [InlineData("400000000000000000000000000", "-400000000000000000000000000", null)]
+    [InlineData("60000000000000000000000000000", "60000000000000000000000000000", "Not printed: A value is too large for RptStudio to chart.")]
+    [InlineData("9000000000000000000000000000", "0", "Not printed: A value is too large for RptStudio to chart.")]
+    public async Task AVerySmallOrLargeValueDoesNotStopThePrint(string first, string second, string? note)
+    {
+        var doc = Placed("Bar", "Sales.Planned");
+        var data = JsonDocument.Parse($$"""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":{{first}}},{"Sales.Quarter":"Q1","Sales.Planned":{{second}}}]}""").RootElement;
+        string text = Text(await Print(doc, data));
+        if (note == null) Assert.DoesNotContain("Not printed", text);
+        else Assert.Contains(note, text);
+    }
+
     // RptStudio prints its charts in the main report. In an embedded copy a chart of two values,
     // which the report engine would print as one, says that it is not printed.
     [Fact, InvariantCulture]
