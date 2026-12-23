@@ -2,7 +2,7 @@ name: VS Code editor
 on:
   pull_request:
   push:
-    branches: ['release/**', 'feature/vscode-*']
+    branches: [main, 'release/**']
 permissions:
   contents: read
 jobs:
@@ -30,6 +30,10 @@ jobs:
           cache-dependency-path: src/RptStudio.VSCode/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run package
+      # The other three jobs build the package only to test it.
+      - name: Check the package and record what it contains
+        if: runner.os == 'Linux' && matrix.shard == '1/2'
+        run: node ../../tools/check-package.cjs ../../artifacts/rptstudio-vscode.vsix
       - run: npm test
       - name: Start a private SQL Server with synthetic rows
         if: runner.os == 'Windows' && matrix.shard == '1/2'
@@ -50,5 +54,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: RptStudio-VSCode
-          path: artifacts/rptstudio-vscode.vsix
+          path: |
+            artifacts/rptstudio-vscode.vsix
+            artifacts/rptstudio-vscode.vsix.record.json
           if-no-files-found: error

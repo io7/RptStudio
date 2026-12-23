@@ -12,12 +12,14 @@ public static partial class SqlServerReportSource
         {
             using var command = connection.CreateCommand();
             var catalog = Catalog(connection);
-            command.CommandText = ValuesQuery(catalog, table, valueColumn, labelColumn);
+            bool text = type == "String";
+            command.CommandText = ValuesQuery(catalog, table, valueColumn, labelColumn, text);
             command.CommandTimeout = 20;
             var (_, value, label) = ResolveValues(catalog, table, valueColumn, labelColumn);
             string?[] kinds = [value.SqlType, label?.SqlType];
             using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
-            return ParameterListSources.Read(reader, labelColumn != null, type, (column, cell) => ValueCell(kinds[column], cell));
+            return ParameterListSources.Read(reader, labelColumn != null, type,
+                (column, cell) => text && column == 0 ? cell : ValueCell(kinds[column], cell));
         });
 
     // ODBC has no type for time, so the query reads it as text, and this turns it back into a time of day.
@@ -39,7 +41,8 @@ public static partial class SqlServerReportSource
         return (source, value, label);
     }
 
-    internal static string ValuesQuery(SqlServerObject[] catalog, SqlServerObject? table, string? valueColumn, string? labelColumn)
+    internal static string ValuesQuery(SqlServerObject[] catalog, SqlServerObject? table, string? valueColumn, string? labelColumn,
+        bool text = false)
     {
         var (source, value, label) = ResolveValues(catalog, table, valueColumn, labelColumn);
         static string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
@@ -59,7 +62,17 @@ public static partial class SqlServerReportSource
                 _ => (name, name)
             };
         }
-        var (valueSelect, valueGroup) = Field(value);
+        // The report reads a date or time as the text that FOR JSON writes (RowsQuery). A text parameter must offer the same
+        // text, or a selection with it finds no row. FOR JSON itself writes it here, so the two cannot differ.
+        static (string Select, string Group) ReportText(SqlServerColumn column)
+        {
+            string name = "t." + Quote(column.Name);
+            string written = $"JSON_VALUE((SELECT {name} AS [v] FOR JSON PATH, WITHOUT_ARRAY_WRAPPER), '$.v')";
+            // Two offsets can name one moment, so the text decides the group too.
+            return (written, column.SqlType == "datetimeoffset" ? $"{name}, CONVERT(nvarchar(34), {name})" : name);
+        }
+        bool moment = value.SqlType is "date" or "smalldatetime" or "datetime" or "datetime2" or "time" or "datetimeoffset";
+        var (valueSelect, valueGroup) = text && moment ? ReportText(value) : Field(value);
         (string Select, string Group) labelField = default;
         if (label != null) labelField = Field(label);
         string columns = $"{valueSelect} AS [v]" + (label == null ? "" : $", {labelField.Select} AS [l]");

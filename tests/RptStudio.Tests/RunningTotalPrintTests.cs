@@ -52,7 +52,14 @@ public sealed class RunningTotalPrintTests
     public async Task RunningTotalsPrintAsTheRuntimePrintsThem(string stem, string rows, string? label)
     {
         var expected = File.ReadAllLines(Path.Combine(Folder, stem + ".sap.txt"));
-        var printed = await Print(stem, rows);
+        var (printed, warnings) = await PrintWithWarnings(File.ReadAllBytes(Path.Combine(Folder, stem + ".rpt")), JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, rows)))!);
+        // These three add up a formula of another type. It prints as the runtime prints it, with a warning for each total.
+        if (stem is "RtOpsBoolean-placed" or "RtOpsTime-placed" or "RtOpsDateTime-placed2")
+        {
+            Assert.NotEmpty(warnings);
+            Assert.All(warnings, warning => Assert.EndsWith("} gives another type than a number. This running total reads each value that is not a number as 0.", warning));
+        }
+        else Assert.Empty(warnings);
         if (label != null)
         {
             expected = expected.Where(line => Text(line).StartsWith(label, StringComparison.Ordinal)).ToArray();

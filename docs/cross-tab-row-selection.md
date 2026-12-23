@@ -1,5 +1,7 @@
 # Cross-tab row field selection
 
+This page covers a cross-tab that Crystal Reports made. In a cross-tab that RptStudio inserted, the Cross-Tab Expert has **Row field 1** to **Row field 4** and accepts text, whole number, number and date fields.
+
 `NativeCrossTabRow` lets a designer switch the row grouping field of an existing editable one-level cross-tab in the Cross-Tab Expert (`RowFields`). Both the VS Code webview (`format-editor.js`) and Visual Studio (`TemplateView.ObjectFormat.cs`) render `RowFields` with their existing choice control when `InspectFormat` returns `Input = "choice"`.
 
 ## Supported designs

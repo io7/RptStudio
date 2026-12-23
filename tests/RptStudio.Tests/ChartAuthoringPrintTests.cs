@@ -181,6 +181,48 @@ public sealed class ChartAuthoringPrintTests
         Assert.Contains(note, Text(page));
     }
 
+    // The axis of a very small value still has a step above zero, and a value that a decimal cannot
+    // add up or leave room above is named.
+    [Theory, InvariantCulture]
+    [InlineData("0.0000000000000000000000000001", "Q1", "0", "1E-26")]
+    [InlineData("0.00000000000000000000001", "Q1", "0", "2E-24")]
+    [InlineData("0.000000000004", "Q1", "0", "4E-12")]
+    [InlineData("0.00000000004", "Q1", "0", "0.00000000004")]
+    [InlineData("900000000000000000000000000", "Q2", "-900000000000000000000000000", "-1200000000000000000000000000")]
+    [InlineData("900000000000000000000000000", "Q2", "900000000000000000000000000", "1000000000000000000000000000")]
+    [InlineData("60000000000000000000000000000", "Q1", "60000000000000000000000000000", null)]
+    [InlineData("9000000000000000000000000000", "Q1", "0", null)]
+    public async Task AVerySmallOrLargeValueDoesNotStopThePrint(string first, string quarter, string second, string? tick)
+    {
+        var doc = Placed("Bar", "Sales.Planned");
+        var data = JsonDocument.Parse($$"""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":{{first}}},{"Sales.Quarter":"{{quarter}}","Sales.Planned":{{second}}}]}""").RootElement;
+        var page = await Print(doc, data);
+        if (tick == null)
+        {
+            Assert.Contains("Not printed: A value is too large for RptStudio to chart.", Text(page));
+            return;
+        }
+        Assert.DoesNotContain("Not printed", Text(page));
+        Assert.Contains(page.GetWords(), w => w.Text == tick);
+        Assert.Contains(page.Paths, p => p.IsFilled && Hex(p.FillColor) == Planned);
+    }
+
+    // Bars that stand side by side do not add up, so both can be large.
+    [Theory, InvariantCulture]
+    [InlineData(1, 0, 7)]
+    [InlineData(-1, -600000000000000000000000000d, 7)]
+    public async Task TwoLargeValuesInACategoryPrint(int sign, double low, int ticks)
+    {
+        const decimal large = 600000000000000000000000000m;
+        var data = JsonDocument.Parse($$"""{"rows":[{"Sales.Quarter":"Q1","Sales.Planned":{{large}},"Sales.Actual":{{sign * large}}}]}""").RootElement;
+        var page = await Print(Placed("Bar", "Sales.Planned", "Sales.Actual"), data);
+        Assert.DoesNotContain("Not printed", Text(page));
+        var axis = Read(page, (decimal)low, large, ticks);
+        Assert.InRange(Assert.Single(Bars(page, axis, Planned)).To / (double)large, 0.99, 1.01);
+        var actual = Assert.Single(Bars(page, axis, Actual));
+        Assert.InRange((sign > 0 ? actual.To : actual.From) / (sign * (double)large), 0.99, 1.01);
+    }
+
     // RptStudio prints its charts in the main report. In an embedded copy a chart of two values,
     // which the report engine would print as one, says that it is not printed.
     [Fact, InvariantCulture]

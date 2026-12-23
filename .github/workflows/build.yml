@@ -1,5 +1,9 @@
 name: Build and test
-on: [push, pull_request]
+on:
+  # A branch of this repository gets its run from the pull request. With every push here too, each job ran twice.
+  pull_request:
+  push:
+    branches: [main, 'release/**']
 permissions:
   contents: read
 jobs:
