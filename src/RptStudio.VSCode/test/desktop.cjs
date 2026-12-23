@@ -39,7 +39,7 @@ async function withWorkbench(input, check, fixtures = []) {
     console.log('Installed the report designer in the disposable profile.');
     const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const port = server.address().port; await new Promise(resolve=>server.close(resolve));
-    child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
+    child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--force-disable-user-env','--skip-welcome','--skip-release-notes',
       '--disable-updates','--no-sandbox','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,workspace,report],
       {stdio:'ignore',windowsHide:true, env:{...process.env,HTTPS_PROXY:'http://127.0.0.1:9',HTTP_PROXY:'http://127.0.0.1:9',NO_PROXY:'localhost,127.0.0.1'}});
     const endpoint = 'http://127.0.0.1:'+port;

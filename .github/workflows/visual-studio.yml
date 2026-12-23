@@ -30,6 +30,9 @@ jobs:
             artifacts/RptStudio.vsix
             artifacts/RptStudio.vsix.record.json
           if-no-files-found: error
+      - name: Make print queues that write to a file
+        shell: powershell
+        run: ./tools/New-PrintQueues.ps1
       - name: Install and exercise the document editor
         shell: powershell
         run: |

@@ -12,6 +12,24 @@ internal static class PrintCommands
         p.Json(PrintedReport.ReadPage(p.Pdf(), request.Read<int>()));
     }
 
+    internal static void Queues(EditorProtocol p) => p.Json(Queue().List());
+
+    internal static async Task Job(EditorProtocol p)
+    {
+        PrintJob job;
+        byte[] pdf;
+        try { (job, pdf) = (p.Request().Change<PrintJob>(), p.PdfFrame()); }
+        catch (EndOfStreamException)
+        {
+            // The user cancelled while the editor still sent the pages.
+            p.Json(PrintOutcome.NothingSent);
+            return;
+        }
+        p.Json(await Queue().PrintAsync(job, pdf, p.StopWhenInputCloses().Token));
+    }
+
+    private static IPrintQueue Queue() => OperatingSystem.IsWindows() ? new WindowsQueue() : new CupsQueue();
+
     internal static async Task Subreport(EditorProtocol p)
     {
         var request = p.Request(EditorProtocol.PreviewLimit);

@@ -24,6 +24,6 @@ Choose **Print preview** to paginate your current design, including unsaved edit
 
 Use **Formula Workshop** for formulas in Crystal or Basic syntax, **Parameter Fields** for parameters and their lists, and **Running Total Fields** for running totals.
 
-Under **Preview data**, choose **Use saved rows** for a report with a complete set of saved rows, or **Refresh from SQLite…** to load a local table. Choose **Save PDF…** to export the result. If a refresh fails, the last readable pages are marked **Previous preview**. Refresh the main report successfully to enable export again.
+Under **Preview data**, choose **Use saved rows** for a report with a complete set of saved rows, or **Refresh from SQLite…** to load a local table. Choose **Save PDF…** to export the result, or **Print…** to choose a printer, pages, copies and size. The dialog lists the printers of the computer where the extension runs. If a refresh fails, the last readable pages are marked **Previous preview**. Refresh the main report successfully to enable export again.
 
 You need VS Code 1.90 or later. The tests run on Windows and Linux. The [user guide](https://github.com/io7/RptStudio/blob/main/docs/user-guide.md) covers installation, an example, known limits and what to do when something is not supported. Install the packaged extension using **Extensions: Install from VSIX…** or `code --install-extension rptstudio-vscode.vsix`. Build from the source directory with `npm ci` and `npm run package`. The VSIX is written to the repository's `artifacts` directory.

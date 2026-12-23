@@ -52,6 +52,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         previous = AddButton(bar, "Previous page", "RptStudioPrintPrevious", () => _ = ShowPageAsync(page - 1));
         bar.Children.Add(position);
         next = AddButton(bar, "Next page", "RptStudioPrintNext", () => _ = ShowPageAsync(page + 1));
+        AddPrinting(bar);
         save = AddButton(bar, "Save PDF…", "RptStudioPrintSave", SavePdf);
         AtTop(bar);
         var data = new StackPanel { Margin = new Thickness(4) };
@@ -203,7 +204,7 @@ internal sealed partial class PrintPreviewView : DockPanel
     private void ShowMessage(string note = "")
     {
         message.Text = refreshError == null ? note :
-            $"Refresh failed. Refresh the main report before saving a PDF.\n{refreshError}\n{note}".TrimEnd();
+            $"Refresh failed. Refresh the main report before printing or saving a PDF.\n{refreshError}\n{note}".TrimEnd();
     }
 
     private void RefreshFailed(string error)
@@ -219,7 +220,9 @@ internal sealed partial class PrintPreviewView : DockPanel
         rangePanel.IsEnabled = !busy;
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
-        save.IsEnabled = CanSave;
+        save.IsEnabled = print.IsEnabled = size.IsEnabled = CanSave;
+        back.IsEnabled = printing == null;
+        stopPrinting.Visibility = printing == null ? Visibility.Collapsed : Visibility.Visible;
         if (page > 0)
         {
             var prefix = refreshError == null ? "" : "Previous preview · ";

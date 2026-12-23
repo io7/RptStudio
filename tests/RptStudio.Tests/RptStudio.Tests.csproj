@@ -57,6 +57,8 @@
     <None Include="../fixtures/SubreportContinuation*.rpt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedProducts.json" Link="LinkedProducts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PrintPreview.json" Link="PrintPreview.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/PaperEdge*.rpt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/print-service.sh" Link="print-service.sh" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/SpanningLines.rpt" Link="SpanningLines.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/runningtotals/*" Link="runningtotals/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ledger/*" Link="ledger/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

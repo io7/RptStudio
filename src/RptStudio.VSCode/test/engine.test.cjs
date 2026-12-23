@@ -54,6 +54,47 @@ test('worker enforces pre-spawn input limits and already-cancelled tokens withou
   assert.equal(spawns, 0);
 });
 
+test('cancelling a print job closes its input and waits for how the job ended', async t => {
+  let child, cancel, kills = 0;
+  const calls = [];
+  t.mock.method(childProcess,'spawn', () => child = Object.assign(new EventEmitter(), {
+    stdin:Object.assign(new EventEmitter(), {writableLength:0, write(){}, end(){ calls.push('end'); }, destroy(){ calls.push('destroy'); }}),
+    stdout:new EventEmitter(), stderr:new EventEmitter(), kill(){ kills++; }
+  }));
+  const {run} = loadEngine(t);
+  // The second time, a part of the pages is still in the editor. The engine must not get the rest.
+  for (const unsent of [0,1000]) {
+    const job = run('print-job',Buffer.from('%PDF'),{printer:'Office'},{onCancellationRequested(handler) { cancel = handler; return {dispose(){}}; }});
+    child.stdin.writableLength = unsent;
+    cancel();
+    child.stdout.emit('data',Buffer.from('{"state":"cancelled","message":"Removed"}'));
+    child.emit('close',0);
+    assert.deepEqual(await job,{state:'cancelled',message:'Removed'});
+  }
+  assert.deepEqual(calls,['end','destroy']);
+  assert.equal(kills,0);
+
+  // The time limit cancels in the same way, but the user did not ask for it.
+  t.mock.timers.enable({apis:['setTimeout']});
+  const token = {onCancellationRequested(handler) { cancel = handler; return {dispose(){}}; }};
+  const late = run('print-job',Buffer.from('%PDF'),{printer:'Office'},token);
+  t.mock.timers.tick(15 * 60000);
+  child.stdout.emit('data',Buffer.from('{"state":"cancelled","message":"Removed"}'));
+  child.emit('close',0);
+  assert.deepEqual(await late,{state:'problem',message:'The print job took longer than 15 minutes. Removed'});
+  // A click on Cancel printing after the limit does not give an engine that hangs more time.
+  const hanging = run('print-job',Buffer.from('%PDF'),{printer:'Office'},token);
+  t.mock.timers.tick(15 * 60000);
+  t.mock.timers.tick(80000);
+  cancel();
+  assert.equal(kills,0);
+  t.mock.timers.tick(10000);
+  assert.equal(kills,1);
+  child.emit('close',null);
+  await assert.rejects(hanging,/took too long and was stopped/);
+  assert.deepEqual(calls,['end','destroy','end','end']);
+});
+
 test('worker stops on timeout and oversized binary or JSON output', async t => {
   let child, kills;
   t.mock.method(childProcess,'spawn', () => {

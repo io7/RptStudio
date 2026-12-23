@@ -36,7 +36,7 @@ for (const [statement, load] of bundledImports) {
 }
 if (/^\s*import\s+/m.test(studioSource)) throw new Error('Unbundled import remains in media/studio.js.');
 fs.writeFileSync(bundle, studioSource);
-fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
+fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-settings.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));
 if (process.argv[2]) return;
 fs.mkdirSync(path.join(root, 'artifacts'), {recursive: true});

@@ -102,7 +102,14 @@ To refresh from a local SQLite test database, open **Print preview → Preview d
 
 In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
 
-If you cancel a refresh, you can still export a valid preview. If the refresh fails, the editor marks the last good pages **Previous preview**. You can still read those pages. **Save PDF…** stays disabled across all tabs until you successfully refresh or render the main report.
+**Print…** sends the displayed document to a printer. The default is actual size, on the report’s paper and in its orientation. If the printer does not offer that paper, nothing is printed and the message names the paper. **Fit to page** scales every page to the printer’s paper instead. Copies come out in page order.
+
+- Visual Studio opens the Windows print dialog. Choose the size beside **Print…**, and the printer, pages, copies and printer settings in the dialog.
+- VS Code opens its own dialog with printer, pages, copies and size. It lists the printers of the computer where the extension runs. Tray and two-sided printing follow the printer’s defaults. Windows printers that ask for a file name, such as Microsoft Print to PDF, are not in the list: use **Save PDF…** for that. On Linux and macOS, VS Code uses the system’s `lp` command.
+
+RptStudio follows the job for up to 30 seconds after it is sent, and then tells you what the print queue says: finished, still waiting, removed, or stopped by an error such as a paused or offline printer. It calls a report printed only when the queue does. **Cancel printing** takes the job out of the queue. If a printer cannot be reached, choose **Save PDF…** and print the file from another program.
+
+If you cancel a refresh, you can still export a valid preview. If the refresh fails, the editor marks the last good pages **Previous preview**. You can still read those pages. **Print…** and **Save PDF…** stay disabled across all tabs until you successfully refresh or render the main report.
 
 To update the preview, switch to **Main report** if a subreport tab is active. Correct the cause shown in the error message.
 

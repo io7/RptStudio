@@ -40,6 +40,12 @@ jobs:
       - run: node tools/get-saved-rows-fixture.cjs --inputs
       - run: node tools/get-legacy85-fixtures.cjs
       - run: dotnet build RptStudio.slnx --configuration Release
+      # The print tests need queues that write to a file. Without them they are skipped.
+      - if: runner.os == 'Linux'
+        run: tools/new-print-queues.sh
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tools/New-PrintQueues.ps1
       - run: dotnet test RptStudio.slnx --configuration Release --no-build
       # Again in a culture other than en-US: Norwegian writes "−" (U+2212) for minus and "," for the
       # decimal point. .NET reads the culture from LC_ALL through ICU, so the runner needs no locale.
