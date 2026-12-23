@@ -177,9 +177,9 @@ public sealed class RunningTotalLedgerTests : IDisposable
     // does not separate three digits. BranchSum, AllSum, AllCnt, AmountPct90 and AmountPct10 total
     // Entry.Amount: they warn and print the converter's expressions, which give main's (67f7d5b)
     // values for these rows (R-012 round 5 probe U-ledger-amount-one-unread), in PR #137's count
-    // format (AllCnt 26, where 67f7d5b printed 26.00). The expressions read "832,23" as 83,223 and
-    // show the next record's value in a page footer. Every other line is SP40's print of the
-    // numbers (Ledger__LedgerRows.sap.txt), the Units, Price and Item totals among them.
+    // format (AllCnt 25, where 67f7d5b printed 25.00). The expressions read "832,23" as 83,223.
+    // Every other line is SP40's print of the numbers (Ledger__LedgerRows.sap.txt), the page
+    // footers of pages 1 and 2 and the Units, Price and Item totals among them.
     [Fact]
     public async Task AValueNoRuleReadsKeepsTheConvertersExpressionAndWarns()
     {
@@ -191,11 +191,9 @@ public sealed class RunningTotalLedgerTests : IDisposable
             .Select(name => $"#{name}: print preview cannot compute this running total from a value it cannot read or a formula that fails."), warnings);
         var converter = new Dictionary<string, string>
         {
-            ["1 34,453.47 34,453.47 25"] = "1 35,745.58 35,745.58 26",
-            ["2 22,314.79 63,433.34 50"] = "2 24,421.78 65,540.33 51",
             ["3 37 South Apple 832.23 7 82.17"] = "3 37 South Apple 832,23 7 82.17",
             ["3 24,151.68"] = "3 106,542.45",
-            ["3 24,151.68 94,370.24 75"] = "3 1,124.91 177,885.92 76",
+            ["3 24,151.68 94,370.24 75"] = "3 106,542.45 176,761.01 75",
             ["4 33,892.39 128,262.63 100"] = "4 33,892.39 210,653.40 100",
             ["5 Amount Pct90 2,270.90"] = "5 Amount Pct90 210,653.40",
             ["5 Amount Pct10 228.91"] = "5 Amount Pct10 210,653.40",

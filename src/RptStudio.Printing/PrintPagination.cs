@@ -18,6 +18,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     internal PrintVisibleRecords VisibleRecords { get; } = new();
     internal PrintCaptionDecorations Decorations { get; } = new();
     internal PrintSubreportContinuation Continuation { get; } = new();
+    internal PrintPageFooterRecords FooterRecords { get; } = new();
     internal PrintSubreportEdges Edges { get; } = new(paper);
     internal PrintLinePatterns Patterns { get; } = new();
     internal PrintCrossTabSheets Sheets { get; } = new(paper);
@@ -68,6 +69,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         using (var pages = await initial.BuildPages())
         {
             Continuation.Complete(pages);
+            FooterRecords.Complete(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
@@ -81,7 +83,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
         formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
-        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active && !PaintOrder.Active;
+        !Decorations.HasCaptions && !Continuation.Active && !FooterRecords.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active && !PaintOrder.Active;
 
     internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
         PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
@@ -112,6 +114,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // so a copied page footer total gets its own page's value. Read the temporary
             // tooltip marks in reverse order before applying variable formats.
             Continuation.Complete(pages);
+            FooterRecords.Complete(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             Edges.ReadMarks(pages);
