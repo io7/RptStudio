@@ -62,6 +62,36 @@ public sealed class RunningTotalFormulaAuthoringTests
         Assert.Equal(new RunningTotalWhen { Formula = text, Syntax = syntax }, entry.Evaluate);
     }
 
+    // A sum of a text prints zero, so the formula keeps a number while a total calculates with it.
+    [Theory]
+    [InlineData("Sum", null, true)]
+    [InlineData("Median", null, true)]
+    [InlineData("WeightedAverage", "@Net", true)]
+    [InlineData("Count", null, false)]
+    [InlineData("Maximum", null, false)]
+    public void AFormulaStaysANumberWhileARunningTotalCalculatesWithIt(string function, string? weight, bool kept)
+    {
+        var doc = ReportDocument.Open(Ledger().SetScript(new("", "Net", "Crystal", "Number", "{Entry.Amount} * 2")));
+        doc = ReportDocument.Open(doc.InsertRunningTotal(new("", "NetTotal", weight == null ? "@Net" : "Entry.Amount", function, SecondaryField: weight)));
+        ScriptChange Net(string type, string text) => new("", "Net", "Crystal", type, text) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Net").Ordinal };
+
+        // Another number is fine.
+        Assert.Equal("Number", ReportDocument.Open(doc.SetScript(Net("Auto", "{Entry.Amount} * 3"))).Layout.Scripts.Single(s => s.Name == "Net").ResultType);
+        var text = Net("Auto", "'EUR ' + ToText({Entry.Amount})");
+        if (!kept)
+        {
+            Assert.Equal("String", ReportDocument.Open(doc.SetScript(text)).Layout.Scripts.Single(s => s.Name == "Net").ResultType);
+            return;
+        }
+        const string message = "The running total {#NetTotal} calculates with this formula and needs a number. Change the running total first.";
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.CheckScript(text)).Message);
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.SetScript(text)).Message);
+        // A formula that no total uses changes its type as before.
+        var other = ReportDocument.Open(doc.SetScript(new("", "Free", "Crystal", "Number", "{Entry.Amount}")));
+        int free = other.Layout.Scripts.Single(s => s.Name == "Free").Ordinal;
+        Assert.NotEmpty(other.SetScript(new("", "Free", "Crystal", "Auto", "'x'") { Ordinal = free }));
+    }
+
     [Fact]
     public void BothConditionsCanBeFormulasAndEachGetsItsOwnSlot()
     {
