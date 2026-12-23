@@ -31,6 +31,8 @@ internal sealed class PrintTextElements
         internal bool AtPrint { get; set; }
         internal string? PrintedName { get; set; }
         internal string? ValueFormat { get; set; }
+        /// <summary>The height of a line in this font, in points, where it is not that of the text box.</summary>
+        internal Func<ReportFont, double?>? LineHeight { get; init; }
         // The pinned HTML renderer recognizes one attribute on a span. An unused
         // style declaration keeps its real font visible to the row-height calculation.
         private string SpanPrefix => FormattableString.Invariant($"<span style=\"rpt-field-{Element.Index}:");
@@ -99,7 +101,7 @@ internal sealed class PrintTextElements
                 state with { Font = ObjectFormatting.ChangeFont(state.Font, property, value) };
         }
 
-        private static string Css(FontState state)
+        private string Css(FontState state)
         {
             var (font, color) = state;
             // The HTML engine exposes only one decoration on a run. Overline is unused by
@@ -109,25 +111,63 @@ internal sealed class PrintTextElements
             // The renderer uses single declaration values. Keep any literal family name
             // containing CSS delimiters inside the font rather than accepting another style.
             string family = string.Concat(font.Family.Where(c => c is not (';' or ':' or '"' or '<' or '>') && !char.IsControl(c)));
-            return FormattableString.Invariant($"font-family:{WebUtility.HtmlEncode(family)};font-size:{HtmlFontSize.Points(size)}pt;font-weight:{(font.Bold ? "bold" : "normal")};font-style:{(font.Italic ? "italic" : "normal")};text-decoration:{decoration};color:{color}");
+            return FormattableString.Invariant($"font-family:{WebUtility.HtmlEncode(family)};font-size:{HtmlFontSize.Points(size)}pt;font-weight:{(font.Bold ? "bold" : "normal")};font-style:{(font.Italic ? "italic" : "normal")};text-decoration:{decoration};color:{color}") +
+                (LineHeight?.Invoke(font) is double height ? FormattableString.Invariant($";line-height:{height:0.###}pt") : "");
         }
     }
 
-    private readonly Dictionary<ReportLayout, Dictionary<string, ElementStyle[]>> scopes = new(ReferenceEqualityComparer.Instance);
+    private sealed record Styled(ElementStyle[] Elements, PrintTextLines Lines);
+    private readonly Dictionary<ReportLayout, Dictionary<string, Styled>> scopes = new(ReferenceEqualityComparer.Instance);
     internal bool HasObjects => scopes.Count != 0;
-    internal static bool NeedsFormatting(LayoutObject obj) => obj.TextElements?.Any(e => e.Font.Strikeout || e.FontRules.Count != 0 ||
+    // The converter prints a typed {name} as the value of that field. Beside other runs it is text.
+    internal static bool NeedsFormatting(LayoutObject obj) => obj.PrintedElements?.Any(e => e.Font.Strikeout || e.FontRules.Count != 0 || !e.IsField && e.Text.Contains('{') ||
         e.Color is { } color && !color.Equals("#000000", StringComparison.OrdinalIgnoreCase)) == true;
 
     internal static string? NamedField(LayoutTextElement element) =>
         element.IsField && element.Text.StartsWith("{@", StringComparison.Ordinal) && element.Text.EndsWith('}') ? element.Text[2..^1] : null;
 
-    internal ElementStyle[] Add(ReportLayout layout, LayoutObject obj)
+    internal ElementStyle[] Add(ReportLayout layout, LayoutObject obj, PrintTextLines lines, TextObject source)
     {
         if (!scopes.TryGetValue(layout, out var names)) scopes.Add(layout, names = new(StringComparer.Ordinal));
         string name = RdlConverter.SubreportRdlName("", obj.Name);
-        var styles = obj.TextElements!.Select(e => new ElementStyle(e)).ToArray();
-        names[name] = styles;
+        var pieces = Divide(lines, source).ToArray();
+        var styles = obj.PrintedElements!.Select(e =>
+        {
+            var piece = pieces.LastOrDefault(p => p.First <= e.Paragraph);
+            return new ElementStyle(e) { LineHeight = font => lines.LineHeight(piece.Text ?? source, e.Paragraph - piece.First, font) };
+        }).ToArray();
+        names[name] = new(styles, lines);
         return styles;
+    }
+
+    // The texts that the converter writes for one text object, each with its first paragraph.
+    private static IEnumerable<(TextObject Text, int First)> Divide(PrintTextLines lines, TextObject source)
+    {
+        int first = 0;
+        foreach (var piece in lines.Pieces(source))
+        {
+            yield return (piece, first);
+            first += piece.Text.Count(c => c == '\n') + 1;
+        }
+    }
+
+    // A formula on a run, or a value from the time of the print, belongs to one box. Give such a text one font, so
+    // that the converter does not divide it. Its runs still print in their own.
+    internal static void KeepWhole(ReportDefinition report, ReportLayout layout, PrintTextLines lines, Func<string, bool> atPrint)
+    {
+        var names = layout.Sections.SelectMany(s => s.Objects)
+            .Where(o => o.TextElements?.Any(e => e.FontRules.Count > 0 || NamedField(e) is { } name && atPrint(name)) == true)
+            .Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
+        if (names.Count == 0) return;
+        foreach (var section in report.Sections)
+            for (int i = 0; i < section.Objects.Count; i++)
+                if (section.Objects[i] is TextObject text && names.Contains(text.Name) && lines.Pieces(text) is { Length: > 1 } pieces)
+                    section.Objects[i] = new TextObject
+                    {
+                        Name = text.Name, Bounds = text.Bounds, Text = text.Text, Paragraphs = text.Paragraphs,
+                        Format = pieces[0].Format, FieldFormats = text.FieldFormats, FieldNumberFormats = text.FieldNumberFormats,
+                        SuppressOverride = text.SuppressOverride, SuppressFormula = text.SuppressFormula
+                    };
     }
 
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
@@ -154,11 +194,24 @@ internal sealed class PrintTextElements
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
-        foreach (var (name, elements) in names)
+        foreach (var (name, styled) in names)
         {
-            if (boxes[name].ToArray() is not [var box] || textObjects[name].ToArray() is not [var source] ||
-                box.Element(ns + "Value") is not { } value) continue;
+            if (textObjects[name].ToArray() is not [var source]) continue;
             var format = EmbeddedFormats(null, source, report);
+            var pieces = Divide(styled.Lines, source).ToArray();
+            for (int i = 0; i < pieces.Length; i++)
+            {
+                var (piece, first) = pieces[i];
+                int next = i + 1 < pieces.Length ? pieces[i + 1].First : int.MaxValue;
+                var own = styled.Elements.Where(e => e.Element.Paragraph >= first && e.Element.Paragraph < next).ToArray();
+                if (own.Length > 0) Write(RdlConverter.SubreportRdlName("", piece.Name), piece, first, own, styled.Lines, format);
+            }
+        }
+        return doc.ToString(SaveOptions.DisableFormatting);
+
+        void Write(string name, TextObject source, int first, ElementStyle[] elements, PrintTextLines lines, Func<string, string?> format)
+        {
+            if (boxes[name].ToArray() is not [var box] || box.Element(ns + "Value") is not { } value) return;
             var expression = new List<string>();
             var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
             var emptyValue = empty?.Element(ns + "Value");
@@ -169,8 +222,8 @@ internal sealed class PrintTextElements
                 expression.Add(normal);
                 emptyExpression?.Add(noRows ?? normal);
             }
-            var paragraphs = elements.ToLookup(e => e.Element.Paragraph);
-            int count = Math.Max(elements.Max(e => e.Element.Paragraph) + 1, source.Text.Count(c => c == '\n') + 1);
+            var paragraphs = elements.ToLookup(e => e.Element.Paragraph - first);
+            int count = Math.Max(elements.Max(e => e.Element.Paragraph - first) + 1, source.Text.Count(c => c == '\n') + 1);
             var baseFont = HtmlBaseFormat(null, source) ?? source.Format;
             bool separate = source.Paragraphs.Count == count && AlignsParagraphsApart(null, source);
             for (int p = 0; p < count; p++)
@@ -200,31 +253,39 @@ internal sealed class PrintTextElements
                         if (PrintSpecialFields.Moment(reference, layout, printed, format(reference)) is { } moment) field = $"={HtmlValue(null, moment)} & \"</span>\"";
                         // The converter has already removed row-dependent fields from the no-record copy.
                         // Keep that decision for other embedded fields and supply this named field at print time.
-                        string? blank = null;
+                        string? noRows = null;
                         if (emptyExpression != null && (element.PrintedName != null || FieldReference(null).Match(field) is { Success: true } match &&
-                            !emptyValue!.Value.Contains(match.Value, StringComparison.OrdinalIgnoreCase))) blank = Quote("</span>");
-                        Add(field.StartsWith('=') ? "(" + field[1..] + ")" : Quote(WebUtility.HtmlEncode(field)), blank);
+                            !emptyValue!.Value.Contains(match.Value, StringComparison.OrdinalIgnoreCase))) noRows = Quote("</span>");
+                        Add(field.StartsWith('=') ? "(" + field[1..] + ")" : Quote(WebUtility.HtmlEncode(field)), noRows);
                     }
                     else Add(Quote(LiteralHtml(run.Text, i == 0, i + 1 < runs.Length && runs[i + 1].Element.Text[0] == ' ') + "</span>"));
+                }
+                // An empty line is as tall as its own font.
+                if (runs.Length == 0 && paragraphs[p].FirstOrDefault() is { } blank && lines.LineHeight(source, p, blank.Element.Font) != null)
+                {
+                    Add(Quote(blank.OpenSpan() + "&nbsp;</span>"));
+                    if (separate) Add(Quote("</div>"));
+                    continue;
                 }
                 if (!separate) continue;
                 if (runs.Length == 0) Add(Quote("&nbsp;"));
                 else if (p + 1 < count && runs.All(r => r.Element.IsField || string.IsNullOrWhiteSpace(r.Element.Text))) Add(Quote("<br>"));
                 Add(Quote("</div>"));
             }
-            if (expression.Count == 0) continue;
+            if (expression.Count == 0) return;
             value.Value = "=" + string.Join(" & ", expression);
             // The converter omits Style for a text box with only run-level formatting.
             var style = box.Element(ns + "Style");
             if (style == null) box.Add(style = new XElement(ns + "Style"));
             style.SetElementValue(ns + "Format", "html");
+            lines.Fit(box, source);
             if (emptyExpression != null)
             {
                 emptyValue!.Value = "=" + string.Join(" & ", emptyExpression);
                 emptyStyle!.SetElementValue(ns + "Format", "html");
+                lines.Fit(empty!, source);
             }
         }
-        return doc.ToString(SaveOptions.DisableFormatting);
     }
 
     private static string LiteralHtml(string value, bool startsLine, bool followedBySpace)

@@ -180,6 +180,8 @@ internal static class NativeControlWriter
     private static readonly byte[] FieldFormatTail = TailAfterFormat(FieldFormat);
     internal static readonly byte[] SubreportFont = TslvReader.ReadAll(FieldFormat)
         .Where(r => r.Tag is 257 or 8 or 258).SelectMany(r => Frame(r.Tag, r.Data)).ToArray();
+    // What follows the font of a value embedded in text (records 234 to 235) equals what follows it in a field object.
+    private static readonly byte[] EmbeddedFormat = FieldFormat.AsSpan(TslvReader.ReadAll(FieldFormat).Single(r => r.Tag == 234).StreamOffset).ToArray();
     private static readonly TslvRecord DefaultFormatRecord = ObjectFormatRecord(alignment: 0, canGrow: false);
     private static readonly byte[] DefaultFormat = Frame(253, DefaultFormatRecord.Data);
     private static readonly byte[] SubreportFormat = Frame(253, ObjectFormatRecord(alignment: 1, canGrow: true).Data);
@@ -279,6 +281,20 @@ internal static class NativeControlWriter
         }
         return result.ToArray();
     }
+
+    // A literal in a text object, without the font records that follow its first record.
+    internal static byte[] LiteralRun(string text) => Frame(194, [..String(text), 0, 0, 0, 0]);
+
+    // A value embedded in text names its field as a field object does, with ten zero bytes
+    // between the two copies of the slot where a field object has six.
+    internal static byte[] EmbeddedRun(NativeDatabaseFields.Field field, byte pool)
+    {
+        byte[] slot = UInt16(field.Slot);
+        return Frame(196, [..String(field.Source), pool, ..slot, ..new byte[10], ..slot, pool]);
+    }
+
+    internal static byte[] CloseLiteral => Frame(195, []);
+    internal static byte[] CloseEmbedded => [..EmbeddedFormat, ..Frame(197, [])];
 
     // A chart: the 180 wrapper with its drawing header and the size of its preview in twips,
     // then the placement, format and border every object has, the chart's own records and 181.

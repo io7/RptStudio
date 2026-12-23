@@ -21,7 +21,7 @@ internal sealed class PrintCaptionDecorations
         var labels = layout.Sections.SelectMany(section => section.Objects).Where(o => o.Name.Length > 0).ToArray();
         var names = labels.Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
-        var mixed = labels.Where(o => o.TextElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
+        var mixed = labels.Where(o => o.PrintedElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
                 (e.Font.Strikeout || e.FontRules.Any(r => r.Property == "Strikeout"))) == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
         if (names.Count == 0 && mixed.Count == 0) return rdl;

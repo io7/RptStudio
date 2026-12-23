@@ -52,18 +52,19 @@ internal sealed record TextRecord(string Name, string Text, int Offset, int Size
         return paragraphs == 1 && run is not null ? AtString(payload, run, 0, key) : null;
     }
 
-    internal static TextRecord? AtString(byte[] payload, TslvRecord record, int prefix, string key, bool caption = false)
+    internal static TextRecord? AtString(byte[] payload, TslvRecord record, int prefix, string key, bool caption = false,
+        int limit = ReportDocument.MaxLabelLength)
     {
         if (payload[record.StreamOffset] != (0xf8 | record.Tag >> 8) || record.Data.Length - prefix < 4) return null;
         int size = record.ReadInt32BE(prefix);
-        if (size < 0 || size > record.Data.Length - prefix - 4 || size > 3 * ReportDocument.MaxLabelLength + 1) return null;
+        if (size < 0 || size > record.Data.Length - prefix - 4 || size > 3 * limit + 1) return null;
         string value = "";
         if (size > 0)
         {
             if (record.Data[prefix + 3 + size] != 0) return null;
             var encoded = record.Data.AsSpan(prefix + 4, size - 1);
             value = caption ? Encoding.UTF8.GetString(encoded) : record.ReadMutf8String(prefix, out _) ?? "";
-            if (!(caption ? PlainCaption.IsLine(value) : IsSupported(value)) || !EncodeText(value).AsSpan().SequenceEqual(encoded)) return null;
+            if (!(caption ? PlainCaption.IsLine(value, limit) : IsSupported(value)) || !EncodeText(value).AsSpan().SequenceEqual(encoded)) return null;
         }
         return new(key, value, record.StreamOffset, record.Data.Length, size, prefix, (byte)record.Tag);
     }

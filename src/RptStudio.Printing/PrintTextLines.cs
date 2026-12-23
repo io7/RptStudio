@@ -1,0 +1,113 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Converter;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// How the lines of a text object with several styles lie in its box, by the converter's own measures of
+// Crystal's fonts. A report set for a printer has other measures than one for the screen.
+internal sealed class PrintTextLines
+{
+    private static readonly PrintTextLines Screen = new(false), Printer = new(true);
+    private readonly RdlConverter converter = new();
+
+    private PrintTextLines(bool usesPrinter) => PrinterBound(converter) = usesPrinter;
+
+    /// <summary>The measures of a report. A subreport has those of its main report.</summary>
+    internal static PrintTextLines For(ReportDefinition main) => main.PrinterName == null ? Screen : Printer;
+
+    /// <summary>The text itself, or the texts that the converter prints in its place: one for each group of lines in one font.</summary>
+    internal TextObject[] Pieces(TextObject text) => LinesByFont(converter, text).OfType<TextObject>().ToArray();
+
+    // Text that may not grow, in a box as high as one line, prints on one line and is cut at the side of the box.
+    internal bool OnOneLine(TextObject text) => HoldsOneLineOnly(converter, text);
+
+    /// <summary>
+    /// Whether the converter alone cannot print the runs of this text: it writes a text on one line in the
+    /// font of the last run, and places the first line for the font that most of the text has.
+    /// </summary>
+    internal bool LosesRuns(TextObject text) => text.Runs.Count > 1 && Pieces(text) is var pieces &&
+        pieces.Any(piece => piece.Runs.Count > 1 && (OnOneLine(piece) || pieces.Length == 1 && Math.Abs(FirstLine(piece, FirstFont(piece))) > 0));
+
+    private static ObjectFormat FirstFont(TextObject text)
+    {
+        int end = text.Text.IndexOf('\n');
+        if (end < 0) end = text.Text.Length;
+        int at = 0;
+        TextRun? tallest = null;
+        foreach (var run in text.Runs)
+        {
+            if (at >= end) break;
+            at += run.Text.Length;
+            if (!string.IsNullOrWhiteSpace(run.Text) && !(run.FontSize <= tallest?.FontSize)) tallest = run;
+        }
+        return tallest == null ? text.Format : text.Format with { FontName = tallest.FontName, FontSize = tallest.FontSize, Bold = tallest.Bold, Italic = tallest.Italic };
+    }
+
+    // The font that the converter writes the box in: that of the first run, or of the last one for text on one line.
+    private ObjectFormat BoxFont(TextObject text) => text.Runs.Count < 2 || OnOneLine(text) ? text.Format
+        : (HtmlBaseFormat(null, text) ?? text.Format) with { Bold = false, Italic = false };
+
+    // Twentieths of a point to add above the first line, so that its tallest font stands where Crystal has it.
+    private int FirstLine(TextObject text, ObjectFormat tallest) =>
+        text.Runs.DistinctBy(r => (r.FontName?.ToUpperInvariant(), r.FontSize)).Count() < 2 ? 0
+            : Baseline(converter, tallest with { MainRun = null }) - Baseline(converter, BoxFont(text));
+
+    /// <summary>The height of a line in this font where the box has another one, in points.</summary>
+    internal double? LineHeight(TextObject text, int paragraph, ReportFont font)
+    {
+        var box = BoxFont(text);
+        double spacing = text.Paragraphs.ElementAtOrDefault(paragraph)?.LineSpacing ?? box.LineSpacing;
+        return Pitch(box with { FontName = font.Family, FontSize = font.Size, Bold = font.Bold, Italic = font.Italic }) is double pitch &&
+            Pitch(box) is double normal && Math.Abs(pitch - normal) > 0.0005 ? pitch * spacing : null;
+    }
+
+    private double? Pitch(ObjectFormat font) => font.FontSize is double size ? LinePitch(converter, font, size) : null;
+
+    // The engine breaks lines in HTML also in a box without wrapping. It also takes a smaller font on the
+    // first line, which it draws lower, for a later line, and leaves it out of a box without room for that.
+    internal void Fit(XElement box, TextObject text)
+    {
+        XNamespace ns = box.Name.Namespace;
+        if (box.Element(ns + "Style") is not { } style || text.Runs.Count < 2) return;
+        var tallest = FirstFont(text);
+        double top = FirstLine(text, tallest) / 20.0;
+        if (top != 0)
+        {
+            Move("PaddingTop", top);
+            Move("PaddingBottom", -top);
+        }
+        if (text.Format.CanGrow || Pitch(tallest) is not double pitch || !PrintFontSize.Points(box.Element(ns + "Height")?.Value, out var height)) return;
+        double room = height - Points("PaddingTop") - pitch * text.Format.LineSpacing;
+        bool oneLine = OnOneLine(text);
+        if (oneLine || Points("PaddingBottom") > room) Set("PaddingBottom", room);
+        if (!oneLine) return;
+        // As much more room on each side leaves the line where its alignment has it.
+        if (text.Format.HAlign is HorizontalAlignment.Right or HorizontalAlignment.Center) Move("PaddingLeft", -2000);
+        if (text.Format.HAlign != HorizontalAlignment.Right) Move("PaddingRight", -2000);
+
+        double Points(string key) => PrintFontSize.Points(style.Element(ns + key)?.Value, out var points) ? points : 0;
+        void Move(string key, double points)
+        {
+            if (style.Element(ns + key) == null || PrintFontSize.Points(style.Element(ns + key)!.Value, out _)) Set(key, Points(key) + points);
+        }
+        void Set(string key, double points) => style.SetElementValue(ns + key, points.ToString("0.###", CultureInfo.InvariantCulture) + "pt");
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_printerBound")]
+    private static extern ref bool PrinterBound(RdlConverter converter);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LinesByFont")]
+    private static extern IEnumerable<ReportObject> LinesByFont(RdlConverter converter, ReportObject text);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "HoldsOneLineOnly")]
+    private static extern bool HoldsOneLineOnly(RdlConverter converter, TextObject text);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LinePitchPoints")]
+    private static extern double? LinePitch(RdlConverter converter, ObjectFormat font, double size);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BaselineDropTwips")]
+    private static extern int Baseline(RdlConverter converter, ObjectFormat font);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlBaseFormat")]
+    private static extern ObjectFormat? HtmlBaseFormat(RdlConverter? _, TextObject source);
+}
