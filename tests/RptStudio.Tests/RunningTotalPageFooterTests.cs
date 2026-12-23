@@ -401,7 +401,7 @@ public sealed class RunningTotalPageFooterTests
         return (report, layout);
     }
 
-    private static async Task<(string[] Lines, IReadOnlyList<string> Warnings)> PrintPipelineAsync(
+    internal static async Task<(string[] Lines, IReadOnlyList<string> Warnings)> PrintPipelineAsync(
         ReportDefinition report, ReportLayout layout, JsonObject data, string cultureName = "en-US")
     {
         var previous = CultureInfo.CurrentCulture;

@@ -230,7 +230,7 @@ internal sealed partial class PrintPaintOrder
                 var directItems = cells
                     .Select(c => c.Element(ns + "ReportItems")?.Elements().FirstOrDefault())
                     .Where(item => item != null)
-                    .Select(item => item!)
+                    .Select(item => GroupDrawingPrint.CellInBand(item!) ?? item!)
                     .ToArray();
                 if (directItems.Length == 0) continue;
 

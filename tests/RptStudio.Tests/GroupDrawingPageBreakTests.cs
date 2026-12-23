@@ -788,24 +788,105 @@ public sealed class GroupDrawingPageBreakTests
         Assert.True(plain.SequenceEqual(drawn), string.Join("\n", plain) + "\n---\n" + string.Join("\n", drawn));
     }
 
+    [Theory]
+    [InlineData(null)]
+    // Formulas that let the row break between its lines, which then print as separate rows.
+    [InlineData("KeepTogether")]
+    [InlineData("CanGrow")]
+    public async Task AHiddenFooterEndsTheDrawingsBelowALastRowOfCellsThatGrows(string? rule)
+    {
+        // The fourth Key row prints three lines and is the last of its group. SP40 ends the drawings
+        // of a hidden footer at the bottom of the last row (fixed details, NestedGroupDrawingTests).
+        // The next group's header starts there, and its drawings 2pt into it.
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsGrowing.rpt"));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        byte[] report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionSuppress", "true")]));
+        if (rule != null)
+        {
+            doc = ReportDocument.Open(report);
+            var name = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "customer.name");
+            report = doc.SetObjectFormat(new(new FormatTarget("", name.FormatIndex!.Value), [new PropertyEdit(rule,
+                Formula: rule == "CanGrow" ? "{customer.account_code} <> \"none\"" : "{customer.account_code} = \"none\"", Syntax: "Crystal")]));
+        }
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows([("Key", 4), ("Strategic", 3)],
+            (tier, i) => $"{tier[0]}{i % 7:00}", (tier, i) => tier == "Key" && i == 3 ? "K004\r\nsecond\r\nthird" : $"{tier[0]}{i + 1:000}"))).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        double third = page.Height - page.GetWords().Single(w => w.Text == "third").BoundingBox.Bottom;
+        var guide = page.Paths.Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value).Where(b => b.Width < .1 && Math.Abs(b.Left - 72.5) < .1)
+            .Select(b => (Top: page.Height - b.Top, Bottom: page.Height - b.Bottom)).OrderBy(b => b.Top).ToArray();
+        Assert.Equal(2, guide.Length);
+        Assert.InRange(guide[0].Bottom, third, third + 6);
+        Assert.Equal(guide[1].Top - 2, guide[0].Bottom, .2);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task DrawingsPrintOverTheFillOfAFooterInWhichEveryCellPrints(int growingText)
+    {
+        // SP40 paints a page's section fills before its boxes and lines (PrintPaintOrder), so the
+        // 9pt of each frame that lie in the filled footer show.
+        var doc = ReportDocument.Open(FullFooter("FullFooterCounter", growingText));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        byte[] report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionBackColor", "#EFFAF0")]));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, PvCountRows())).Pdf);
+        var paths = Assert.Single(pdf.GetPages()).Paths.ToList();
+        int lastFill = paths.FindLastIndex(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is var (r, g, _) && Math.Round((double)r * 255) == 0xEF && Math.Round((double)g * 255) == 0xFA);
+        int firstDrawing = paths.FindIndex(p => p.IsStroked);
+        Assert.True(lastFill >= 0 && firstDrawing > lastFill, $"fill {lastFill}, drawing {firstDrawing}");
+    }
+
     [Fact]
-    public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowKeepsTheLocalDrawings()
+    public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowEndsTheDrawings()
     {
         // FullFooterCounter with the text under the fourth column made long and set to Can Grow,
         // printed with PVCount's rows (probe P-growfoot of the review of 7c674a5,
-        // range-diff-and-print-regression/synth). The first cell's text box cannot grow, but the
-        // row can, so its printed height is not the converter's. Not SAP's output: SAP was not
-        // measured for a footer that can grow. Main prints each drawing at its local size, the
-        // guide at 84.1-91.1 and 266.4-273.4 (main 88656d1 and #136's head 7c674a5:
-        // verify-range-diff-and-print-regression-1/base-vs-head.txt), and so does this print:
-        // GroupFrame 3pt and the line and other boxes 7pt, where each header prints.
+        // range-diff-and-print-regression/synth). The drawings end at their stored distance below
+        // the footer's printed top, as SP40 ends them in the fixed footer (review of a8a7a1f,
+        // fixes-vs-sap/sap/FullFooterCounter: 84.1-190.1 and 198.1-376.1). The first footer grows
+        // by 68.3pt, so the second group prints that much lower. That SP40 does the same in a
+        // footer that grows is an inference: no SP40 print of one is on disk.
         var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter", growingText: 3), PvCountRows());
         Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
-        AssertLine(page, Guide, 72, (84.1, 91.1), (266.4, 273.4));
-        AssertBox(page, Frames[0].Rgb, Frames[0].Left, (84.1, 87.1), (266.4, 269.4));
-        foreach (var (rgb, left) in Frames.Skip(1)) AssertBox(page, rgb, left, (84.1, 91.1), (266.4, 273.4));
+        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
+        Assert.Equal(["1.00", "2.00"], Counters(page));
+    }
+
+    [Fact]
+    public async Task AGrowingFooterOfPrintingCellsEndsDrawingsThatCrossPages()
+    {
+        // Span3's rows: the pieces SP40 draws to the fixed footer (FullFooterCounterSpan), with
+        // the second group on page 3 lower by the first footer's growth.
+        var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter", growingText: 3), Rows(("Key", 130), ("Strategic", 3)));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (305.4, 363.4));
+    }
+
+    [Fact]
+    public async Task AGrowingFooterWithAColourFormulaInEveryCellEndsTheDrawings()
+    {
+        // A cell whose print-time formula sets its colour carries no mark: the pass that reads the
+        // formula would refuse it, and the counter would not print. The growing text has a colour
+        // that reads a field, and shows the footer's top.
+        byte[] bytes = FullFooter("FullFooterCounter", growingText: 3);
+        int footer = ReportDocument.Open(bytes).Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        foreach (var name in ReportDocument.Open(bytes).Layout.Sections[footer].Objects.Select(o => o.Name).ToArray())
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.SetObjectFormat(new(new FormatTarget("", doc.Layout.Sections[footer].Objects.Single(o => o.Name == name).FormatIndex!.Value),
+                [new PropertyEdit("BackColor", Formula: name == "FootText3" ? "if {customer.tier} = \"Key\" then crSilver else crYellow"
+                    : "if GroupNumber mod 2 = 0 then crSilver else crYellow", Syntax: "Crystal")]));
+        }
+        var printed = await PrintedReport.RenderAsync(bytes, PvCountRows());
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
         Assert.Equal(["1.00", "2.00"], Counters(page));
     }
 

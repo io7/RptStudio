@@ -133,7 +133,7 @@ internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateT
 {
     // A later drill-down retains the main print time but evaluates Now on the workstation again.
     private DateTime EvaluatedAt { get; init; } = StartedAt;
-    internal string LocalTimeText => EvaluatedAt.ToString("T", CultureInfo.CurrentCulture);
+    internal string LocalTimeText => Majorsilence.Crystal.Parser.MachineFormats.Current.ClockText(EvaluatedAt);
 
     // The clock as one value, for a date or time that the print engine formats itself.
     internal DateTime Moment

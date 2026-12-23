@@ -1,0 +1,509 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+// A page footer that holds a field prints on every page, with the record of the last section
+// printed on that page. SP40 shows this for a field in the page footer over an overflow
+// (pf_overflow.pdf, review-135-8c27f9e/sap-parity/sap: page 1 ends with row 57 and prints its
+// 570.50) and over a New Page After on the details (pf_field.pdf). Groups, New Page settings on
+// other sections and several report footers have no SP40 print; the same rule gives their values.
+public sealed class PageFooterRecordTests
+{
+    private const string Label = "FootLabel", Closing = "ClosingLabel";
+
+    public static TheoryData<string, int, string, string, string?> Breaks()
+    {
+        var cases = new TheoryData<string, int, string, string, string?>();
+        foreach (string footer in new[] { "field", "total", "colour" })
+            foreach (int groups in new[] { 0, 1, 2 })
+            {
+                cases.Add(footer, groups, "Report header", "NewPageAfter", null);
+                cases.Add(footer, groups, "Report footer", "NewPageBefore", null);
+                cases.Add(footer, groups, "Report footer", "NewPageBefore", "PageNumber < 9");
+                cases.Add(footer, groups, "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+                cases.Add(footer, groups, "Details", "NewPageBefore", "{customer.credit_limit} = 40");
+                if (groups == 0) continue;
+                cases.Add(footer, groups, "Group footer 0", "NewPageAfter", null);
+                cases.Add(footer, groups, "Group footer 0", "NewPageAfter", "Not OnLastRecord");
+                cases.Add(footer, groups, "Group header 0", "NewPageBefore", "Not OnFirstRecord");
+            }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(Breaks))]
+    public async Task EveryPagePrintsItsFooterWithItsLastRecord(string footer, int groups, string section, string property, string? formula)
+    {
+        byte[] report = Report(footer, groups);
+        // A report header without objects takes no page of its own.
+        if (section == "Report header")
+            report = ReportDocument.Open(report).InsertControl(new("", Section(report, section), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        await Check(Break(report, section, property, formula), footer, Rows(9), atLeast: 2);
+    }
+
+    [Theory]
+    [InlineData("field")]
+    [InlineData("total")]
+    [InlineData("colour")]
+    public async Task ABreakAfterTheGroupsAndOneBeforeTheReportFooterKeepBothFooters(string footer)
+    {
+        byte[] report = Break(Report(footer, 1), "Group footer 0", "NewPageAfter", "Not OnLastRecord");
+        await Check(Break(report, "Report footer", "NewPageBefore", null), footer, Rows(9), atLeast: 3);
+    }
+
+    [Theory]
+    // A total of all records, 450 for nine rows, is the same on every page. The label and the total
+    // then print although no other page has the same last record.
+    [InlineData("Sum({customer.credit_limit})", "450.00", "450.00")]
+    // The last record and the number of the page itself.
+    [InlineData("{customer.credit_limit} * 1000 + PageNumber", "40,001.00", "90,002.00")]
+    public async Task ABreakKeepsAFooterWithAFormulaThatIsKnownForItsPage(string formula, string first, string second)
+    {
+        byte[] report = WithFormula(Report("label", 0), "Number", formula);
+        // The converter groups the rows for a New Page After, and writes a break row for a New Page Before.
+        foreach (var (property, credit) in new[] { ("NewPageAfter", 40), ("NewPageBefore", 50) })
+        {
+            byte[] broken = Break(report, "Details", property, FormattableString.Invariant($"{{customer.credit_limit}} = {credit}"));
+            Assert.Equal([first, second], await Amounts(broken, 9));
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    // The rule and the amount share one mark, which holds the names of two records.
+    [InlineData("if Previous({customer.name}) = \"none\" then crRed else crBlue")]
+    public async Task AFullPageShowsTheRecordAndThePageOfItsOwnFooter(string? colour)
+    {
+        byte[] report = WithFormula(Report("label", 0), "Number", "{customer.credit_limit} * 1000 + PageNumber");
+        if (colour != null) report = Format(report, "FootAmount", new PropertyEdit("FontColor", Formula: colour, Syntax: "Crystal"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(70))).Pdf);
+        int last = pdf.GetPage(1).GetWords().Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
+        Assert.Equal([FormattableString.Invariant($"{last * 10000 + 1:#,##0}.00"), "700,002.00"], (await Amounts(report, 70)));
+    }
+
+    [Theory]
+    // SP40 saved this text in the details, with the same formula twice. Here it prints in the page footer,
+    // below a field. The page number of the first page comes from a copy in the page header, which has no fields.
+    [InlineData("WhilePrintingRecords; PageNumber", false)]
+    [InlineData("WhilePrintingRecords; {customer.customer_id}", false)]
+    [InlineData("PageNumber", false)]
+    // Without the conditional colour of the second formula, and with a height that grows.
+    [InlineData("PageNumber", true)]
+    public async Task ABreakKeepsATextObjectWithAFormulaInside(string formula, bool plain)
+    {
+        byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt"));
+        var script = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        bytes = ReportDocument.Open(bytes).SetScript(new("", script.Name, "Crystal", "Number", formula) { Ordinal = script.Ordinal });
+        if (plain)
+        {
+            int index = ReportDocument.Open(bytes).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe").FormatIndex!.Value;
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index) { TextElement = 3 }, [new("FontColor", Formula: "")]));
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index), [new("CanGrow", "true")]));
+        }
+        bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, "Page footer"), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
+        bytes = Break(bytes, "Details", "NewPageAfter", "Not OnLastRecord");
+        var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
+        var details = report.Sections.Single(s => s.Type == SectionType.Details);
+        var footer = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        var text = details.Objects.Single(o => o.Name == "SizeProbe");
+        details.Objects.Remove(text);
+        footer.Objects.Add(text);
+        footer.HeightTwips = Math.Max(footer.HeightTwips, details.HeightTwips);
+        var layout = ReportDocument.Open(bytes).Layout;
+        var moved = layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe");
+        layout = layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == report.Sections.IndexOf(footer) ? [.. s.Objects, moved] : [.. s.Objects.Where(o => o != moved)] })] };
+        var rows = new JsonObject
+        {
+            ["rows"] = new JsonArray([.. Enumerable.Range(1, 2).Select(i => new JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "A" })]),
+            ["subreports"] = new JsonObject { ["/1"] = new JsonArray() }
+        };
+        var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, layout, rows);
+        Assert.Empty(warnings);
+        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND"],
+            lines.Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ABreakKeepsTheOwnPageNumberInAGrowingTextInTwoFonts()
+    {
+        // The engine lays out such a text when it measures it, on the page that the copy comes from.
+        byte[] bytes = Break(Report("field", 0), "Details", "NewPageAfter", "Not OnLastRecord");
+        var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
+        var footer = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        footer.HeightTwips = 900;
+        footer.Objects.Add(new TextObject
+        {
+            Name = "Mixed", Bounds = new(0, 400, 4000, 300), Text = "Side {Page Number}", Format = new() { FontName = "Arial", FontSize = 9, CanGrow = true },
+            Runs = [new("Side ", "Arial", 9, true, false, false), new("{Page Number}", "Arial", 9, false, true, false)]
+        });
+        var rows = new JsonObject { ["rows"] = JsonNode.Parse(Rows(3).GetRawText()) };
+        var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, ReportDocument.Open(bytes).Layout, rows);
+        Assert.Empty(warnings);
+        Assert.Equal(["1 Side 1", "2 Side 2", "3 Side 3"], lines.Where(l => l.Contains("Side", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ACoverPageShowsATotalOfAllRecords()
+    {
+        byte[] report = WithFormula(Report("label", 0), "Number", "Sum({customer.credit_limit})");
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        Assert.Equal(["450.00", "450.00"], await Amounts(Break(report, "Report header", "NewPageAfter", null), 9));
+    }
+
+    [Fact]
+    public async Task AColourThatReadsTheGroupLeavesTheAmountOnItsRecord()
+    {
+        // Tier A has rows 1 to 5. The first page ends inside tier B, or after row 5.
+        foreach (int rows in new[] { 9, 70 })
+        {
+            byte[] report = Format(Report("field", 1), "FootAmount",
+                new PropertyEdit("FontColor", Formula: "WhilePrintingRecords; if GroupNumber = 1 then crRed else crBlue", Syntax: "Crystal"));
+            if (rows == 9) report = Break(report, "Group footer 0", "NewPageAfter", "Not OnLastRecord");
+            using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(rows))).Pdf);
+            Assert.True(pdf.NumberOfPages >= 2);
+            foreach (var page in pdf.GetPages())
+            {
+                var words = page.GetWords().ToArray();
+                var label = Assert.Single(words, w => w.Text == Label);
+                var amount = Assert.Single(words, w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2);
+                int last = words.Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Select(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture)).DefaultIfEmpty(rows).Max();
+                Assert.Equal($"{last * 10}.00", amount.Text);
+                Assert.Equal(last <= 5 ? (1, 0, 0) : (0, 0, 1), Colour(amount));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ALinkOnAPictureInTheFooterFollowsTheRecordOfItsPage()
+    {
+        byte[] report = Report("field", 0);
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Page footer"), "Picture", "Logo1", new(4000, 0, 0, 0))
+            { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+        report = Format(report, "Logo1", new PropertyEdit("HyperlinkType", "0"),
+            new PropertyEdit("Hyperlink", Formula: "\"https://example.invalid/\" & {customer.name}", Syntax: "Crystal"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(70))).Pdf);
+        Assert.True(pdf.NumberOfPages >= 2);
+        foreach (var page in pdf.GetPages())
+        {
+            string last = page.GetWords().Last(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Text;
+            Assert.Equal("https://example.invalid/" + last, Assert.Single(page.GetHyperlinks()).Uri);
+        }
+    }
+
+    [Theory]
+    [InlineData("field", 0)]
+    [InlineData("field", 1)]
+    [InlineData("total", 0)]
+    [InlineData("colour", 0)]
+    public async Task AFooterAtAnOverflowShowsTheLastRowOfItsPage(string footer, int groups)
+    {
+        // The last row moves from the first page to the second and on, with the report footer.
+        foreach (int count in new[] { 55, 56, 57, 58, 59, 70, 125 })
+            await Check(Report(footer, groups), footer, Rows(count), atLeast: 1);
+    }
+
+    [Fact]
+    public async Task AHiddenFirstDetailSectionDoesNotMoveTheFooterToItsRecord()
+    {
+        // Row 4 prints only its second section, which starts a page. The first page ends with row 3.
+        byte[] report = SectionAreaPagingTests.WithAreaNewPage(Report("field", 0), "", sectionTag: 149, duplicateSectionCount: 2);
+        int[] details = ReportDocument.Open(report).Layout.Sections.Select((s, i) => (s.Name, Index: i))
+            .Where(s => s.Name.StartsWith("Details", StringComparison.Ordinal)).Select(s => s.Index).ToArray();
+        Assert.Equal(2, details.Length);
+        void Rule(int section, string property, string formula) => report = ReportDocument.Open(report).SetObjectFormat(
+            new(new FormatTarget("", Section: section), [new PropertyEdit(property, Formula: formula, Syntax: "Crystal")]));
+        Rule(details[0], "SectionSuppress", "{customer.credit_limit} >= 40");
+        Rule(details[1], "SectionSuppress", "{customer.credit_limit} < 40");
+        Rule(details[1], "NewPageBefore", "{customer.credit_limit} = 40");
+        Assert.Equal(["30.00", "90.00"], await Amounts(report, 9));
+    }
+
+    [Fact]
+    public async Task AFooterLinkFollowsTheRecordItShows()
+    {
+        byte[] report = Format(Report("field", 0), "FootAmount", new PropertyEdit("HyperlinkType", "0"),
+            new PropertyEdit("Hyperlink", Formula: "\"https://example.invalid/\" & {customer.name}", Syntax: "Crystal"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40"), Rows(70))).Pdf);
+        foreach (var page in pdf.GetPages())
+        {
+            string last = page.GetWords().Last(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Text;
+            Assert.Equal("https://example.invalid/" + last, Assert.Single(page.GetHyperlinks()).Uri);
+        }
+        Assert.True(pdf.NumberOfPages >= 3);
+    }
+
+    [Fact]
+    public async Task AFooterReportsTheErrorOfTheRecordItShows()
+    {
+        byte[] With(string subscript) => WithFormula(Report("label", 0), "Number", $"Len({{customer.name}}[{subscript}])");
+        // The first page is full after its last row, and the engine prints its footer with the next one.
+        using var whole = PdfDocument.Open((await PrintedReport.RenderAsync(With("1"), Rows(70))).Pdf);
+        Assert.Equal(2, whole.NumberOfPages);
+        int last = whole.GetPage(1).GetWords().Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
+        string Fails(int row) => FormattableString.Invariant($"If {{customer.credit_limit}} = {row * 10} Then 0 Else 1");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(With(Fails(last)), Rows(70)));
+        Assert.StartsWith(FormattableString.Invariant($"@FootValue on row {last}:"), error.Message);
+        using var next = PdfDocument.Open((await PrintedReport.RenderAsync(With(Fails(last + 1)), Rows(70))).Pdf);
+        Assert.Equal(2, next.NumberOfPages);
+    }
+
+    [Theory]
+    // A label that prints on the last record only, and one that prints on record 4 only.
+    [InlineData("Not OnLastRecord", "", Label)]
+    [InlineData("RecordNumber <> 4", Label, "")]
+    public async Task ALabelHiddenByThePositionOfTheRecordFollowsItsPage(string hidden, string first, string second)
+    {
+        byte[] report = Format(Report("field", 0), Label, new PropertyEdit("Suppress", Formula: hidden, Syntax: "Crystal"));
+        report = Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(9))).Pdf);
+        Assert.Equal([first, second], pdf.GetPages().Select(p => string.Concat(p.GetWords().Where(w => w.Text == Label).Select(w => w.Text))));
+        Assert.Equal(["40.00", "90.00"], pdf.GetPages().Select(p => p.GetWords().Last(w => w.Text.EndsWith(".00", StringComparison.Ordinal)).Text));
+    }
+
+    [Fact]
+    public async Task ARecordNumberInTheFooterIsThatOfTheLastRecordOnThePage()
+    {
+        byte[] report = WithFormula(Report("label", 0), "Number", "RecordNumber");
+        Assert.Equal(["4.00", "9.00"], await Amounts(Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40"), 9));
+    }
+
+    [Theory]
+    // A formula that runs while the report prints, and a condition on the footer's label.
+    [InlineData("FootAmount", "FontColor", "if RecordNumber = 1 then crRed else crBlue")]
+    [InlineData(Label, "Suppress", "{customer.credit_limit} = 90")]
+    public async Task ACoverPageHasNoFooterThatDependsOnACondition(string name, string property, string formula)
+    {
+        byte[] report = Format(Report("field", 0), name, new PropertyEdit(property, Formula: formula, Syntax: "Crystal"));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Break(report, "Report header", "NewPageAfter", null), Rows(9))).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        Assert.Equal(["Cover"], pdf.GetPage(1).GetWords().Select(w => w.Text));
+        Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == "90.00");
+    }
+
+    [Fact]
+    public async Task ACoverPageDoesNotShowALaterRecordWhenTheFirstIsHidden()
+    {
+        byte[] report = Report("field", 0);
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report header"), "Text", "Cover", new(0, 0, 3000, 200), "Cover"));
+        report = Break(Break(report, "Report header", "NewPageAfter", null), "Details", "SectionSuppress", "{customer.credit_limit} = 10");
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(9))).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        Assert.DoesNotContain(pdf.GetPage(1).GetWords(), w => w.Text == "20.00");
+        Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == Label);
+    }
+
+    [Fact]
+    public async Task ARowThatStartsOnAPageAndEndsOnTheNextCountsOnBoth()
+    {
+        // Row 2 is taller than a page. The first page shows its start, so its footer shows row 2 as well.
+        byte[] report = Report("field", 0);
+        report = Format(report, ReportDocument.Open(report).Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "customer.name").Name,
+            new PropertyEdit("CanGrow", "true"));
+        var rows = JsonSerializer.SerializeToElement(Enumerable.Range(1, 3).Select(i => new Dictionary<string, object?>
+        {
+            ["customer.name"] = i == 2 ? string.Join("\r\n", Enumerable.Range(1, 90).Select(n => $"Line{n}")) : $"Row{i}",
+            ["customer.account_code"] = $"A{i}", ["customer.tier"] = "A", ["customer.credit_limit"] = i * 10m
+        }));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows)).Pdf);
+        Assert.True(pdf.NumberOfPages >= 2);
+        foreach (var page in pdf.GetPages())
+        {
+            var words = page.GetWords().ToArray();
+            string expected = words.Any(w => w.Text == "Row3") ? "30.00" : words.Any(w => w.Text.StartsWith("Line", StringComparison.Ordinal)) ? "20.00" : "10.00";
+            var label = Assert.Single(words, w => w.Text == Label);
+            Assert.Equal(expected, Assert.Single(words, w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).Text);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"Side\" & ToText(PageNumber, 0) & \"av\" & ToText(TotalPageCount, 0)", "Side1av2", "Side2av2")]
+    // A page number inside a formula that hides the text: the first page has no label.
+    [InlineData("If PageNumber = 1 Then \"\" Else \"Later\"", "", "Later")]
+    public async Task APageNumberInTheFooterIsThatOfItsOwnPage(string formula, string first, string second)
+    {
+        byte[] report = ReportDocument.Open(Report("field", 0)).SetScript(new("", "FootPage", "Crystal", "String", formula));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Page footer"), "Field", "FootNumber", new(4000, 0, 3000, 200))
+            { BindingKind = "Formula", Binding = "@FootPage" });
+        report = Break(report, "Report footer", "NewPageBefore", null);
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(9))).Pdf);
+        Assert.Equal([first, second], pdf.GetPages().Select(p => string.Concat(p.GetWords().Select(w => w.Text)
+            .Where(t => t.StartsWith("Side", StringComparison.Ordinal) || t == "Later"))));
+        Assert.All(pdf.GetPages(), p => Assert.Contains(p.GetWords(), w => w.Text == Label));
+    }
+
+    [Fact]
+    public async Task PageNOfMRepeatsWithItsFooter()
+    {
+        byte[] report = Report("field", 0);
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Page footer"), "Field", "FootPages", new(4000, 0, 3000, 200))
+            { BindingKind = "Special", Binding = "Page N of M" });
+        report = Break(report, "Report footer", "NewPageBefore", null);
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(9))).Pdf);
+        Assert.Equal(["Page1of2", "Page2of2"], pdf.GetPages().Select(p => string.Concat(p.GetWords()
+            .SkipWhile(w => w.Text != "Page").Take(4).Select(w => w.Text))));
+    }
+
+    [Fact]
+    public void ALabelsPageNumberMarkIsCopiedWithoutTheFootersOwnMark()
+    {
+        // PrintVariables and PrintCaptionDecorations find their marks at the start of a bookmark.
+        const string mark = "\"Label|\" & Globals!PageNumber";
+        var copy = Assert.Single(HeaderCopies("=\"Side \" & Globals!PageNumber", "=" + mark));
+        Assert.EndsWith($"|\" & ({mark})", copy.Element("Bookmark")!.Value);
+    }
+
+    [Fact]
+    public void APageNumberCopyWritesOutFormulasButNotAQuotedText()
+    {
+        var copy = Assert.Single(HeaderCopies("=\"See Fields!Side.Value \"\"on\"\" \" & Fields!Side.Value & Fields!Note.Value", null,
+            ("Side", "=IIf(Globals!PageNumber = 1, \"First\", \"Later\")"), ("Note", "a \"b\"")));
+        Assert.Equal("=\"See Fields!Side.Value \"\"on\"\" \" & (IIf(Globals!PageNumber = 1, \"First\", \"Later\")) & (\"a \"\"b\"\"\")", copy.Element("Value")!.Value);
+    }
+
+    [Fact]
+    public void FormulasThatMultiplyAreNotWrittenOut()
+    {
+        // Eight levels, each with the one before it five times, would give 390,625 copies of the first.
+        var levels = Enumerable.Range(1, 8).Select(i => ($"L{i}", "=" + string.Join(" & ", Enumerable.Repeat($"Fields!L{i - 1}.Value", 5))));
+        Assert.Empty(HeaderCopies("=Fields!L7.Value", null, [("L0", "=CStr(Globals!PageNumber)"), .. levels]));
+    }
+
+    [Fact]
+    public void AFormulaIsReadOnceAlsoWhenItsTextNamesItManyTimes()
+    {
+        // Followed again each time, these names would give 25 billion steps.
+        string text = "\"" + string.Concat(Enumerable.Repeat("Fields!Self.Value ", 20)) + "\"";
+        var copy = Assert.Single(HeaderCopies("=Fields!Self.Value", null, ("Self", $"={text} & Globals!PageNumber")));
+        Assert.Equal($"=({text} & Globals!PageNumber)", copy.Element("Value")!.Value);
+    }
+
+    // The copies that the pass makes in the page header of a label with this value and bookmark.
+    private static XElement[] HeaderCopies(string value, string? bookmark, params (string Name, string Value)[] formulas)
+    {
+        XElement Cell(params XElement[] items) => new("TableRow", new XElement("Height", "12pt"), new XElement("TableCells", new XElement("TableCell", new XElement("ReportItems", items))));
+        XElement Box(string name, string value) => new("Textbox", new XAttribute("Name", name), new XElement("Value", value));
+        var label = Box("Label", value);
+        if (bookmark != null) label.Add(new XElement("Bookmark", bookmark));
+        var rdl = new XElement("Report",
+            new XElement("DataSets", new XElement("DataSet", new XAttribute("Name", "DataSet1"), new XElement("Fields",
+                new XElement("Field", new XAttribute("Name", "Amount"), new XElement("DataField", "Amount")),
+                formulas.Select(f => new XElement("Field", new XAttribute("Name", f.Name), new XElement("Value", f.Value)))))),
+            new XElement("Body", new XElement("ReportItems", new XElement("Table", new XAttribute("Name", "Table1"),
+                new XElement("Custom", new XElement("FooterRowsAtBottomOfPage", "2")), new XElement("DataSetName", "DataSet1"),
+                new XElement("TableColumns", new XElement("TableColumn", new XElement("Width", "100pt"))),
+                new XElement("Details", new XElement("TableRows", Cell(Box("Row", "=Fields!Amount.Value")),
+                    Cell(new XElement("Rectangle", new XAttribute("Name", "Break"), new XElement("PageBreakAtEnd", "true"))))),
+                new XElement("Footer", new XElement("TableRows", Cell(label), Cell(Box("Amount", "=Fields!Amount.Value"))))))));
+        return XElement.Parse(new PrintPageFooterRecords().Rewrite(rdl.ToString())).Elements("PageHeader").Descendants("Textbox").ToArray();
+    }
+
+    // The amount beside the label in each page's footer.
+    private static async Task<string[]> Amounts(byte[] report, int rows)
+    {
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(rows))).Pdf);
+        return pdf.GetPages().Select(page =>
+        {
+            var words = page.GetWords().ToArray();
+            var label = Assert.Single(words, w => w.Text == Label);
+            return Assert.Single(words, w => w != label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).Text;
+        }).ToArray();
+    }
+
+    private static byte[] WithFormula(byte[] report, string type, string formula)
+    {
+        report = ReportDocument.Open(report).SetScript(new("", "FootValue", "Crystal", type, formula));
+        return ReportDocument.Open(report).InsertControl(new("", Section(report, "Page footer"), "Field", "FootAmount", new(8000, 0, 2400, 200))
+            { BindingKind = "Formula", Binding = "@FootValue" });
+    }
+
+    private static byte[] Format(byte[] report, string name, params PropertyEdit[] edits)
+    {
+        var doc = ReportDocument.Open(report);
+        var item = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+        return doc.SetObjectFormat(new(new FormatTarget("", item.FormatIndex!.Value), edits));
+    }
+
+    private static async Task Check(byte[] report, string footer, JsonElement rows, int atLeast)
+    {
+        var printed = await PrintedReport.RenderAsync(report, rows);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.True(pdf.NumberOfPages >= atLeast, $"{pdf.NumberOfPages} pages");
+        int last = 0, seen = 0;
+        foreach (var page in pdf.GetPages())
+        {
+            var words = page.GetWords().ToArray();
+            var records = words.Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Select(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture)).ToArray();
+            seen += records.Length;
+            if (records.Length > 0) last = records.Max();
+            var label = Assert.Single(words, w => w.Text == Label);
+            var amounts = words.Where(w => w.Text != Label && Math.Abs(w.Letters[0].StartBaseLine.Y - label.Letters[0].StartBaseLine.Y) < 2).ToArray();
+            // The page of the report header comes before the first record. A running total is blank until
+            // a number contributes, and a field reads record 1.
+            if (footer == "total" && last == 0)
+            {
+                Assert.Empty(amounts);
+                continue;
+            }
+            int record = Math.Max(last, 1);
+            var amount = Assert.Single(amounts);
+            Assert.Equal(footer == "total" ? record * (record + 1) * 5 : record * 10, double.Parse(amount.Text, NumberStyles.Number, CultureInfo.InvariantCulture));
+            if (footer == "colour") Assert.Equal(record % 2 == 0 ? (1, 0, 0) : (0, 0, 1), Colour(amount));
+        }
+        Assert.Equal(rows.GetArrayLength(), seen);
+        Assert.Contains(pdf.GetPage(pdf.NumberOfPages).GetWords(), w => w.Text == Closing);
+    }
+
+    private static (double, double, double) Colour(Word word)
+    {
+        var (r, g, b) = word.Letters[0].Color!.ToRGBValues();
+        return (Math.Round((double)r), Math.Round((double)g), Math.Round((double)b));
+    }
+
+    private static int Section(byte[] report, string name) =>
+        ReportDocument.Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == name);
+
+    private static byte[] Break(byte[] report, string section, string property, string? formula) =>
+        ReportDocument.Open(report).SetObjectFormat(new(new FormatTarget("", Section: Section(report, section)),
+            [formula == null ? new PropertyEdit(property, "true") : new PropertyEdit(property, Formula: formula, Syntax: "Crystal")]));
+
+    // Rows in the details, a label and an amount in the page footer, a label in the report footer.
+    private static byte[] Report(string footer, int groups)
+    {
+        byte[] report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        if (groups > 0) report = ReportDocument.Open(report).InsertGroup(new("", "customer.tier", "Ascending"));
+        if (groups > 1) report = ReportDocument.Open(report).InsertGroup(new("", "customer.account_code", "Ascending"));
+        report = ReportDocument.Open(report).InsertControl(new("", Section(report, "Report footer"), "Text", Closing, new(0, 0, 3000, 200), Closing));
+        int band = Section(report, "Page footer");
+        report = ReportDocument.Open(report).InsertControl(new("", band, "Text", Label, new(0, 0, 3000, 200), Label));
+        if (footer == "label") return report;
+        if (footer == "total")
+        {
+            report = ReportDocument.Open(report).InsertRunningTotal(new("", "PageSum", "customer.credit_limit", "Sum"));
+            return ReportDocument.Open(report).InsertControl(new("", band, "Field", "FootAmount", new(8000, 0, 2400, 200)) { BindingKind = "Running total", Binding = "#PageSum" });
+        }
+        report = ReportDocument.Open(report).InsertControl(new("", band, "Field", "FootAmount", new(8000, 0, 2400, 200)) { Binding = "customer.credit_limit" });
+        if (footer != "colour") return report;
+        var doc = ReportDocument.Open(report);
+        var amount = doc.Layout.Sections[band].Objects.Single(o => o.Name == "FootAmount");
+        return doc.SetObjectFormat(new(new FormatTarget("", amount.FormatIndex!.Value),
+            [new PropertyEdit("FontColor", Formula: "WhilePrintingRecords; if {customer.credit_limit} mod 20 = 0 then crRed else crBlue", Syntax: "Crystal")]));
+    }
+
+    private static JsonElement Rows(int count) => JsonSerializer.SerializeToElement(Enumerable.Range(1, count).Select(i => new Dictionary<string, object?>
+    {
+        ["customer.name"] = $"Row{i}", ["customer.account_code"] = $"A{(i - 1) / 2:000}", ["customer.tier"] = i <= 5 ? "A" : "B", ["customer.credit_limit"] = i * 10m
+    }));
+}

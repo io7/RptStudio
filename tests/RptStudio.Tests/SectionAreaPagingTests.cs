@@ -14,7 +14,7 @@ public sealed class SectionAreaPagingTests
     private static FormatProperty? FindProperty(ReportDocument doc, FormatTarget target, string key) =>
         doc.InspectFormat(target).Properties.FirstOrDefault(p => p.Key == key);
 
-    private static byte[] WithAreaNewPage(byte[] report, string scope, int sectionTag, bool? before = null, bool? after = null, int duplicateSectionCount = 1)
+    internal static byte[] WithAreaNewPage(byte[] report, string scope, int sectionTag, bool? before = null, bool? after = null, int duplicateSectionCount = 1)
     {
         return ReplaceContents(report, scope, envelope =>
         {

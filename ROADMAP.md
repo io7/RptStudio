@@ -120,6 +120,21 @@ In the ledger example, the page footer shows running totals. With **New Page Bef
 
 These local tests cover one group level, a page footer that reads table fields and one report footer with an unconditional break. We have no Crystal reference export for this combination.
 
+### Fields in the page footer
+
+A page footer that holds a field prints on every page, with the record of the last section on that page. SAP SP40 exports show this at a page that is full and after **New Page After** on the details. RptStudio follows the same rule for **New Page Before** and **New Page After** on details, groups and the report footer, fixed or by formula, and for running totals. A page that holds only the report header shows the first record, and a running total is still blank there. Those pages still need comparison with Crystal.
+
+A section that starts on one page and ends on the next counts on both. Links, drill-down targets and formula errors in the footer follow the same record.
+
+A page that ends at such a break can still lack its page footer:
+
+- A footer in which a page-number condition hides or formats an object, or a formula joins the number of pages with a field, is not repeated.
+- A footer with a group summary, a database picture or an object hidden by a record is repeated only when the last page has the same last record.
+- The page of a report header gets a footer of fields, page numbers and running totals. It has none when a condition hides one of the footer's objects, when a formula there runs while the report prints, or when the first detail is hidden.
+- A text object that joins the page number with a field is repeated only on a page where a section printed.
+
+On a full page, and where a subreport continues, a database picture, a group summary and an object that a record hides still follow the first record of the next page.
+
 ### Drawing positions on printed pages
 
 Existing diagonal lines print down and to the right. For a line stored with kind word 0, the horizontal distance comes from the absolute width. The top and the saved bottom set the vertical distance. **Extend to Bottom of Section** carries the end to the section boundary. In the main report, a line from a group header to its matching footer follows the printed rows. It continues across pages when the report has one group whose header does not repeat. Between sections in a subreport it keeps the local stroke. Both editors default to **SAP compatible**. **Extended** mode also lets you create and resize downward diagonals within one section, and draw one in the main report from a group header of one section to the footer of the same group. Both modes list existing diagonals. Upward diagonals, double strokes on diagonals and other new diagonals across sections remain unsupported.
@@ -128,11 +143,11 @@ The printed group header and footer place the ends of a line or box. Rows can gr
 
 A single page footer hidden by a page-number condition reserves space on every page. On a hidden page, group lines and boxes end at the last printed section. A permanently suppressed footer frees the space even when it holds a hidden box. This per-page rule covers simple page-number and total-page comparisons, including odd and even pages. Footers with several sections or conditions that read records or parameters keep the report-wide rule.
 
-A line or box can end in a group footer that is always suppressed. The frame then ends at the bottom of the last row the group prints: the footer of a group inside it, or a detail. A frame can also end in a group footer that grows. It ends at its stored distance below the footer's printed top. With **Extend to Bottom of Section** it ends at the footer's printed bottom if the footer prints as one band. SAP exports show the suppressed footer for one group with fixed details. RptStudio applies the same rule to nested groups and growing rows, and those still need comparison with SAP.
+A line or box can end in a group footer that is always suppressed. The frame then ends at the bottom of the last row the group prints: the footer of a group inside it, or a detail. A frame can also end in a group footer that grows, also when every cell of the footer prints. It ends at its stored distance below the footer's printed top. With **Extend to Bottom of Section** it ends at the footer's printed bottom. SAP exports show the suppressed footer for one group with fixed details. RptStudio applies the same rule to nested groups and growing rows, and those still need comparison with SAP.
 
 When a group header repeats, an outer frame can start in its first section and span the empty sections below it. An inner frame resumes below the entire header. In a single row with one growing name, RptStudio uses the printed height of the name. The archived Crystal example has **Can Grow** enabled and a short name. A separate RptStudio test covers a three-line name.
 
-Some layouts still keep the original size of a drawing. They include a group footer with a background fill, a subreport or a table, a growing group footer in which every cell prints, a group whose last row is hidden by a condition or grows in a row of separate cells, deeper subreports and group bands with several occupied sections. A page footer with database fields can prevent a frame from continuing across pages. When RptStudio cannot measure a repeated header row, for example one with a subreport or a table, an inner frame can extend only within a group that fits on one page.
+Some layouts still keep the original size of a drawing. They include a group footer that prints as one band with a background fill, a group footer with a subreport or a table, a growing group footer in which only cells with a print-time format formula print, a group whose last row is hidden by a condition, deeper subreports and group bands with several occupied sections. A page footer with database fields can prevent a frame from continuing across pages. When RptStudio cannot measure a repeated header row, for example one with a subreport or a table, an inner frame can extend only within a group that fits on one page.
 
 A group footer of fixed height can end a frame even when every cell prints. The archived Crystal example has a text box in the first cell. RptStudio also uses this rule when the first cell holds a picture or another object. Those variations still need comparison.
 

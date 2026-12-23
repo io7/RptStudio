@@ -75,7 +75,7 @@ public sealed class PrintClockTests
         var completed = DateTime.Now;
         var shown = timeOnly.Sections.SelectMany(s => s.Objects).Single(o => o.Text is { } text && text.StartsWith("N") && text.EndsWith("X")).Text;
         var possibleTimes = Enumerable.Range(0, (int)(completed - started).TotalSeconds + 2)
-            .Select(s => "N" + started.AddSeconds(s).ToString("T", CultureInfo.CurrentCulture) + "X");
+            .Select(s => "N" + Majorsilence.Crystal.Parser.MachineFormats.Current.ClockText(started.AddSeconds(s)) + "X");
         Assert.Contains(shown, possibleTimes);
     }
 
@@ -88,9 +88,35 @@ public sealed class PrintClockTests
         var rules = new List<FormulaEngine.Rule> {
             new("text", new("Now")), new("hour", new("Hour(PrintTime)")), new("year", new("Year(CurrentDateTime)")) };
         var results = FormulaEngine.EvaluateRows([data.RootElement], new Dictionary<string, ReportFormula>(), rules, clock, false)[0];
-        Assert.Equal(local.ToString("T", CultureInfo.CurrentCulture), results["text"].Value.GetString());
+        Assert.Equal(Majorsilence.Crystal.Parser.MachineFormats.Current.ClockText(local), results["text"].Value.GetString());
         Assert.Equal(13, results["hour"].Value.GetDouble());
         Assert.Equal(2004, results["year"].Value.GetDouble());
+    }
+
+    // SP40 printed "N6:41:47 AMX" for "N" & Now & "X" on an en-US workstation (the SET-PRINT-DATE-AND-TIME
+    // archive of 6 December 2026, six designs): the workstation's own time format, with an ordinary space.
+    // A machine without a culture prints en-US's formats, as its placed times do. Other cultures are unmeasured.
+    [Theory]
+    [InlineData("", 6, "6:41:47 AM")]
+    [InlineData("en-US", 6, "6:41:47 AM")]
+    [InlineData("", 0, "12:41:47 AM")]
+    [InlineData("en-US", 18, "6:41:47 PM")]
+    [InlineData("nb-NO", 6, "06:41:47")]
+    [InlineData("de-DE", 18, "18:41:47")]
+    public void NowIsTheWorkstationsTimeFormat(string culture, int hour, string expected)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+        try
+        {
+            var clock = new PrintClock(new(2004, 7, 14), new(13, 24, 36), new DateTime(2026, 12, 6, hour, 41, 47));
+            var rules = new List<FormulaEngine.Rule> { new("text", new("Now")), new("hour", new("Hour(CTime(Now))")) };
+            var results = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })], new Dictionary<string, ReportFormula>(), rules, clock, false)[0];
+            Assert.Equal(expected, results["text"].Value.GetString());
+            Assert.Null(results["hour"].Error);
+            Assert.Equal(hour, results["hour"].Value.GetDouble());
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Fact]
@@ -104,7 +130,7 @@ public sealed class PrintClockTests
         var answers = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })], new Dictionary<string, ReportFormula>(), rules, clock, false)[0];
         Assert.Equal(42, answers["number"].Value.GetDouble());
         Assert.Equal(2004, answers["day"].Value.GetDouble());
-        Assert.Equal(local.ToString("T", CultureInfo.CurrentCulture), answers["now"].Value.GetString());
+        Assert.Equal(Majorsilence.Crystal.Parser.MachineFormats.Current.ClockText(local), answers["now"].Value.GetString());
         Assert.Contains("out of range", answers["time"].Error);
         Assert.Contains("out of range", answers["both"].Error);
     }
@@ -216,9 +242,9 @@ public sealed class PrintClockTests
         var child = await SubreportPreview.RenderAsync(template, data.RootElement, [restored]);
         var completed = DateTime.Now;
         Assert.Empty(child.Warnings);
-        string text = PrintedReport.ReadPage(child.Pdf, 1).Text.Replace('\u202f', ' ');
+        string text = PrintedReport.ReadPage(child.Pdf, 1).Text;
         var possible = Enumerable.Range(0, (int)(completed - opened).TotalSeconds + 2)
-            .Select(i => "S20N" + opened.AddSeconds(i).ToString("T", CultureInfo.CurrentCulture).Replace('\u202f', ' ') + "Z");
+            .Select(i => "S20N" + Majorsilence.Crystal.Parser.MachineFormats.Current.ClockText(opened.AddSeconds(i)) + "Z");
         Assert.Contains(possible, marker => text.Contains(marker));
     }
 

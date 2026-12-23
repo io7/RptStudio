@@ -75,6 +75,14 @@ public sealed class MachineFormats
     public string Time(DateTime value) =>
         ComposeTime(value, TwelveHour, DesignatorFirst, HourLeadingZero ? 0 : 1, 0, 0, AM, PM, TimeSeparator, TimeSeparator);
 
+    /// <summary>
+    /// The time in the machine's own time format, the text that Crystal's Now returns: "6:41:47 AM"
+    /// on an en-US machine, where a placed time prints " 6:41:47AM". SP40 was measured in en-US only.
+    /// Outside Windows .NET puts a narrow no-break space before AM and PM; Windows and SP40 a space.
+    /// </summary>
+    public string ClockText(DateTime value) =>
+        value.ToString(this == English ? "h:mm:ss tt" : "T", Names).Replace('\u202F', ' ');
+
     /// <summary>A Date prints the short date, a Time the time, and a DateTime both, in the order
     /// and with the separator of its date-time record.</summary>
     public string Text(byte type, DateTime value, int order, string separator)

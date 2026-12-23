@@ -7,6 +7,12 @@ namespace RptStudio.Printing;
 // Record and group marks use conditions or row numbers. Section marks use text flags.
 internal static class PrintBreakExpressions
 {
+    // A row of no height whose rectangle ends the page. It prints nothing, and with New Page Before
+    // it stands on the old page with the record of the next.
+    internal static bool IsBreakRow(XElement row, XNamespace ns) => (string?)row.Element(ns + "Height") == "0pt" &&
+        row.Elements(ns + "TableCells").Elements(ns + "TableCell").Elements(ns + "ReportItems").Elements(ns + "Rectangle")
+            .Elements(ns + "PageBreakAtEnd").Any(IsTrue);
+
     internal static string AfterSectionRow(XElement row, XNamespace ns)
     {
         // A Details row of zero height that holds a page break prints only when the page breaks after the record. The
@@ -33,8 +39,7 @@ internal static class PrintBreakExpressions
         var row = cell.Ancestors(ns + "TableRow").FirstOrDefault();
         foreach (var next in row?.ElementsAfterSelf(ns + "TableRow") ?? [])
         {
-            if ((string?)next.Element(ns + "Height") != "0pt" || !next.Elements(ns + "TableCells").Elements(ns + "TableCell")
-                .Elements(ns + "ReportItems").Elements(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue)) continue;
+            if (!IsBreakRow(next, ns)) continue;
             string hidden = next.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim() ?? "";
             if (hidden.StartsWith('=')) conditions.Add("Not (" + hidden[1..] + ")");
             else if (!string.Equals(hidden, "true", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");

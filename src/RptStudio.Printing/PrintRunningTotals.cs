@@ -920,8 +920,8 @@ internal sealed partial class PrintRunningTotals
             .SelectMany(band => band?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
             .Concat(footerRows[..^count]);
         // Every item that can print, so a page that shows only a band rectangle or a line of a
-        // section still counts its record.
-        foreach (var item in bands.SelectMany(row => row.Descendants()).Where(e =>
+        // section still counts its record. A row that only breaks the page shows none.
+        foreach (var item in bands.Where(row => !PrintBreakExpressions.IsBreakRow(row, ns)).SelectMany(row => row.Descendants()).Where(e =>
                      (e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" || e.Name == ns + "Line" || e.Name == ns + "Image") &&
                      ((string?)e.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray())
             PrintItemMarks.Append(item, tag);
