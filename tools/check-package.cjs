@@ -82,9 +82,13 @@ const identity = data => data.toString('utf8').match(/<Identity\b[^>]*\bVersion=
 // Windows file information in an assembly: the key, padding and the value, all in UTF-16.
 const productVersion = data => data.toString('latin1').match(/P\0r\0o\0d\0u\0c\0t\0V\0e\0r\0s\0i\0o\0n\0(?:\0\0)+((?:[\x20-\x7e]\0)+)/)?.[1].replaceAll('\0', '');
 // A build path tells where someone built the file: a drive with folders, or a folder below a home or temporary folder.
-// A pattern such as \d:\d\d and a web address are no build paths.
-const buildPath = data => data.toString('latin1').replaceAll('\0', '')
-  .match(/(?<![A-Za-z\\])[A-Za-z]:(?:\\\\?|\/)(?:[\w .~-]+(?:\\\\?|\/))+[\w.-]*|(?<!:\/\/[\w./-]*)\/(?:home|Users|root|nas|tmp|private|var\/tmp)\/[\w.-]+(?:\/[\w.-]+)*/)?.[0];
+// A pattern such as \d:\d\d and a web address are no build paths. Assemblies hold 8-bit and UTF-16 text.
+const PATH = /(?<!\\)[A-Za-z]:(?:\\\\?|\/)(?:[\w .~-]+(?:\\\\?|\/))+[\w.-]*|(?<!:\/\/[\w./-]*)\/(?:home|Users|root|nas|tmp|private|var\/tmp)\/[\w.-]+(?:\/[\w.-]+)*/;
+function buildPath(data) {
+  const narrow = data.toString('latin1');
+  const wide = (narrow.match(/(?:[\x20-\x7e]\0){4,}/g) ?? []).map(run => run.replaceAll('\0', '')).join('\n');
+  return (narrow.match(PATH) ?? wide.match(PATH))?.[0];
+}
 
 function readSource(root) {
   const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'}).trimEnd();

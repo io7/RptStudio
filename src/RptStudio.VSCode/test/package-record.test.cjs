@@ -223,15 +223,17 @@ for (const packageName of [code, studio]) {
   }, /Alpha\.Text 1\.2\.3/);
   refuses(`a changed license in the ${editor} package`, packageName, files => { files[license] = 'Other\n'; }, /LICENSE/);
   refuses(`a ${editor} package without its license`, packageName, files => { delete files[license]; }, /LICENSE.*missing/);
-  refuses(`a build path in an assembly of the ${editor} package`, packageName, (_, engine, {commit}) => {
-    engine['RptStudio.EditorHost.dll'] = assembly('1.0.0+' + commit, Buffer.from('C:\\Users\\someone\\RptStudio\\obj\\RptStudio.EditorHost.pdb\0'));
-  }, /RptStudio\.EditorHost\.dll.*C:\\Users\\someone/);
+  // In an assembly the byte before a string can be anything, also a letter: here the length of a string.
+  for (const [encoding, encode] of [['8-bit', Buffer.from], ['UTF-16', wide]])
+    refuses(`a build path in ${encoding} text in an assembly of the ${editor} package`, packageName, (_, engine, {commit}) => {
+      engine['RptStudio.EditorHost.dll'] = Buffer.concat([assembly('1.0.0+' + commit), Buffer.from('A'), encode('C:\\Users\\someone\\RptStudio\\obj\\RptStudio.EditorHost.pdb\0')]);
+    }, /RptStudio\.EditorHost\.dll.*C:\\Users\\someone/);
   refuses(`the path of the checkout in any file of the ${editor} package`, packageName, (_, engine, {root}) => { engine['Alpha.dll'] = Buffer.concat([engine['Alpha.dll'], wide(root + '/obj')]); }, /Alpha\.dll/);
 }
 refuses('a debug file beside the Visual Studio engine', studio, files => { files['RptStudio.VisualStudio.pdb'] = 'BSJB'; }, /RptStudio\.VisualStudio\.pdb/);
 refuses('a Visual Studio extension from another commit', studio, files => { files['RptStudio.VisualStudio.dll'] = assembly('1.0.0+' + other); }, new RegExp('RptStudio\\.VisualStudio\\.dll.*' + other));
 refuses('a build path in the Visual Studio extension', studio, (files, _, {commit}) => {
-  files['RptStudio.VisualStudio.dll'] = assembly('1.0.0+' + commit, Buffer.from('D:\\a\\RptStudio\\RptStudio\\src\\RptStudio.VisualStudio.pdb\0'));
+  files['RptStudio.VisualStudio.dll'] = Buffer.concat([assembly('1.0.0+' + commit), Buffer.from('AD:\\a\\RptStudio\\RptStudio\\src\\RptStudio.VisualStudio.pdb\0')]);
 }, /RptStudio\.VisualStudio\.dll.*D:\\a\\RptStudio/);
 refuses('an extension script that differs from the source', code, files => { files['extension/extension.js'] = 'old();\n'; }, /extension\/extension\.js/);
 refuses('a test script in the VS Code package', code, files => { files['extension/test/desktop.cjs'] = ''; }, /extension\/test\/desktop\.cjs/);
