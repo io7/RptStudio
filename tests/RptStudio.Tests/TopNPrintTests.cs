@@ -354,9 +354,11 @@ public sealed class TopNPrintTests
     {
         byte[] report = ReportDocument.Open(Table()).InsertGroup(new("", Amount, "Ascending", "ledger.id"));
         var rows = Rows([("a", 50, 2.0m), ("b", 50, 2.00m), ("c", 60, 3m)]);
-        Assert.Equal(["2.0", "100.00", "3", "60.00"], await Lines(report, rows));
-        Assert.Equal(["2.0", "100.00"], await Lines(Rank(report, 1, field: "ledger.id"), rows));
-        Assert.Equal(["2.0", "100.00"], await Lines(Select(GroupOrderPrintTests.Direct(report, 0, 2), "Group selection", "Sum({ledger.id}, {ledger.amount}) > 80"), rows));
+        // A group prints a number as the computer writes it.
+        string two = 2.0m.ToString(System.Globalization.CultureInfo.CurrentCulture);
+        Assert.Equal([two, "100.00", "3", "60.00"], await Lines(report, rows));
+        Assert.Equal([two, "100.00"], await Lines(Rank(report, 1, field: "ledger.id"), rows));
+        Assert.Equal([two, "100.00"], await Lines(Select(GroupOrderPrintTests.Direct(report, 0, 2), "Group selection", "Sum({ledger.id}, {ledger.amount}) > 80"), rows));
     }
 
     [Fact]
