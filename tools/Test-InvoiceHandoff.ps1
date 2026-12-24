@@ -81,7 +81,7 @@ function Test-InvoiceHandoff([string]$template, [string]$dataFile) {
 
     # Stage 1: Visual Studio edits the parent heading, saves, prints/exports and closes.
     Open-Report $file -Designer
-    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Open-FormulaWorkshop
     Select-WorkshopScript '@ReportTitle'
     $scriptBox = (FormatControl 'RptStudioScriptText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     Wait-For { $scriptBox.Current.Value.Trim() -ceq ('"' + $parentOld + '"') } 'initial @ReportTitle formula' | Out-Null

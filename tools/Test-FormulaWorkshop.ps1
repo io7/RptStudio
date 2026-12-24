@@ -43,7 +43,7 @@ function Test-FormulaWorkshop([string]$template) {
         if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
     }
 
-    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Open-FormulaWorkshop
     $window = FormatControl 'RptStudioWorkshopDialog'
     if (![RptStudioTestAutomation]::HasDisabledOwner($window.Current.NativeWindowHandle)) { throw 'Formula Workshop must disable its owner while open.' }
     Select-WorkshopItem 'RptStudioScriptList' 'New custom function'
@@ -62,7 +62,7 @@ function Test-FormulaWorkshop([string]$template) {
     Wait-WorkshopClosed
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'ReviewLabel' -and $_.Kind -ceq 'Custom function' } } 'saved custom function' | Out-Null
-    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Open-FormulaWorkshop
     Set-WorkshopValue 'RptStudioScriptName' 'WorkshopCredit'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
     Select-WorkshopItem 'RptStudioScriptNulls' 'Default Values for Nulls'
@@ -85,7 +85,7 @@ function Test-FormulaWorkshop([string]$template) {
     Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'WorkshopCredit' -and $_.Syntax -ceq 'Basic' -and $_.DefaultValuesForNulls } } 'saved Basic formula' | Out-Null
     Close-Report $file
     Open-Report $file -Designer
-    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Open-FormulaWorkshop
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Crystal'
     Set-WorkshopValue 'RptStudioScriptText' 'placeholder & " " & ToText(Date(2024, 2, 29) + Time(13,45,7), "HH:mm:ss")'
@@ -152,7 +152,7 @@ function Test-FormulaWorkshop([string]$template) {
     Write-Host 'Installed Visual Studio checked, applied, undid, redid, reopened and printed cross-dialect scripts.'
 
     function Set-WorkshopClock([string]$marker) {
-        Invoke-EditorButton 'RptStudioFormulaWorkshop'
+        Open-FormulaWorkshop
         Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
         Set-WorkshopValue 'RptStudioScriptText' ('Formula = "' + $marker + '" & ToText(ModificationDate + ModificationTime, "yyyyMMddHHmmss")')
         InvokeFormat 'RptStudioScriptApply'
@@ -207,7 +207,7 @@ function Test-FormulaWorkshop([string]$template) {
     Select-FieldSource ('Formula ' + [char]0xB7 + ' @BasicHello')
     (Editor-Control ('RptStudioBand' + $details)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-For { !$ide.ActiveDocument.Saved } 'second placement of BasicHello' | Out-Null
-    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Open-FormulaWorkshop
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
     Set-WorkshopValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared visits As Number','visits = visits + 1','Formula = "Tick" & ToText(visits,0)') -join [Environment]::NewLine)
@@ -236,7 +236,7 @@ function Test-FormulaWorkshop([string]$template) {
     $source = Split-Path $template
     Copy-Item (Join-Path $source 'SharedInvoices.rpt') $shared
     Open-Report $shared -Designer
-    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Open-FormulaWorkshop
     Select-WorkshopItem 'RptStudioScriptList' '@SharedRead'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
     Set-WorkshopValue 'RptStudioScriptText' (('WhileReadingRecords','Shared acc As Number','Formula = acc') -join [Environment]::NewLine)
