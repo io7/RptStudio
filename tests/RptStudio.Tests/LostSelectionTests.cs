@@ -136,7 +136,9 @@ public sealed class LostSelectionTests
     public async Task ASelectionReadsTheAnswerOfItsRecord(string selection, string printed)
     {
         var rows = new[] { (10, false, true), (200, true, false) }.Select(r => new Dictionary<string, object> { ["sales.city"] = "Oslo", ["sales.amount"] = r.Item1, ["?On"] = r.Item2, ["?Off"] = r.Item3 });
-        Assert.Equal((printed, []), await Print(Select(Plain.Value, selection), new { rows, parameters = Answers }));
+        var (text, warnings) = await Print(Select(Plain.Value, selection), new { rows, parameters = Answers });
+        Assert.Equal(printed, text);
+        Assert.Empty(warnings);
     }
 
     // The read pass takes the formulas that its own formulas read into columns. In a subreport with a parameter these are
