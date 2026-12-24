@@ -195,8 +195,7 @@ internal sealed class GroupSelection
             foreach (var check in Dependencies(field, definitions, functions))
             {
                 if (check.Error != null) throw new NotSupportedException($"Group selection: {name}: {check.Error}");
-                if (check.Variables.Count > 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
-                    check.Identifiers.Contains("whileprintingrecords") || check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#')))
+                if (!HasRecordValue(check))
                     throw new NotSupportedException($"Group selection needs {name} to be a formula calculated for each record before printing.");
                 CollectOmitted(check);
             }
@@ -265,6 +264,11 @@ internal sealed class GroupSelection
         return keptPartitions.Count == targetPartitions.Count ? null
             : targetPartitions.Where(p => keptPartitions.Contains(p.Key)).SelectMany(p => p.Value).ToHashSet();
     }
+
+    /// <summary>Whether a formula has a value for each record before the report prints.</summary>
+    internal static bool HasRecordValue(FormulaEngine.Check check) => check.Error == null && check.Variables.Count == 0 &&
+        !FormulaDependencies.UsesRecord(check) && !FormulaDependencies.UsesPage(check) && !check.Identifiers.Contains("whileprintingrecords") &&
+        !check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
 
     internal static IEnumerable<FormulaEngine.Check> Dependencies(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
         IReadOnlyDictionary<string, ReportFormula>? functions)

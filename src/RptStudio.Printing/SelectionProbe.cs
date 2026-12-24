@@ -24,52 +24,24 @@ namespace RptStudio.Printing;
 internal static class SelectionProbe
 {
     /// <summary>
-    /// The data with its top or bottom N ranks (<see cref="TableJoiner.AddTopNRanks"/>) and
+    /// The data with its top or bottom N ranks (<see cref="PrintTopN.AddRanksAsync"/>), or
     /// its runs of groups in original order (<see cref="TableJoiner.AddGroupRuns"/>), counted
     /// over the rows <paramref name="rdl"/>'s record selection keeps. Unchanged for a report
-    /// with neither.
+    /// with neither, and for data that has its runs already.
     /// </summary>
-    public static async Task<DataTable> RankAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms)
+    public static async Task<DataTable> RankAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string>? warnings = null)
     {
-        if (!report.Groups.Any(g => g.TopN is not null || RdlConverter.GroupsByRun(report, g))) return data;
+        if (report.Groups.Any(g => g.TopN is not null))
+            return data.Rows.Count == 0 ? data : await PrintTopN.AddRanksAsync(report, rdl, data, parms, warnings ?? []);
+        if (!report.Groups.Any(g => RdlConverter.GroupsByRun(report, g)) || HasRuns(report, data)) return data;
         // Crystal numbers the runs on a formula's value on each record; the engine evaluates
         // the formula, so the probe reads it back for every group on one.
-        var formulaGroups = report.Groups.Any(g => RdlConverter.GroupsByRun(report, g))
-            ? report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList()
-            : [];
+        var formulaGroups = report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList();
         var (selected, formulaValues) = await SelectedRowsAsync(rdl, data, parms, formulaGroups);
-        return TableJoiner.AddGroupRuns(report, AddRanks(report, data, selected), selected, formulaValues);
+        return TableJoiner.AddGroupRuns(report, data, selected, formulaValues);
     }
 
-    // Two groups in a specified order can have one name. Their ranks and values tell them apart for a top N inside them.
-    private static DataTable AddRanks(ReportDefinition report, DataTable data, ISet<int>? selected)
-    {
-        var named = report.Groups.Select((g, i) => (Index: i, Group: g, Named: PrintGroupOrders.For(g))).Where(g => g.Named != null).ToArray();
-        if (named.Length == 0 || !report.Groups.Any(g => g.TopN is not null)) return TableJoiner.AddTopNRanks(report, data, selected);
-        var keyed = data.Copy();
-        var added = new List<string>();
-        try
-        {
-            foreach (var (index, group, order) in named)
-            {
-                if (data.Columns[order!.Rank] is not { } rank || data.Columns[order.Value ?? group.FieldName] is not { } value) continue;
-                string key = $"RptStudioGroup{index + 1}Key";
-                while (keyed.Columns.Contains(key)) key += "_";
-                keyed.Columns.Add(key, typeof(string));
-                added.Add(key);
-                for (int r = 0; r < data.Rows.Count; r++)
-                    keyed.Rows[r][key] = data.Rows[r][rank] + "\u001e" + GroupSelection.FormatKeyPart(data.Rows[r][value], order.Condition);
-                report.Groups[index] = PrintGroupOrders.Copy(group, "", key, group.SortOrder);
-            }
-            var ranked = TableJoiner.AddTopNRanks(report, keyed, selected);
-            foreach (string key in added) ranked.Columns.Remove(key);
-            return ranked;
-        }
-        finally
-        {
-            foreach (var (index, group, _) in named) report.Groups[index] = group;
-        }
-    }
+    internal static bool HasRuns(ReportDefinition report, DataTable data) => report.Groups.Any(g => data.Columns.Contains(RdlConverter.GroupRunField(g.Level)));
 
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
         (await SelectedRowsAsync(rdl, data, parms, [])).Selected;

@@ -610,8 +610,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),
             GroupLevels = report.Groups.Select(g => (g.TableName.Length == 0 || g.FieldName.StartsWith('@') ? g.FieldName : g.TableName + "." + g.FieldName, g.Condition,
-                report.Groups.Any(o => o.Level <= g.Level && o.SortOrder == GroupSortOrder.OriginalOrder) &&
-                !report.Groups.Any(o => o.TopN != null || o.Condition != GroupCondition.EachValue || o.SortOrder == GroupSortOrder.Specified))).ToArray(),
+                Majorsilence.Crystal.Converter.RdlConverter.GroupsByRun(report, g) && !report.Groups.Any(o => o.TopN != null || o.Condition != GroupCondition.EachValue || o.SortOrder == GroupSortOrder.Specified))).ToArray(),
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
                 NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),

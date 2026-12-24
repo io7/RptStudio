@@ -21,8 +21,10 @@ internal static class GroupSelectionPreview
             throw Unavailable("it uses the number or the name of a group");
 
         var used = groups.Take(selection.TargetLevel + 1).ToArray();
-        if (used.FirstOrDefault(g => g.Field.StartsWith('@') && g.Original) is { Field: { } original })
-            throw Unavailable($"the group on {original} follows the order of the records");
+        // The preview does not calculate an order formula. The records make other groups in original order.
+        if (used.Where((_, i) => i < layout.Groups.Count && layout.Groups[i].OrderDetails?.Formula?.Contains("crOriginalOrder", StringComparison.OrdinalIgnoreCase) == true)
+            .Select(g => g.Field).FirstOrDefault() is { } ordered)
+            throw Unavailable($"a formula sets the order of the group on {ordered}");
         // The records of a named group are chosen by its conditions, not by the value of the field.
         if (used.Where((_, i) => i < layout.Groups.Count && layout.Groups[i].OrderDetails?.Conditions != null).Select(g => g.Field).FirstOrDefault() is { } named)
             throw Unavailable($"the group on {named} is in specified order");
@@ -38,11 +40,21 @@ internal static class GroupSelectionPreview
         var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout);
         var columns = used.Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
         if (Array.IndexOf(columns, null) is >= 0 and var missing) throw Unavailable($"the rows have no value for the group on {used[missing].Field}");
+        // A group in original order, and one inside it, starts again when its value changes, so one value can have two groups.
+        var runs = new Dictionary<(int Level, string Outer), (string Value, int Number)>();
         var keys = table.Rows.Cast<DataRow>().Select(row =>
         {
             var names = new string[columns.Length];
             for (int level = 0; level < names.Length; level++)
-                names[level] = (level == 0 ? "" : names[level - 1] + "\u001f") + GroupSelection.FormatKeyPart(row[columns[level]!], used[level].Condition);
+            {
+                string outer = level == 0 ? "" : names[level - 1] + "\u001f", value = GroupSelection.FormatKeyPart(row[columns[level]!], used[level].Condition);
+                if (used[level].Original)
+                {
+                    if (!runs.TryGetValue((level, outer), out var run) || run.Value != value) runs[(level, outer)] = run = (value, run.Number + 1);
+                    value += FormattableString.Invariant($"\u001e{run.Number}");
+                }
+                names[level] = outer + value;
+            }
             return names;
         }).ToArray();
 

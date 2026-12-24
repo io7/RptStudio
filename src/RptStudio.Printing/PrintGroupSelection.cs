@@ -35,7 +35,7 @@ internal static class PrintGroupSelection
                 native[field.Name] = value;
             }
             var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
-            var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
+            var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings).ConfigureAwait(false);
             // The instance's running totals start from nothing and read only the records it prints.
             return RunningTotals == null ? prepared :
                 await RunningTotals.FillAsync(Definition, Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
@@ -44,7 +44,7 @@ internal static class PrintGroupSelection
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
-        Action<string>? recordError = null, long? availableCells = null)
+        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null)
     {
         if (data.HasErrors)
         {
@@ -58,7 +58,7 @@ internal static class PrintGroupSelection
             }
         }
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
-        var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
+        var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
@@ -98,16 +98,18 @@ internal static class PrintGroupSelection
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
-        // group on a formula, which has no column of its own here.
+        // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
         SelectionProbe.GroupRow?[]? groupNumbers = null;
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
-        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@'));
+        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@') || RdlConverter.GroupsByRun(report, g));
         if (groupInputs != null || calculated)
         {
             if (hasUnboundLinkParam)
                 throw new NotSupportedException("Group selection needs the subreport's bound record-selection parameters.");
-            var ranked = await SelectionProbe.RankAsync(report, rdl, data, parms);
             // A top or bottom N ranks the groups that this selection keeps, so without the numbers it waits.
+            var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
+            // Two groups with one value stay two when the selection leaves out the group between them.
+            if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
             groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
         }

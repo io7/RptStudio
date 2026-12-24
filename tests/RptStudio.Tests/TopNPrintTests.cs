@@ -1,0 +1,264 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+using static RptStudio.Core.NativeControlWriter;
+
+namespace RptStudio.Tests;
+
+/// <summary>The groups that a top or bottom N prints. RptStudio cannot write one, so the tests store it as Crystal does: the
+/// N in the group's condition, and a sort with the slot of the summary that ranks the groups.</summary>
+public sealed class TopNPrintTests
+{
+    private const string Amount = "ledger.amount";
+
+    private static readonly (string? Region, int Id, decimal Amount)[] Regions = [.. GroupOrderPrintTests.Records.Where(r => r.Region != null)];
+
+    private static JsonElement Rows(IEnumerable<(string? Region, int Id, decimal Amount)>? records = null) => GroupOrderPrintTests.Rows(records ?? Regions);
+
+    private static byte[] Table() => ReportDocument.CreateFromTable("ledger",
+        [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)]);
+
+    private static byte[] Script(byte[] report, string name, string text)
+    {
+        var doc = ReportDocument.Open(report);
+        return doc.SetScript(new("", name, "Crystal", "Auto", text) { Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == name)?.Ordinal });
+    }
+
+    private static byte[] Select(byte[] report, string kind, string text)
+    {
+        var doc = ReportDocument.Open(report);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == kind);
+        return doc.SetScript(new("", selection.Name, "Crystal", "Boolean", text) { Ordinal = selection.Ordinal, Kind = selection.Kind });
+    }
+
+    // Prints the name and the sum of each group, and the id of each record where the report has details.
+    private static byte[] Report(bool details, string field = "ledger.region", byte[]? table = null, string order = "Ascending")
+    {
+        byte[] report = ReportDocument.Open(table ?? Table()).InsertGroup(new("", field, order, Amount));
+        return details ? Place(report) : report;
+    }
+
+    private static byte[] Place(byte[] report)
+    {
+        var doc = ReportDocument.Open(report);
+        return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Id", new(4000, 0, 1500, 240)) { Binding = "ledger.id" });
+    }
+
+    // A group on a formula, which RptStudio inserts only for some of the formulas that Crystal takes.
+    private static byte[] OnFormula(byte[] table, string formula) => Script(Report(false, "@Band", Script(table, "Band", "{ledger.amount}")), "Band", formula);
+
+    // The summary that ranks the groups gets the slot of the sum that the group has.
+    internal static byte[] Rank(byte[] report, int count, bool bottom = false, string? others = null, int level = 0, string function = "Sum", byte operation = 0,
+        string field = Amount, int parameter = 0, int? shareOf = null, string? caption = null) => NativeReportFixture.ReplaceContents(report, "", stored =>
+    {
+        byte[] payload = ContentsCodec.Decode(stored);
+        var records = TslvReader.ReadAll(payload);
+        var definitions = records.Where(r => r.Tag == 127).ToList();
+        int slot = definitions.FindIndex(r => r.Data[^1] == level + 1);
+        Assert.True(NativeDatabaseFields.Nested(definitions[slot].Data, 126, out var body));
+        var summary = NativeSummaryDefinition.Read(body)! with { Operation = operation, Parameter = parameter, ShareOf = shareOf };
+        if (field[0] == '@') summary = summary with { Summarized = new(field, 1, StoredFormula.Read(records).ToList().FindIndex(f => f.Name == field[1..])) };
+        else if (field != Amount) summary = summary with { Summarized = new(field, 0, ReportDocument.Open(report).Layout.DatabaseFields.ToList().IndexOf(field)) };
+        byte[] definition = Frame(127, [.. summary.Encode(new(6, 8, 8)), .. definitions[slot].Data[^4..]]);
+
+        var condition = records.Single(r => r.Tag == 229 && r.Data.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes($"@Group #{level + 1} Order")) >= 0);
+        condition.ReadMutf8String(0, out int name);
+        condition.ReadMutf8String(name + 6, out int first);
+        int at = name + 6 + first;
+        condition.ReadMutf8String(at + 4, out int gathered);
+        byte[] ranked = Frame(229, [.. condition.Data[..at], .. UInt16(count), .. UInt16(others == null ? 1 : 0), .. String(others ?? "Others"), .. condition.Data[(at + 4 + gathered)..]]);
+        byte[] sort = Frame(41, [.. String(caption ?? $"{function} of {field}"), GroupRanking.SummarySort, .. UInt16(slot), (byte)(bottom ? 0 : 1)]);
+        sort[3] = 1;
+        return ContentsCodec.Encode([.. NativeFieldPool.Splice(payload, [Replace(definitions[slot], definition), Replace(condition, ranked)]), .. sort], stored);
+
+        static (int, int, byte[]) Replace(TslvRecord record, byte[] with) => (record.StreamOffset, record.StreamOffset + 8 + record.Data.Length, with);
+    });
+
+    private static Task<string[]> Lines(byte[] report, JsonElement? rows = null, params string[] warnings) => GroupOrderPrintTests.Lines(report, rows ?? Rows(), warnings);
+
+    [Theory]
+    [InlineData(2, false, "Center 70.00 North 70.00")]
+    [InlineData(3, false, "Center 70.00 North 70.00 East 40.00")]
+    [InlineData(2, true, "South 10.00 West 30.00")]
+    [InlineData(9, true, "South 10.00 West 30.00 East 40.00 Center 70.00 North 70.00")]
+    public async Task ATopNLeavesTheOtherGroupsOutWithAndWithoutDetailLines(int count, bool bottom, string expected)
+    {
+        Assert.Equal(expected, string.Join(" ", await Lines(Rank(Report(false), count, bottom))));
+        var names = Regions.Select(r => r.Region).ToHashSet();
+        Assert.Equal(expected.Split(' ').Where(names.Contains), (await Lines(Rank(Report(true), count, bottom))).Where(names.Contains));
+    }
+
+    // The totals of the report count the groups that are left out too, as Crystal's do (SAP Knowledge Base 1212705).
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheReportTotalsKeepTheRecordsOfTheOtherGroups(bool details)
+    {
+        byte[] report = Report(details);
+        foreach (string function in new[] { "Sum", "Average", "Count", "Minimum", "DistinctCount" })
+            report = ReportDocument.Open(report).InsertGroupSummary(new(":g0", Amount, function, WholeReport: true));
+        string[] expected = ["220.00", "36.67", "6.00", "10.00", "6.00"];
+        Assert.Equal(expected, (await Lines(report))[^5..]);
+        Assert.Equal(expected, (await Lines(Rank(report, 2)))[^5..]);
+    }
+
+    // The converted report leaves the records out before it counts for the group around them.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheTotalOfAGroupAroundATopNSaysWhatItCounts(bool details)
+    {
+        const string Problem = "The totals of Group 1 ({ledger.region}) count only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
+        byte[] report = ReportDocument.Open(Report(details)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        await Lines(Rank(report, 1, level: 1), null, Problem);
+        // No group is left out, or no total is around them.
+        await Lines(Rank(report, 2, level: 1));
+        await Lines(Rank(report, 1));
+        report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        await Lines(Rank(report, 1, level: 1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATopNOfALinkedSubreportRanksTheRecordsOfEachLink(bool details)
+    {
+        byte[] child = ReportDocument.Open(Report(details)).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        child = Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1);
+        var names = Regions.Select(r => r.Region).ToHashSet();
+        Assert.Equal(["Center", "East", "West"], (await Lines(Linked(child), LinkedRows([100, 45, 35]))).Where(names.Contains));
+        Assert.Empty(await Lines(Linked(child), LinkedRows([1])));
+    }
+
+    // The report links the field of each of its records to the parameter of the subreport.
+    private static byte[] Linked(byte[] child)
+    {
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer)]));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", "Sub", new(0, 0, 9000, 300)) { Report = child, ReportName = "Sub.rpt" }));
+        return parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Key", "ledger.id", "Add"));
+    }
+
+    private static JsonElement LinkedRows(int[] ids) => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+    {
+        ["rows"] = ids.Select(id => new Dictionary<string, object?> { ["ledger.id"] = id }), ["parameters"] = new { },
+        ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows().GetProperty("rows") }
+    });
+
+    [Theory]
+    [InlineData("If {ledger.amount} > 45 Then 2 Else 1", 100)]
+    [InlineData("WhileReadingRecords; If {ledger.amount} > 45 Then 2 Else 1", 100)]
+    [InlineData("If {ledger.amount} > 15 Then 2 Else 1", 90)]
+    public async Task AGroupOnAFormulaIsRankedAsAWhole(string formula, int expected) =>
+        Assert.Equal(expected + ".00", Assert.Single((await Lines(Rank(OnFormula(Table(), formula), 1), Rows([("a", 1, 10m), ("b", 2, 20m), ("c", 3, 40m), ("d", 4, 30m)])))[1..]));
+
+    // The best month has the highest sum of its days, not the best day.
+    [Fact]
+    public async Task AGroupOnAnIntervalIsRankedAsAWhole()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
+        byte[] report = doc.InsertGroup(new("", "customer.since_date", "Ascending", "customer.customer_id") { Interval = "Monthly" });
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = new[] { (4, "2026-01-05"), (5, "2026-02-05"), (3, "2026-02-08"), (6, "2026-03-05") }
+            .Select(r => new Dictionary<string, object?> { ["customer.customer_id"] = r.Item1, ["customer.since_date"] = r.Item2 + "T00:00:00" }) });
+        string[] all = await Lines(report, rows), best = await Lines(Rank(report, 1, field: "customer.customer_id"), rows);
+        string Month(int month) => all.Single(l => l == new DateTime(2026, month, 1).ToString(PrintGroupNames.MonthlyPattern, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Contains(Month(2), best);
+        Assert.DoesNotContain(Month(1), best);
+        Assert.DoesNotContain(Month(3), best);
+    }
+
+    [Theory]
+    [InlineData("Average", 1, "a")] // 40, 30, 3
+    [InlineData("Count", 6, "c")]
+    [InlineData("StdDev", 3, "b")]
+    [InlineData("Variance", 2, "b")]
+    [InlineData("Maximum", 4, "b")]
+    [InlineData("Minimum", 5, "a")]
+    [InlineData("DistinctCount", 9, "b")]
+    [InlineData("Median", 13, "a")]
+    public async Task EachSummaryRanksByItsOwnValue(string function, int operation, string expected)
+    {
+        var rows = Rows([("a", 1, 40m), ("b", 2, 58m), ("b", 3, 2m), ("c", 4, 3m), ("c", 5, 3m), ("c", 6, 3m)]);
+        Assert.Equal(expected, (await Lines(Rank(Report(false), 1, function: function, operation: (byte)operation), rows))[0]);
+    }
+
+    [Theory]
+    [InlineData("Sum", 0, "-{ledger.amount}", "South 10.00 West 30.00")]
+    [InlineData("Sum", 0, "WhileReadingRecords; -{ledger.amount}", "South 10.00 West 30.00")]
+    [InlineData("Maximum", 4, "If IsNull({ledger.region}) Then 0 Else 1 / {ledger.amount}", "South 10.00 North 70.00")]
+    [InlineData("Maximum", 4, "{ledger.region}", "West 30.00 South 10.00")]
+    public async Task ASummaryOfAFormulaRanksTheGroups(string function, int operation, string formula, string expected) =>
+        Assert.Equal(expected, string.Join(" ", await Lines(Rank(Script(Report(false), "Turned", formula), 2, field: "@Turned", function: function, operation: (byte)operation))));
+
+    [Fact]
+    public async Task ASummaryThatIsKnownOnlyInPrintNamesTheGroup()
+    {
+        string[] all = await Lines(Report(false));
+        const string Problem = "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them.";
+        Assert.Equal(all, await Lines(Rank(Script(Report(false), "Turned", "WhilePrintingRecords; {ledger.amount}"), 2, field: "@Turned"), null, Problem));
+        // The footer prints the share too.
+        Assert.Equal(all.Length, (await Lines(Rank(Report(false), 2, shareOf: 0, caption: "Percentage of Sum of ledger.amount"), null, Problem)).Length);
+        // The sort does not match the summary that it points at.
+        Assert.Equal(all, await Lines(Rank(Report(false), 2, caption: "Median of elsewhere"), null, Problem));
+    }
+
+    [Fact]
+    public async Task TheOtherGroupsAsOneGroupIsNotPossibleYetAndSaysSo()
+    {
+        Assert.Equal(["Center", "70.00", "North", "70.00", "East", "40.00", "West", "30.00", "South", "10.00"], await Lines(Rank(Report(false), 2, others: "The rest"), null,
+            "Group 1 ({ledger.region}) prints each group after the top 2 by itself: RptStudio cannot gather them as \"The rest\"."));
+        Assert.Equal(10, (await Lines(Rank(Report(false), 5, others: "The rest"))).Length);
+    }
+
+    [Fact]
+    public async Task TheOriginalOrderBesideATopNSaysThatItPrintsAscending()
+    {
+        byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        await Lines(Rank(GroupOrderPrintTests.Direct(report, 1, 2), 1), null,
+            "Group 2 ({ledger.id}) prints in ascending order: RptStudio cannot print the original order in a report with a top or bottom N.");
+    }
+
+    // Each region has its own best city, and only the best region prints.
+    [Fact]
+    public async Task ATopNInsideATopNRanksWithinItsGroup()
+    {
+        byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        var rows = Rows([("North", 1, 10m), ("North", 2, 20m), ("South", 3, 25m), ("South", 4, 15m), ("South", 4, 11m), ("West", 5, 1m)]);
+        string[] best = await Lines(Rank(Rank(report, 2), 1, level: 1), rows,
+            "The totals of Group 1 ({ledger.region}) count only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.");
+        Assert.Equal(["South", "4", "26.00"], best[..3]);
+        Assert.Contains("North", best);
+        Assert.DoesNotContain("West", best);
+        Assert.DoesNotContain("25.00", best);
+        Assert.DoesNotContain("10.00", best);
+    }
+
+    [Fact]
+    public async Task TheGroupSelectionLeavesItsGroupsOutBeforeTheTopN()
+    {
+        Assert.Equal(["North", "70.00", "East", "40.00"], await Lines(Rank(Select(Report(false), "Group selection", "Sum({ledger.amount}, {ledger.region}) < 70 or Count({ledger.id}, {ledger.region}) = 2"), 2)));
+        Assert.Equal(["North", "70.00"], await Lines(Rank(Select(Report(false), "Group selection", "GroupNumber = 2"), 2)));
+    }
+
+    // Values that differ in the case of a letter only are ranked as they are grouped.
+    [Fact]
+    public async Task ANCountsTheGroupsThatPrint()
+    {
+        var rows = Rows([("north", 1, 10m), ("North", 2, 20m), ("South", 3, 5m), ("West", 4, 1m)]);
+        int groups = (await Lines(Report(false), rows)).Length / 2;
+        Assert.Equal(2, (await Lines(Rank(Report(false), 2), rows)).Length / 2);
+        Assert.InRange(groups, 3, 4);
+    }
+
+    // The converted report reads a null as zero too when the report converts nulls.
+    [Fact]
+    public async Task AGroupWithoutAValueComesLast()
+    {
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { ("a", (decimal?)null), ("b", 5m), ("c", 7m) }
+            .Select((r, i) => new Dictionary<string, object?> { ["ledger.region"] = r.Item1, ["ledger.id"] = i, ["ledger.amount"] = r.Item2 }) });
+        Assert.Equal("b", (await Lines(Rank(Report(false), 1, bottom: true, function: "Minimum", operation: 5), rows))[0]);
+        Assert.Equal("c", (await Lines(Rank(Report(false), 1, function: "Minimum", operation: 5), rows))[0]);
+    }
+}

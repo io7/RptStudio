@@ -43,6 +43,17 @@ public sealed class GroupOrderPrintTests
         return doc.SetGroupOrder(new("", doc.Layout.Groups[level].Id, order, details));
     }
 
+    // The order that the file itself stores: 0 ascending, 1 descending, 2 original. RptStudio does not write the last one.
+    internal static byte[] Direct(byte[] report, int level, byte direction) => NativeReportFixture.ReplaceContents(report, "", stored =>
+    {
+        byte[] payload = ContentsCodec.Decode(stored);
+        var condition = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload).Single(r => r.Tag == 229 &&
+            r.Data.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes($"@Group #{level + 1} Order")) >= 0);
+        condition.ReadMutf8String(0, out int field);
+        payload[condition.StreamOffset + 8 + field + 4] = payload[condition.StreamOffset + 8 + field + 5] = (byte)(229 ^ direction);
+        return ContentsCodec.Encode(payload, stored);
+    });
+
     internal static GroupOrderDetails Named(string others, params NamedGroup[] groups) =>
         new() { Named = groups, Others = others, OthersName = others == "Together" ? "The rest" : null };
 
@@ -448,6 +459,59 @@ public sealed class GroupOrderPrintTests
 
     private static byte[] WithKey(byte[] report) =>
         ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+
+    // Regions A, B, A, A and C in the order of the records. The two groups on A have each their own summary.
+    [Theory]
+    [InlineData("Count({ledger.id}, {ledger.region}) > 1", "A 3.00 4.00 70.00")]
+    [InlineData("Count({ledger.id}, {ledger.region}) = 1", "A 1.00 10.00 B 2.00 20.00 C 5.00 5.00")]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) > 25", "A 3.00 4.00 70.00")]
+    // The two stay apart without the group between them.
+    [InlineData("Sum({ledger.amount}, {ledger.region}) in [10, 70]", "A 1.00 10.00 A 3.00 4.00 70.00")]
+    [InlineData("GroupNumber <> 2", "A 1.00 10.00 A 3.00 4.00 70.00 C 5.00 5.00")]
+    public async Task AGroupSelectionCountsEachGroupInOriginalOrderByItself(string selection, string expected)
+    {
+        (string?, int, decimal)[] records = [("A", 1, 10m), ("B", 2, 20m), ("A", 3, 30m), ("A", 4, 40m), ("C", 5, 5m)];
+        byte[] stored = Direct(Report(), 0, 2), formula = Direct(OnFormula("If {ledger.region} = 'A' Then 1 Else If {ledger.region} = 'B' Then 2 Else 3"), 0, 2);
+        Assert.Equal("A 1.00 10.00 B 2.00 20.00 A 3.00 4.00 70.00 C 5.00 5.00", string.Join(" ", await Lines(stored, Rows(records))));
+        Assert.Equal(expected, string.Join(" ", await Lines(Select(stored, selection), Rows(records))));
+        Assert.Equal(expected.Replace('A', '1').Replace('B', '2').Replace('C', '3'), string.Join(" ", await Lines(Select(formula, selection.Replace("{ledger.region}", "{@Band}")), Rows(records))));
+        // A linked subreport counts the records of its link: here all but the last.
+        var doc = ReportDocument.Open(WithKey(Select(stored, selection)));
+        var record = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        byte[] child = doc.SetScript(new("", record.Name, "Crystal", "Boolean", "{ledger.id} < {?Key}") { Ordinal = record.Ordinal, Kind = record.Kind });
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+        {
+            ["rows"] = new[] { new Dictionary<string, object?> { ["ledger.id"] = 5 } }, ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows(records).GetProperty("rows") }
+        });
+        Assert.Equal(expected.Replace(" C 5.00 5.00", ""), string.Join(" ", await Lines(Linked(child, "ledger.id"), rows)));
+    }
+
+    // RptStudio inserts a group only on some of the formulas that Crystal takes, so the group comes before its formula.
+    private static byte[] OnFormula(string formula)
+    {
+        byte[] report = ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)]);
+        report = Place(Script(report, "Band", "{ledger.amount}"), "Details", "@Band", "Formula");
+        var doc = ReportDocument.Open(ReportDocument.Open(report).InsertGroup(new("", "@Band", "Ascending", "ledger.amount")));
+        var details = doc.Layout.Sections.Single(s => s.Name == "Details");
+        report = doc.DeleteControl(Assert.Single(details.Objects).Id);
+        return Script(Place(report, "Details", "ledger.id", null), "Band", formula);
+    }
+
+    // The records of a linked subreport get the value of such a formula when the link is known.
+    [Theory]
+    [InlineData("If {ledger.amount} > 35 Then 2 Else 1", "60.00 160.00")]
+    [InlineData("If {ledger.amount} > {?Key} Then 2 Else 1", "150.00 70.00")]
+    [InlineData("If {ledger.amount} > {?Key} Then 'low' Else 'high'", "150.00 70.00")]
+    [InlineData("If {ledger.amount} > {?Key} Then CDate(2026, 1, 2) Else CDate(2026, 1, 1)", "150.00 70.00")]
+    public async Task ALinkedSubreportGroupsOnAFormulaCalculatedWhileTheRecordsAreRead(string formula, string expected)
+    {
+        byte[] report = WithKey(OnFormula("{ledger.amount}"));
+        foreach (string time in new[] { "", "WhileReadingRecords; " })
+        {
+            var lines = await Lines(Linked(Script(report, "Band", time + formula), "ledger.id"), LinkedRows(65));
+            Assert.Equal(expected, string.Join(" ", lines.Where(l => l.EndsWith("0.00"))));
+        }
+    }
 
     // The runs are numbered over the records that the link selects.
     [Theory]

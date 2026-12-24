@@ -158,15 +158,30 @@ public sealed class CrossTabGroupSelectionTests
         Assert.Equal(3, Preview(report, Data().Replace("\"Least\":100", "\"Least\":100,\"Regions\":null")).Length);
     }
 
-    // The print keeps each run of records apart. The preview does not know the runs.
-    [Fact]
-    public void ThePreviewTellsThatItCannotFollowTheOrderOfTheRecords()
+    // Records in the order North, South, North. A group in original order has only the records that follow each other.
+    [Theory]
+    [InlineData("sales.city", "Sum({sales.amount}, {sales.region}) >= 100", "North 100.00 100.00|South 105.00 105.00|Total 205.00 205.00")]
+    [InlineData("sales.city", "Count({sales.amount}, {sales.region}) = 1", "North 30.00 30.00|Total 30.00 30.00")]
+    // A group inside it starts again with it.
+    [InlineData("sales.city", "Sum({sales.amount}, {sales.city}) = 30", "North 30.00 30.00|Total 30.00 30.00")]
+    [InlineData("@Double", "Count({sales.amount}, {@Double}) = 2", "South 105.00 105.00|Total 105.00 105.00")]
+    public async Task AGroupInOriginalOrderIsOneRunOfRecords(string inner, string selection, string expected)
     {
-        var layout = Open(Report("Sum({sales.amount}, {@Double}) >= 100", inner: "@Double")).Layout;
-        var rows = JsonSerializer.SerializeToElement(Rows).EnumerateArray().ToArray();
-        IReadOnlyList<JsonElement> Kept(bool original) => GroupSelectionPreview.Filter(rows, layout with { GroupLevels = [.. layout.GroupLevels.Select(g => g with { Original = original })] }, PrintClock.Read(default, null), null);
-        Assert.Equal(2, Kept(false).Count);
-        Assert.Contains("the group on @Double follows the order of the records", Assert.Throws<ArgumentException>(() => Kept(true)).Message);
+        byte[] report = GroupOrderPrintTests.Direct(Report(selection, inner: inner), 0, 2);
+        string data = JsonSerializer.Serialize(new { rows = new[] { ("North", "Oslo", 30m), ("South", "Voss", 52.5m), ("South", "Voss", 52.5m), ("North", "Oslo", 60m), ("North", "Moss", 40m) }
+            .Select(r => new Dictionary<string, object> { ["sales.region"] = r.Item1, ["sales.city"] = r.Item2, ["sales.amount"] = r.Item3, ["sales.day"] = "d" }), parameters = new { Least = 100 } });
+        Assert.Equal(expected.Split('|'), Preview(report, data));
+        Assert.Contains(expected.Replace('|', ' '), await Print(report, data));
+    }
+
+    [Fact]
+    public async Task ThePreviewTellsThatItCannotCalculateTheOrderOfAGroup()
+    {
+        byte[] report = GroupOrderPrintTests.SetOrder(Report("Sum({sales.amount}, {sales.region}) > 120"), "Formula", new() { Formula = "crOriginalOrder" }, 0);
+        Assert.Contains("a formula sets the order of the group on sales.region", Assert.Throws<ArgumentException>(() => Preview(report)).Message);
+        Assert.Contains("North 150.00 150.00 Total 150.00 150.00", await Print(report));
+        report = GroupOrderPrintTests.SetOrder(Report("Sum({sales.amount}, {sales.region}) > 120"), "Formula", new() { Formula = "crDescendingOrder" }, 0);
+        Assert.Equal(["North 150.00 150.00", "Total 150.00 150.00"], Preview(report));
     }
 
     // A group on a column and one on the formula with the same name, in both orders.

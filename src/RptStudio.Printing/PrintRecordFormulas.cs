@@ -20,13 +20,15 @@ internal static class PrintRecordFormulas
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null)
+        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null,
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         long remaining = PrintData.AvailableCells(data);
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText);
+            Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText,
+                reading?.GetValueOrDefault(scope.Layout)?.Columns);
         return errors;
 
         void Reserve(long cells)
@@ -38,7 +40,8 @@ internal static class PrintRecordFormulas
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
-        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText,
+        IReadOnlyDictionary<string, string>? readColumns)
     {
         var scripts = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         var helpers = report.Fields.OfType<FormulaField>().Where(f => (scripts.Contains(f.Name) || names.Divided.Contains(f.Name)) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
@@ -68,8 +71,12 @@ internal static class PrintRecordFormulas
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
+        // A formula that is calculated while the records are read has a column of its own. In a subreport with a
+        // parameter that column is empty until the subreport prints.
+        bool IsRead(string field) => readColumns?.ContainsKey(field) == true;
+        if (grids.SelectMany(Fields).Any(IsRead)) ReadFrom(readColumns!);
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@') && !IsRead(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
                 layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f)).ToArray() : [];
@@ -233,14 +240,19 @@ internal static class PrintRecordFormulas
             if (field == selectionField && !fallbackFlags.ContainsKey(field))
                 report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{" + field + "}", $"({{{columns[field]}}} = True)", StringComparison.Ordinal);
         }
-        foreach (var grid in grids)
+        ReadFrom(columns);
+
+        void ReadFrom(IReadOnlyDictionary<string, string> source)
         {
-            for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Column(grid.RowGroupFields[i]);
-            for (int i = 0; i < grid.ColumnGroupFields.Count; i++) grid.ColumnGroupFields[i] = Column(grid.ColumnGroupFields[i]);
-            for (int i = 0; i < grid.Cells.Count; i++)
-                if (columns.TryGetValue(grid.Cells[i].FieldName, out var name)) grid.Cells[i] = grid.Cells[i] with { FieldName = name };
+            string Column(string field) => source.GetValueOrDefault(field, field);
+            foreach (var grid in grids)
+            {
+                for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Column(grid.RowGroupFields[i]);
+                for (int i = 0; i < grid.ColumnGroupFields.Count; i++) grid.ColumnGroupFields[i] = Column(grid.ColumnGroupFields[i]);
+                for (int i = 0; i < grid.Cells.Count; i++)
+                    if (source.TryGetValue(grid.Cells[i].FieldName, out var name)) grid.Cells[i] = grid.Cells[i] with { FieldName = name };
+            }
         }
-        string Column(string field) => columns.GetValueOrDefault(field, field);
 
         string AddColumn(string type, object defaultValue)
         {
