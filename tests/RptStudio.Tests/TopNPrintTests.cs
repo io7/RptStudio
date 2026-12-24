@@ -688,6 +688,22 @@ public sealed class TopNPrintTests
         Assert.DoesNotContain("East", text);
     }
 
+    [Fact]
+    public async Task AGroupSelectionBesideAReadPassAsksForItsList()
+    {
+        byte[] child = ReportDocument.Open(Script(Table(), "Own", "{ledger.amount}")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Regions", Type = "String", AllowMultipleValues = true }));
+        child = Script(ReportDocument.Open(child).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "Own", "WhileReadingRecords; {ledger.amount} * 2");
+        child = Select(Rank(child, 1, field: "@Own"), "Group selection", "Sum({ledger.amount}, {ledger.region}) > 0 And {ledger.region} In {?Regions}");
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Integer)]));
+        byte[] report = parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Subreport", "Sub", new(0, 0, 9000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, int> { ["main.id"] = 1 } }, ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = Rows().GetProperty("rows") }
+        });
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, rows));
+        Assert.Contains("Supply 'Regions'", error.Message);
+    }
+
     // The summary reads a value that is calculated while the records are read, with the link. Only one of the rows has a note.
     [Fact]
     public async Task ATopNInALinkedSubreportReadsAColumnOfTheReadPass()

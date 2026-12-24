@@ -26,6 +26,8 @@ internal sealed class ReadTimeFormulas
     private readonly ReportDefinition definition;
     private readonly ReportLayout source;
     private readonly bool perInvocation;
+    private readonly IReadOnlySet<DataTable> tables;
+    private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
@@ -61,9 +63,12 @@ internal sealed class ReadTimeFormulas
         return layout with { Formulas = formulas };
     }
 
-    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation)
+    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation,
+        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse)
     {
         this.perInvocation = perInvocation;
+        this.tables = tables;
+        this.sparse = sparse;
         definition = report;
         source = layout;
         this.fields = fields;
@@ -110,32 +115,36 @@ internal sealed class ReadTimeFormulas
         var prepared = new Dictionary<ReportDefinition, ReportLayout>();
         var plans = new Dictionary<ReportLayout, ReadTimeFormulas>(ReferenceEqualityComparer.Instance);
         long available = PrintData.AvailableCells(data);
-        var updated = await Prepare(report, layout);
+        var updated = await Prepare([report], layout);
         return (updated, plans);
 
-        async Task<ReportLayout> Prepare(ReportDefinition definition, ReportLayout scope)
+        // The places of one stored subreport share its layout. Each has a definition and can have rows of its own.
+        async Task<ReportLayout> Prepare(ReportDefinition[] placements, ReportLayout scope)
         {
+            var definition = placements[0];
             if (prepared.TryGetValue(definition, out var prior)) return prior;
             if (linkedRecords.Count == 0 && !Present(scope)) return scope;
             var children = new List<LayoutSubreport>();
             foreach (var child in scope.Subreports)
             {
-                var placement = definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().FirstOrDefault(p =>
-                    !p.OnDemand && p.Report != null && child.Id.Split('/')[^1] == p.SubdocumentIndex.ToString(CultureInfo.InvariantCulture));
-                var nested = placement?.Report == null ? child.Layout : await Prepare(placement.Report, child.Layout);
+                var places = placements.SelectMany(d => d.Sections).SelectMany(s => s.Objects).OfType<SubreportObject>().Where(p =>
+                    !p.OnDemand && p.Report != null && child.Id.Split('/')[^1] == p.SubdocumentIndex.ToString(CultureInfo.InvariantCulture))
+                    .Select(p => p.Report!).Distinct().ToArray();
+                var nested = places.Length == 0 ? child.Layout : await Prepare(places, child.Layout);
                 children.Add(ReferenceEquals(nested, child.Layout) ? child : child with { Layout = nested });
             }
             if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) scope = scope with { Subreports = children };
-            var tables = scopes[definition].Tables;
-            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linkedRecords.GetValueOrDefault(definition));
+            var tables = placements.Length == 1 ? scopes[definition].Tables : placements.SelectMany(p => scopes[p].Tables).ToHashSet();
+            var linked = placements.SelectMany(p => linkedRecords.GetValueOrDefault(p) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linked.Count == 0 ? null : linked);
             if (schedule is { } active)
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition));
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
-                scope = plan.DefineColumns(tables, definition == report);
+                scope = plan.DefineColumns(placements, tables, definition == report);
                 foreach (var table in tables)
                 {
                     foreach (var (name, type) in plan.types) table.Columns.Add(name, type);
@@ -149,7 +158,7 @@ internal sealed class ReadTimeFormulas
                 }
                 plans.Add(scope, plan);
             }
-            prepared.Add(definition, scope);
+            foreach (var place in placements) prepared.Add(place, scope);
             return scope;
         }
     }
@@ -157,7 +166,8 @@ internal sealed class ReadTimeFormulas
     private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
 
-    internal IReadOnlyDictionary<string, NativeParameterPrompt>? Prompts => source.Inputs?.Prompts;
+    // The layout from before the read pass, with the prompts.
+    internal ReportLayout Source => source;
 
     internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
     {
@@ -168,6 +178,14 @@ internal sealed class ReadTimeFormulas
         }
         var table = input.Copy();
         var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
+        // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
+        var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
+        foreach (var field in fields)
+            if (table.Columns["@" + field.Name] is { } given)
+                for (int i = 0; i < table.Rows.Count; i++)
+                    if (!table.Rows[i].IsNull(given) || origin != null && (!sparse.TryGetValue(origin.Rows[i], out var row) ||
+                        row.EnumerateObject().Any(p => p.Name.Equals(given.ColumnName, StringComparison.OrdinalIgnoreCase))))
+                        table.Rows[i][Columns[given.ColumnName]] = table.Rows[i][given];
         if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
         return table;
     }
@@ -380,9 +398,9 @@ internal sealed class ReadTimeFormulas
         }
     }
 
-    private ReportLayout DefineColumns(IReadOnlySet<DataTable> tables, bool main)
+    private ReportLayout DefineColumns(ReportDefinition[] placements, IReadOnlySet<DataTable> tables, bool main)
     {
-        var nativeFields = definition.Fields.OfType<FormulaField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var nativeFields = placements.SelectMany(p => p.Fields).OfType<FormulaField>().ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var rewritten = new Dictionary<string, ReportFormula>(source.Formulas, StringComparer.OrdinalIgnoreCase);
         var referenceTypes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (source.Inputs != null)
@@ -392,16 +410,15 @@ internal sealed class ReadTimeFormulas
         int suffix = 0;
         foreach (var field in fields)
         {
-            var native = nativeFields[field.Name];
+            var native = nativeFields[field.Name].First();
             string column;
             do { column = "RptStudioReadValue" + (++suffix).ToString(CultureInfo.InvariantCulture); } while (!usedNames.Add(column));
             string type = native.ResultType ?? "String";
             Type columnType = type switch { "DateTime" => typeof(DateTime), "Boolean" => typeof(bool),
                 "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal" => typeof(decimal), _ => typeof(string) };
             types.Add(column, columnType);
-            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
-            native.FormulaText = "{" + column + "}";
-            native.Syntax = FormulaSyntax.Crystal;
+            foreach (var placement in placements) placement.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
+            foreach (var copy in nativeFields[field.Name]) (copy.FormulaText, copy.Syntax) = ("{" + column + "}", FormulaSyntax.Crystal);
             rewritten[field.Name] = new(native.FormulaText) { ResultKind = field.Source.ResultKind };
             if (field.Source.ResultKind != 0) referenceTypes[column] = field.Source.ResultKind;
             Columns.Add("@" + field.Name, column);
@@ -428,8 +445,6 @@ internal sealed class ReadTimeFormulas
                     JsonValueKind.True or JsonValueKind.False => answer.GetBoolean(), JsonValueKind.String => answer.GetString(),
                     JsonValueKind.Object when answer.TryGetProperty("iso", out var iso) => iso.GetDateTime(),
                     _ => throw new ArgumentException($"@{field.Name} must return a scalar value.") };
-                // A row can give the value of a formula itself. The main report takes that one later.
-                if (originals == null && row.Table.Columns.Contains("@" + field.Name) && !row.IsNull("@" + field.Name)) value = row["@" + field.Name];
                 row[column] = value ?? DBNull.Value;
                 if (values != null) values[column] = value;
             }

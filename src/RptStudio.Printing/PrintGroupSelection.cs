@@ -28,8 +28,10 @@ internal static class PrintGroupSelection
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
             // The layout has no prompts after a read pass.
-            var prompts = Reading?.Prompts ?? Layout?.Inputs?.Prompts;
+            var asked = Reading?.Source ?? Layout;
+            var prompts = asked?.Inputs?.Prompts;
             var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var unanswered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var fields = Definition.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
             foreach (UserReportParameter parameter in instance.UserReportParameters)
             {
@@ -39,7 +41,7 @@ internal static class PrintGroupSelection
                 if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
                 {
                     bool answered = Supplied.GetValueOrDefault(field.Name) != null;
-                    if (answered) kept.Add(field.Name);
+                    (answered ? kept : unanswered).Add(field.Name);
                     // The read pass has a value of its own for a list without an answer.
                     if (answered || Reading == null) continue;
                 }
@@ -49,7 +51,7 @@ internal static class PrintGroupSelection
             try
             {
                 // A subreport cannot ask for an optional list, so that one has no value.
-                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Concat(prompts?.Values.Where(p => p.Optional).Select(p => p.Name) ?? []).Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
+                if (asked != null) NativeParameterPrompt.RequireAnswers(asked, native.Keys.Except(unanswered).Concat(prompts?.Values.Where(p => p.Optional).Select(p => p.Name) ?? []).Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
