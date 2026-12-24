@@ -106,13 +106,33 @@ public sealed class TopNPrintTests
         Assert.Equal(expected, (await Lines(Rank(report, 2)))[^5..]);
     }
 
+    private const string OuterTotal = "The totals of Group 1 ({ledger.region}) count only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
+
+    // The total stands in a formula, and the outer group shows none of its own. North has records of 20 and 50.
+    [Theory]
+    [InlineData("Details", "Sum({ledger.amount}, {ledger.region})", "70.00", "50.00", true)]
+    [InlineData("Group footer 1", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "31.82", "22.73", true)]
+    [InlineData("Page footer", "If Sum({ledger.amount}, {ledger.region}) > 0 Then 'some' Else 'none'", "some", "some", true)]
+    [InlineData("Group header 1", "{@Twice} + 1", "141.00", "101.00", true)]
+    [InlineData("Details", "Sum({ledger.amount})", "220.00", "220.00", false)]
+    [InlineData("Details", "Sum({ledger.amount}, {ledger.id}) * 3", "60.00", "150.00", false)]
+    public async Task ATotalInAFormulaAroundATopNSaysWhatItCounts(string section, string formula, string all, string ranked, bool warns)
+    {
+        byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        report = Script(Script(report, "Twice", "Sum({ledger.amount}, {ledger.region}) * 2"), "Whole", formula);
+        var doc = ReportDocument.Open(report);
+        report = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name.Equals(section, StringComparison.OrdinalIgnoreCase)), "Field", "Whole1", new(6000, 0, 3000, 240)) { Binding = "@Whole", BindingKind = "Formula" });
+        Assert.Contains(all, string.Join(' ', await Lines(report)).Split(' '));
+        Assert.Contains(ranked, string.Join(' ', await Lines(Rank(report, 1, level: 1), null, warns ? [OuterTotal] : [])).Split(' '));
+    }
+
     // The converted report leaves the records out before it counts for the group around them.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task TheTotalOfAGroupAroundATopNSaysWhatItCounts(bool details)
     {
-        const string Problem = "The totals of Group 1 ({ledger.region}) count only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
+        const string Problem = OuterTotal;
         byte[] report = ReportDocument.Open(Report(details)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
         await Lines(Rank(report, 1, level: 1), null, Problem);
         // No group is left out, or no total is around them.

@@ -2,6 +2,7 @@ using System.Collections;
 using System.Data;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -16,7 +17,7 @@ namespace RptStudio.Printing;
 /// the same group above it, and the converted report sorts and filters on that rank. The instances are those that the
 /// report prints, so a group on a formula, on a date interval or in specified order ranks like one on a column.
 /// </summary>
-internal static class PrintTopN
+internal static partial class PrintTopN
 {
     /// <summary>What ranks the instances: a summary by its stored code, and the names of the values it reads. A formula
     /// that is calculated for it has a helper with the values.</summary>
@@ -341,6 +342,7 @@ internal static class PrintTopN
         var above = Enumerable.Range(0, level).ToDictionary(l => $"Group{l + 1}");
         var totals = Expressions(table).SelectMany(text => Calls(text.Value).Select(c => c.Scope ??
                 (string?)text.Ancestors(ns + "TableGroup").FirstOrDefault()?.Element(ns + "Grouping")?.Attribute("Name") ?? ""))
+            .Concat(Calculated(table).SelectMany(Calls).Select(c => c.Scope ?? ""))
             .Where(above.ContainsKey).Select(scope => above[scope]).Distinct().Order().Select(l => $"The totals of {name(l)} count");
         var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? []).Take(level).Select((g, l) => (Band: g, Place: $"in {name(l)}"))
             .Prepend((Band: table, Place: "beside a field in the report header or footer"));
@@ -349,6 +351,27 @@ internal static class PrintTopN
             .Where(e => e.Name.LocalName == "Matrix" || e.Name.LocalName == "Chart" && !e.Descendants(ns + "FilterExpression").Any(f => f.Value.Contains($"Fields!{rank}.Value", StringComparison.Ordinal)))
             .Select(e => $"The {(e.Name.LocalName == "Chart" ? "chart" : "cross-tab")} {b.Place} counts")).Distinct());
     }
+
+    // The calculated fields of the dataset that the table and the page bands read, also through each other. A total in a formula is
+    // in one of them, with the name of its group.
+    private static IEnumerable<string> Calculated(XElement table)
+    {
+        XNamespace ns = table.Name.Namespace;
+        var fields = table.Document!.Descendants(ns + "Field").Where(f => f.Element(ns + "Value") != null)
+            .ToLookup(f => (string?)f.Attribute("Name") ?? "", f => f.Element(ns + "Value")!.Value, StringComparer.Ordinal);
+        var bands = table.Document.Root!.Elements().Where(e => e.Name.LocalName is "PageHeader" or "PageFooter");
+        var written = bands.SelectMany(Expressions).Select(t => t.Value).ToArray();
+        var pending = new Queue<string>(table.DescendantNodes().OfType<XText>().Select(t => t.Value).Concat(written));
+        var read = new HashSet<string>(StringComparer.Ordinal);
+        while (pending.TryDequeue(out string? expression))
+            foreach (Match reference in FieldReference().Matches(expression))
+                if (read.Add(reference.Groups[1].Value))
+                    foreach (string value in fields[reference.Groups[1].Value]) pending.Enqueue(value);
+        return read.SelectMany(name => fields[name]).Concat(written);
+    }
+
+    [GeneratedRegex(@"\bFields!(\w+)\.Value\b", RegexOptions.CultureInvariant)]
+    private static partial Regex FieldReference();
 
     /// <summary>The report before a top or bottom N leaves groups out.</summary>
     internal static string WithoutFilters(ReportDefinition report, string rdl)
