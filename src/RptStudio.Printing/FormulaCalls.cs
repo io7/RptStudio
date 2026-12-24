@@ -32,7 +32,7 @@ internal static class FormulaCalls
         return names;
     }
 
-    /// <summary>The formula without its comments. The line breaks after them stay.</summary>
+    /// <summary>The formula without its comments. The line breaks after them stay. Lines that Basic joins are one line.</summary>
     internal static string WithoutComments(string text, bool basic) => Without(text, basic, texts: false);
 
     /// <summary>The words of the formula itself: without its comments, its quoted texts and the names of its fields.</summary>
@@ -42,24 +42,49 @@ internal static class FormulaCalls
     {
         var result = new StringBuilder(text.Length);
         int from = 0;
-        FormulaReferences.Rename(text, basic, _ => null, (start, length) =>
+        foreach (var (start, length) in Skipped(text, basic))
         {
-            if (!texts && !IsComment(text, start, basic)) return;
+            if (!texts && !IsComment(text, start, basic)) continue;
             result.Append(text, from, start - from);
             from = start + length;
-        });
+        }
         return from == 0 ? text : result.Append(text, from, text.Length - from).ToString();
     }
 
-    // Of the parts that the scanner skips, the others are quoted texts.
+    // The scanner's own parts, which are quoted texts and comments, and in Basic the underscore and the line break that join
+    // two lines. By position, each with its length.
+    private static SortedDictionary<int, int> Skipped(string text, bool basic)
+    {
+        var parts = new SortedDictionary<int, int>();
+        FormulaReferences.Rename(text, basic, _ => null, (start, length) => parts.Add(start, length));
+        if (!basic || !text.Contains('_')) return parts;
+        for (int i = 0; i < text.Length;)
+        {
+            if (parts.TryGetValue(i, out int length)) { i += length; continue; }
+            int close = text[i] == '{' ? text.IndexOf('}', i) : -1;
+            if (close >= 0) { i = close + 1; continue; }
+            int end = i + 1;
+            if (text[i] == '_' && i > 0 && text[i - 1] is ' ' or '\t')
+            {
+                while (end < text.Length && text[end] is ' ' or '\t') end++;
+                if (end < text.Length && text[end] is '\r' or '\n')
+                {
+                    end += text.AsSpan(end).StartsWith("\r\n") ? 2 : 1;
+                    parts.Add(i, end - i);
+                }
+            }
+            i = end;
+        }
+        return parts;
+    }
+
+    // Of the parts that are skipped, the others are quoted texts.
     private static bool IsComment(string text, int start, bool basic) => basic ? text[start] != '"' : text[start] == '/';
 
     /// <summary>The formula with another text for each call and each field that the functions give one for.</summary>
     internal static string Replace(string text, bool basic, Func<Call, string?> call, Func<string, string?>? field = null)
     {
-        // The scanner's own parts: quoted texts and comments.
-        var skipped = new Dictionary<int, int>();
-        FormulaReferences.Rename(text, basic, _ => null, (start, length) => skipped.Add(start, length));
+        var skipped = Skipped(text, basic);
         var result = new StringBuilder(text.Length);
         for (int i = 0; i < text.Length;)
         {

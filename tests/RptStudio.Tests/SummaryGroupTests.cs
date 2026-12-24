@@ -64,6 +64,44 @@ public sealed class SummaryGroupTests
         Assert.Equal(printed, await Print(Formula(Dated(), "F", "formula = \"<\" & ToText(" + summary.Replace('\'', '"') + ", 0) & \">\"", syntax: "Basic")));
     }
 
+    // In Basic, a space and an underscore at the end of a line join it with the next one.
+    [Theory]
+    [InlineData("Sum({customer.customer_id}, _\n    {customer.since_date}, \"monthly\")")]
+    [InlineData("Sum({customer.customer_id}, _\r\n\t{customer.since_date}, _ \r\n\t\"monthly\")")]
+    [InlineData("Sum({customer.customer_id} _\n, {customer.since_date} _\n, \"monthly\" _\n)")]
+    [InlineData("Sum( _\n{customer.customer_id}, _\n{customer.since_date}, \"monthly\")")]
+    [InlineData("Sum _\n({customer.customer_id}, {customer.since_date}, \"monthly\")")]
+    public async Task ABasicSummaryOnSeveralLinesReadsTheSameGroup(string summary)
+    {
+        const string line = "Sum({customer.customer_id}, {customer.since_date}, \"monthly\")";
+        var found = new List<FormulaCalls.Call>();
+        Assert.Equal("1 + 0", FormulaCalls.Replace("1 + " + summary, true, call =>
+        {
+            found.Add(call);
+            return "0";
+        }));
+        Assert.Equal(["{customer.customer_id}", "{customer.since_date}", "\"monthly\""], Assert.Single(found).Arguments);
+
+        // It stopped the print: "this report has no group for Sum(".
+        foreach (bool child in new[] { false, true }) Assert.Equal(await Balance(line, child), await Balance(summary, child));
+
+        static async Task<string> Balance(string total, bool child)
+        {
+            var doc = Formula(Dated(), "F", "WhilePrintingRecords\nGlobal bal As Number\nbal = bal + " + total + "\nformula = ToText(bal, 0)", "Group footer", syntax: "Basic");
+            var (text, warnings) = child ? await PrintAsync(Inside(doc), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Rows } }))
+                : await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Rows }));
+            return text + "\n" + string.Join("\n", warnings);
+        }
+    }
+
+    [Fact]
+    public async Task ASummaryOnSeveralLinesOfAnotherGroupStopsThePrint()
+    {
+        var doc = Formula(Dated(), "F", "formula = ToText(Sum({customer.customer_id}, _\n{customer.since_date}, \"weekly\"), 0)", syntax: "Basic");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc));
+        Assert.StartsWith("@F: this report has no group for Sum(", error.Message);
+    }
+
     // The converter reads past comments and brackets, so the search for the group does too.
     [Theory]
     [InlineData("Sum( // the amount\n {customer.customer_id}, // by (day\n {customer.since_date} // of the sale\n, \"monthly\" // \"weekly\"\n)", "Crystal")]
