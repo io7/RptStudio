@@ -665,6 +665,43 @@ public sealed class TopNPrintTests
         Assert.DoesNotContain("Center", text);
     }
 
+    // Both reports have the parameter. The subreport has an answer of its own, or the list of the main report.
+    [Theory]
+    [InlineData(false, "If {ledger.region} = {?Area} Then {ledger.amount} Else 0", "West 30.00")]
+    [InlineData(true, "If {ledger.region} In {?Area} Then {ledger.amount} Else 0", "South 10.00")]
+    public async Task ATopNInASubreportRanksWithItsAnswer(bool list, string formula, string expected)
+    {
+        var area = new ParameterDefinition { Name = "Area", Type = "String", AllowMultipleValues = list };
+        byte[] child = ReportDocument.Open(Script(Table(), "Own", "{ledger.amount}")).SetParameter(new("", "Create", Definition: area));
+        child = Rank(Script(ReportDocument.Open(child).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "Own", formula), 1, field: "@Own");
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Integer)]));
+        parent = ReportDocument.Open(parent.SetParameter(new("", "Create", Definition: area)));
+        byte[] report = parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Subreport", "Sub", new(0, 0, 9000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, int> { ["main.id"] = 1 } }, ["parameters"] = new { Area = list ? (object)new[] { "South" } : "East" },
+            ["subreportParameters"] = list ? [] : new Dictionary<string, object> { ["Sub.rpt"] = new { Area = "West" } },
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = Rows().GetProperty("rows") }
+        });
+        string text = string.Join(' ', await Lines(report, rows));
+        Assert.Contains(expected, text);
+        Assert.DoesNotContain("East", text);
+    }
+
+    // The summary reads a value that is calculated while the records are read, with the link. Only one of the rows has a note.
+    [Fact]
+    public async Task ATopNInALinkedSubreportReadsAColumnOfTheReadPass()
+    {
+        byte[] child = ReportDocument.Open(Table()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        child = Script(Script(child, "Turned", "WhileReadingRecords; {ledger.amount} * {?Key}"), "Net", "{ledger.amount}");
+        child = Rank(Script(ReportDocument.Open(child).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "Net", "{@Turned} - 1"), 1, field: "@Net");
+        var rows = System.Text.Json.Nodes.JsonNode.Parse(LinkedRows([-1]).GetRawText())!;
+        rows["subreports"]!["Sub.rpt"]![0]!["ledger.note"] = "x";
+        string text = string.Join(' ', await Lines(Linked(child), JsonSerializer.SerializeToElement(rows)));
+        Assert.Contains("South 10.00", text);
+        Assert.DoesNotContain("Center", text);
+    }
+
     // RptStudio inserts neither in a group, so the test moves them there.
     [Theory]
     [InlineData(true, "The cross-tab in Group 1 ({ledger.region}) counts")]

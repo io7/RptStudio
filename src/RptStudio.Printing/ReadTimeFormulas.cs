@@ -157,7 +157,9 @@ internal sealed class ReadTimeFormulas
     private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
 
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, PrintClock clock, int instance, string rdl)
+    internal IReadOnlyDictionary<string, NativeParameterPrompt>? Prompts => source.Inputs?.Prompts;
+
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
@@ -165,7 +167,7 @@ internal sealed class ReadTimeFormulas
             return input;
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, clock, rdl);
+        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
         if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
         return table;
     }
@@ -426,6 +428,8 @@ internal sealed class ReadTimeFormulas
                     JsonValueKind.True or JsonValueKind.False => answer.GetBoolean(), JsonValueKind.String => answer.GetString(),
                     JsonValueKind.Object when answer.TryGetProperty("iso", out var iso) => iso.GetDateTime(),
                     _ => throw new ArgumentException($"@{field.Name} must return a scalar value.") };
+                // A row can give the value of a formula itself. The main report takes that one later.
+                if (originals == null && row.Table.Columns.Contains("@" + field.Name) && !row.IsNull("@" + field.Name)) value = row["@" + field.Name];
                 row[column] = value ?? DBNull.Value;
                 if (values != null) values[column] = value;
             }

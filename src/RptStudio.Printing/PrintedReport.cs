@@ -110,7 +110,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();
         var namedGroups = PrintGroupOrders.Begin(parsed.Report, layout, overrides, scripts, reading);
         PrintTopN.Compute(parsed.Report, layout, overrides, scripts, reading);
-        var openings = new Dictionary<ReportLayout, PrintRecordFormulas.Opening>(ReferenceEqualityComparer.Instance);
+        var openings = new Dictionary<ReportDefinition, PrintRecordFormulas.Opening>();
         var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText, reading, openings) : [];
         orderWarnings = [.. orderWarnings, .. PrintGroupOrders.Finish(namedGroups)];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);

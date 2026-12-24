@@ -19,6 +19,8 @@ internal sealed class SubreportCompanions
     private const string Prefix = "RptSlot";
     private readonly HashSet<int> reserved = [];
     internal ReportDefinition Report { get; }
+    internal ReportDefinition? Original(string stem) => placements.FirstOrDefault(p => p.Stem == stem).Original?.Report;
+
     internal string PlacementName(string stem) => placements.First(p => p.Stem == stem).Original.SubreportName;
 
     private SubreportCompanions(ReportDefinition source)

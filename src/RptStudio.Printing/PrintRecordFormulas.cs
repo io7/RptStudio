@@ -25,7 +25,7 @@ internal static class PrintRecordFormulas
 
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null,
-        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null, Dictionary<ReportLayout, Opening>? openings = null)
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null, Dictionary<ReportDefinition, Opening>? openings = null)
     {
         long remaining = PrintData.AvailableCells(data);
         var errors = new Dictionary<FieldObject, string>();
@@ -34,13 +34,13 @@ internal static class PrintRecordFormulas
             Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
                 scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
                 ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null, Unanswered(definition),
-                openings == null ? null : open => openings.Add(scope.Layout, open));
+                openings == null ? null : open => openings.Add(definition, open));
         return errors;
 
-        // The parameters of a subreport that a link gives a value, or that have no answer in the main report.
+        // The parameters of a subreport that a link or the data gives a value of its own, or that have no answer in the main report.
         HashSet<string> Unanswered(ReportDefinition definition) => definition == report ? [] : definition.Fields.OfType<ParameterField>().Select(p => p.Name.TrimStart('?'))
             .Except(report.Fields.OfType<ParameterField>().Select(p => p.Name.TrimStart('?')), StringComparer.OrdinalIgnoreCase)
-            .Concat(PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys))
+            .Concat(PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys.Concat(s.ParameterValueOverrides.Keys)))
             .Select(name => "?" + name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         void Reserve(long cells)
@@ -224,7 +224,7 @@ internal static class PrintRecordFormulas
             IReadOnlyDictionary<string, object?> answers)
         {
             var supplied = originals.TryGetValue(origin, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sources;
-            var values = supplied.Concat(read).ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
+            var values = supplied.Union(read, StringComparer.OrdinalIgnoreCase).ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
             // A missing declared database field is SQL NULL. An omitted @formula override must
             // still be evaluated, and qualified and unique short column names denote the same input.
             foreach (var (field, alias) in inputs)
@@ -254,7 +254,7 @@ internal static class PrintRecordFormulas
             // The records can be a copy with more column names. The read pass has filled its columns for this place.
             var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
             var sources = sourceColumns.GetValueOrDefault(origin) ?? source.Columns.Cast<DataColumn>().Select(c => c.ColumnName).Except(columns.Values).ToArray();
-            string[] read = [.. (readColumns?.Values ?? []).Except(sources, StringComparer.OrdinalIgnoreCase)];
+            var read = readColumns?.Values ?? [];
             Project(gridKeys.Where(late.Contains).ToArray(), []);
             Project(ranking.Keys.Where(late.Contains).ToArray(), databaseInputs);
             return table;

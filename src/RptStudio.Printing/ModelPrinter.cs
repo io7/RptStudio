@@ -15,7 +15,7 @@ namespace RptStudio.Printing;
 // field placements while retaining its pagination, selection, ranking and subreport behavior.
 internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames,
     PrintConditionalFormats.Plan? originalFormats, PrintClock printClock, ReportLayout? layout,
-    IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, IReadOnlyDictionary<ReportLayout, PrintRecordFormulas.Opening>? openings)
+    IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, IReadOnlyDictionary<ReportDefinition, PrintRecordFormulas.Opening>? openings)
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
@@ -29,7 +29,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
     internal static Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides,
         IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null,
         ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null,
-        IReadOnlyDictionary<ReportLayout, PrintRecordFormulas.Opening>? openings = null) =>
+        IReadOnlyDictionary<ReportDefinition, PrintRecordFormulas.Opening>? openings = null) =>
         new ModelPrinter(report, overrides, rangeNames, formats, printClock ?? PrintClock.Read(), layout, reading, openings).RenderAsync();
 
     private void RecordError(string message) => childError ??= message;
@@ -260,7 +260,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
-                var opening = childLayout == null ? null : openings?.GetValueOrDefault(childLayout);
+                var opening = openings?.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
                 if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||

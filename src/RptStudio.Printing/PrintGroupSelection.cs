@@ -27,20 +27,28 @@ internal static class PrintGroupSelection
         {
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
+            // The layout has no prompts after a read pass.
+            var prompts = Reading?.Prompts ?? Layout?.Inputs?.Prompts;
+            var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var fields = Definition.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
             foreach (UserReportParameter parameter in instance.UserReportParameters)
             {
                 if (!fields.TryGetValue(parameter.Name, out var field)) continue;
                 var value = await parameter.GetValueAsync().ConfigureAwait(false);
                 // The report engine has no value for a list or a range. The answer of the main report stays.
-                if (value == null && Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range)) continue;
+                if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
+                {
+                    kept.Add(field.Name);
+                    continue;
+                }
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
             try
             {
-                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
-                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation, Rdl).ConfigureAwait(false);
+                // A subreport cannot ask for an optional list, so that one has no value.
+                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Concat(prompts?.Values.Where(p => p.Optional).Select(p => p.Name) ?? []).Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
+                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
