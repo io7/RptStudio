@@ -135,12 +135,8 @@ internal sealed class ReadTimeFormulas
 
     private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
-    private readonly Dictionary<DataTable, string> printed = [];
 
-    /// <summary>Lets the converted subreport select the records of a table: its links and prompts have their values there.</summary>
-    internal void SelectAs(DataTable table, string rdl) => printed[table] = rdl;
-
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, PrintClock clock, int instance)
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, PrintClock clock, int instance, string rdl)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
@@ -148,7 +144,7 @@ internal sealed class ReadTimeFormulas
             return input;
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, clock, printed.GetValueOrDefault(input));
+        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, clock, rdl);
         if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
         return table;
     }
@@ -166,6 +162,7 @@ internal sealed class ReadTimeFormulas
             var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
+        // The converted subreport selects its own records: the links and prompts of this placement have their values there.
         if (selection == null || printedRdl == null) rows = Selected(rows, names, supplied, ranges, clock);
         else
         {
