@@ -122,7 +122,7 @@ public sealed class NeighborTotalTests
     {
         var doc = Open(Grouped.Value.SetScript(new("", "Again", "Crystal", "Number", "{@Before}")));
         doc = Formula(Open(doc.SetScript(new("", "Place", "Crystal", "Number", "GroupNumber"))), "Details", "F", "\"<F\" & (" + formula + ") & \">\"", 3000);
-        foreach (string? placed in new[] { null, "Before", "Place" })
+        foreach (string? placed in new[] { null, "Before", "Place", "Again" })
         {
             var used = placed == null ? doc : Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(7000, 0, 3000, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
             foreach (bool child in new[] { false, true })
@@ -135,14 +135,80 @@ public sealed class NeighborTotalTests
         }
     }
 
-    // Its own total gives way to a formula that has the name already.
-    [Fact]
-    public async Task AFormulaWithTheNameOfATotalKeepsItsValue()
+    // A formula with an input that the print pass cannot give keeps what the report engine has for it, and a message names
+    // it. The others print as they do without it.
+    [Theory]
+    [InlineData("ToText({@Place} + {@Row}, 0)", "RecordNumber")]
+    [InlineData("if {ledger.id} = 1 then \"-\" else ToText({@Before} + {@Row}, 0)", "RecordNumber")]
+    [InlineData("if {@Change} > 0 then \"up\" else \"no\"", "{ledger.id} * 10")]
+    public async Task OnlyTheFormulaWithAnUnknownInputLosesItsPlace(string formula, string input)
     {
-        var doc = Formula(Grouped.Value, "Details", "RptStudioPrintedTotal1", "\"<R\" & {ledger.region} & \">\"", 0);
-        var (text, warnings) = await Print(Formula(doc, "Details", "F", "\"<F\" & ToText(GroupNumber + Sum({ledger.amount}), 0) & \">\"", 3000));
-        Assert.Equal("93 94 94 95 95 96", Shown(text, "F"));
-        Assert.Equal("East North North South South West", Shown(text, "R"));
+        var doc = Open(Open(Grouped.Value.SetScript(new("", "Place", "Crystal", "Number", "GroupNumber"))).SetScript(new("", "Row", "Crystal", "Number", input)));
+        doc = Open(doc.SetScript(new("", "Change", "Crystal", "Number", "if OnFirstRecord then 0 else {@Row} - Previous({ledger.id})")));
+        foreach (string placed in new[] { "Place", "Before", "Row", "Change" }.Where(name => name != "Change" || formula.Contains(name)))
+            doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(9000, 0, 300, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
+        doc = Formula(doc, "Details", "Counter", "WhilePrintingRecords; NumberVar n; n := n + 1; \"<C\" & ToText(n, 0) & \">\"", 0);
+        doc = Formula(doc, "Details", "Near", "\"<N\" & (if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0)) & \">\"", 6000);
+        var (printed, warnings) = await Print(Formula(doc, "Details", "F", formula, 3000));
+        Assert.Equal("1 2 3 4 5 6", Shown(printed, "C"));
+        Assert.Equal("- 6 4 5 1 2", Shown(printed, "N"));
+        Assert.Contains("@F: ", Assert.Single(warnings));
+    }
+
+    // A Suppress formula that reads GroupNumber through another formula works where the print pass can hide the object.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASuppressFormulaReadsAPlacedGroupNumber(bool grows)
+    {
+        var doc = Formula(Open(Grouped.Value.SetScript(new("", "Place", "Crystal", "Number", "GroupNumber"))), "Details", "Counter", "WhilePrintingRecords; NumberVar n; n := n + 1; \"<C\" & ToText(n, 0) & \">\"", 0);
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Place", new(9000, 0, 1000, 240)) { Binding = "@Place", BindingKind = "Formula" }));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Text", "Note", new(4000, 0, 2000, 240)) { Text = "<Tnote>" }));
+        int format = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Note").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", format), [new("Suppress", Formula: "{@Place} = 2", Syntax: "Crystal"), new("CanGrow", grows ? "true" : "false")])));
+        var (text, warnings) = await Print(doc);
+        Assert.Equal("1 2 3 4 5 6", Shown(text, "C"));
+        Assert.Equal(grows ? 6 : 4, Regex.Count(text, "<Tnote>"));
+        if (grows) Assert.Contains("Note.Suppress", Assert.Single(warnings));
+        else Assert.Empty(warnings);
+    }
+
+    // The report has the ids 1 to 4 in the order of these letters, and they arrive in another order.
+    [Theory]
+    [InlineData("if OnFirstRecord then 0 else Previous({customer.customer_id}) + Sum({customer.customer_id})", "0 11 12 13")]
+    [InlineData("if OnFirstRecord then 0 else {@Before} + 1", "0 2 3 4")]
+    [InlineData("if OnFirstRecord then 0 else {@Again} + Sum({customer.customer_id})", "0 11 12 13")]
+    public async Task AFormulaInATextObjectReadsThePrintedOrder(string formula, string printed)
+    {
+        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt")));
+        var embedded = doc.Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        doc = Open(Open(doc.SetScript(new("", "Before", "Crystal", "Number", "Previous({customer.customer_id})"))).SetScript(new("", "Again", "Crystal", "Number", "{@Before}")));
+        doc = Open(Open(doc.SetScript(new("", embedded.Name, "Crystal", "Number", formula) { Ordinal = embedded.Ordinal })).InsertGroup(new("", "customer.account_code", "Ascending")));
+        foreach (string? placed in new[] { null, "Before", "Again" })
+        {
+            var used = placed == null ? doc : Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(9000, 0, 1500, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
+            var (text, warnings) = await PrintAsync(used.SaveDesign(new()), JsonSerializer.SerializeToElement(new
+            {
+                rows = new[] { (3, "C"), (2, "B"), (1, "A"), (4, "D") }.Select(r => new Dictionary<string, object> { ["customer.customer_id"] = r.Item1, ["customer.account_code"] = r.Item2 }),
+                subreports = new Dictionary<string, object[]> { ["/1"] = [] }
+            }));
+            Assert.Equal(printed, string.Join(" ", Regex.Matches(text, @"SEQLEFT ([0-9]+)[.,]00 SEQMIDDLE \1[.,]00 SEQEND").Select(m => m.Groups[1].Value)));
+            Assert.Empty(warnings);
+        }
+    }
+
+    // Its own total gives way to a formula that has the name already, and that one stays a formula as any other.
+    [Theory]
+    [InlineData("GroupNumber", "{ledger.region}", "93 94 94 95 95 96", "East North North South South West")]
+    [InlineData("if OnFirstRecord then 0 else ToNumber({@RptStudioPrintedTotal1})", "ToText(if OnFirstRecord then 0 else Previous({ledger.id}), 0)", "92 98 96 97 93 94", "0 6 4 5 1 2")]
+    public async Task AFormulaWithTheNameOfATotalKeepsItsValue(string first, string named, string sums, string values)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "RptStudioPrintedTotal1", "Crystal", "String", named)));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Named", new(9000, 0, 1500, 240)) { Binding = "@RptStudioPrintedTotal1", BindingKind = "Formula" }));
+        doc = Formula(doc, "Details", "R", "\"<R\" & {@RptStudioPrintedTotal1} & \">\"", 0);
+        var (text, warnings) = await Print(Formula(doc, "Details", "F", "\"<F\" & ToText((" + first + ") + Sum({ledger.amount}), 0) & \">\"", 3000));
+        Assert.Equal(sums, Shown(text, "F"));
+        Assert.Equal(values, Shown(text, "R"));
         Assert.Empty(warnings);
     }
 

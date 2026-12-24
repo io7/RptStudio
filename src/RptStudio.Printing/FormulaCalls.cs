@@ -8,6 +8,30 @@ internal static class FormulaCalls
 {
     internal sealed record Call(string Name, string Text, string[] Arguments);
 
+    /// <summary>An argument without the brackets around all of it.</summary>
+    internal static string Unwrapped(string argument)
+    {
+        while (argument is ['(', .., ')']) argument = argument[1..^1].Trim();
+        return argument;
+    }
+
+    /// <summary>The name of the field that an argument is, or null for one that is more or less than a field.</summary>
+    internal static string? Field(string argument) =>
+        Unwrapped(argument) is ['{', .., '}'] field && field.IndexOf('}') == field.Length - 1 ? field[1..^1].Trim() : null;
+
+    /// <summary>The names of the fields that the formula reads. One in a comment or a quoted text is none.</summary>
+    internal static List<string> Fields(string text, bool basic)
+    {
+        var names = new List<string>();
+        if (text.Contains('{'))
+            FormulaReferences.Rename(text, basic, name =>
+            {
+                names.Add(name);
+                return null;
+            });
+        return names;
+    }
+
     /// <summary>The formula without its comments. The line breaks after them stay.</summary>
     internal static string WithoutComments(string text, bool basic) => Without(text, basic, texts: false);
 

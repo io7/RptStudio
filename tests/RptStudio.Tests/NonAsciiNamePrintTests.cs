@@ -126,6 +126,9 @@ public sealed class NonAsciiNamePrintTests
         var doc = Put(Formula(Sales("amount", "area"), "Beløp", "Number", "{sales.other} * 10"), "@Beløp");
         doc = Put(Formula(doc, "Price~0041~", "Number", "{sales.other} * 100"), "@Price~0041~", 5000);
         Assert.Equal("10.00 100.00 20.00 200.00 40.00 400.00", await Print(Formula(doc, "PriceA", "Number", "7"), "amount", "area"));
+        // A column is read as before, also where the parser reads the section again for a formula.
+        foreach (string name in new[] { "Price~0041~", "Price~00F8~" })
+            Assert.Equal("10.00 10.00 30.00 20.00 200.00 40.00", await Print(Put(Put(Formula(Sales(name, "area"), "Beløp", "Number", "{sales.other} * 10"), "sales." + name), "@Beløp", 5000), name, "area"));
     }
 
     [Fact]

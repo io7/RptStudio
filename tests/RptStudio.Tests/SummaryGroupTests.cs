@@ -69,8 +69,11 @@ public sealed class SummaryGroupTests
     [InlineData("Sum( // the amount\n {customer.customer_id}, // by (day\n {customer.since_date} // of the sale\n, \"monthly\" // \"weekly\"\n)", "Crystal")]
     [InlineData("Sum // of a month\n(({customer.customer_id}), ({customer.since_date}), \"monthly\")", "Crystal")]
     [InlineData("Sum({customer.customer_id}, {customer.since_date} // by day\n)", "Crystal")]
-    public async Task ACommentHidesNoGroup(string summary, string syntax) =>
-        Assert.Equal("50 50 40 5", await Print(Formula(Dated(), "F", "\"<\" & ToText(" + summary + ", 0) & \">\"", syntax: syntax)));
+    [InlineData("Sum(({customer.customer_id}), ({customer.since_date}), (\"monthly\"))", "Crystal")]
+    [InlineData("NthLargest((1), {customer.customer_id}, {customer.since_date}, \"monthly\") + 20", "Crystal", "50 50 60 25")]
+    [InlineData("NthLargest(1.0, {customer.customer_id}, {customer.since_date}, \"monthly\") + 20", "Crystal", "50 50 60 25")]
+    public async Task ACommentHidesNoGroup(string summary, string syntax, string printed = "50 50 40 5") =>
+        Assert.Equal(printed, await Print(Formula(Dated(), "F", "\"<\" & ToText(" + summary + ", 0) & \">\"", syntax: syntax)));
 
     [Theory]
     [InlineData("Daily", "daily", "30 20 40 5")]
@@ -135,6 +138,9 @@ public sealed class SummaryGroupTests
         var doc = Open(Dated().SetScript(new("", "Inner", "Crystal", "Number", summary)));
         // Nothing prints it yet. A comment and a text only mention it.
         Assert.Equal("30 20 40 5", await Print(Formula(doc, "F", "(If \"{@Inner}\" = \"\" Then \"\" Else \"<\") & ToText({customer.customer_id}, 0) & \">\" // formerly {@Inner}")));
+        var noted = Formula(doc, "F", "\"<\" & ToText({customer.customer_id}, 0) & \">\"");
+        noted = Open(noted.SetObjectFormat(new(new("", Section: Section(noted, "Details")), [new("SectionSuppress", Formula: "{customer.customer_id} = 40 // formerly {@Inner} = 0", Syntax: "Crystal")])));
+        Assert.Equal("30 20 5", await Print(noted));
         doc = Formula(doc, "F", "\"<\" & ToText({@Inner}, 0) & \">\"");
         foreach (bool child in new[] { false, true })
         {

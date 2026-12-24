@@ -31,6 +31,8 @@ internal sealed partial class PrintVariables
         internal string? CallError { get; init; }
         internal bool EmbeddedValue => Condition?.Property == PrintTextElements.PrintedValue;
     }
+    // The formula that is being placed.
+    private Formula? marking;
     // The first printed value that divides by zero.
     internal string? DivisionError { get; private set; }
 
@@ -201,16 +203,40 @@ internal sealed partial class PrintVariables
         return plan;
     }
 
+    // A formula also joins the print pass for a neighbor that another one reads, and can have an input that this pass
+    // does not know. It then leaves again with a message, and the others keep their values.
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
         IReadOnlyDictionary<string, object?>? rangeParameters)
+    {
+        var refused = new Dictionary<(string Stem, string Name, string? Property), string>();
+        while (true)
+        {
+            int said = warnings.Count, before = refused.Count;
+            var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, refused);
+            if (plan != null || refused.Count == before) return plan;
+            warnings.RemoveRange(said, warnings.Count - said);
+        }
+    }
+
+    private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null &&
+        formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name));
+
+    private static (string Stem, string Name, string? Property) Key(Formula formula) => (formula.Scope.Stem, formula.Name, formula.Condition?.Property);
+
+    private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
+        IReadOnlyDictionary<string, object?>? rangeParameters, Dictionary<(string Stem, string Name, string? Property), string> refused)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
         var keptCallers = new List<Formula>();
         string mainRdl = main;
         Collect(new("Report", report, layout));
+        for (int i = 0; i < candidates.Count; i++)
+            if (refused.TryGetValue(Key(candidates[i]), out var reason)) candidates[i] = candidates[i] with { CallError = reason };
         // A format formula that stays in the report runs its called formulas without print state. When they write a
         // variable that a print formula shares, that formula would print values without the writes. Report the call
         // and leave the linked formulas out. The format formula itself keeps its report result.
@@ -319,6 +345,8 @@ internal sealed partial class PrintVariables
         }
         catch (NotSupportedException ex)
         {
+            foreach (var formula in plan.marking is { } failed && JoinsForNeighbor(failed) ? [failed] : candidates.Where(JoinsForNeighbor))
+                refused.TryAdd(Key(formula), ex.Message.StartsWith('@') ? ex.Message : $"@{formula.Name}: {ex.Message}");
             warnings.Add("Print variables: " + ex.Message);
             return null;
         }
@@ -539,6 +567,7 @@ internal sealed partial class PrintVariables
             .Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (var formula in formulas)
         {
+            marking = formula;
             string name = formula.Name;
             bool independent = formula.Condition == null && formula.Tab == null && (FormulaDependencies.UsesRecord(formula.Check) || NeedsBoundSelection(formula) || formula.Check.Identifiers.Contains("whileprintingrecords")) &&
                 formula.Check.Variables.Count == 0 && formula.Dependencies.Length == 0;
@@ -635,6 +664,7 @@ internal sealed partial class PrintVariables
             var ids = new List<int>();
             foreach (var formula in ordered)
             {
+                marking = formula;
                 if (PrintDisplayFormats.UnsupportedPhase(formula.Check, formula.Condition != null) is { } phaseError)
                     throw new NotSupportedException($"@{formula.Name}: {phaseError}");
                 bool before = BeforeRecords(formula);
@@ -1123,7 +1153,7 @@ internal sealed partial class PrintVariables
             if (check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
                 check.Identifiers.Any(id => id is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords" or "currentfieldvalue") ||
                 // The report engine has no summary of the group before or after this one.
-                check.References.Any(r => r.After || r.Summary != null && neighbor || (r.Summary != null || r.Name.StartsWith('#')) && !PrintedTotals.Is(currentName)))
+                check.References.Any(r => r.After || r.Summary != null && neighbor || (r.Summary != null || r.Name.StartsWith('#')) && !PrintedTotals.Is(scope.Layout, currentName)))
                 throw new NotSupportedException($"The value of {name} needs a formula calculated before printing.");
             foreach (var reference in check.References)
             {

@@ -297,11 +297,8 @@ internal static partial class PrintScripts
         var pending = new Stack<string>(Roots(definition, scope, ""));
         while (pending.TryPop(out var name))
             if (scope.Formulas.TryGetValue(name, out var formula) && used.Add(name))
-                FormulaReferences.Rename(formula.Text, formula.Basic, reference =>
-                {
-                    if (reference.StartsWith('@')) pending.Push(reference[1..]);
-                    return null;
-                });
+                foreach (string field in FormulaCalls.Fields(formula.Text, formula.Basic))
+                    if (field.StartsWith('@')) pending.Push(field[1..]);
         return used;
     }
 
@@ -319,12 +316,13 @@ internal static partial class PrintScripts
             .Concat(definition.Groups.SelectMany(g => new[] { g.FieldName, g.TopN?.FieldName ?? "" })).Concat(definition.SortFields.Select(s => s.FieldName))
             .Concat(designs.SelectMany(o => o.Chart?.FormulaInputs ?? []))
             .Concat(totals.SelectMany(t => new[] { t.Summarized, t.Secondary, t.Evaluate.Field, t.Reset.Field }).OfType<string>());
-        var texts = objects.OfType<TextObject>().Select(o => o.Text).Concat(objects.Select(o => o.SuppressFormula ?? ""))
-            .Concat(scope.Sections.SelectMany(s => s.StoredFormatRules ?? []).Concat(designs.SelectMany(o => o.StoredFormatRules ?? [])).Select(r => r.Expression.Text))
-            .Concat(designs.Select(o => o.StoredSuppression?.Text ?? "")).Concat(totals.SelectMany(t => new[] { t.Evaluate.Formula?.Text ?? "", t.Reset.Formula?.Text ?? "" }))
-            .Concat(definition.Groups.Select(g => g.SortOrderFormula ?? ""))
-            .Append(selection).Append(definition.RecordSelectionFormula ?? "").Append(definition.GroupSelectionFormula ?? "");
+        var texts = objects.OfType<TextObject>().Select(o => o.Text);
+        var formulas = scope.Sections.SelectMany(s => s.StoredFormatRules ?? []).Concat(designs.SelectMany(o => o.StoredFormatRules ?? [])).Select(r => r.Expression)
+            .Concat(designs.Select(o => o.StoredSuppression)).Concat(totals.SelectMany(t => new[] { t.Evaluate.Formula, t.Reset.Formula })).OfType<ReportFormula>()
+            .Concat(objects.Select(o => o.SuppressFormula).Concat(definition.Groups.Select(g => g.SortOrderFormula)).OfType<string>().Select(text => new ReportFormula(text, scope.BasicConditions.Contains(text))))
+            .Append(new(selection)).Append(new(definition.RecordSelectionFormula ?? "")).Append(new(definition.GroupSelectionFormula ?? ""));
         return bindings.Concat(texts.SelectMany(text => FormulaReference().Matches(text).Select(m => m.Groups[1].Value)))
+            .Concat(formulas.SelectMany(f => FormulaCalls.Fields(f.Text, f.Basic)))
             .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 

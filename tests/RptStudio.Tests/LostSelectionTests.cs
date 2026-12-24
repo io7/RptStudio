@@ -171,6 +171,7 @@ public sealed class LostSelectionTests
     // In a report that converts nulls, IsNull of a column is False for every record.
     [Theory]
     [InlineData("IsNull({sales.amount})", "30", "")]
+    [InlineData("IsNull(({sales.amount})) // none", "30", "")]
     [InlineData("Not IsNull({sales.amount})", "10 200", "10 200 0")]
     [InlineData("IsNull({sales.amount}) Or {sales.amount} = 10", "10 30", "10")]
     [InlineData("If IsNull({sales.amount}) Then False Else True", "10 200", "10 200 0")]
@@ -195,6 +196,18 @@ public sealed class LostSelectionTests
             new Majorsilence.Crystal.Model.Fields.FormulaField { Name = "%Code", FormulaText = "{sales.code}", ResultType = "String" },
             new Majorsilence.Crystal.Model.Fields.FormulaField { Name = "Part", FormulaText = "Left({%Code}, 1)", ResultType = "String" }] };
         Assert.Equal(lost, ConvertedSelection.Lost(report, selection));
+        // The read pass applies the selection to the same field.
+        if (!selection.Contains('@')) Assert.Equal(lost, ConvertedSelection.Lost(ReadTimeOrder.From(report, selection, new HashSet<string>(), new Dictionary<string, ReportFormula>())!, selection));
+    }
+
+    // An optional parameter without a value is an answer too.
+    [Fact]
+    public async Task TheReadPassAppliesASelectionWithAnOptionalParameter()
+    {
+        var doc = Parameter(Plain.Value, new() { Name = "Least", Type = "Number", Optional = true });
+        doc = Script(Select(doc, "HasValue({?Least}) Or Sgn({sales.amount} - 100) = 1"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
     }
 
     // These formulas run while the records are read, so only for the records that the selection keeps.

@@ -94,7 +94,8 @@ public sealed partial class RptParser
         data.Length >= 8 && data[0] == 0xF8 && data[1] == 158 && BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4)) is >= 0 and var size && size <= data.Length - 8
             ? new TslvRecord { Data = data }.ReadMutf8String(8 + size, out _) : null;
 
-    private static bool Unread(string? reference) => reference != null && Marked(Summarized(reference)) && SpellText(reference) != reference;
+    // A column whose name looks spelled goes along, so that it comes back as it was.
+    private static bool Unread(string? reference) => reference != null && (Marked(Summarized(reference)) ? SpellText(reference) != reference : Spelled.IsMatch(reference));
 
     private static string Summarized(string reference) => ParseSummaryPrefix(reference) is (not null, var rest) ? rest : reference;
 

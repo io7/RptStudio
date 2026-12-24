@@ -39,8 +39,8 @@ internal static partial class ConvertedSelection
         // converts a report. A picture has no value to convert a null to.
         if (report.ConvertDatabaseNulls)
             formula = FormulaCalls.Replace(formula, basic, call => call.Name.Equals("IsNull", StringComparison.OrdinalIgnoreCase) &&
-                call.Arguments is [['{', not ('@' or '?' or '#' or '%'), .., '}'] column] && column.Contains('.') &&
-                !report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>().Any(i => i.FieldName.Equals(column[1..^1], StringComparison.OrdinalIgnoreCase)) ? "False" : null);
+                call.Arguments is [var argument] && FormulaCalls.Field(argument) is [not ('@' or '?' or '#' or '%'), ..] column && column.Contains('.') &&
+                !report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>().Any(i => i.FieldName.Equals(column, StringComparison.OrdinalIgnoreCase)) ? "False" : null);
         return FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", Syntax = syntax, FormulaText = QuotedText.Protect(formula, basic) }).Trim();
     }
 

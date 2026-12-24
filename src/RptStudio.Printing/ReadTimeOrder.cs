@@ -44,7 +44,8 @@ internal static class ReadTimeOrder
             Page = report.Page, DataSources = report.DataSources, Language = report.Language,
             ConvertDatabaseNulls = report.ConvertDatabaseNulls, ConvertOtherNulls = report.ConvertOtherNulls,
             CaseInsensitiveStrings = report.CaseInsensitiveStrings,
-            Fields = report.Fields.Where(f => f is DatabaseField or ParameterField).ToList(), SortFields = sorts,
+            // A selection can read an SQL expression, which the parser keeps as a formula.
+            Fields = report.Fields.Where(f => f is DatabaseField or ParameterField or FormulaField { Name: ['%', ..] }).ToList(), SortFields = sorts,
             Sections = [detail], RecordSelectionFormula = selection
         };
     }

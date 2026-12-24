@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -17,7 +18,7 @@ internal static partial class PrintedTotals
 {
     private const string Prefix = "RptStudioPrintedTotal";
 
-    internal static bool Is(string name) => name.TrimStart('@').StartsWith(Prefix, StringComparison.Ordinal);
+    internal static bool Is(ReportLayout layout, string name) => layout.SeparatedTotals.Contains(name.TrimStart('@'));
 
     /// <summary>The layout with these totals apart, and a warning for each printed formula where that is not possible.</summary>
     internal static ReportLayout Separate(ReportDefinition report, ReportLayout layout, List<string> warnings)
@@ -92,7 +93,7 @@ internal static partial class PrintedTotals
         }
         foreach (var (name, _) in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)))
             warnings.Add($"@{name}: print preview could not separate a total in this formula from the values that follow the printed order. The printed value can be wrong.");
-        return helpers.Count == 0 ? layout : layout with { Formulas = formulas };
+        return helpers.Count == 0 ? layout : layout with { Formulas = formulas, SeparatedTotals = helpers.Values.ToHashSet(StringComparer.OrdinalIgnoreCase) };
 
         bool Prints(string name) => report.Sections.SelectMany(s => s.Objects).Any(o => o is TextObject text
             ? text.Text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) : ("@" + name).Equals(PrintFormulaCalls.ValueSource(o), StringComparison.OrdinalIgnoreCase));
@@ -112,6 +113,21 @@ internal static partial class PrintedTotals
     /// <summary>Whether a formula reads a value that follows the printed order.</summary>
     internal static bool FollowsPrint(ReportFormula formula) =>
         PrintedOrder().IsMatch(formula.Text) && PrintedOrder().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
+
+    private static readonly ConditionalWeakTable<ReportLayout, HashSet<string>> followers = [];
+
+    /// <summary>The formulas that read such a value, themselves or through another formula.</summary>
+    internal static IReadOnlySet<string> FollowPrint(ReportLayout layout) => followers.GetValue(layout, static scope =>
+    {
+        var found = scope.Formulas.Where(f => FollowsPrint(f.Value)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (int before = 0; before < found.Count;)
+        {
+            before = found.Count;
+            foreach (var (name, formula) in scope.Formulas)
+                if (!found.Contains(name) && FormulaCalls.Fields(formula.Text, formula.Basic).Any(f => f.StartsWith('@') && found.Contains(f[1..]))) found.Add(name);
+        }
+        return found;
+    });
 
     private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber");
 

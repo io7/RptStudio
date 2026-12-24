@@ -29,8 +29,8 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
     // A placed formula explicitly assigned to the print pass can also be evaluated from another band, and so can one
     // that reads a neighbor or GroupNumber: the report engine takes the neighbor from the order of the data.
     // Other placed formulas keep their existing read-time or ordered-value bindings.
-    internal static bool ExplicitPrintFormula(ReportFormula source) =>
-        source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) || PrintedTotals.FollowsPrint(source);
+    private static bool ExplicitPrintFormula(ReportLayout layout, string name) =>
+        layout.Formulas[name].Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) || PrintedTotals.FollowPrint(layout).Contains(name);
 
     internal static string? ValueSource(ReportObject obj) => obj switch
     {
@@ -57,7 +57,7 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             foreach (var (name, formula) in layout.Formulas)
             {
                 if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
-                    placed.Contains("@" + name) && !ExplicitPrintFormula(formula) ||
+                    placed.Contains("@" + name) && !ExplicitPrintFormula(layout, name) ||
                     formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
                     formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
                 if (FormulaDependencies.MayUsePrintState(formula.Text)) return true;
@@ -66,10 +66,10 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         return false;
     }
 
-    private bool ReadColumn(string name) => PrintedTotals.Is(name) || columns?.ContainsKey("@" + name) == true;
+    private bool ReadColumn(string name) => PrintedTotals.Is(layout, name) || columns?.ContainsKey("@" + name) == true;
 
-    internal bool CanCall(string name) => layout.Formulas.TryGetValue(name, out var formula) &&
-        (!placed.Contains("@" + name) || ExplicitPrintFormula(formula)) && !ReadColumn(name) &&
+    internal bool CanCall(string name) => layout.Formulas.ContainsKey(name) &&
+        (!placed.Contains("@" + name) || ExplicitPrintFormula(layout, name)) && !ReadColumn(name) &&
         tabs?.Any(t => t.Field.TrimStart('@').Equals(name, StringComparison.OrdinalIgnoreCase)) != true;
 
     // Check each name once per traversal, in batches of equal depth. Stop enumerating
@@ -131,6 +131,14 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             closure.Add(helper.Check);
         }
         return closure.Count == 0 ? own : IncludeState(own, closure);
+    }
+
+    // The value of a formula in a text object. One that calls a formula with a neighbor needs the print pass, or its message.
+    internal FormulaEngine.Check ForValue(FormulaEngine.Check own)
+    {
+        var closure = Discover([own]).ToArray();
+        return closure.All(h => h.Check.Adjacent.Count == 0) ? ForFormatting(own)
+            : IncludeState(own, closure.Select(h => h.Check)) with { Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray() };
     }
 
     private static FormulaEngine.Check IncludeState(FormulaEngine.Check own, IEnumerable<FormulaEngine.Check> closure) =>

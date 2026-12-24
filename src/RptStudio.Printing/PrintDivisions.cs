@@ -34,7 +34,7 @@ internal sealed partial class PrintDivisions : IDisposable
         var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The print pass has the value of these when it evaluates the formula that reads them.
-        var separated = checks.Where(p => PrintedTotals.Is(p.Key)).Select(p => p.Value).ToArray();
+        var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         int next = 0;

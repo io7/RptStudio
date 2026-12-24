@@ -174,8 +174,8 @@ internal sealed class ReadTimeFormulas
     {
         if (selection == null || rows.Length == 0) return rows;
         var parameters = Parameters(definition, [selection], supplied, ranges);
-        // An unanswered parameter lets every record through.
-        if (parameters.Values.Contains(null)) return rows;
+        // An unanswered parameter lets every record through. An optional one has no value for the formula, as in the print.
+        if (parameters.Any(p => p.Value == null && source.Inputs?.Prompts.GetValueOrDefault(p.Key[1..])?.Optional != true)) return rows;
         var events = new List<FormulaEngine.PrintEvent>();
         ScheduleEvents(rows, names, source.Inputs, [selection], [], parameters, [], events);
         try

@@ -20,7 +20,7 @@ internal static partial class PrintSummaryGroups
     {
         "sum" or "count" or "distinctcount" or "average" or "avg" or "minimum" or "min" or "maximum" or "max" or "stddev" or "variance" => 1,
         // The converter reads the largest value as a maximum.
-        "nthlargest" when call.Arguments[0] == "1" => 2,
+        "nthlargest" when decimal.TryParse(FormulaCalls.Unwrapped(call.Arguments[0]), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var rank) && rank == 1 => 2,
         _ => null
     };
 
@@ -38,18 +38,12 @@ internal static partial class PrintSummaryGroups
 
     // The converter's own rule.
     private static bool Known(GroupDefinition group, string argument) => group.Condition == GroupCondition.EachValue && group.SortOrder != GroupSortOrder.Specified &&
-        Field(argument) is { } field && (field.StartsWith('@') ? field : field[(field.LastIndexOf('.') + 1)..]).Equals(group.FieldName, StringComparison.OrdinalIgnoreCase);
-
-    private static string? Field(string argument)
-    {
-        while (argument is ['(', .., ')']) argument = argument[1..^1].Trim();
-        return argument is ['{', .., '}'] && argument.IndexOf('}') == argument.Length - 1 ? argument[1..^1].Trim() : null;
-    }
+        FormulaCalls.Field(argument) is { } field && (field.StartsWith('@') ? field : field[(field.LastIndexOf('.') + 1)..]).Equals(group.FieldName, StringComparison.OrdinalIgnoreCase);
 
     private static (GroupDefinition Group, int Level)? Find(ReportDefinition report, FormulaCalls.Call call, int at)
     {
-        if (call.Arguments.Length <= at || Field(call.Arguments[at]) is not { } field) return null;
-        string interval = call.Arguments.Length > at + 1 ? call.Arguments[at + 1].Trim('"', '\'') : "";
+        if (call.Arguments.Length <= at || FormulaCalls.Field(call.Arguments[at]) is not { } field) return null;
+        string interval = call.Arguments.Length > at + 1 ? FormulaCalls.Unwrapped(call.Arguments[at + 1]).Trim('"', '\'') : "";
         var found = PrintGroupNames.Matching(new(field, interval), report);
         if (found.Length > 0) return interval.Length > 0 || found.Length == 1 || found.All(g => g.Group.Condition == found[0].Group.Condition) ? found[0]
             : found.Where(g => g.Group.Condition == GroupCondition.EachValue).Select(g => ((GroupDefinition, int)?)g).FirstOrDefault();
@@ -68,15 +62,15 @@ internal static partial class PrintSummaryGroups
             foreach (var section in definition.Sections)
             {
                 foreach (string? text in new[] { section.SuppressFormula, section.BackColorFormula, section.NewPageBeforeFormula, section.NewPageAfterFormula })
-                    if (text != null) Require(definition, $"A format formula of the section {section.Type}", text, false);
-                foreach (var placed in section.Objects.Where(o => o.SuppressFormula != null)) Require(definition, $"The Suppress formula of {placed.Name}", placed.SuppressFormula!, false);
+                    if (text != null) Require(definition, $"A format formula of the section {section.Type}", text, scope.BasicConditions.Contains(text));
+                foreach (var placed in section.Objects.Where(o => o.SuppressFormula != null)) Require(definition, $"The Suppress formula of {placed.Name}", placed.SuppressFormula!, scope.BasicConditions.Contains(placed.SuppressFormula!));
             }
         }
     }
 
     private static void Require(ReportDefinition report, string owner, string text, bool basic) => FormulaCalls.Replace(text, basic, call =>
     {
-        if (GroupArgument(call) is int at && call.Arguments.Length > at && Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null)
+        if (GroupArgument(call) is int at && call.Arguments.Length > at && FormulaCalls.Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null)
             throw new ArgumentException($"{owner}: this report has no group for {call.Text}. Change the formula or add the group.");
         return null;
     });
