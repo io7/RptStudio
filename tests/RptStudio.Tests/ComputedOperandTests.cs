@@ -1,4 +1,6 @@
 using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
 
@@ -41,6 +43,27 @@ public sealed class ComputedOperandTests
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, syntax, "Report footer")));
         Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    // The print looks for the zero in a hidden field. The other bands keep their places beside it: 63 is the sum of the units.
+    [Theory]
+    [InlineData("100 * {Crew.Units} / Sum({Crew.Units})", false)]
+    [InlineData("If Sum({Crew.Units}) = 0 Then 0 Else 100 * {Crew.Units} / Sum({Crew.Units})", false)]
+    [InlineData("100 * {Crew.Units} / Sum({Crew.Units})", true)]
+    public async Task AShareOfATotalLeavesTheGroupBandsInPlace(string formula, bool wide)
+    {
+        async Task<string[]> Words(string text)
+        {
+            var doc = Place(Open(New.InsertGroup(new("", "Crew.Low", "Ascending", null))), "Details", "NameField", "Crew.Name", null, 0);
+            doc = Formula(doc, "Number", text);
+            int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer", StringComparison.Ordinal));
+            doc = Open(doc.InsertControl(new("", footer, "Text", "Caption", new(wide ? 5000 : 6100, 0, wide ? 7000 : 1500, 240), "Ends {Group #1 Name}")));
+            using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data())).Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => FormattableString.Invariant($"{w.Text} {w.BoundingBox.Left:0} {w.BoundingBox.Bottom:0}")).ToArray();
+        }
+        var words = await Words(formula);
+        Assert.Equal(await Words(formula.Replace("Sum({Crew.Units})", "63", StringComparison.Ordinal)), words);
+        Assert.Contains(words, w => w.StartsWith("Ends ", StringComparison.Ordinal));
     }
 
     // Only a division that the formula reaches counts, and only one that prints.

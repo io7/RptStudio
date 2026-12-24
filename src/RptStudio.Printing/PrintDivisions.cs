@@ -47,7 +47,7 @@ internal sealed partial class PrintDivisions : IDisposable
             string marker = Add(sites.Key, "String", $"If {condition} Then \"@{sites.Key.Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
             foreach (var (section, _, bounds) in sites.DistinctBy(s => s.Section))
             {
-                var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
+                var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = MarkerBounds(report, section, bounds), SuppressOverride = true };
                 section.Objects.Add(site);
                 markers.Add((section, site));
                 (formats ??= new()).MarkRecordErrorValue(site);
@@ -98,6 +98,22 @@ internal sealed partial class PrintDivisions : IDisposable
             fields.Add((report, field));
             return name;
         }
+    }
+
+    // The converter makes a column of each field in Details, and the group bands follow those columns while no two share a
+    // place. So a hidden field there comes after the last one: past everything that prints, or just before the next band's fields.
+    internal static ObjectBounds MarkerBounds(ReportDefinition report, Section section, ObjectBounds site)
+    {
+        int left = site.Left;
+        if (section.Type == SectionType.Details)
+        {
+            var fields = section.Objects.OfType<FieldObject>().ToArray();
+            int last = fields.Where(f => f.Bounds.Width > 1).Select(f => f.Bounds.Left).DefaultIfEmpty(-1).Max();
+            var next = report.Sections.SkipWhile(s => s != section).Skip(1).FirstOrDefault(s => s.Type == SectionType.Details && s.Objects.OfType<FieldObject>().Any());
+            int before = next == null ? 0 : next.Objects.OfType<FieldObject>().Concat(fields.Where(f => f.Bounds.Width == 1)).Min(f => f.Bounds.Left) - 1;
+            left = before > last ? before : report.Sections.SelectMany(s => s.Objects).Max(o => o.Bounds.Left + o.Bounds.Width);
+        }
+        return new(left, site.Top, 1, 1);
     }
 
     // The formulas that visible text objects show.

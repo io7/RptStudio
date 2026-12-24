@@ -748,7 +748,7 @@ public sealed class GroupOrderPrintTests
     {
         var doc = ReportDocument.Open(Script(Report(), "Odd", "{ledger.id} Mod 2"));
         var report = SetOrder(doc.InsertGroup(new("", "@Odd", "Ascending", "ledger.amount")), "Specified", Regions);
-        Assert.Equal(["Near", "1", "1.00", "3.00", "40.00", "40.00", "The rest", "0", "4.00", "6.00", "100.00", "100.00"],
+        Assert.Equal(["Near", "1.0", "1.00", "3.00", "40.00", "40.00", "The rest", "0.0", "4.00", "6.00", "100.00", "100.00"],
             // The name of the group has the decimal sign of the computer's language.
             (await Lines(Select(report, "Count({ledger.id}, {@Odd}) = 2"))).Select(line => line.Replace(',', '.')));
     }

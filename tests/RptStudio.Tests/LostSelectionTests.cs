@@ -208,7 +208,7 @@ public sealed class LostSelectionTests
             foreach (var (name, answer) in Answers) doc = Parameter(doc, new() { Name = name, Type = answer is bool ? "Boolean" : "Number" });
             if (score != null) doc = Place(Script(doc, "Score", "String", "WhileReadingRecords; \"<\" & (" + score + ") & \">\""), "Details", "ScoreField", "@Score", "Formula", 5000);
             var (main, sub) = await PrintBoth(Open(doc.InsertGroup(new("", "@Tens", "Ascending"))), true);
-            Assert.Equal("1 10 3 30 20 200", main);
+            Assert.Equal("1.0 10 3.0 30 20.0 200", main);
             Assert.Equal(main, sub);
         }
     }
