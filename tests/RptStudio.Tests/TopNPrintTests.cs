@@ -169,6 +169,19 @@ public sealed class TopNPrintTests
         Assert.Contains("200", await Lines(Rank(report, 1, level: 1), null, OuterTotal));
     }
 
+    // Basic splits a line after an underscore, and a comment ends with its line, also where only a carriage return ends it.
+    [Theory]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal bal As Number\nbal = bal + Sum({ledger.amount}, _\n    {ledger.region})\nformula = ToText(bal, 0)")]
+    [InlineData("Crystal", "WhilePrintingRecords; // The balance\rGlobal NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)")]
+    public async Task ABalanceOnSeveralLinesAroundATopNSaysWhatItCounts(string syntax, string formula)
+    {
+        byte[] report = Nested("Group footer 0", "'x'");
+        var doc = ReportDocument.Open(report);
+        report = doc.SetScript(new("", "Whole", syntax, "Auto", formula) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Whole").Ordinal });
+        Assert.Contains("220", await Lines(report));
+        Assert.Contains("200", await Lines(Rank(report, 1, level: 1), null, OuterTotal));
+    }
+
     // A total that no group of the print shows: in a hidden section, or around a group that the outer top N leaves out.
     [Fact]
     public async Task ATotalThatDoesNotPrintGivesNoWarning()

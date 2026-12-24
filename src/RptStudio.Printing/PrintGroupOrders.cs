@@ -296,9 +296,18 @@ internal static partial class PrintGroupOrders
     });
 
     /// <summary>The group fields that the totals in a formula name.</summary>
-    internal static IEnumerable<string> TotalledGroups(ReportFormula formula) => Call().Matches(FieldInParentheses().Replace(FormulaEvaluationTime.WithoutLiterals(formula), "$1"))
-        .Where(call => FirstGroupArgument(call.Groups["name"].Value) > 0).SelectMany(call => FieldArgument().Matches(call.Groups["arguments"].Value)
+    internal static IEnumerable<string> TotalledGroups(ReportFormula formula)
+    {
+        string text = formula.Text.ReplaceLineEndings("\n");
+        if (formula.Basic) text = ContinuedLine().Replace(text, " ");
+        text = FieldInParentheses().Replace(FormulaEvaluationTime.WithoutLiterals(formula with { Text = text }), "$1");
+        return Call().Matches(text).Where(call => FirstGroupArgument(call.Groups["name"].Value) > 0).SelectMany(call => FieldArgument().Matches(call.Groups["arguments"].Value)
             .Where(m => Position(call.Groups["arguments"].Value[..m.Index]) >= FirstGroupArgument(call.Groups["name"].Value)).Select(m => m.Groups["field"].Value.Trim()));
+    }
+
+    // Basic continues a line that ends in a space and an underscore.
+    [GeneratedRegex(@"[ \t]_[ \t]*\n")]
+    private static partial Regex ContinuedLine();
 
     // One pair or more.
     [GeneratedRegex(@"(?<=[(,]\s*)(?:(?<open>\()\s*)+(\{[^{}]*\})(?:\s*(?<-open>\)))+(?(open)(?!))")]
