@@ -1,6 +1,4 @@
-using RptStudio.Core;
-
-namespace RptStudio.Printing;
+namespace RptStudio.Core;
 
 // Read-time ordering, formatting and the print pass all ask these questions. The
 // answer comes from one formula. Following references depends on the report scope.

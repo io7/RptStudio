@@ -199,6 +199,36 @@ public sealed class RunningTotalFormulaPrintTests
         Assert.Empty(await Warnings());
         report = Script(report, "Net", "ToText({ledger.id})");
         Assert.Equal(warning == null ? [] : [warning], await Warnings());
+        // A text that is no number does not fit a column of numbers.
+        report = Script(report, "Net", "'No ' + ToText({ledger.id})");
+        Assert.Equal(warning == null ? [] : [warning], await Warnings());
+    }
+
+    // A custom function keeps its parameters and variables to itself, and a local variable ends with its formula.
+    // Global and shared variables hold a value that depends on the print order.
+    [Theory]
+    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Twice({ledger.id})", true)]
+    [InlineData("Crystal", "Function (NumberVar x) Local NumberVar y := x; NumberVar z := y; y + z", "Twice({ledger.id})", true)]
+    [InlineData("Basic", "Function Twice (x As Number) As Number\r\nDim y As Number\r\ny = x\r\nTwice = y + x\r\nEnd Function", "Twice({ledger.id})", true)]
+    [InlineData(null, null, "Local NumberVar y := {ledger.id}; y * 2", true)]
+    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y := Twice({ledger.id}); y", false)]
+    [InlineData(null, null, "Shared NumberVar y := {ledger.id} * 2; y", false)]
+    public async Task ATotalFollowsACustomFunctionOrLocalVariable(string? syntax, string? function, string net, bool computed)
+    {
+        var report = Table();
+        if (function != null) report = ReportDocument.Open(report).SetScript(new("", "Twice", syntax!, "Auto", function) { Kind = "Custom function" });
+        report = ReportDocument.Open(report).SetScript(new("", "Net", "Crystal", "Number", "{ledger.id}"));
+        report = Edit(report, true, new("", "NetSum", "@Net", "Sum"));
+        var doc = ReportDocument.Open(report);
+        report = doc.SetScript(new("", "Net", "Crystal", "Number", net) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Net").Ordinal });
+        report = Place(report, "", "Details", "Value", "#NetSum", 0, kind: "Running total");
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = Rows() }));
+
+        Assert.Equal(computed ? [] : ["#NetSum: print preview cannot compute this running total from a value that is set while the report prints."], printed.Warnings);
+        // Twice the ids 1 to 15, added one by one.
+        if (computed)
+            Assert.Equal(Enumerable.Range(1, 15).Select(id => (id * (id + 1)).ToString("N2", CultureInfo.InvariantCulture)),
+                RunningTotalPrintTests.Lines(printed.Pdf).Select(line => line[(line.IndexOf(' ') + 1)..]));
     }
 
     private static async Task<string[]> Print(byte[] report)

@@ -76,6 +76,7 @@ class Report {
     this.savesInProgress = 0;
     this.reset(bytes, layout, newClocks);
   }
+  get reportPath() { return this.uri.scheme === 'file' ? this.uri.fsPath : undefined; }
   static async open(uri, backup, token) {
     const sourcePath = await resolveTarget(uri.fsPath);
     let bytes, expected, committed, newClocks = [];
@@ -229,6 +230,9 @@ class Report {
   setRunningTotal(change, selection, epoch, token) {
     return this.structuralEdit({setRunningTotal:change}, epoch, token, change.scope, {...selection, scope:change.scope});
   }
+  setGroupOrder(change, epoch, token) {
+    return this.structuralEdit({setGroupOrder:change}, epoch, token, change.scope, {scope:change.scope, group:change.group});
+  }
   // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
   // the object selected in that scope, which stays selected when the command keeps it.
   setParameter(change, selection, epoch, token) {
@@ -236,6 +240,9 @@ class Report {
   }
   setObjectFormat(format, epoch, token) {
     return this.structuralEdit({setObjectFormat:format}, epoch, token);
+  }
+  setTextContent(content, epoch, token) {
+    return this.structuralEdit({setTextContent:content}, epoch, token, content.scope, {scope:content.scope, index:content.index});
   }
   setScript(script, epoch, token) {
     return this.structuralEdit({setScript:script}, epoch, token);
@@ -263,7 +270,7 @@ class Report {
       }
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
-      if (operation.setRunningTotal && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
+      if ((operation.setRunningTotal || operation.setGroupOrder) && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
         return undefined;
       let selection, undoSelection;
       // Applying a multiline caption can shift a later drawing or subreport's
@@ -424,18 +431,19 @@ class Report {
     return this.serial(async () => {
       const bytes = await this.previewBytes(token);
       capture?.(bytes);
-      if (!sqlServer && !sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
       const edits = JSON.stringify(ranges);
       if (Buffer.byteLength(edits) > MAX_OPTION_BYTES) throw new Error('Choose fewer range values.');
+      // The File Path and Name field prints it.
+      const file = this.reportPath ? ',"file":'+JSON.stringify(this.reportPath) : '';
       if (sqlServer) {
         // Validate a single JSON value before framing it beside host-only connection data.
         // Keep the original text so signed 64-bit account numbers survive unchanged.
         try { JSON.parse(rawJson); } catch { throw new Error('Enter valid JSON preview data.'); }
-        const request = Buffer.from('{"selection":'+JSON.stringify(sqlServer)+',"ranges":'+edits+',"data":'+rawJson+'}');
+        const request = Buffer.from('{"selection":'+JSON.stringify(sqlServer)+',"ranges":'+edits+file+',"data":'+rawJson+'}');
         return run('print-sqlserver', bytes, request, token);
       }
       const source = sqlitePath ? '"path":'+JSON.stringify(sqlitePath)+',' : '';
-      const request = Buffer.from('{'+source+'"ranges":'+edits+',"data":'+rawJson+'}', 'utf8');
+      const request = Buffer.from('{'+source+'"ranges":'+edits+file+',"data":'+rawJson+'}', 'utf8');
       const command = useSavedRows ? 'print-saved' : sqlitePath ? 'print-sqlite' : 'print-with-ranges';
       return run(command, bytes, request, token);
     });
@@ -459,7 +467,7 @@ class Report {
         if (!grid) throw new Error('Choose a cross-tab to preview.');
         formatIndex = grid.formatIndex;
       }
-      return run(command, await this.previewBytes(), {id, data, measure, formatIndex});
+      return run(command, await this.previewBytes(), {id, data, measure, formatIndex, file: command === 'preview-row' ? this.reportPath : undefined});
     });
   }
   dispose() { this.panel = undefined; }

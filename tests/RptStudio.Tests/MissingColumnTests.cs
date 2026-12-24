@@ -178,6 +178,23 @@ public sealed class MissingColumnTests
         Assert.Contains("no column for Sales.Country.", Assert.Single(printed.Warnings));
     }
 
+    // The chart sums the formula @Digit over a column with the same name.
+    [Fact]
+    public void AChartOverAFormulaAndItsNamesakeNamesTheColumn()
+    {
+        byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ScriptChartSeries.rpt"));
+        using var input = new MemoryStream(file);
+        var report = RptParser.Parse(input).Report!;
+        var layout = ReportDocument.Open(file).Layout;
+        PrintChartFields.Apply(report, layout);
+        report.Fields.Add(new DatabaseField { Name = "Sales.Digit", TableName = "Sales", ColumnName = "Digit", DataType = "String" });
+        var chart = report.Sections.SelectMany(s => s.Objects).OfType<ChartObject>().Single();
+        Assert.Equal("@Digit", chart.SeriesField);
+        chart.CategoryFields[0] = "Digit";
+        var data = PrintData.Read(JsonDocument.Parse("""[{"Sales.Region":"North","Sales.Quarter":"Q1","Sales.Amount":1,"Sales.Country":"Norway"}]""").RootElement, report);
+        Assert.Contains("no column for Sales.Digit.", Assert.Single(PrintMissingColumns.Warnings(report, layout, data, declared: false, savedSelection: false)));
+    }
+
     [Theory]
     [InlineData("""[{"B.Amount":1,"A.Region":"North"}]""", true)]
     [InlineData("""[{"A.Amount":1,"A.Region":"North"}]""", false)]

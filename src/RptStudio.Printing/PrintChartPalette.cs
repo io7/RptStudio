@@ -48,7 +48,7 @@ internal static class PrintChartPalette
             if (section is (SectionType.ReportHeader or SectionType.ReportFooter) &&
                 columnCharts.Any(o => o.Name == chart.Name && o.Bounds == chart.Bounds) &&
                 ApplyUserDefined(report, plot, rows, selected, chart,
-                    RdlConverter.SubreportRdlName("", field), RdlConverter.SubreportRdlName("", chart.SeriesField)))
+                    Name(field), Name(chart.SeriesField)))
             {
                 changed = true;
                 continue;
@@ -56,10 +56,12 @@ internal static class PrintChartPalette
             if (section != SectionType.ReportHeader || chart.CategoryConditions is not [GroupCondition.Monthly] ||
                 !string.IsNullOrWhiteSpace(report.RecordSelectionFormula)) continue;
 
-            changed |= ApplyMonthly(plot, rows, chart, RdlConverter.SubreportRdlName("", field),
-                RdlConverter.SubreportRdlName("", chart.SeriesField));
+            changed |= ApplyMonthly(plot, rows, chart, Name(field),
+                Name(chart.SeriesField));
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
+
+        string Name(string field) => PrintFieldNames.OfChart(report, field);
     }
 
     // A field beside the plot gives a report header a table of its own.
@@ -126,9 +128,12 @@ internal static class PrintChartPalette
             Source(set, rows, Stored(set, category)) is not { } key ||
             Source(set, rows, Stored(set, amount)) is not { } value) return false;
 
-        var group = report.Groups.FirstOrDefault(g => RdlConverter.SubreportRdlName("", g.FieldName) == category);
+        var group = report.Groups.FirstOrDefault(g => PrintFieldNames.OfChart(report, g.FieldName) == category);
         var condition = chart.CategoryConditions is [var own] && own != GroupCondition.EachValue
             ? own : group?.Condition ?? GroupCondition.EachValue;
+        // Named groups have an order of their own, both in a chart on the group and in one on the group's field.
+        string PrintName(string field) => PrintFieldNames.Own(report, field) ?? RdlConverter.SubreportRdlName("", field.StartsWith('@') ? field[1..] : field[(field.IndexOf('.') + 1)..]);
+        if (report.Groups.Any(g => PrintGroupOrders.For(g) is { } named && (g == group || PrintName(named.Field) == category))) return false;
         if (group != null && (group.SortOrderFormula != null ||
             group.SortOrder is not (GroupSortOrder.Ascending or GroupSortOrder.Descending))) return false;
 

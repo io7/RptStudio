@@ -22,6 +22,7 @@ internal sealed class ControlRecord
     public int? FormulaOrdinal { get; private set; }
     internal int? SummarySlot { get; private set; }
     internal int? SpecialFieldSlot { get; private set; }
+    internal int? OlderSpecialFieldSlot { get; private set; }
     internal int? RunningTotalSlot { get; private set; }
     internal (byte Pool, int Slot)? GridField { get; private set; }
     public required string Id { get; init; }
@@ -48,6 +49,7 @@ internal sealed class ControlRecord
     private Location header, placement;
     private Location? textLineLimit;
     private Location paragraphCount;
+    internal int? ParagraphCount { get; private set; }
     internal int? TextMaxLines { get; private set; }
     internal NativeShapeGeometry? Shape { get; private set; }
     internal NativeDrawingStyle? Drawing { get; private set; }
@@ -193,6 +195,9 @@ internal sealed class ControlRecord
                 // including both ordinals, when switching between compatible placed fields.
                 if (wrapper.Tag == 159 && n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
                     record.BindingTailAt = afterHeader;
+                // Crystal 10 ends a special field's placement after the first of its two ordinals.
+                if (wrapper.Tag == 159 && n > 0 && inner.Data.AsSpan(tail) is [3, var firstHi, var firstLo, 0, 0, 0, 0])
+                    record.OlderSpecialFieldSlot = (firstHi << 8) | firstLo;
                 // The placement stores its field manager pool and ordinal twice.
                 if (n > 0 && inner.Data.AsSpan(tail) is [var pool, var hi, var lo, 0, 0, 0, 0, 0, 0, var endHi, var endLo, var endPool] &&
                     pool == endPool && hi == endHi && lo == endLo)
@@ -214,6 +219,7 @@ internal sealed class ControlRecord
                     record.Caption = PlainCaption.Read(bytes, chunks, i, end, id, inner.ReadInt16BE(afterHeader + 8));
                     if (record.Caption == null && !cell) record.TextElements = NativeTextElement.Read(bytes, chunks, record);
                     record.paragraphCount = new(location.Offset + afterHeader + 8, location.Mask);
+                    record.ParagraphCount = inner.ReadInt16BE(afterHeader + 8);
                 }
                 int limit = inner.ReadInt32BE(afterHeader + 4);
                 if (limit >= 0)

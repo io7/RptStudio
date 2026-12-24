@@ -5,7 +5,7 @@ export function createInspector({
   previewSummaries, canvasItems, outlineItems, sectionsByObject, objectList,
   boundsOf, isDiagonal, currentText, formatCaption, drawingRefusal,
   design, post, read, setDocument, operation, renderReport, updateActions, updateSave, notify,
-  setCaption, editSubreport, openFormat, openSubreportLinks
+  setCaption, editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText
 }) {
   function addGridInspector(obj, properties) {
     const values = grids.get(obj.id) ?? obj.crossTab.options;
@@ -235,8 +235,7 @@ export function createInspector({
     panel.append(element("legend", "Font"));
     const family = element("input"), choices = element("datalist"), size = element("input");
     choices.id = "report-fonts";
-    const families = new Set(["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", font.family]);
-    for (const section of state.layout.sections) for (const object of section.objects) if (object.fontName) families.add(object.fontName);
+    const families = new Set([...reportFonts(state.layout), font.family]);
     for (const name of [...families].sort()) { const option = element("option"); option.value = name; choices.append(option); }
     family.setAttribute("list", choices.id); family.maxLength = 128; family.value = font.family;
     size.type = "number"; size.min = 1; size.max = 255; size.step = obj.wholePointFont ? 1 : .05; size.value = font.size;
@@ -274,16 +273,29 @@ export function createInspector({
     argument.step = "1";
     argument.required = true;
     argumentLabel.append(argumentCaption, argument);
+    const weightLabel = element("label", "Weight field"), weight = element("select");
+    for (const source of sources.filter(s => s.numeric)) weight.append(new Option(source.source, source.source));
+    weightLabel.append(weight);
+    // A percentage divides by the total for the whole report or for a group outside this one.
+    const showLabel = element("label", "Show as"), show = element("select");
+    show.append(new Option("Value", ""), new Option("Percentage of the report total", "Report"));
+    for (const outer of layout.groups.filter(g => g.level < group.level))
+      show.append(new Option("Percentage of the total for each " + outer.label, outer.id));
+    showLabel.append(show);
     const selected = () => layout.summaryFunctions[functionSelect.selectedIndex];
+    const percentage = () => !showLabel.hidden && show.value;
     const refreshFields = () => {
       const previous = field.value;
       field.replaceChildren();
       const fn = selected();
-      for (const source of sources.filter(s => s.numeric || !fn.numericOnly))
-        field.append(element("option", source.source));
+      for (const source of sources.filter(s => s.numeric || !fn.numericOnly || fn.textAndDates && s.textOrDate))
+        field.append(new Option(source.source, source.source));
       if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
-      const kind = fn.argument;
+      weightLabel.hidden = weight.disabled = fn.argument !== "Weight";
+      const kind = weight.disabled ? fn.argument : null;
       argumentLabel.hidden = argument.disabled = !kind;
+      showLabel.hidden = show.disabled = !fn.canBePercentage || !group.canAddSummary;
+      if (reportTotal) reportTotal.disabled = Boolean(percentage());
       argumentCaption.textContent = kind === "Rank" ? "Rank" : "Percentile (0–100)";
       if (kind && argument.dataset.kind !== kind) {
         argument.dataset.kind = kind;
@@ -292,8 +304,7 @@ export function createInspector({
         argument.value = kind === "Rank" ? "2" : "50";
       }
     };
-    functionSelect.onchange = refreshFields;
-    refreshFields();
+    functionSelect.onchange = show.onchange = refreshFields;
     operationLabel.append(functionSelect);
     fieldLabel.append(field);
     const addButton = (text, wholeReport) => {
@@ -301,17 +312,21 @@ export function createInspector({
       button.type = "button";
       button.onclick = () => {
         const fn = selected();
-        if (fn.argument && !argument.reportValidity()) return;
+        if (!argument.disabled && !argument.reportValidity()) return;
         const summary = {groupId:group.id, field:field.value, function:fn.name};
-        if (fn.argument) summary.parameter = Number(argument.value);
+        if (!argument.disabled) summary.parameter = Number(argument.value);
+        if (!weight.disabled) summary.secondaryField = weight.value;
         if (wholeReport) summary.wholeReport = true;
+        else if (percentage()) summary.percentageOf = percentage();
         operation(() => editorHost.insertSummary(summary));
       };
       return button;
     };
-    panel.append(operationLabel, fieldLabel, argumentLabel);
+    panel.append(operationLabel, fieldLabel, argumentLabel, weightLabel, showLabel);
     if (group.canAddSummary) panel.append(addButton("Add summary", false));
-    if (layout.canSummarizeReport) panel.append(addButton("Add report total", true));
+    const reportTotal = layout.canSummarizeReport ? addButton("Add report total", true) : null;
+    if (reportTotal) panel.append(reportTotal);
+    refreshFields();
     properties.append(panel);
   }
 
@@ -334,8 +349,9 @@ export function createInspector({
       properties.append(label, interval);
     } else if (group.interval) properties.append(element("p", "Interval · " + group.interval));
     if (!group.canEditOrder) {
-      const order = {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
-      properties.append(element("p", "Group order (read-only): " + order));
+      properties.append(element("p", (group.canSetOrder ? "Group order: " : "Group order (read-only): ") + groupOrderText(group)));
+      for (const named of group.order === "Specified" ? group.orderDetails?.named ?? [] : [])
+        properties.append(element("p", named.name, "group-order-name"));
     } else {
       const panel = element("fieldset", undefined, "group-order");
       panel.append(element("legend", "Group order"));
@@ -355,6 +371,14 @@ export function createInspector({
       }
       properties.append(panel);
     }
+    if (group.canSetOrder) {
+      const change = element("button", "Specified order or formula…");
+      change.type = "button";
+      change.id = "group-order-change";
+      change.disabled = state.preview;
+      change.onclick = () => openGroupOrder(group);
+      properties.append(change);
+    }
     if ((group.canAddSummary || layout.canSummarizeReport && layout.summaryFunctions.length) && editorHost?.insertSummary && !state.preview)
       addGroupSummary(properties, group);
     const header = group.headerSection >= 0 ? layout.sections[group.headerSection] : undefined;
@@ -370,6 +394,11 @@ export function createInspector({
     const format = element("button",formatCaption(obj));
     format.type = "button"; format.id = "open-object-format";
     format.onclick = () => openFormat(obj, format); panel.append(format);
+    if (obj.canFormatText && !state.preview) {
+      const edit = element("button", obj.editable ? "Edit Formatted Text…" : "Edit Text Object…");
+      edit.type = "button"; edit.id = "open-text-object";
+      edit.onclick = () => openTextObject(obj, edit); panel.append(edit);
+    }
     if (obj.textElements?.length) {
       const group = element("div", undefined, "text-element-tools");
       const label = element("label", "Text element ");

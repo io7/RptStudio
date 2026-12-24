@@ -142,12 +142,43 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange[]? SetSubreportLinks { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateObjectFormat? SetObjectFormat { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateTextContent? SetTextContent { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePrintDateAndTime? SetPrintDateAndTime { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateParameterChange? SetParameter { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateNewRunningTotal? InsertRunningTotal { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalChange? SetRunningTotal { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateGroupOrderChange? SetGroupOrder { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
+}
+
+// The order of an existing group: Ascending, Descending, Specified (named groups) or Formula.
+[DataContract]
+internal sealed class TemplateGroupOrderChange
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public string Group { get; set; } = "";
+    [DataMember] public string Order { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public TemplateGroupOrderDetails? Details { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateGroupOrderDetails
+{
+    [DataMember(EmitDefaultValue = false)] public TemplateNamedGroup[]? Named { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Others { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? OthersName { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Formula { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Syntax { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateNamedGroup
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Operator { get; set; } = "Equal";
+    [DataMember] public string Value { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public string? To { get; set; }
 }
 
 [DataContract]

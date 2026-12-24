@@ -103,8 +103,9 @@ internal sealed class NativeCrossTabEdit
 
     internal void Change(IReadOnlyDictionary<string, string> changes, SortedDictionary<int, (int Size, byte[] Data)> replacements)
     {
-        var next = CrossTabCalculation.Find(changes.GetValueOrDefault(Operation, current.Function))
-            ?? throw new ArgumentException("Choose an available calculation for the cross-tab.");
+        string chosen = changes.GetValueOrDefault(Operation, current.Function);
+        var next = CrossTabCalculation.Find(chosen)
+            ?? throw new ArgumentException(CrossTabCalculation.Refusal(chosen, "Choose an available calculation for the cross-tab."));
         if (!next.UsesRank && changes.ContainsKey(Rank) || !next.UsesPercentile && changes.ContainsKey(Percentile))
             throw new ArgumentException("This calculation does not use the supplied rank or percentile.");
         int n = next.UsesRank ? Parameter(Rank, current.UsesRank ? summary.Parameter : 1, 1, ushort.MaxValue) :

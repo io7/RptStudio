@@ -10,7 +10,7 @@ internal static class SavedPreviewData
 {
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
-        using var config = new Config().WithFuelConsumption(true);
+        using var config = FormulaEngine.LimitedConfig();
         var engine = new Engine(config);
         using var wasm = typeof(SavedPreviewData).Assembly.GetManifestResourceStream("RptStudio.SavedRows.wasm")!;
         return (engine, Module.FromStream(engine, "saved report rows", wasm));
@@ -32,6 +32,8 @@ internal static class SavedPreviewData
         {
             writer.WriteStartObject();
             PrintData.WriteRefreshSettings(writer, previous, includeSubreportParameters: true);
+            // The report does not say when Crystal read them.
+            default(DataClock).Write(writer);
 
             if (targets.Length > 0)
             {

@@ -80,6 +80,12 @@ internal static class ObjectPropertySheet
         }
         if (obj.PictureId != null && layout.Pictures.TryGetValue(obj.PictureId, out var image))
         {
+            if (image.Ole is { } ole)
+            {
+                Add("OleStorage", tab, "Stored as", ole.Linked ? "Linked object" : "Embedded object");
+                Add("OleType", tab, "Object type", ole.Type);
+                if (ole.Linked) Add("OleSource", tab, "Linked file", ole.Source ?? "Not readable");
+            }
             Add("ImageType", tab, "Stored preview", image.StoredMimeType ?? "Unavailable");
             if (image.Size is { } size)
             {

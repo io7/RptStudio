@@ -18,6 +18,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private readonly IServiceProvider site;
     private readonly TemplateView surface;
     private string moniker = "";
+    // The file that the report was opened from or last saved as, for its File Path and Name field.
+    private string? ReportPath => moniker.Length == 0 ? null : moniker;
     private string sourcePath = "";
     // Undo closures keep the deterministic design revision. The committed bytes also
     // contain the clocks from the last successful disk write.
@@ -39,7 +41,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, CaptureRevision, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, InspectTextAsync, SetTextContent, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, SetGroupOrder, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -123,7 +125,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), grid, json, measure).ConfigureAwait(false);
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
-        await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);
+        await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json, ReportPath).ConfigureAwait(false);
 
     private Task<string> CheckSuppressAsync(string id, string formula) =>
         EngineClient.CheckSuppressAsync(Working, id, formula);
@@ -136,7 +138,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         System.Threading.CancellationToken token)
     {
         var bytes = await PreviewBytesAsync().ConfigureAwait(false);
-        var result = await EngineClient.PrintAsync(bytes, json, ranges, sqlitePath, useSavedRows, sqlServer, token).ConfigureAwait(false);
+        var result = await EngineClient.PrintAsync(bytes, json, ranges, sqlitePath, useSavedRows, sqlServer, ReportPath, token).ConfigureAwait(false);
         result.Source = bytes;
         return result;
     }
@@ -337,6 +339,19 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private async Task<TemplatePropertySheet> InspectFormatAsync(TemplateFormatTarget target) =>
         await EngineClient.InspectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), target).ConfigureAwait(false);
 
+    private async Task<TemplateTextEditor> InspectTextAsync(TemplateTextTarget target) =>
+        await EngineClient.InspectTextAsync(await PreviewBytesAsync().ConfigureAwait(false), target).ConfigureAwait(false);
+
+    // Returns null, or the engine's message for the dialog.
+    private string? SetTextContent(TemplateTextContent content)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, textContent: content), null,
+            formatIndex: content.Index, focusOutline: false, reportError: message => error = message);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
     private async Task<string> CheckObjectFormatAsync(TemplateObjectFormat change)
     {
         change.AllowDiagonalLines = surface.Extended;
@@ -413,6 +428,15 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, runningTotalChange: change),
             keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
             reportError: message => error = message, skipIfUnchanged: true);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
+    private string? SetGroupOrder(TemplateGroupOrderChange change)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, groupOrder: change),
+            null, selectGroup: change.Group, focusOutline: false, reportError: message => error = message, skipIfUnchanged: true);
         return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
     }
 

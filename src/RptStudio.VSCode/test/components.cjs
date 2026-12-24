@@ -1,14 +1,18 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
 const {testCanvas} = require('./authoring.cjs');
 const {testLinkedSubreport} = require('./linked-subreport.cjs');
 const {testSubreportNames} = require('./subreport-names.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
+const {testPrintJob} = require('./print-job.cjs');
+const {installPrintService} = require('./print-service.cjs');
 const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
+const {testGroupOrder} = require('./group-order.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testCrossTabLevels} = require('./cross-tab-handoff.cjs');
 const {testScripts} = require('./report-scripts.cjs');
@@ -28,6 +32,7 @@ const {testStringRange} = require('./string-range.cjs');
 const {testMultiValueParameters} = require('./multi-value-parameters.cjs');
 const {testLegacyFields, testUpgradeCopy} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
+const {testOleObjects} = require('./ole-objects.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
 const {testInspectorLayout} = require('./inspector-layout.cjs');
 const {getSavedRowsFixture,getSavedSubreportFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
@@ -39,6 +44,7 @@ const {testEmbeddedGroupDrawings} = require('./embedded-group-drawings.cjs');
 const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
 const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testTextElements} = require('./text-elements.cjs');
+const {testFormattedText} = require('./formatted-text.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 const {testParameterFields} = require('./parameter-fields.cjs');
 const {testParameterLists} = require('./parameter-lists.cjs');
@@ -46,10 +52,11 @@ const {testRunningTotal} = require('./running-totals.cjs');
 const {testDatabaseFields} = require('./database-fields.cjs');
 const {testAlignObjects} = require('./align-objects.cjs');
 const {testKeyboardAndHistory} = require('./keyboard-history.cjs');
+const {testObjectLooks} = require('./object-looks.cjs');
 
-const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
-  'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt',
+const fixtures = ['PaperEdgePortrait.rpt','PaperEdgeLandscape.rpt','PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
+  'ObjectLooks.rpt','LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','EmbeddedPrintCounter.rpt','Legacy85Upgrade.rpt',
+  'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt','OleObjects.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
@@ -59,6 +66,9 @@ const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCusto
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
 
+// Every desktop run on Linux and macOS gets the stand-in print service, so that no test can reach a printer.
+let service;
+
 async function exercise(session) {
   const {page, report:sample, openFile, closeFile, saveFile} = session;
   const workspace = path.dirname(sample);
@@ -66,17 +76,23 @@ async function exercise(session) {
   const shard = process.env.RPTSTUDIO_DESKTOP_SHARD || 'all';
   // A local run of one editor command: RPTSTUDIO_DESKTOP_SHARD=align.
   if (shard === 'align') return testAlignObjects(session, path.join(workspace, 'CustomerStatement.rpt'));
+  if (shard === 'looks') return testObjectLooks(session, path.join(workspace, 'ObjectLooks.rpt'));
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
   if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
+  if (shard === 'printjob') return testPrintJob(session, workspace, service);
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
   if (shard === 'crosstab') return testCrossTabLevels(session, path.join(workspace, 'CrossTabSales.rpt'));
+  if (shard === 'ole') return testOleObjects(session, workspace);
+  if (shard === 'text') { await testTextElements(session, workspace); return testFormattedText(session, workspace); }
   if (shard === 'chart') return testChartExpert(session, report);
   if (shard === 'parameters') { await testParameterFields(session, sample); return testParameterLists(session, sample); }
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
+    await testFormattedText(session, workspace);
     await testLegacyFields(session, workspace);
     await testUpgradeCopy(session, workspace);
     await testOlapGrid(session, workspace);
+    await testOleObjects(session, workspace);
     await testBlankReport(session, workspace);
     await testNewSqliteReport(session, workspace);
     await testSqlServer(session, workspace);
@@ -106,6 +122,7 @@ async function exercise(session) {
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testAlignObjects(session,path.join(workspace,'CustomerStatement.rpt'));
+  await testObjectLooks(session,path.join(workspace,'ObjectLooks.rpt'));
   await testKeyboardAndHistory(session,sample);
   await testInsertGroup(session,workspace);
   await testCrossTabLevels(session,path.join(workspace,'CrossTabSales.rpt'));
@@ -116,7 +133,9 @@ async function exercise(session) {
   await testParameterLists(session,sample);
   await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));
   await testFormulaGroup(session,workspace);
+  await testGroupOrder(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
+  await testPrintJob(session, workspace, service);
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));
   await testLinkedPrinting(session,path.join(workspace,'ProductCatalog.rpt'),path.join(workspace,'LinkedProducts.json'));
   await testLinkedSubreport(session,path.join(workspace,'LinkedSubreport.rpt'),path.join(workspace,'LinkedSubreport.json'),path.join(workspace,'LinkSources.rpt'));
@@ -244,6 +263,11 @@ async function exercise(session) {
 }
 async function main() {
   const subreport = await getSavedSubreportFixture();
-  await smoke(exercise, [...fixtures,await getSavedRowsFixture(),subreport]);
+  const inputs = [...fixtures,await getSavedRowsFixture(),subreport];
+  if (process.platform === 'win32') return smoke(exercise, inputs);
+  service = await installPrintService(await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-print-service-')));
+  Object.assign(process.env, service.env);
+  try { await smoke(exercise, inputs); }
+  finally { await fs.rm(service.folder, {recursive:true,force:true}); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -29,6 +29,8 @@ internal sealed class ReportDefinitionPart
     public Dictionary<string, int> GroupIntervals { get; } = [];
     // The interval each group of the report model groups by, by group id.
     internal Dictionary<string, string> GroupConditions { get; } = [];
+    // The records of the groups that can get another order, by their place in Records.
+    internal Dictionary<string, (int Record, NativeGroupCondition Condition, int? SortOffset)> GroupOrderRecords { get; } = [];
     public Dictionary<string, int> RecordSortOrders { get; } = [];
     public bool HasSavedRecords { get; init; }
     internal bool HasSubreportRepair { get; private init; }
@@ -50,7 +52,7 @@ internal sealed class ReportDefinitionPart
         if (control.Reference?.StartsWith('@') == true)
             return Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 0 &&
                 f.Name.Equals(control.Reference[1..], StringComparison.OrdinalIgnoreCase))?.ResultCode;
-        return ReportFields.ClockField(control.SpecialFieldSlot, control.Reference)?.Type ??
+        return ReportFields.SpecialFunction(control.SpecialFieldSlot, control.Reference)?.Type ??
             ReportFields.GridType(control.GridField) ?? DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type ??
             ReportFields.LinkSources.FirstOrDefault(f => f.Source.Equals(control.Reference, StringComparison.OrdinalIgnoreCase))?.Type;
     }
@@ -205,7 +207,10 @@ internal sealed class ReportDefinitionPart
         {
             var wrapper = Records[control.Start];
             if (box.Width != control.Bounds.Width || box.Height != control.Bounds.Height)
-                NativePictureFormat.Read(this, control)?.Resize(bytes, control.Bounds, box);
+            {
+                if (NativePictureFormat.Read(this, control) is { } picture) picture.Resize(bytes, control.Bounds, box);
+                else NativePictureFormat.ResizeObject(this, control, bytes, box);
+            }
             if (control.SetBounds(bytes, wrapper, box) is { } resized)
                 replacements.Add(wrapper.StreamOffset, (wrapper.StreamOffset + 8 + wrapper.Data.Length, output => output.Write(resized)));
         }

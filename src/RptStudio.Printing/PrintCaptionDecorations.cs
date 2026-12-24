@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Reporting.Rdl;
@@ -8,8 +9,10 @@ using UglyToad.PdfPig;
 
 namespace RptStudio.Printing;
 
-internal sealed class PrintCaptionDecorations
+internal sealed partial class PrintCaptionDecorations
 {
+    [GeneratedRegex(@"^(.+)_Line\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex LineOfText();
     private const string Tag = "RptStudioStrike";
     internal const string MarkStart = "=\"" + Tag;
     private readonly string prefix = Tag + Guid.NewGuid().ToString("N");
@@ -21,17 +24,23 @@ internal sealed class PrintCaptionDecorations
         var labels = layout.Sections.SelectMany(section => section.Objects).Where(o => o.Name.Length > 0).ToArray();
         var names = labels.Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
-        var mixed = labels.Where(o => o.TextElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
+        var mixed = labels.Where(o => o.PrintedElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
                 (e.Font.Strikeout || e.FontRules.Any(r => r.Property == "Strikeout"))) == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
-        if (names.Count == 0 && mixed.Count == 0) return rdl;
+        // PrintTextElements writes this for a run with both decorations.
+        const string both = "text-decoration:overline";
+        if (names.Count == 0 && mixed.Count == 0 && !rdl.Contains(both, StringComparison.Ordinal)) return rdl;
+        var own = labels.Where(obj => obj.Kind is "Text" or "Field" or "Field heading").Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         foreach (var box in doc.Descendants(ns + "Textbox"))
         {
             string name = (string?)box.Attribute("Name") ?? "";
-            bool perRun = mixed.Contains(name);
-            if (!perRun && !names.Contains(name)) continue;
+            // The converter divides a text with lines in several fonts and copies each text for an empty result: Text1_Line2_NoRows.
+            string text = PrintTextElements.IsForEmptyResult(box) ? name[..^PrintTextElements.NoRows.Length] : name;
+            if (!own.Contains(text) && LineOfText().Match(text) is { Success: true } line) text = line.Groups[1].Value;
+            bool perRun = mixed.Contains(text) || box.Element(ns + "Value")?.Value.Contains(both, StringComparison.Ordinal) == true;
+            if (!perRun && !names.Contains(text)) continue;
             var bookmark = box.Element(ns + "Bookmark")?.Value;
             var original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";
             box.SetElementValue(ns + "Bookmark", $"=\"{prefix}{(perRun ? 'R' : 'T')}\" & ({original})");
@@ -40,7 +49,7 @@ internal sealed class PrintCaptionDecorations
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    internal async Task Apply(Report report, Pages pages, PrintSubreportEdges? edges = null)
+    internal async Task Apply(Report report, Pages pages, PrintSubreportEdges? edges = null, PrintObjectLooks? looks = null)
     {
         // The RDL text style has a single decoration. A caption with both marks keeps its
         // underline and takes only the strike vectors from the same PDF renderer and layout.
@@ -58,7 +67,8 @@ internal sealed class PrintCaptionDecorations
                     if (box.Bookmark?.StartsWith(prefix, StringComparison.Ordinal) != true) continue;
                     bool perRun = box.Bookmark[prefix.Length] == 'R';
                     box.Bookmark = box.Bookmark.Length == prefix.Length + 1 ? null! : box.Bookmark[(prefix.Length + 1)..];
-                    if (box is PageTextHtml html)
+                    var text = looks?.TurnOf(box)?.Text as PageText ?? box;
+                    if (text is PageTextHtml html)
                     {
                         await html.Build(pages.G);
                         foreach (var run in html.OfType<PageText>())
@@ -72,13 +82,13 @@ internal sealed class PrintCaptionDecorations
                             Decorate(box, run, page, ink);
                         }
                     }
-                    else if (!perRun) Decorate(box, box, page, ink);
+                    else if (!perRun) Decorate(box, text, page, ink);
                 }
                 if (ink.Count == 0) continue;
                 strokes.AddPage(page);
                 owners.Add(ink);
             }
-            if (owners.Count > 0) await AddStrokes(report, strokes, owners, edges);
+            if (owners.Count > 0) await AddStrokes(report, strokes, owners, edges, looks);
         }
     }
 
@@ -108,10 +118,10 @@ internal sealed class PrintCaptionDecorations
         page.AddObject(copy);
     }
 
-    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners, PrintSubreportEdges? edges)
+    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners, PrintSubreportEdges? edges, PrintObjectLooks? looks)
     {
         using var buffer = new MemoryStreamGen();
-        await PdfCulture.Write(() => report.RunRenderPdf(buffer, strokes));
+        await PdfCulture.Write(() => PrintPdf.WritePages(report, buffer, strokes));
         var stream = buffer.GetStream();
         stream.Position = 0;
         using var pdf = PdfDocument.Open(stream, new ParsingOptions { ClipPaths = true });
@@ -139,6 +149,7 @@ internal sealed class PrintCaptionDecorations
                 items.InsertRange(items.IndexOf(box) + 1, after);
                 if (edges != null)
                     foreach (var line in after) edges.CopyMark(box, line);
+                foreach (var line in after) looks?.TurnWith(box, line);
             }
         }
     }

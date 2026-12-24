@@ -52,9 +52,14 @@ internal static class NativeGroupRecords
     {
         // Crystal records one field dependency in its generated order formula. Both possible
         // results are 2 for an ordinary group: the direction itself is in the group condition.
-        string formula = $"if IsNull ({{{field.Source}}})\r\nthen 2\r\nelse 2";
-        var body = Frame(118, [..Value(name, 6, 8, 8), ..UInt16(1), ..Reference(field.Source, field.Pool, field.Slot),
-            ..String(formula), 5, 0, ..UInt16(1), ..new byte[16]]);
+        return OrderFormula(field.Source, field.Pool, field.Slot, name, $"if IsNull ({{{field.Source}}})\r\nthen 2\r\nelse 2", comparesText: false);
+    }
+
+    internal static byte[] OrderFormula(string source, byte pool, int slot, string name, string formula, bool comparesText)
+    {
+        // The options hold a mark that a formula compares texts, which the conditions of named groups can do.
+        var body = Frame(118, [..Value(name, 6, 8, 8), ..UInt16(1), ..Reference(source, pool, slot),
+            ..FormulaString.Native(formula), 5, 0, ..UInt16(1), ..new byte[7], (byte)(comparesText ? 1 : 0), ..new byte[8]]);
         return Frame(119, [..body, ..Int32(0)]);
     }
 
@@ -64,12 +69,18 @@ internal static class NativeGroupRecords
     }
 
     // The trailing word names the summary's group, 1 the outermost. Level -1 stores 0, the whole report.
-    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0)
+    // A percentage also names the group whose total it divides by, 0 the whole report. A weighted average names its weight
+    // field as the second field.
+    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function, int parameter = 0, int? shareOf = null,
+        NativeDatabaseFields.Field? weight = null)
     {
-        // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
-        NativeDatabaseFields.StorageType resultType = function.Operation is 6 or 9 ? new(4, 4, 4) : new(6, 8, 8);
+        // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number. In reports saved by
+        // Crystal, a minimum or maximum of text or dates has the type, width and byte length of its field.
+        var resultType = function.Operation is 6 or 9 ? new(4, 4, 4) :
+            function.TextAndDates && measure.NativeType is { IsTextOrDate: true } own ? own : new NativeDatabaseFields.StorageType(6, 8, 8);
         var definition = new NativeSummaryDefinition("", function.Operation, parameter,
-            NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)).Encode(resultType);
+            NativeSummaryDefinition.Reference.Database(measure),
+            weight == null ? new("", 0, ushort.MaxValue) : NativeSummaryDefinition.Reference.Database(weight)) { ShareOf = shareOf }.Encode(resultType);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }
 

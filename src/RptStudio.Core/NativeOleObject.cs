@@ -1,0 +1,281 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+using OpenMcdf;
+
+namespace RptStudio.Core;
+
+// What an "Embedding N" storage says about its own object. The storage is untrusted input that another
+// program wrote. RptStudio copies a few named fields of it, with a limit on each, and shows them as text.
+// It never starts a program, loads the object's class, opens the linked file or looks inside nested storages.
+//
+// Layouts: [MS-OLEDS] 2.3.3 (\1Ole), 2.3.4 (\2OlePres000) and 2.3.8 (\1CompObj), and [MS-OSHARED] 2.3.7.3,
+// 2.3.7.5 and 2.3.7.8 for the monikers that name a linked file. Linked objects that Crystal 10.2 and 14.0 stored match them.
+internal sealed record NativeOleObject(bool Linked, string? Type, string? Source)
+{
+    private const int MaxLinkStream = 256 * 1024, MaxTypeStream = 4096, MaxPath = 32767, MaxShown = 260;
+    private const int MaxPresentations = 8, MaxMonikers = 8;
+    private const int Content = 1, Thumbnail = 2, Icon = 4, Printed = 8; // Aspects
+    private static readonly Guid StandardLink = new("00000300-0000-0000-c000-000000000046");
+    private static readonly Guid FileMoniker = new("00000303-0000-0000-c000-000000000046");
+    private static readonly Guid ItemMoniker = new("00000304-0000-0000-c000-000000000046");
+    private static readonly Guid CompositeMoniker = new("00000309-0000-0000-c000-000000000046");
+
+    internal static NativeOleObject Read(Storage storage, Guid type, ref int read)
+    {
+        var link = new Cursor(Load(storage, "\u0001Ole", MaxLinkStream, ref read));
+        bool valid = link.Int32() == 0x02000001;
+        bool linked = valid && (link.Int32() & 1) != 0 || type == StandardLink;
+        string? source = null;
+        if (linked && valid)
+        {
+            link.Take(8); // Update option and a reserved field
+            Moniker(ref link); // Reserved, to be ignored
+            string? relative = Moniker(ref link);
+            source = Moniker(ref link) ?? relative;
+        }
+        return new(linked, Shown(UserType(Load(storage, "\u0001CompObj", MaxTypeStream, ref read))), Shown(source));
+    }
+
+    /// <summary>
+    /// The first stored presentation that the editors and the PDF can draw, as a complete BMP file. An object can store
+    /// its content, an icon and a thumbnail. The first one says which of them it shows, so another kind never stands in.
+    /// </summary>
+    internal static byte[]? Presentation(Storage storage, int maxSize, ref int read, out string? problem)
+    {
+        problem = null;
+        int? shown = null;
+        for (int i = 0; i < MaxPresentations; i++)
+        {
+            if (!storage.TryOpenStream(FormattableString.Invariant($"\u0002OlePres{i:000}"), out var stream)) continue;
+            byte[] bytes;
+            bool tooLarge = stream.Length > maxSize - read;
+            using (stream)
+            {
+                bytes = new byte[(int)Math.Min(stream.Length, tooLarge ? 512 : int.MaxValue)]; // The start is enough for the aspect
+                stream.ReadExactly(bytes);
+                if (!tooLarge) read += bytes.Length;
+            }
+            var data = new Cursor(bytes);
+            int marker = data.Int32();
+            if (marker == 0 && !data.Failed) continue; // A cache entry without a picture
+            int format = marker is -1 or -2 ? data.Int32() : 0;
+            if (marker is not (-1 or -2)) data.Take(marker);
+            // The size of the target device counts its own four bytes.
+            data.Take(data.Int32() - 4);
+            int aspect = data.Int32();
+            if (data.Failed || aspect is not (Content or Thumbnail or Icon or Printed)) aspect = Content;
+            shown ??= aspect;
+            if (aspect != shown) continue;
+            if (tooLarge) { problem ??= PictureResource.TooLarge; continue; }
+            data.Take(20); // Index, flags, a reserved field and the extent
+            var picture = data.Take(data.Int32());
+            if (data.Failed || picture.Length == 0) { problem ??= PictureResource.Damaged; continue; }
+            var (bitmap, wrong) = Draw(format, picture);
+            problem ??= wrong;
+            if (bitmap == null) continue;
+            problem = null;
+            return bitmap;
+        }
+        return null;
+    }
+
+    private static (byte[]? Bitmap, string? Problem) Draw(int format, ReadOnlySpan<byte> picture)
+    {
+        const int metafile = 3, dib = 8, enhancedMetafile = 14; // Clipboard formats
+        if (format == metafile)
+        {
+            picture = OnlyBitmap(picture);
+            if (picture.IsEmpty) return (null, PictureResource.Metafile);
+        }
+        else if (format != dib) return (null, format == enhancedMetafile ? PictureResource.Metafile : PictureResource.UnknownFormat);
+        if (Bitmap(picture) is not { } bitmap) return (null, PictureResource.Damaged);
+        string? wrong = PictureResource.Check(bitmap);
+        return wrong == null ? (bitmap, null) : (null, wrong);
+    }
+
+    // An object made from a picture stores a metafile that only draws that picture, with the record META_DIBSTRETCHBLT
+    // or META_STRETCHDIB of [MS-WMF]. Empty when the metafile draws anything else, or a part of the picture.
+    private static ReadOnlySpan<byte> OnlyBitmap(ReadOnlySpan<byte> metafile)
+    {
+        var data = new Cursor(metafile);
+        data.Take(18); // The header: type, sizes, version and object count
+        ReadOnlySpan<byte> found = [];
+        ReadOnlySpan<byte> origin = [0, 0, 0, 0], extent = [];
+        while (true)
+        {
+            long words = (uint)data.Int32();
+            int function = data.UInt16();
+            if (function == 0 && !data.Failed) return found;
+            if (words is < 3 or > int.MaxValue / 2) return [];
+            var record = new Cursor(data.Take((int)(words - 3) * 2));
+            if (data.Failed) return [];
+            switch (function)
+            {
+                case 0x0103 when !found.IsEmpty || record.UInt16() == 8: break; // The mapping mode that fits the window to the object
+                case 0x0107 or 0x0106 or 0x0104 or 0x0102 or 0x0201 or 0x0209: break; // Other modes and colors
+                case 0x020b when found.IsEmpty: origin = record.Take(4); break;
+                case 0x020c when found.IsEmpty: extent = record.Take(4); break;
+                case 0x0b41 or 0x0f43 when found.IsEmpty && extent.Length == 4 && extent[..2].ContainsAnyExcept((byte)0) && extent[2..].ContainsAnyExcept((byte)0):
+                    if (record.Int32() != 0x00cc0020 || function == 0x0f43 && record.UInt16() != 0) return []; // Copy the source, RGB colors
+                    int height = record.UInt16(), width = record.UInt16(), from = record.Int32();
+                    var size = record.Take(4);
+                    var place = record.Take(4);
+                    found = record.Rest;
+                    // The whole picture has to fill the whole window, the same way up.
+                    if (from != 0 || found.Length < 40 || !size.SequenceEqual(extent) || !place.SequenceEqual(origin) ||
+                        BinaryPrimitives.ReadInt32LittleEndian(found[4..]) != width ||
+                        Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(found[8..])) != height) return [];
+                    break;
+                default: return [];
+            }
+        }
+    }
+
+    // A stored bitmap has no file header. Add the one that its own fields describe.
+    private static byte[]? Bitmap(ReadOnlySpan<byte> dib)
+    {
+        if (dib.Length < 40) return null;
+        int header = BinaryPrimitives.ReadInt32LittleEndian(dib), compression = BinaryPrimitives.ReadInt32LittleEndian(dib[16..]);
+        int width = BinaryPrimitives.ReadInt32LittleEndian(dib[4..]), rows = BinaryPrimitives.ReadInt32LittleEndian(dib[8..]);
+        int bits = BinaryPrimitives.ReadUInt16LittleEndian(dib[14..]), used = BinaryPrimitives.ReadInt32LittleEndian(dib[32..]);
+        if (header is < 40 or > 124 || header > dib.Length || width < 1 || rows is 0 or int.MinValue ||
+            bits is not (1 or 4 or 8 or 16 or 24 or 32) || used is < 0 or > 256 || compression is < 0 or > 3) return null;
+        int colors = used == 0 && bits <= 8 ? 1 << bits : used;
+        int start = header + colors * 4 + (compression == 3 && header == 40 ? 12 : 0);
+        long length = compression is 0 or 3 ? (((long)width * bits + 31) / 32 * 4) * Math.Abs((long)rows) : 1;
+        if (length > dib.Length - start) return null;
+        byte[] file = new byte[14 + dib.Length];
+        "BM"u8.CopyTo(file);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(2), file.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(10), 14 + start);
+        dib.CopyTo(file.AsSpan(14));
+        return file;
+    }
+
+    // No stored report shows an embedded object. The two linked ones hold data of the Windows shell in their link that
+    // is not documented. RptStudio writes neither until every part of a stored one is understood.
+    internal static string InsertRefusal(string kind) => $"RptStudio cannot insert {(kind == LinkedKind ? "a linked" : "an embedded")} OLE object. " +
+        "It does not know every part of how Crystal stores one. Insert a picture of the object instead.";
+    internal const string EmbeddedKind = "Embedded OLE object", LinkedKind = "Linked OLE object";
+
+    private static byte[] Load(Storage storage, string name, int limit, ref int read)
+    {
+        if (!storage.TryOpenStream(name, out var stream)) return [];
+        using (stream)
+        {
+            var bytes = new byte[(int)Math.Min(stream.Length, limit)];
+            read += bytes.Length;
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
+    }
+
+    // Each moniker has a size that counts its own four bytes. Zero means that there is none.
+    private static string? Moniker(ref Cursor data)
+    {
+        int size = data.Int32();
+        if (size == 0) return null;
+        var moniker = new Cursor(data.Take(size - 4));
+        var type = moniker.Guid();
+        if (type != CompositeMoniker) return Part(type, ref moniker);
+        // A range in a workbook, for example: the file and then the item in it. The parts are not nested further.
+        int count = moniker.Int32();
+        if (count is < 1 or > MaxMonikers) return null;
+        var parts = new List<string>();
+        for (int i = 0; i < count; i++)
+        {
+            if (Part(moniker.Guid(), ref moniker) is not { } part) break;
+            parts.Add(part);
+        }
+        return parts.Count == 0 ? null : string.Concat(parts);
+    }
+
+    private static string? Part(Guid type, ref Cursor data)
+    {
+        if (type == ItemMoniker)
+        {
+            string delimiter = Ansi(data.Take(data.Int32())), item = Ansi(data.Take(data.Int32()));
+            return data.Failed ? null : delimiter + item;
+        }
+        if (type != FileMoniker) return null;
+        int parents = data.UInt16(), length = data.Int32();
+        if (length > MaxPath) return null;
+        string path = Ansi(data.Take(length));
+        data.Take(24); // Server length, version and reserved fields
+        if (data.Failed) return null;
+        // A Unicode path can follow, and data of the Windows shell with another key.
+        var name = new Cursor(data.Take(data.Int32()));
+        int bytes = name.Int32();
+        bool isPath = name.UInt16() == 3;
+        var text = name.Take(bytes);
+        if (isPath && text.Length > 0) path = Encoding.Unicode.GetString(text);
+        if (path.Length == 0) return null;
+        // [MS-OSHARED] says that the path starts with its parent folders. Two stored reports have only their number.
+        const string parent = @"..\";
+        bool whole = path[0] == '\\' || path.IndexOf(':') == 1 || path.Contains("://") || path.StartsWith(parent, StringComparison.Ordinal);
+        return whole ? path : string.Concat(Enumerable.Repeat(parent, Math.Min(parents, MaxShown))) + path;
+    }
+
+    private static string? UserType(byte[] stream)
+    {
+        var data = new Cursor(stream);
+        data.Take(28);
+        string ansi = Ansi(data.Take(data.Int32()));
+        if (data.Failed) return null;
+        int marker = data.Int32();
+        data.Take(marker is -1 or -2 ? 4 : marker);
+        data.Take(data.Int32()); // Program identifier
+        if (data.Int32() != 0x71b239f4) return ansi;
+        int characters = data.Int32();
+        var wide = characters is > 0 and <= MaxTypeStream ? data.Take(characters * 2) : [];
+        return data.Failed || wide.Length == 0 ? ansi : Encoding.Unicode.GetString(wide);
+    }
+
+    private static string Ansi(ReadOnlySpan<byte> text)
+    {
+        int end = text.IndexOf((byte)0);
+        return Encoding.Latin1.GetString(end < 0 ? text : text[..end]);
+    }
+
+    // The text goes into dialogs and warnings. Control and direction characters could disguise a path.
+    private static string? Shown(string? text)
+    {
+        if (text == null) return null;
+        var clean = new StringBuilder();
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (rune.Value == 0) break;
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) continue;
+            if (clean.Length >= MaxShown) { clean.Append('…'); break; }
+            clean.Append(rune);
+        }
+        return clean.Length == 0 ? null : clean.ToString();
+    }
+
+    // Every read is checked against what is left. After the first bad length nothing more is read.
+    private ref struct Cursor(ReadOnlySpan<byte> bytes)
+    {
+        private ReadOnlySpan<byte> rest = bytes;
+        internal bool Failed { get; private set; }
+        internal readonly ReadOnlySpan<byte> Rest => rest;
+
+        internal ReadOnlySpan<byte> Take(int length)
+        {
+            if (Failed || length < 0 || length > rest.Length)
+            {
+                Failed = true;
+                rest = [];
+                return [];
+            }
+            var taken = rest[..length];
+            rest = rest[length..];
+            return taken;
+        }
+
+        internal int Int32() => Take(4) is { Length: 4 } bytes ? BinaryPrimitives.ReadInt32LittleEndian(bytes) : 0;
+        internal int UInt16() => Take(2) is { Length: 2 } bytes ? BinaryPrimitives.ReadUInt16LittleEndian(bytes) : 0;
+        internal Guid Guid() => Take(16) is { Length: 16 } bytes ? new Guid(bytes) : default;
+    }
+}

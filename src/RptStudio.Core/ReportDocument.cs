@@ -75,11 +75,11 @@ public sealed partial class ReportDocument
         return part.Controls[index].Id;
     }
 
-    public FormulaPreview PreviewRow(string scope, string data)
+    public FormulaPreview PreviewRow(string scope, string data, string? reportPath = null)
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
-        var layout = PlacedReportClocks.Project(FindLayout(scope));
-        return FormulaEngine.Preview(layout, data, SavedAnswers(layout));
+        var layout = FindLayout(scope);
+        return FormulaEngine.Preview(layout, data, SavedAnswers(layout), reportPath);
     }
 
     private Dictionary<string, JsonElement>? SavedAnswers(ReportLayout layout)
@@ -121,12 +121,14 @@ public sealed partial class ReportDocument
         byte[] bytes = file.ToArray();
         using var design = new MemoryStream();
         ReportDefinitionPart part;
+        SummaryInformation? summary;
         try
         {
             using var input = new MemoryStream(bytes, writable: false);
             using var source = RootStorage.Open(input);
             if (LegacyArchive.Read(source) is { } legacy)
                 return new(bytes, null, new ReportLayout(0, []) { LegacyArchive = legacy });
+            summary = SummaryInformation.Read(source);
             using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
             int total = 0, count = 0, schemaBudget = ContentsCodec.MaxPayloadSize, pictureBudget = 32 * 1024 * 1024;
             part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget, ref pictureBudget, readDefinitions);
@@ -140,7 +142,7 @@ public sealed partial class ReportDocument
         if (!parsed.Success || parsed.Report is null || parsed.Report.Sections.Count == 0)
             throw new InvalidDataException("No supported report sections could be read.");
         DefaultPageMargins.Apply(parsed);
-        return new(bytes, part, ReportLayout.From(parsed.Report, part, readDefinitions));
+        return new(bytes, part, ReportLayout.From(parsed.Report, part, readDefinitions) with { Summary = summary });
     }
 
     public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) => PreviewCrossTab(id, data, (int?)measure);
@@ -204,6 +206,8 @@ public sealed partial class ReportDocument
         }
         if (request.Report != null || request.ReportName != null || request.CreateSubreport)
             throw new ArgumentException("Only a subreport placement takes a report source.");
+        if (request.Kind is NativeOleObject.EmbeddedKind or NativeOleObject.LinkedKind)
+            throw new ArgumentException(NativeOleObject.InsertRefusal(request.Kind));
         if (request.Kind == "Chart" && request.Image == null) return InsertChart(part, layout, section, request);
         if (request.Chart != null) throw new ArgumentException("Only a chart placement takes chart fields.");
         if (request.Kind == "Picture")
@@ -227,14 +231,10 @@ public sealed partial class ReportDocument
             var field = part.DatabaseFields.ResolvePicture(request.Binding);
             return WriteContents(part, storage => section.InsertDatabasePicture(part, request, field, NativeDatabasePicture.UnusedCache(part, storage)));
         }
-        // Printing numbers records only beside the rows: in Details and the main report's group headers.
-        string band = layout.Sections[request.Section].Name;
         // The field lookup ignores case, so check the field it found and not the requested spelling.
-        string? special = request.BindingKind == "Special"
-            ? part.ReportFields.Resolve(request.BindingKind, request.Binding).Field.Source : null;
-        if (special == "Record Number" && band != "Details" &&
-            !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
-            throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
+        if (request.BindingKind == "Special" && NativeReportFields.PlaceRefusal(layout, request.Scope, layout.Sections[request.Section].Name,
+                part.ReportFields.Resolve(request.BindingKind, request.Binding).Field.Source) is { } refusal)
+            throw new ArgumentException(refusal);
         return WriteContents(part, section.Insert(part, request));
     }
 
@@ -254,7 +254,16 @@ public sealed partial class ReportDocument
         var (part, layout) = WritableScope(request.GroupId[..request.GroupId.LastIndexOf(':')]);
         var target = !request.WholeReport ? part.SummaryTargets[group.Id] : part.ReportSummaryFooter is int footer ? (Level: -1, FooterSection: footer) :
             throw new ArgumentException("This report has no writable report footer for a total.");
-        return WriteContents(part, part.SummaryPool!.Insert(part, layout, target, request));
+        int? shareOf = null;
+        if (request.PercentageOf is { } whole)
+        {
+            if (request.WholeReport) throw new ArgumentException("A report total is always 100 percent of itself. Add the percentage to a group.");
+            if (whole == NewGroupSummary.Report) shareOf = 0;
+            // The stored number is one more than the level. Only a group outside this one in the same report encloses it.
+            else if (groups.TryGetValue(whole, out var outer) && layout.Groups.Any(g => g.Id == whole) && outer.Level < target.Level) shareOf = outer.Level + 1;
+            else throw new ArgumentException("Choose the report or a group outside this one for the total that the percentage divides by.");
+        }
+        return WriteContents(part, part.SummaryPool!.Insert(part, layout, target, request, shareOf));
     }
 
     /// <summary>Delete one native object from a writable section and return a new report revision.</summary>
@@ -270,11 +279,17 @@ public sealed partial class ReportDocument
                 throw new ArgumentException("The selected control is not in a writable section.");
             int? removedChild = control.Subdocument is int child && part.Controls.Count(c => c.Subdocument == child) == 1 ? child : null;
             var design = section.Delete(part, control, removedChild);
+            // The field list precedes the sections. A cross-tab that RptStudio wrote takes its own field entries with it.
+            if (obj.CrossTab is { } grid && NativeCrossTabLayout.Read(part, part.Controls.IndexOf(control), grid) is { } written)
+                return WriteContents(part, ContentsCodec.Encode(written.WithoutEntries(ContentsCodec.Decode(design),
+                    ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
             if (control.Embedding is int slot)
             {
+                bool erase = NativeOleErasure.IsSafe(part, slot, WriteCopy);
                 return WriteContents(part, storage =>
                 {
-                    NativePicture.RemoveUnused(storage, part, slot);
+                    if (erase) NativeOleErasure.Overwrite(storage, slot);
+                    else NativePicture.RemoveUnused(storage, part, slot);
                     return design;
                 });
             }

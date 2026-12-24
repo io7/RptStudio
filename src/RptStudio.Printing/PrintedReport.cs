@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Data;
 using Majorsilence.Crystal.Model;
-using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using SkiaSharp;
@@ -38,24 +37,31 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     }
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
+    /// <param name="reportPath">The path of the file that the template came from, for the File Path and Name field.</param>
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
-        bool useSavedRows = false, bool applySavedSelection = false)
+        bool useSavedRows = false, bool applySavedSelection = false, string? reportPath = null)
     {
         PrintData.CheckInputSize(data);
-        return await RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection);
+        return await RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection, reportPath: reportPath);
     }
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,
-        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true)
+        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true,
+        DataClock? dataRead = null, string? reportPath = null)
     {
+        var started = DateTime.Now;
+        var read = useSavedRows ? default : sqlitePath != null ? DataClock.At(started) : dataRead ?? DataClock.Read(data, started);
         using var input = new MemoryStream(template, writable: false);
         ReportDocument.CheckFileSize(input.Length);
+        // Opening the design checks the stored pictures against their limits. The parser loads them as they are.
+        var opened = ReportDocument.OpenForPrint(template);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
         // A subreport printed on its own keeps the page its storage gives it.
         if (mainReport) DefaultPageMargins.Apply(parsed);
-        var layout = PlacedReportClocks.ForPrinting(ReportDocument.OpenForPrint(template), parsed.Report);
+        var values = new SpecialFieldValues(read, opened.Summary, reportPath);
+        var layout = PlacedSpecialFields.ForPrinting(opened, parsed.Report, mainReport ? values : values.ForSubreport());
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
@@ -66,54 +72,53 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
-            : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures);
+            : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures, read);
         if (refreshed != null) data = refreshed.RootElement;
         using var dataSetPayload = preparedDataSet?.EncodeFor(parsed.Report);
         if (dataSetPayload != null) data = dataSetPayload.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout, parsed.Report);
-        bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);
+        bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report) || PrintGroupOrders.HasNamedGroups(layout);
         bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
         string guide = PrintData.Describe(parsed.Report);
-        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
+        // An on-demand subreport is given only this start, and must find the same moment for its rows.
+        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock, started);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var prompts = layout.Inputs?.Prompts;
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
-        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts);
+        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts, layout);
         NativeParameterPrompt.RequireAnswers(layout, overrides.Parameters.Keys.Select(n => "?" + n), PrintParameters.Uses(parsed.Report, layout));
         string[] unlisted = [.. PrintListAnswers.Warnings(template, data, rangeEdits, prompts), .. PrintListAnswers.SubreportWarnings(parsed.Report, layout, data)];
         // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock);
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
+        // A formula that was calculated while the records were read is a column by now.
+        string[] late = [.. PrintLateSelections.Warnings(parsed.Report, layout, useSavedRows || applySavedSelection)];
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();
-        var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText) : [];
+        var namedGroups = PrintGroupOrders.Begin(parsed.Report, layout, overrides, scripts, reading);
+        var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText, reading) : [];
+        orderWarnings = [.. orderWarnings, .. PrintGroupOrders.Finish(namedGroups)];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
-        {
             PrintPlainCaptions.MeasureUniformParagraphRuns(definition, scope.Layout);
-            if (scope.Layout.Pictures.Count == 0) continue;
-            foreach (var picture in definition.Sections.SelectMany(s => s.Objects).OfType<ImageObject>())
-            {
-                if (picture.Source != ImageSourceKind.Embedded) continue;
-                string key = picture.EmbeddingIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (scope.Layout.Pictures.GetValueOrDefault(key)?.TransparentPng is not { } png) continue;
-                picture.ImageData = png;
-                picture.MimeType = "image/png";
-            }
-        }
+        var pictureWarnings = PrintStoredPictures.Apply(parsed.Report, layout);
+        var designs = PrintData.Scopes(parsed.Report, layout, overrides).Select(s => KeyValuePair.Create(s.Key, s.Value.Layout)).ToArray();
+        PrintObjectLooks.Prepare(designs);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading) : null;
         foreach (var (site, text) in civilText) (formatPlan ??= new()).Target(site).LiteralText = text;
         foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
+        PrintObjectLooks.Mark(designs, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
-        return result with { Warnings = [.. unlisted, .. result.Warnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. unlisted, .. orderWarnings, .. result.Warnings, .. pictureWarnings, .. missing, .. PlacedSpecialFields.Warnings(layout), .. late], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 

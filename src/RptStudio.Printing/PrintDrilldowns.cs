@@ -58,7 +58,7 @@ internal sealed class PrintDrilldowns
                 var design = objects[ordinal];
                 var fields = sub.Report.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
                 var bindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, expression) in RdlCulture.Convert(() => Bindings(null, sub, report)))
+                foreach (var (key, expression) in PrintFieldNames.Convert(report, () => Bindings(null, sub, report)))
                     if (fields.TryGetValue(key, out var field) && !sub.ParameterValueOverrides.ContainsKey(field.Name))
                     {
                         string value = expression.TrimStart('=');
@@ -86,7 +86,7 @@ internal sealed class PrintDrilldowns
                 foreach (var pair in sub.ParameterValueOverrides) marker.ParameterValueOverrides.Add(pair.Key, pair.Value);
                 site.Section.Objects[site.Index] = marker;
             }
-            probe = XDocument.Parse(RdlCulture.Convert(() => new RdlConverter { OmitConnections = true }.Convert(report, "Report_")));
+            probe = XDocument.Parse(PrintFieldNames.ConvertReport(report, () => new RdlConverter { OmitConnections = true }.Convert(report, "Report_")));
         }
         finally
         {
@@ -100,7 +100,7 @@ internal sealed class PrintDrilldowns
         {
             var site = plan.sites[i];
             string title = site.Design.PreviewTabCaptionField is string field
-                ? FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + field + "}" }).TrimStart('=')
+                ? FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(report, "{" + field + "}") }).TrimStart('=')
                 : "\"" + site.Name.Replace("\"", "\"\"") + "\"";
             string bookmark = "=\"" + plan.Tag(i) + "|\"" + Encoded(title);
             foreach (string value in site.Parameters.Values) bookmark += Encoded(value);

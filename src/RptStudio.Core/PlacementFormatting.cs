@@ -53,7 +53,8 @@ public sealed partial class ReportDocument
             IEnumerable<FormatChoice> Choices(IEnumerable<string> source) => source.Select(s => new FormatChoice(s, s));
             var rows = new List<FormatProperty> { Row("GroupField", "Common", "Group field", group.Field) };
             if ((uint)group.HeaderSection < groupLayout.Sections.Count) rows.Add(Row("SectionName", "Common", "Section", groupLayout.Sections[group.HeaderSection].Name));
-            rows.Add(Row("Order", "Group", "Group order", group.Order, group.CanEditOrder ? "choice" : "readonly",
+            string order = group.Order switch { "Specified" => "Specified order", "Formula" => "Determined by formula", "OriginalOrder" => "Original order", _ => group.Order };
+            rows.Add(Row("Order", "Group", "Group order", order, group.CanEditOrder ? "choice" : "readonly",
                 group.CanEditOrder ? Choices(["Ascending", "Descending"]).ToArray() : null));
             if (group.Interval != null) rows.Add(Row("Interval", "Group", "Group interval", group.Interval,
                 group.CanEditInterval ? "choice" : "readonly", group.CanEditInterval ? Choices(group.Intervals!).ToArray() : null));

@@ -63,7 +63,7 @@ impl std::fmt::Display for EvalError {
             EvalError::Unsupported(s) => write!(f, "unsupported: {s}"),
             EvalError::UnknownName(s) => write!(f, "unknown name: {s}"),
             EvalError::TypeMismatch { what, got } => write!(f, "type mismatch in {what}: {got}"),
-            EvalError::DivideByZero => write!(f, "division by zero"),
+            EvalError::DivideByZero => write!(f, "Division by zero."),
             EvalError::Arity {
                 name,
                 expected,
@@ -163,6 +163,18 @@ pub trait EvalContext {
         let _ = (kind, name);
         false
     }
+    /// Order two strings for a comparison, a list value or a range bound. `None`, the default, keeps
+    /// the language's plain comparison.
+    fn compare_text(&self, left: &str, right: &str) -> Option<std::cmp::Ordering> {
+        let _ = (left, right);
+        None
+    }
+
+    /// Whether `Like`, `StartsWith` and a substring `In` ignore case. The default heeds it.
+    fn ignores_text_case(&self) -> bool {
+        false
+    }
+
     /// A print-state special by lowercase name (`"pagenumber"`, `"currentdate"`, …).
     fn special(&self, name: &str) -> Option<Value> {
         let _ = name;

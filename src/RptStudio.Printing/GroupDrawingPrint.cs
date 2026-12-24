@@ -91,6 +91,8 @@ internal sealed partial class GroupDrawingPrint
         // one page.
         internal bool SamePage { get; } = samePage;
         internal bool EndAtLastRow { get; init; }
+        // The design height of a row of cells that ends the drawings (GrowingCells).
+        internal float EndCellsHeight { get; init; }
         internal List<DrawingSpan> Spans { get; } = [];
     }
 
@@ -154,7 +156,7 @@ internal sealed partial class GroupDrawingPrint
                 continue;
 
             var childDoc = XDocument.Parse(subreportRdls![stem], LoadOptions.PreserveWhitespace);
-            if (plan.MarkScopes(childDoc, groups, childLevels, embedded: true, clipWidth: sub.Bounds.Width, rowParam, Formatted(stem)) is not [var frame, ..])
+            if (plan.MarkScopes(childDoc, groups, childLevels, embedded: true, clipWidth: sub.Bounds.Width, rowParam, Formatted(stem), stem) is not [var frame, ..])
                 continue;
 
             subreportRdls[stem] = childDoc.ToString(SaveOptions.DisableFormatting);
@@ -330,7 +332,7 @@ internal sealed partial class GroupDrawingPrint
     }
 
     private List<int> MarkScopes(XDocument doc, int groupCount, List<Level> levels, bool embedded, int clipWidth, string? rowParam,
-        HashSet<string> formatted)
+        HashSet<string> formatted, string? stem = null)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         var marked = new List<int>();
@@ -348,11 +350,12 @@ internal sealed partial class GroupDrawingPrint
         foreach (var tableGroup in tableGroups)
         {
             var expressions = tableGroup.Element(ns + "Grouping")?.Element(ns + "GroupExpressions");
-            string? key = Only(expressions?.Elements(ns + "GroupExpression"))?.Value;
-            if (key is null || !key.StartsWith("=Fields!", StringComparison.Ordinal) || !key.EndsWith(".Value", StringComparison.Ordinal)
-                || key.Length <= 14 || !key[8..^6].All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            var parts = expressions?.Elements(ns + "GroupExpression").Select(e => e.Value).ToArray() ?? [];
+            if (parts.Length == 0 || parts.Any(key => !key.StartsWith("=Fields!", StringComparison.Ordinal) || !key.EndsWith(".Value", StringComparison.Ordinal)
+                || key.Length <= 14 || !key[8..^6].All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
                 break;
-            keys.Add(key[1..]);
+            // A group that is not one of the named ones has its rank and its value.
+            keys.Add(GroupValues(parts.Select(key => key[1..])));
         }
 
         // A group header that repeats prints at the top of every page its group continues on,
@@ -393,13 +396,15 @@ internal sealed partial class GroupDrawingPrint
             var shared = level.ChildFooter >= 0 ? null : EndMark(endRows, ns);
             var endBand = level.ChildFooter >= 0 ? ChildFooterBand(tableGroup, ns, level.ChildFooter, endHeight)
                 : shared ?? EndpointBand(endRows, ns, endHeight, formatted, out wrap, growing: true);
-            if (endBand == null || (shared == null && (endBand.Element(ns + "ToolTip") != null || endBand.Element(ns + "ZIndex") != null)) ||
+            var growingRow = endBand == null && level.ChildFooter < 0 ? GrowingCells(endRows, ns, endHeight, formatted) : null;
+            if (growingRow == null && (endBand == null || (shared == null && (endBand.Element(ns + "ToolTip") != null || endBand.Element(ns + "ZIndex") != null)) ||
                 (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
-                endBand.DescendantsAndSelf().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"))
+                endBand.DescendantsAndSelf().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix")))
                 continue;
-            var endRow = endBand.Ancestors(ns + "TableRow").First();
+            var endRow = growingRow?.Row ?? endBand!.Ancestors(ns + "TableRow").First();
             bool grows = Unsized(endRow);
-            bool printedBottom = grows && endBand.Name == ns + "Rectangle" && endRow.Element(ns + "TableCells")?.Elements().Count() == 1;
+            bool printedBottom = growingRow?.HeightKnown ??
+                (grows && endBand!.Name == ns + "Rectangle" && endRow.Element(ns + "TableCells")?.Elements().Count() == 1);
             if (grows && lastRow && !printedBottom) continue;
 
             bool wrapDetail = false;
@@ -419,7 +424,8 @@ internal sealed partial class GroupDrawingPrint
 
             int scopeId = scopes.Count;
             var scope = new ScopePlan(embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
-                samePage: unknownRepeat.Take(level.Index).Any(u => u)) { EndAtLastRow = lastRow };
+                samePage: unknownRepeat.Take(level.Index).Any(u => u))
+                { EndAtLastRow = lastRow, EndCellsHeight = growingRow == null ? 0 : endHeight / 20f };
             bool footerOfCells = FooterOfCells(tableGroup.Element(ns + "Footer"), ns);
             var matched = new List<(XElement Source, DrawingSpan Span, XElement[] Shadow)>();
             foreach (var (shape, kind, startRow) in level.Candidates)
@@ -470,7 +476,7 @@ internal sealed partial class GroupDrawingPrint
                 // The cell's text box prints a value or a conditional format addresses it, so
                 // it takes no tag of its own: a styleless band wraps it, as the converter
                 // writes a footer printed as one band, and carries the tag.
-                if (WrapInBand(endBand, ns) is not { } band) continue;
+                if (WrapInBand(endBand!, ns) is not { } band) continue;
                 endBand = band;
             }
 
@@ -495,11 +501,12 @@ internal sealed partial class GroupDrawingPrint
                 Tag(detailMark!, "T", scopeId, rowParam, key);
             if (scope.Spans.Any(s => s.Kind == SpanKind.HeaderToInnerFooter))
                 Tag(innerMark!, "T", scopeId, rowParam, key);
-            Tag(endBand, "F", scopeId, rowParam, key);
+            if (growingRow != null) cellMarks.AddRange(growingRow.Cells.Select(cell => new CellMark(stem, cell, scopeId, rowParam, key)));
+            else Tag(endBand!, "F", scopeId, rowParam, key);
             // A styleless band or an empty cell that no conditional format addresses. Its
             // temporary layer enables the page engine to reorder a successfully extended shape
             // behind overlapping text.
-            if (shared == null) endBand.Add(new XElement(ns + "ZIndex", 1));
+            if (shared == null) endBand?.Add(new XElement(ns + "ZIndex", 1));
             scopes.Add(scope);
             marked.Add(scopeId);
         }
@@ -724,6 +731,13 @@ internal sealed partial class GroupDrawingPrint
         PositionedBand(band, ns) is null
         && Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"))?.Element(ns + "TableCells")?.Elements(ns + "TableCell").Skip(1).Any() == true;
 
+    private const string CellBand = "RptStudioGroupFooter";
+
+    // The text box that WrapInBand put in a band. It keeps the cell's fill, the band has none.
+    internal static XElement? CellInBand(XElement item) =>
+        ((string?)item.Attribute("Name"))?.StartsWith(CellBand, StringComparison.Ordinal) == true
+            ? Only(item.Element(item.Name.Namespace + "ReportItems")?.Elements()) : null;
+
     // Put a styleless band in the place of a text box that fills its table cell, and the text
     // box inside it at the cell's size, so the text prints where it printed in the cell. This
     // is the layout the converter writes for a section printed as one band. Null, with nothing
@@ -736,7 +750,7 @@ internal sealed partial class GroupDrawingPrint
         var names = box.Document!.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
         string name;
-        do name = "RptStudioGroupFooter" + (++next).ToString(CultureInfo.InvariantCulture); while (names.Contains(name));
+        do name = CellBand + (++next).ToString(CultureInfo.InvariantCulture); while (names.Contains(name));
         var band = new XElement(ns + "Rectangle", new XAttribute("Name", name));
         box.ReplaceWith(band);
         box.SetElementValue(ns + "Left", "0pt");
@@ -968,6 +982,9 @@ internal sealed partial class GroupDrawingPrint
             }
             if (footerMarker != null) PrintedCellFormat.RemoveObject(page, footerMarker);
         }
+
+        foreach (var (key, end) in CellEnds())
+            if (groups.TryGetValue(key, out var anchors)) anchors.Add(end);
 
         // RDL sizes are quantized to 1/2540 inch. A native endpoint on the footer edge or
         // placement frame edge belongs on the actual edge even when rounding nudges it.

@@ -22,6 +22,12 @@ async function testReportFields({page, openFile, closeFile, saveFile, history}, 
     const picker = toolbar.getByLabel('Field source');
     await picker.selectOption(source);
     assert.equal(await picker.evaluate(el => el.selectedOptions[0].parentElement.label), kind);
+    if (kind === 'Special') {
+      const offered = await picker.evaluate(el => [...el.selectedOptions[0].parentElement.children].map(o => o.value));
+      for (const special of ['Group Number','File Author','File Path and Name','File Creation Date','Data Date','Data Time','Record Selection Formula'])
+        assert.ok(offered.includes(special), special+' is missing from the field list');
+      assert.ok(!offered.includes('Group Selection Formula') && !offered.includes('Template Field'));
+    }
     await view.getByLabel('Details section',{exact:true}).press('Enter');
     await until(async () => await view.locator('#properties h3').textContent() === name, kind+' was not placed');
     const entry = view.locator('#tree').getByTitle('Field · '+name,{exact:true});

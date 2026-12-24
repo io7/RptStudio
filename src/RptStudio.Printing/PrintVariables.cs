@@ -31,6 +31,9 @@ internal sealed partial class PrintVariables
         internal string? CallError { get; init; }
         internal bool EmbeddedValue => Condition?.Property == PrintTextElements.PrintedValue;
     }
+    // The first printed value that divides by zero.
+    internal string? DivisionError { get; private set; }
+
     private sealed record HelperScript(int Script, string[] Callees, bool CanRedisplay);
     private sealed record Calls(HelperScript[] Helpers, string[] Callees);
     private sealed record VariableKey(string? Report, string Name);
@@ -144,6 +147,17 @@ internal sealed partial class PrintVariables
     [GeneratedRegex(@"(?<=^=?|& |Replace\(CStr\()Globals!(?:TotalPages|PageNumber)(?=\)| &|$)")]
     private static partial Regex JoinedPages();
 
+    // The mark of a cell whose whole text is one formula. That text is worked out again for the page it
+    // prints on. A formula inside a text object replaces only its own part.
+    internal bool ComputesText(string? tooltip)
+    {
+        string start = "=\"" + prefix;
+        if (tooltip?.StartsWith(start, StringComparison.Ordinal) != true) return false;
+        int end = tooltip.IndexOf('|', start.Length);
+        return end > 0 && int.TryParse(tooltip.AsSpan(start.Length, end - start.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int id) &&
+            id < placements.Count && placements[id].Scripts.Any(s => s >= 0 && scripts[s].Property == null && !textElements.ContainsKey(s) && !tabScripts.Contains(s) && !savedLayoutDefaults.Contains(s));
+    }
+
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
@@ -162,7 +176,8 @@ internal sealed partial class PrintVariables
         var labels = body.Descendants(ns + "Textbox").Where(t => t.Element(ns + "Value")?.Value is ['=', ..] value &&
             value.Contains("Globals!TotalPages", StringComparison.Ordinal) &&
             !JoinedPages().Replace(value, "").Contains("Globals!TotalPages", StringComparison.Ordinal) &&
-            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
+            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal) ||
+                formats?.MarksRecordError(mark.Value) == true)).ToArray();
         if (labels.Length == 0) return plan;
         plan ??= new PrintVariables();
         plan.pageLabel = "RptStudioPageLabel" + Guid.NewGuid().ToString("N");
@@ -195,6 +210,7 @@ internal sealed partial class PrintVariables
         if (layout == null) return null;
         var candidates = new List<Formula>();
         var keptCallers = new List<Formula>();
+        string mainRdl = main;
         Collect(new("Report", report, layout));
         // A format formula that stays in the report runs its called formulas without print state. When they write a
         // variable that a print formula shares, that formula would print values without the writes. Report the call
@@ -315,7 +331,12 @@ internal sealed partial class PrintVariables
         {
             var placed = scope.Definition.Sections.SelectMany(s => s.Objects).ToArray();
             var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(formats?.Images.GetValueOrDefault(scope.Layout) ?? []).ToArray();
+            // A suppressed picture has no image here, nor has one outside the fixed frame of its subreport.
+            string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
+            bool HasImage(string name) => rdl.Contains($"<Image Name=\"{name}\"", StringComparison.Ordinal);
+            var missing = scope.Definition.Sections.SelectMany((s, section) => s.Objects.OfType<ImageObject>()
+                .Where(p => !HasImage(formats?.PictureName(p) ?? RdlConverter.SubreportRdlName("", p.Name))).Select(p => (section, p.Name, p.Bounds))).ToHashSet();
+            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name))).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
@@ -335,22 +356,33 @@ internal sealed partial class PrintVariables
             var tabSources = tabs.Select(t => scope.Layout.Formulas[t.Field.TrimStart('@')]).ToArray();
             var tabChecks = FormulaEngine.CheckFormulas(tabSources, functions: scope.Layout.Functions);
             // The format formulas that print preview leaves to the report. Only one that names a formula can call one.
-            var kept = new List<(string Name, ReportFormula Source)>();
-            foreach (var obj in scope.Layout.Sections.SelectMany(section => section.Objects))
+            // One that hides or links a picture without an image does not run, so what it writes is missing too.
+            var kept = new List<(string Name, ReportFormula Source, bool Unprinted)>();
+            foreach (var (section, obj) in scope.Layout.Sections.SelectMany(s => s.Objects, (s, o) => (s.FileIndex, o)))
             {
                 var rules = (obj.StoredFormatRules ?? []).Select(rule => (rule.Property, Source: rule.Expression));
                 if (obj.StoredSuppression is { } suppression) rules = rules.Append(("Suppress", suppression));
                 foreach (var (property, source) in rules)
-                    if (source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => rule.Name == obj.Name + "." + property) &&
+                {
+                    bool unprinted = property is "Suppress" or "Hyperlink" && missing.Contains((section, obj.Name, obj.Bounds));
+                    if (unprinted || source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => !rule.Unprinted && rule.Name == obj.Name + "." + property) &&
                         !sites.Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
-                        kept.Add((obj.Name + "." + property, source));
+                        kept.Add((obj.Name + "." + property, source, unprinted));
+                }
             }
             var keptChecks = FormulaEngine.CheckFormulas(kept.Select(rule => rule.Source).ToArray(), functions: scope.Layout.Functions);
             var called = formulaCalls.ForPrinting(checks.Concat(tabChecks).Concat(sites.SelectMany(s => s.Rules).Select(r => r.Check)).Concat(keptChecks));
             for (int i = 0; i < kept.Count; i++)
-                if (Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called) is { Callees: [var callee, ..] } caller)
+            {
+                var caller = Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called);
+                // It only stops the formulas that wait for a variable that it sets.
+                if (kept[i].Unprinted) caller = caller with { Check = caller.Check with { References = [], Variables = [.. caller.Check.Variables.Where(v => v.Assigned)] } };
+                if (caller.Callees is [var callee, ..])
                     keptCallers.Add(caller with { CallError = caller.CallError ??
                         $"@{caller.Name}: a format formula or drilldown caption cannot call @{callee} in print preview." });
+                else if (kept[i].Unprinted)
+                    keptCallers.Add(caller with { CallError = $"@{caller.Name}: the formula of a picture that is not printed cannot set a variable in print preview." });
+            }
             for (int i = 0; i < formulas.Length; i++) candidates.Add(Calling(new(scope, formulas[i].Key, formulas[i].Value, checks[i]), called));
             for (int i = 0; i < tabs.Length; i++)
                 candidates.Add(Calling(new(scope, tabs[i].Field.TrimStart('@'), tabSources[i], tabChecks[i], Tab: tabs[i]), called));
@@ -406,9 +438,9 @@ internal sealed partial class PrintVariables
     private void RemoveConvertedPrintClocks(XDocument doc, IEnumerable<Formula> formulas)
     {
         var names = formulas.Where(f => (f.Condition == null || f.EmbeddedValue) && f.Tab == null)
-            .SelectMany(f => f.Helpers.Select(h => (h.Name, h.Source, h.Check, f.Scope.Layout)).Append((f.Name, f.Source, f.Check, f.Scope.Layout)))
-            .Where(f => UsesPrintClock(f.Check, f.Source, f.Layout))
-            .Select(f => FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{@" + f.Name + "}" }))
+            .SelectMany(f => f.Helpers.Select(h => (h.Name, h.Source, h.Check, f.Scope.Layout)).Append((f.Name, f.Source, f.Check, f.Scope.Layout))
+                .Where(h => UsesPrintClock(h.Check, h.Source, h.Layout))
+                .Select(h => FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(f.Scope.Definition, "{@" + h.Name + "}") })))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (names.Count == 0) return;
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -538,7 +570,7 @@ internal sealed partial class PrintVariables
                         field.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (!independent && placements.Length != 1)
                     throw new NotSupportedException($"@{name}: cannot identify its separate print placements in this report.");
-                var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
+                var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(formula.Scope.Definition, "{" + source + "}") });
                 // In page bands the converter can inline the calculated dataset field into the textbox.
                 // Match both the placed object's name and its calculated expression.
                 var computed = fields.FirstOrDefault(f => value.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value",
@@ -1014,9 +1046,10 @@ internal sealed partial class PrintVariables
         // The converter keeps only one field per sanitized name. Check the owner of
         // each RDL reference, including dependencies used by another calculated field.
         static string Key(string field) => RdlConverter.SubreportRdlName("", field);
-        var formulas = scope.Definition.Fields.OfType<FormulaField>().ToLookup(f => Key(f.Name), StringComparer.OrdinalIgnoreCase);
+        string FormulaKey(string formula) => PrintFieldNames.Own(scope.Definition, "@" + formula) ?? Key(formula);
+        var formulas = scope.Definition.Fields.OfType<FormulaField>().ToLookup(f => FormulaKey(f.Name), StringComparer.OrdinalIgnoreCase);
         var totals = scope.Definition.Fields.OfType<RunningTotalField>().Select(t => Key(t.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string rdlFieldName = Key(formulaName);
+        string rdlFieldName = FormulaKey(formulaName);
         var definition = formulas[rdlFieldName]
             .FirstOrDefault(f => f.Name.Equals(formulaName, StringComparison.OrdinalIgnoreCase));
         var rdlValue = fields.FirstOrDefault(f => rdlFieldName.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))
@@ -1075,7 +1108,7 @@ internal sealed partial class PrintVariables
                 throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
             if (isRoot || !precomputedRecord)
             {
-                string key = Key(currentName);
+                string key = FormulaKey(currentName);
                 if (formulas[key].Skip(1).Any())
                     throw new NotSupportedException($"The calculated field @{currentName} is ambiguous in this report.");
                 if (totals.Contains(key) || scope.Definition.ConvertDatabaseNulls && fields.Any(f =>
@@ -1161,8 +1194,10 @@ internal sealed partial class PrintVariables
 
     internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics,
         bool measuring = false, PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null,
-        IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null)
+        IReadOnlyDictionary<PageItem, decimal?>? pageEndAmounts = null, PrintObjectLooks? looks = null)
     {
+        // An earlier pass can know fewer pages. The last one decides.
+        DivisionError = null;
         var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
         if (pageLabel != null)
         {
@@ -1279,6 +1314,8 @@ internal sealed partial class PrintVariables
             if (occurrences.Count == 0) return;
             var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(Occurrence Printed, int[] Results)>();
+            // Every run of a value on the page, also a first run that the page header's later run replaces.
+            var printedValues = new HashSet<int>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var repeatedValues = new Dictionary<(int Scope, int Instance, string Name, int Section, int Page, int Row), int>();
             var started = new HashSet<(int Scope, int Instance)>();
@@ -1291,8 +1328,20 @@ internal sealed partial class PrintVariables
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
             BuildEvents();
             string? failure = null;
-            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock,
-                error => failure ??= error.Message, oneSymbolScripts.ContainsKey);
+            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock, Failed, oneSymbolScripts.ContainsKey);
+
+            // A printed value that divides by zero, itself or in a formula it reads, stops the print. A format keeps its saved
+            // setting. Only the first failure counts: the formulas after it run without the variables that it lost.
+            void Failed(Exception error)
+            {
+                if (failure != null) return;
+                failure = error.Message;
+                if (FormulaEngine.FailedEvent(error) is not int at || failure != "@" + scripts[events[at].Script].Name + PrintDivisions.Message) return;
+                var readers = new HashSet<int> { at };
+                for (int i = at + 1; i < events.Count; i++)
+                    if (events[i].EarlierValues?.Values.Any(readers.Contains) == true) readers.Add(i);
+                if (readers.Overlaps(printedValues)) DivisionError = failure;
+            }
 
             void BuildEvents()
             {
@@ -1379,6 +1428,8 @@ internal sealed partial class PrintVariables
                         Page: script.NeedsPage ? pageNumbers[printed.Page] : null,
                         Record: script.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
                 }
+                printedValues.UnionWith(result.Where((_, i) => !tabScripts.Contains(site.Scripts[i]) &&
+                    scripts[site.Scripts[i]].Property is null or PrintTextElements.PrintedValue));
                 if (redisplaying) cellsToFormat[slot] = (printed, result);
                 else { slot = cellsToFormat.Count; cellsToFormat.Add((printed, result)); }
                 return slot;
@@ -1501,6 +1552,9 @@ internal sealed partial class PrintVariables
                                 fromFormula, fromFormula ? Result(indices[0]) : default, printed.Values);
                         }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, Result(indices[i]));
+                        // Each further part of a split record starts at its own top.
+                        else if (script.Property == "VerticalAlignment" && !ReferenceEquals(cell, printed.Item)) continue;
+                        else if (script.Property != null && PrintObjectLooks.KeepsFrame(cell, script, Result(indices[i]), warnings)) continue;
                         else if (script.Property != null) format.Set(script.Property, Result(indices[i]), hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
                         else
                         {
@@ -1515,7 +1569,7 @@ internal sealed partial class PrintVariables
                         }
                     }
                     format.FinishNumber(laterOnPage);
-                    changes.Add(() => format.Apply(flow, metrics, measuring, edges, paintOrder));
+                    changes.Add(() => format.Apply(flow, metrics, measuring, edges, paintOrder, looks));
                 }
             }
             foreach (var change in changes) change();

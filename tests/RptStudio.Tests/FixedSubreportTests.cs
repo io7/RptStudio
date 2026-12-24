@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
@@ -9,7 +10,7 @@ namespace RptStudio.Tests;
 
 public sealed class FixedSubreportTests
 {
-    private static byte[] Report(string band, int height, bool suppressHeader = false, bool split = false, bool breakAfter = false, bool title = false)
+    private static byte[] Report(string band, int height, bool suppressHeader = false, bool split = false, bool breakAfter = false, bool title = false, Func<byte[], byte[]>? edit = null)
     {
         var basic = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         int Index(string name) => basic.Layout.Sections.ToList().FindIndex(s => s.Name == name);
@@ -22,6 +23,7 @@ public sealed class FixedSubreportTests
                 child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index(name)), [new("KeepSectionTogether", "false")]));
         if (breakAfter)
             child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index("Details")), [new("NewPageAfter", "true")]));
+        if (edit != null) child = edit(child);
         if (suppressHeader)
             child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index("Report header")), [new("SectionSuppress", "true")]));
         var file = basic.InsertControl(new("", Index(band), "Subreport", "Sub1", new(0, band == "Details" ? 240 : 0, 9000, height))
@@ -39,19 +41,23 @@ public sealed class FixedSubreportTests
         });
     }
 
-    private static async Task<PrintedReport> RenderPrinted(byte[] file, int count)
+    private static JsonElement Data(int count)
     {
         static Dictionary<string, object> Row(string name) => new()
         {
             ["customer.name"] = name, ["customer.account_code"] = (name[0] == 'M' ? "B" : "C") + name[1],
             ["customer.tier"] = name[0] == 'M' ? "A" : "B", ["customer.credit_limit"] = (name[1] - '0') * (name[0] == 'M' ? 1 : 11)
         };
-        var data = JsonSerializer.SerializeToElement(new
+        return JsonSerializer.SerializeToElement(new
         {
             rows = new[] { Row("M1"), Row("M2") },
             subreports = new Dictionary<string, object> { ["/1"] = Enumerable.Range(1, count).Select(i => Row("S" + i)).ToArray() }
         });
-        var printed = await PrintedReport.RenderAsync(file, data);
+    }
+
+    private static async Task<PrintedReport> RenderPrinted(byte[] file, int count)
+    {
+        var printed = await PrintedReport.RenderAsync(file, Data(count));
         Assert.Empty(printed.Warnings);
         return printed;
     }
@@ -66,6 +72,46 @@ public sealed class FixedSubreportTests
             .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
     }
 
+    // The report engine drops an error while it opens a subreport, and the subreport with it. The print stops instead.
+    [Theory]
+    [InlineData("1 / (Sum({Crew.Units}, {Crew.Low}) - 9) > 0", "Division by zero")]
+    [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0 And \"ADA\" In {?Names}", "Supply 'Names'")]
+    [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0", null)]
+    // The answer of the first parameter leaves the list out.
+    [InlineData("If HasValue({?Least}) Then Sum({Crew.Units}, {Crew.Low}) > {?Least} Else \"ADA\" In {?Names}", null)]
+    public async Task AGroupSelectionThatFailsInASubreportStopsThePrint(string selection, string? message)
+    {
+        var child = CrewReport.Parameter(CrewReport.New, new() { Name = "Names", Type = "String", AllowMultipleValues = true });
+        child = CrewReport.Parameter(child, new() { Name = "Least", Type = "Number", Optional = true });
+        child = CrewReport.Select(CrewReport.Open(child.InsertGroup(new("", "Crew.Low", "Ascending", "Crew.Units"))), selection, "Group selection");
+        var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, 400))
+            { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
+        var rows = CrewReport.Rows();
+        var data = JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, subreportParameters = new { Crews = new { Least = 1 } }, parameters = CrewReport.Answers });
+        if (message != null) Assert.Contains(message, (await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(doc.SaveDesign(new()), data))).Message);
+        // The sums of the three groups.
+        else Assert.Matches(@"9\.00[\s\S]*18\.00[\s\S]*36\.00", PrintedReport.ReadPage((await PrintedReport.RenderAsync(doc.SaveDesign(new()), data)).Pdf, 1).Text);
+    }
+
+    // The headers fill the box, so no group prints. The selection has none to read, and the box still prints.
+    // The parameters of the subreport include a list, which the report engine does not hold.
+    [Theory]
+    [InlineData("false")]
+    [InlineData("true")]
+    public async Task ABoxThatItsHeadersFillPrintsWithASelectionOnAFormulaGroup(string grows)
+    {
+        var child = CrewReport.Open(CrewReport.New.SetScript(new("", "Band", "Crystal", "Number", "{Crew.Low} * 2")));
+        child = CrewReport.Open(child.InsertGroup(new("", "@Band", "Ascending", "Crew.Units")));
+        child = CrewReport.Formula(CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection"), "Number", "Sum({Crew.Units})", section: "Report header");
+        int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
+        var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, height))
+            { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
+        doc = CrewReport.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Crews").FormatIndex!.Value), [new("CanGrow", grows)])));
+        var rows = CrewReport.Rows();
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers }));
+        Assert.Contains("63.00", PrintedReport.ReadPage(print.Pdf, 1).Text, StringComparison.Ordinal);
+    }
+
     // The 600-twip blank header fills these fixed boxes. SP40 R-014/sap/rs-details-before.pdf
     // and rs-footer-before.pdf show only the parent, even with three child rows. R-005/fixtures/
     // page-sub/RtSub3-placed-sap.pdf likewise has no child totals. Check zero rows separately.
@@ -78,6 +124,139 @@ public sealed class FixedSubreportTests
     public async Task TheChildCannotPrintPastItsFixedBox(string band, int height, int count)
     {
         Assert.Equal(["Customer", "M1", "M2"], await Words(Report(band, height), count));
+    }
+
+    // The fixed box cuts the rows with their picture, whose formula has nothing to change then.
+    // Only a formula that shares its variable waits for what it would write.
+    [Theory]
+    [InlineData("TopLine", "crSingleLine", "NumberVar", false)]
+    [InlineData("Suppress", "False", "NumberVar", false)]
+    [InlineData("Suppress", "False", "Shared NumberVar", true)]
+    [InlineData("Suppress", "Length({@BasicHello}) = 0", "Shared NumberVar", true)]
+    public async Task APictureThatTheBoxCutsLeavesTheOtherFormulasAlone(string property, string result, string variable, bool shares)
+    {
+        byte[] Format(byte[] file, string name, string key, string formula)
+        {
+            var doc = ReportDocument.Open(file);
+            int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+            return doc.SetObjectFormat(new(new("", index), [new(key, Formula: $"WhilePrintingRecords; {variable} n; n := n + 1; " + formula, Syntax: "Crystal")]));
+        }
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            var doc = ReportDocument.Open(child);
+            child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Picture", "Mark", new(8000, 0, 400, 240))
+                { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+            return Format(child, "Mark", property, result);
+        });
+        report = Format(report, "DetName", "Suppress", "{customer.name} = \"M2\"");
+        if (shares) Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+        else Assert.Equal(["Customer", "M1", "Customer"], await Words(report, 6));
+    }
+
+    // The picture would set one variable and only read the other, which the main report keeps on its own.
+    [Fact]
+    public async Task APictureThatTheBoxCutsKeepsTheFormulasOfAVariableThatItOnlyReads()
+    {
+        static byte[] Suppress(byte[] file, string name, string formula)
+        {
+            var doc = ReportDocument.Open(file);
+            int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+            return doc.SetObjectFormat(new(new("", index), [new("Suppress", Formula: "WhilePrintingRecords; " + formula, Syntax: "Crystal")]));
+        }
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            var doc = ReportDocument.Open(child);
+            child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Picture", "Mark", new(8000, 0, 400, 240))
+                { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+            return Suppress(child, "Mark", "Shared NumberVar rate; Shared NumberVar total; total := rate; False");
+        });
+        var main = ReportDocument.Open(report);
+        report = main.InsertControl(new("", main.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Text", "Total", new(7000, 0, 900, 240), "Total"));
+        report = Suppress(report, "Total", "Shared NumberVar total; total > 5");
+        report = Suppress(report, "DetName", "Shared NumberVar rate; rate := 1; {customer.name} = \"M2\"");
+        var printed = await PrintedReport.RenderAsync(report, Data(6));
+        Assert.Contains("@Mark.Suppress", Assert.Single(printed.Warnings));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Contains("M1", words);
+        Assert.DoesNotContain("M2", words);
+    }
+
+    private static byte[] Rule(byte[] file, string name, string property, string formula)
+    {
+        var doc = ReportDocument.Open(file);
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+        return doc.SetObjectFormat(new(new("", index), [new(property, Formula: formula, Syntax: "Crystal")]));
+    }
+
+    // The editor refuses a name that another object has, but a report from elsewhere can hold one.
+    private static byte[] Namesake(byte[] file, string name, string other)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var doc = ReportDocument.Open(file);
+        var (part, _) = ((ReportDefinitionPart, ReportLayout))typeof(ReportDocument).GetMethod("WritableScope", hidden)!.Invoke(doc, [""])!;
+        var placement = part.Controls.Single(c => c.Name == name);
+        file = (byte[])typeof(ReportDocument).GetMethod("WriteContents", hidden, [typeof(ReportDefinitionPart), typeof(byte[])])!
+            .Invoke(doc, [part, placement.ObjectName!.Rename(part, placement.Start, other, field: false)])!;
+        Assert.Equal(2, ReportDocument.Open(file).Layout.Sections.SelectMany(s => s.Objects).Count(o => o.Name == other));
+        return file;
+    }
+
+    private static byte[] Picture(byte[] file, string section, string name)
+    {
+        var doc = ReportDocument.Open(file);
+        return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), "Picture", name, new(8000, 0, 400, 240))
+            { Image = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")) });
+    }
+
+    // The cut picture comes first and sets nothing. The text beside it has the same name and calls a writer.
+    [Fact]
+    public async Task APictureThatTheBoxCutsDoesNotHideAFormulaOfItsNamesake()
+    {
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            child = ReportDocument.Open(child).SetScript(new("", "Writer", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; \"https://example.com\""));
+            child = Rule(Picture(child, "Details", "Mark"), "Mark", "Hyperlink", "\"https://example.com\"");
+            var doc = ReportDocument.Open(child);
+            child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Text", "Text", new(7000, 0, 900, 240), "Text"));
+            return Namesake(Rule(child, "Text", "Hyperlink", "{@Writer}"), "Text", "Mark");
+        });
+        report = Rule(report, "DetName", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n > 99");
+        Assert.Contains("@Mark.Hyperlink", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+    }
+
+    // The header prints its picture. The one with the same name and place in Details is cut, and would set a variable.
+    [Fact]
+    public async Task APictureThatTheBoxCutsIsNotTakenForItsNamesake()
+    {
+        var report = Report("Report footer", 940, edit: child =>
+        {
+            child = Picture(Picture(child, "Report header", "Mark"), "Details", "Cut");
+            child = Rule(child, "Mark", "Suppress", "WhilePrintingRecords; NumberVar own; own := 1; False");
+            child = Rule(child, "Cut", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; False");
+            return Namesake(child, "Cut", "Mark");
+        });
+        report = Rule(report, "DetName", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n > 99");
+        Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+    }
+
+    // A box that reaches past the subreport has the child converted again, at its full width.
+    [Fact]
+    public async Task ATurnedPlacementKeepsItsValueBesideABoxThatTheFrameCuts()
+    {
+        var report = Report("Report footer", 5000, edit: child =>
+        {
+            var doc = ReportDocument.Open(child);
+            var details = doc.Layout.Sections.Single(s => s.Name == "Details");
+            int band = doc.Layout.Sections.ToList().IndexOf(details);
+            var name = details.Objects.Single(o => o.Name == "DetName");
+            child = doc.InsertControl(new("", band, "Field", "Again", name.Bounds with { Left = 7000, Width = 900 }) { Binding = name.Binding });
+            child = ReportDocument.Open(child).InsertControl(new("", band, "Box", "Edge", new(8200, 0, 1500, 240)));
+            doc = ReportDocument.Open(child);
+            return doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Again").FormatIndex!.Value), [new("Rotation", "90")]));
+        });
+        using var pdf = await Render(report, 1);
+        Assert.Equal(3, string.Concat(pdf.GetPages().Select(p => p.Text)).Split("S1").Length);
     }
 
     // R-025/sap/clip/clip-C1-940.pdf and clip-C2-340.pdf. The page header

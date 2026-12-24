@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
@@ -99,6 +100,56 @@ internal sealed class PrintLineLimits : IDisposable
     internal static double Points(string? value) => value is { Length: > 2 } &&
         double.TryParse(value[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var points) ? points : 0;
 
+    // The same cap for a text with first-line indents, which the engine lays out as html: count the lines it makes
+    // of the markup, and cut the text after the last letter of the last line that fits.
+    internal static string LimitIndented(string text, string markup, int count, double width, string tabs, string family, string size, string weight, string fontStyle)
+    {
+        var active = Active.Value ?? throw new InvalidOperationException("Missing print layout for the line limit.");
+        var html = new PageTextHtml(markup) { W = (float)width, SI = Style(family, size, weight, fontStyle) };
+        SetTabStops(html, (float)Points(tabs));
+        return active.LimitIndented(text, count, html);
+    }
+
+    // For a value that replaces the text of an item on the page.
+    internal string LimitIndented(string text, string markup, int count, PageText item, float width, StyleInfo style)
+    {
+        var html = new PageTextHtml(markup) { W = width, SI = style };
+        SetWrapInset(html, WrapInset(item));
+        if (item is PageTextHtml replaced) SetTabStops(html, TabStops(replaced));
+        return LimitIndented(text, count, html);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_WrapInset")]
+    private static extern float WrapInset(PageText text);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_WrapInset")]
+    private static extern void SetWrapInset(PageText text, float points);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_TabStopInterval")]
+    private static extern float TabStops(PageTextHtml text);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_TabStopInterval")]
+    private static extern void SetTabStops(PageTextHtml text, float points);
+
+    private string LimitIndented(string text, int count, PageTextHtml html)
+    {
+        html.Build(graphics).GetAwaiter().GetResult();
+        var lines = html.OfType<PageText>().Where(run => run.Text.Length > 0).GroupBy(run => run.Y).OrderBy(line => line.Key)
+            .Select(line => line.Sum(run => run.Text.Count(c => !char.IsWhiteSpace(c)))).ToArray();
+        if (lines.Length <= count) return text;
+        int letters = lines.Take(count).Sum(), end = 0;
+        for (; letters > 0 && end < text.Length; end++)
+            if (!char.IsWhiteSpace(text[end])) letters--;
+        // Blank lines count too. Without a line of text before them, the first one needs no line break.
+        int blank = lines.Take(count).Reverse().TakeWhile(line => line == 0).Count();
+        return text[..end] + new string('\n', end == 0 ? blank - 1 : blank);
+    }
+
+    private static StyleInfo Style(string family, string size, string weight, string fontStyle) => new()
+    {
+        FontFamily = family,
+        FontSize = (float)Points(size),
+        FontWeight = StyleInfo.GetFontWeight(weight, FontWeightEnum.Normal),
+        FontStyle = StyleInfo.GetFontStyle(fontStyle, FontStyleEnum.Normal)
+    };
+
     // The RDL expression parser binds registered static methods by their public signatures.
     public static object? Limit(object? value, int count, double width, string family, string size, string weight, string fontStyle)
     {
@@ -107,13 +158,7 @@ internal sealed class PrintLineLimits : IDisposable
         var item = new PageText(text)
         {
             W = (float)width,
-            SI = new StyleInfo
-            {
-                FontFamily = family,
-                FontSize = (float)Points(size),
-                FontWeight = StyleInfo.GetFontWeight(weight, FontWeightEnum.Normal),
-                FontStyle = StyleInfo.GetFontStyle(fontStyle, FontStyleEnum.Normal)
-            }
+            SI = Style(family, size, weight, fontStyle)
         };
         var lines = active.measure(item, active.graphics, out _, out _);
         return lines.Length <= count ? text : string.Join("\n", lines.Take(count).Select(line => line.TrimEnd(' ')));

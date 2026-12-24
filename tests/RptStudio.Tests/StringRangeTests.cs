@@ -4,6 +4,7 @@ using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Runtime;
+using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
 
@@ -38,6 +39,23 @@ public sealed class StringRangeTests
             Assert.Equal(new[] { 0, 1, 4, 5, 6 }, Enumerable.Range(0, names.Length).Where(i => page.Contains("City" + i)));
         }
         finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    // This file stores its selection as a formula field, so it can have Basic syntax.
+    [Theory]
+    [InlineData("formula = {CReport_Models_Customer.CustomerName} Like \"A*\"")]
+    [InlineData("formula = {CReport_Models_Customer.CustomerName} In \"A\" To \"B\"")]
+    [InlineData("formula = Not ({CReport_Models_Customer.CustomerName} = \"Beech\")")]
+    public async Task ASelectionInBasicSyntaxFindsItsRecords(string text)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));
+        var stored = doc.Layout.Scripts.Single(s => s is { Name: "Record Selection", Kind: "Formula field" });
+        var file = doc.SetScript(new("", stored.Name, "Basic", "Boolean", text) { Kind = stored.Kind, Ordinal = stored.Ordinal });
+        var rows = JsonSerializer.SerializeToElement(new[] { "Aker", "Beech" }.Select((name, i) => new { CustomerID = i + 1, CustomerName = name, CustomerCity = "City" + i }));
+        var edits = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":null,"upper":"Aster & Wheel"}}""");
+        string page = PrintedReport.ReadPage((await PrintedReport.RenderAsync(file, rows, edits)).Pdf, 1).Text;
+        Assert.Contains("City0", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("City1", page, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -122,9 +140,10 @@ public sealed class StringRangeTests
     [Theory]
     [InlineData("""{"lower":null,"upper":null}""", "Empty,Space,Alpha,Delta")]
     [InlineData("""{"lower":"","upper":""}""", "Empty,Space")]
-    [InlineData("""{"lower":null,"upper":"B"}""", "Null,Missing,Empty,Space,Alpha")]
+    [InlineData("""{"lower":null,"upper":"B"}""", "Empty,Space,Alpha")]
     [InlineData("""{"lower":"a","upper":null}""", "Alpha,Delta")]
-    public async Task TextRangesKeepExistingNullAndEmptyValueBehavior(string range, string expected)
+    // A null ends the selection formula, as SP40 does for a number, so no range holds it.
+    public async Task TextRangesHoldEmptyTextButNoNull(string range, string expected)
     {
         var rows = JsonSerializer.Deserialize<JsonElement>("""
             [{"CustomerID":1,"CustomerName":null,"CustomerCity":"Null"},

@@ -599,6 +599,28 @@ test('parameter fields are created, edited, renamed and deleted with undo, and s
   await removed.undo();
   assert.deepEqual(definitions(doc.layout).map(d => d.name), ['Sales region']);
 });
+test('the file path field prints the path of the open file and stays blank without one', async t => {
+  const {uri} = await fixture(t);
+  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/BasicSyntax.rpt'),uri.fsPath);
+  const doc = await Report.open(uri);
+  await doc.insert({scope:'',section:0,kind:'Field',name:'FilePath',bindingKind:'Special',binding:'File Path and Name',
+    bounds:{left:0,top:0,width:9000,height:300}},doc.epoch);
+  const row = {'customer.name':'Example'}, invented = '/reports/Invented "Q4" & more.rpt';
+  const texts = async () => {
+    const printed = await doc.print(JSON.stringify({rows:[row]}),{});
+    const preview = await doc.preview('',JSON.stringify(row),'preview-row');
+    return {page:(await run('print-page',Buffer.from(printed.pdf,'base64'),1)).text, warnings:printed.warnings.join(' '),
+      row:preview.sections.flatMap(s => s.objects).map(o => o.text).join('\n')};
+  };
+  const blank = await texts();
+  assert.match(blank.warnings,/File Path and Name prints nothing/);
+  assert.ok(!blank.page.includes('Invented') && !blank.row.includes('Invented'));
+  doc.uri = {scheme:'file',fsPath:invented};
+  const named = await texts();
+  assert.equal(named.warnings,'');
+  assert.ok(named.page.includes(invented), named.page);
+  assert.ok(named.row.includes(invented), named.row);
+});
 test('native Save, undo after saving, redo, Save As and external changes', async t => {
   const {doc,uri} = await fixture(t);
   const item = heading(doc.layout);
@@ -719,6 +741,39 @@ test('group order edits survive backup and native save, and support undo back to
   edit.redo();
   await doc.save(uri, true);
   assert.equal((await Report.open(uri)).layout.groups[0].order, 'Descending');
+});
+test('named groups and an order formula are one undo step each and keep the pending edits', async t => {
+  const {uri} = await fixture(t);
+  const original = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/TransitTime.rpt'));
+  await fs.writeFile(uri.fsPath, original);
+  const doc = await Report.open(uri);
+  const field = () => doc.layout.sections.flatMap(s => s.objects).find(o => o.name === 'DetShipId');
+  const group = doc.layout.groups[0].id, {id} = field(), bounds = twips(field().bounds), moved = {...bounds, left:bounds.left + 20};
+  doc.change([{group:'bounds', id, value:moved}], doc.epoch);
+  const named = [{name:'Slow', operator:'GreaterOrEqual', value:'5'}, {name:'Quick', operator:'Between', value:'0', to:'2'}];
+  const change = {scope:'', group, order:'Specified', details:{named, others:'Together', othersName:'Others'}};
+  await assert.rejects(doc.setGroupOrder({...change, details:{...change.details, named:[{...named[0], value:'five'}]}}, doc.epoch),
+    /Enter a number for the group "Slow"/);
+  const step = await doc.setGroupOrder(change, doc.epoch);
+  assert.deepEqual(step.selection, {scope:'', id:group});
+  const details = () => doc.layout.groups[0].orderDetails;
+  assert.deepEqual(details(), {named:[{...named[0], value:'5.00'}, {...named[1], value:'0.00', to:'2.00'}], others:'Together', othersName:'Others'});
+  assert.deepEqual(twips(field().bounds), moved);
+  // The radio buttons belong to the two ordinary orders.
+  assert.throws(() => doc.change([{group:'groupOrders', id:group, value:'Descending'}], doc.epoch), /Unknown report edit target/);
+  assert.ok(await doc.setGroupOrder({...change, details:details()}, doc.epoch) === undefined, 'The same named groups made an undo step');
+  await step.undo();
+  assert.equal(doc.layout.groups[0].order, 'Ascending');
+  assert.deepEqual(doc.edits.bounds[id], moved);
+  await step.redo();
+  await doc.setGroupOrder({scope:'', group, order:'Formula', details:{formula:'crDescendingOrder', syntax:'Crystal'}}, doc.epoch);
+  // The records before the field grew, so it has another ID now.
+  doc.change([{group:'bounds', id:field().id, value:bounds}], doc.epoch);
+  const back = await doc.setGroupOrder({scope:'', group, order:'Ascending'}, doc.epoch);
+  assert.deepEqual([doc.layout.groups[0].order, details(), twips(field().bounds)], ['Ascending', undefined, bounds]);
+  await back.undo();
+  await doc.save(uri, true);
+  assert.deepEqual((await Report.open(uri)).layout.groups[0].orderDetails, {formula:'crDescendingOrder', syntax:'Crystal'});
 });
 test('calendar interval edits validate the selected group and survive undo, backup and native save', async t => {
   const {uri} = await fixture(t);
@@ -1308,6 +1363,26 @@ test('group summaries preserve selection, pending order and disk bytes across re
   await edit.redo();
   await doc.save(uri, true);
   assert.equal(total((await Report.open(uri)).layout).detail, 'Count of customer.name');
+});
+
+test('a group percentage names the total it divides by and follows undo and redo', async t => {
+  const {doc, uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt'));
+  const {id, level} = doc.layout.groups[0];
+  assert.equal(level, 0);
+  assert.deepEqual(doc.layout.summaryFunctions.filter(f => f.canBePercentage).map(f => f.name), ['Sum']);
+  const summary = {groupId:id,field:'customer.credit_limit',function:'Sum',percentageOf:'Report'};
+  // A group is not a share of itself, and no stored report shows a percentage of an average.
+  await assert.rejects(doc.insertSummary({...summary,percentageOf:id},doc.epoch), /outside this one/);
+  await assert.rejects(doc.insertSummary({...summary,function:'Average'},doc.epoch), /a percentage of the average/);
+  const edit = await doc.insertSummary(summary,doc.epoch);
+  const share = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'GroupSummary1')?.detail;
+  const detail = 'Percentage of Sum of customer.credit_limit · Share of the report total';
+  assert.equal(share(doc.layout), detail);
+  await edit.undo();
+  assert.equal(share(doc.layout), undefined);
+  await edit.redo();
+  await doc.save(uri, true);
+  assert.equal(share((await Report.open(uri)).layout), detail);
 });
 
 for (const action of ['undo','redo']) for (const saveAs of [false,true]) {

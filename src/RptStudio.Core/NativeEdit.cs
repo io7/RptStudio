@@ -11,7 +11,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
     SubreportLinkChange? SetSubreportLink = null, DatabasePictureBinding? SetDatabasePictureField = null,
     ScriptChange? SetScript = null, ObjectFormatChange? SetObjectFormat = null, IReadOnlyList<SubreportLinkChange>? SetSubreportLinks = null,
     PrintDateAndTime? SetPrintDateAndTime = null, ParameterChange? SetParameter = null, NewRunningTotal? InsertRunningTotal = null, RunningTotalChange? SetRunningTotal = null,
-    NewCrossTab? InsertCrossTab = null)
+    NewCrossTab? InsertCrossTab = null, GroupOrderChange? SetGroupOrder = null, TextContentChange? SetTextContent = null)
 {
     public const int Version = 1;
     private static readonly JsonSerializerOptions Current = WriteOptions(true);
@@ -50,7 +50,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
             (DeleteControl != null ? 1 : 0) + (SetDrawingDestination != null ? 1 : 0) + (InsertSummary != null ? 1 : 0) +
             (SetSubreportLink != null ? 1 : 0) + (SetSubreportLinks != null ? 1 : 0) + (SetDatabasePictureField != null ? 1 : 0) + (SetScript != null ? 1 : 0) + (SetObjectFormat != null ? 1 : 0) +
             (SetPrintDateAndTime != null ? 1 : 0) + (SetParameter != null ? 1 : 0) + (InsertRunningTotal != null ? 1 : 0) + (SetRunningTotal != null ? 1 : 0) +
-            (InsertCrossTab != null ? 1 : 0);
+            (InsertCrossTab != null ? 1 : 0) + (SetGroupOrder != null ? 1 : 0) + (SetTextContent != null ? 1 : 0);
         if (structural > 1)
             throw new ArgumentException("Choose one structural edit per save.");
         if (Changes == null && structural == 0) throw new InvalidDataException("Missing report edits.");
@@ -66,6 +66,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
             ? throw new ArgumentException("Choose a subreport link.") : change with { Id = Placement(change.Id) };
         if (Insert != null) return current.InsertControl(Insert);
         if (InsertGroup != null) return current.InsertGroup(InsertGroup);
+        if (SetGroupOrder != null) return current.SetGroupOrder(SetGroupOrder);
         if (InsertCrossTab != null) return current.InsertCrossTab(InsertCrossTab);
         if (SetDrawingDestination != null) return current.SetDrawingDestination(SetDrawingDestination with { Id = Placement(SetDrawingDestination.Id) });
         if (InsertSummary != null) return current.InsertGroupSummary(InsertSummary);
@@ -76,6 +77,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
         if (SetDatabasePictureField != null) return current.SetDatabasePictureField(SetDatabasePictureField);
         if (SetScript != null) return current.SetScript(SetScript);
         if (SetObjectFormat != null) return current.SetObjectFormat(SetObjectFormat);
+        if (SetTextContent != null) return current.SetTextContent(SetTextContent);
         if (SetPrintDateAndTime != null) return current.SetPrintDateAndTime(SetPrintDateAndTime);
         if (SetParameter != null) return current.SetParameter(SetParameter);
         return current.DeleteControl(Placement(DeleteControl!));

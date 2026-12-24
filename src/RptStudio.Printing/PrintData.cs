@@ -16,7 +16,7 @@ internal static class PrintData
     // One JSON snapshot can contain a parent and several child sources. Each reader
     // checks the bounds as it reads. Joined tables also charge cells during expansion.
     internal const int MaxJsonBytes = 8 * 1024 * 1024;
-    internal const int MaxCells = 2_000_000;
+    internal const int MaxCells = GroupSelection.MaxCells;
 
     // Check the caller's UTF-8 slice once. Projecting a child can re-escape
     // characters and make an otherwise valid snapshot appear larger.
@@ -56,6 +56,8 @@ internal static class PrintData
             {
                 case "reportDate":
                 case "reportTime": // Read once for the whole printed report.
+                case "dataDate":
+                case "dataTime":
                 case "parameters": // Applied after reading the native saved values.
                     break;
                 case "subreportParameters":
@@ -144,26 +146,7 @@ internal static class PrintData
         }
     }
 
-    internal static DataColumn? FindColumn(DataTable data, string fieldName)
-    {
-        string trimmed = fieldName.TrimStart('@');
-        foreach (DataColumn col in data.Columns)
-            if (string.Equals(col.ColumnName, trimmed, StringComparison.OrdinalIgnoreCase))
-                return col;
-        string underscored = trimmed.Replace('.', '_');
-        foreach (DataColumn col in data.Columns)
-            if (string.Equals(col.ColumnName, underscored, StringComparison.OrdinalIgnoreCase))
-                return col;
-        int dot = trimmed.LastIndexOf('.');
-        if (dot >= 0 && dot + 1 < trimmed.Length)
-        {
-            string shortName = trimmed[(dot + 1)..];
-            foreach (DataColumn col in data.Columns)
-                if (string.Equals(col.ColumnName, shortName, StringComparison.OrdinalIgnoreCase))
-                    return col;
-        }
-        return null;
-    }
+    internal static DataColumn? FindColumn(DataTable data, string fieldName) => GroupSelection.FindColumn(data, fieldName);
 
     internal static long AvailableCells(RuntimeOverrides data) =>
         MaxCells - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()

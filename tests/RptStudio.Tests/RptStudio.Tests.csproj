@@ -27,7 +27,9 @@
     <Compile Include="../../src/RptStudio.VisualStudio/TemplatePrintContracts.cs" Link="TemplatePrintContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateParameterContracts.cs" Link="TemplateParameterContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateSummaryContracts.cs" Link="TemplateSummaryContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplateTextContracts.cs" Link="TemplateTextContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateViewContracts.cs" Link="TemplateViewContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TextObjectDraft.cs" Link="TextObjectDraft.cs" />
     <None Include="../fixtures/parameters/*.rpt" LinkBase="parameters" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/HeaderDetailSections.rpt" Link="HeaderDetailSections.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LegacyFields.rpt" Link="LegacyFields.rpt" CopyToOutputDirectory="PreserveNewest" />
@@ -35,6 +37,7 @@
     <None Include="../fixtures/Legacy85Upgrade.rpt" Link="Legacy85Upgrade.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PictureMark.png" Link="PictureMark.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/OlapGrid.rpt" Link="OlapGrid.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/OleObjects.rpt" Link="OleObjects.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ComponentGallery.rpt" Link="ComponentGallery.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/editor-history-scenarios.json" Link="editor-history-scenarios.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MixedTextFields.rpt" Link="MixedTextFields.rpt" CopyToOutputDirectory="PreserveNewest" />
@@ -50,6 +53,7 @@
     <None Include="../fixtures/StringRangeCustomers.rpt" Link="StringRangeCustomers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/StringRangeCustomers.json" Link="StringRangeCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.rpt" Link="LinkedSubreport.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/ObjectLooks.rpt" Link="ObjectLooks.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedCountedChild.rpt" Link="LinkedCountedChild.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkSources.rpt" Link="LinkSources.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.json" Link="LinkedSubreport.json" CopyToOutputDirectory="PreserveNewest" />
@@ -57,6 +61,8 @@
     <None Include="../fixtures/SubreportContinuation*.rpt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedProducts.json" Link="LinkedProducts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PrintPreview.json" Link="PrintPreview.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/PaperEdge*.rpt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/print-service.sh" Link="print-service.sh" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/SpanningLines.rpt" Link="SpanningLines.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/runningtotals/*" Link="runningtotals/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ledger/*" Link="ledger/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
@@ -112,7 +118,9 @@
     <None Include="../fixtures/meridian/SummaryCustomers.json" Link="SummaryCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedOrders.rpt" Condition="Exists('../../artifacts/test-inputs/SavedOrders.rpt')" Link="SavedOrders.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedChildLines.rpt" Condition="Exists('../../artifacts/test-inputs/SavedChildLines.rpt')" Link="SavedChildLines.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../artifacts/test-inputs/PercentageOfCountry.rpt" Condition="Exists('../../artifacts/test-inputs/PercentageOfCountry.rpt')" Link="PercentageOfCountry.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/legacy85/*.rpt" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/text-draft-scenarios.json" Link="text-draft-scenarios.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/legacy85/*.json" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

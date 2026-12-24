@@ -8,6 +8,7 @@ internal sealed class TemplateSummarySource
 {
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public bool Numeric { get; set; }
+    [DataMember] public bool TextOrDate { get; set; }
 }
 
 [DataContract]
@@ -17,6 +18,8 @@ internal sealed class TemplateSummaryFunction
     [DataMember] public string Label { get; set; } = "";
     [DataMember] public bool NumericOnly { get; set; }
     [DataMember] public string? Argument { get; set; }
+    [DataMember] public bool CanBePercentage { get; set; }
+    [DataMember] public bool TextAndDates { get; set; }
     public override string ToString() => Label;
 }
 

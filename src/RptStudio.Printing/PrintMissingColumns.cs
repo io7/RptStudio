@@ -58,8 +58,8 @@ internal static partial class PrintMissingColumns
     private static IEnumerable<ReportObject> Printed(ReportDefinition report) =>
         report.Sections.Where(s => !Hidden(s)).SelectMany(s => s.Objects).Where(o => !Hidden(o));
 
-    private static bool Hidden(Section section) => section.Suppress && string.IsNullOrWhiteSpace(section.SuppressFormula);
-    private static bool Hidden(ReportObject item) => item.SuppressOverride == true && string.IsNullOrWhiteSpace(item.SuppressFormula);
+    internal static bool Hidden(Section section) => section.Suppress && string.IsNullOrWhiteSpace(section.SuppressFormula);
+    internal static bool Hidden(ReportObject item) => item.SuppressOverride == true && string.IsNullOrWhiteSpace(item.SuppressFormula);
     private static bool Hidden(LayoutObject item) => item.Suppressed && string.IsNullOrWhiteSpace(item.SuppressFormula);
 
     // A hidden formula can still set a variable that a printed one shows.
@@ -105,16 +105,18 @@ internal static partial class PrintMissingColumns
                 if (group.TopN is { FieldName.Length: > 0 } ranking) Field(Qualified(ranking.TableName, ranking.FieldName), true);
             }
             foreach (var sort in report.SortFields) Field(Qualified(sort.TableName, sort.FieldName), false);
-            // The print model names a chart's formula without its mark, like a column. The layout keeps the mark.
+            // The parser names a chart's formula without its mark, like a column. PrintChartFields puts the mark back,
+            // unless two charts have the same name and place. The layout always has it.
             var charted = layout.Sections.SelectMany(s => s.Objects)
-                .SelectMany(o => (o.Chart?.FormulaInputs ?? []).Select(f => (Chart: o.Name, Formula: f[1..]))).ToLookup(f => f.Chart, f => f.Formula);
+                .SelectMany(o => (o.Chart?.FormulaInputs ?? []).Select(f => (Chart: (o.Name, o.Bounds), Formula: f[1..]))).ToLookup(f => f.Chart, f => f.Formula);
             foreach (var item in Printed(report))
             {
                 IEnumerable<string> names = item switch
                 {
                     SubreportObject sub => sub.Links.Values,
                     CrossTabObject grid => grid.RowGroupFields.Concat(grid.ColumnGroupFields).Concat(grid.Cells.Select(c => c.FieldName)),
-                    ChartObject chart => chart.CategoryFields.Append(chart.SeriesField).Except(charted[chart.Name], Names),
+                    ChartObject chart when chart.CategoryFields.Append(chart.SeriesField).Any(f => f.StartsWith('@')) => chart.CategoryFields.Append(chart.SeriesField),
+                    ChartObject chart => chart.CategoryFields.Append(chart.SeriesField).Except(charted[(chart.Name, chart.Bounds)], Names),
                     _ => []
                 };
                 foreach (string name in names) Field(name, true);
@@ -133,6 +135,7 @@ internal static partial class PrintMissingColumns
                     }
                     foreach (string formula in item.Chart?.FormulaInputs ?? []) Field(formula, true);
                     // A placement keeps the table name that the converted model drops.
+                    if (item.PrintedSummary?.Definition.Second is { } second) Field(second, true);
                     if (item.PlacedSummary is { } summary) Field(summary.Source, true);
                     else if (item.Kind is "Field" or "BLOB field" && item.PlacedSpecial == null) Field(item.Binding, false);
                     foreach (var rule in item.AppliedFormatRules) Formula(rule.Expression, false);

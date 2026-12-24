@@ -23,6 +23,9 @@ internal static class PrintGroupNames
     {
         var captions = new Dictionary<string, string>(StringComparer.Ordinal);
         var times = new List<(string Dated, string Time)>();
+        // A date that no named group takes prints like an ordinary group of its interval, inside a longer expression.
+        foreach (var own in report.Groups.Select(g => PrintGroupOrders.For(g)?.Own).OfType<GroupDefinition>().Where(g => g.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM"))
+            times.Add((Caption(null, own), Caption(null, own).Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal)));
         foreach (var group in report.Groups)
         {
             bool timeOfDay = group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
@@ -31,7 +34,7 @@ internal static class PrintGroupNames
             // alone instead of the converter's 1899 base date and the time.
             if (timeOfDay && TimeOnly(report, group))
             {
-                var caption = Caption(null, group);
+                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
                 // Cut the date and the space after it: Format(start, "d") & " <rest>.
                 const string date = ", \"d\") & \" ";
                 int end = caption.IndexOf(date, StringComparison.Ordinal);
@@ -42,12 +45,12 @@ internal static class PrintGroupNames
             // field uses the machine fallback (M/d/yyyy) on the same print.
             else if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
             {
-                var caption = "=" + Caption(null, group);
+                var caption = "=" + PrintFieldNames.Convert(report, () => Caption(null, group));
                 captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
             }
             else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
             {
-                var caption = "=" + Caption(null, group);
+                var caption = "=" + PrintFieldNames.Convert(report, () => Caption(null, group));
                 captions[caption] = caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
             }
         }
@@ -75,15 +78,23 @@ internal static class PrintGroupNames
     // The report's groups that GroupName({field}) can name.
     internal static (GroupDefinition Group, int Level)[] Matching(FormulaEngine.GroupField field, ReportDefinition report)
     {
-        // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval.
-        string period = field.Period.Replace(" ", "").Replace("/", "");
         return report.Groups.Select((group, index) => (group, index)).Where(pair =>
         {
-            var g = pair.group;
-            string qualified = g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName;
-            return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(g.FieldName, StringComparison.OrdinalIgnoreCase)) &&
-                (period.Length == 0 || g.Condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase));
+            var (g, named) = (pair.group, PrintGroupOrders.For(pair.group));
+            // Formulas that are bound to the columns of the print already name the group by its own column.
+            if (named != null && field.Name.Equals(g.FieldName, StringComparison.OrdinalIgnoreCase)) return true;
+            string qualified = named?.Field ?? (g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName);
+            string column = qualified.StartsWith('@') ? qualified : qualified[(qualified.IndexOf('.') + 1)..];
+            return (field.Name.Equals(qualified, StringComparison.OrdinalIgnoreCase) || field.Name.Equals(column, StringComparison.OrdinalIgnoreCase)) &&
+                IsPeriod(named?.Condition ?? g.Condition, field.Period);
         }).ToArray();
+    }
+
+    // RptStudio's formula editor writes "byhour"; "by hour" and "by AM/PM" name the same interval. A blank one names any.
+    internal static bool IsPeriod(GroupCondition condition, string period)
+    {
+        period = string.Concat(period.Where(c => c != '/' && !char.IsWhiteSpace(c)));
+        return period.Length == 0 || condition.ToString().Equals(period, StringComparison.OrdinalIgnoreCase);
     }
 
     internal static string Expression(FormulaEngine.GroupField field, ReportDefinition report, XElement table)
@@ -95,11 +106,14 @@ internal static class PrintGroupNames
             throw new NotSupportedException($"GroupName needs one report group matching {{{field.Name}}}" +
                 (field.Period.Length == 0 ? "." : $" with the '{field.Period}' interval."));
         var (definition, level) = matching[0];
+        var named = PrintGroupOrders.For(definition);
+        string name = Caption(null, definition);
+        if (named is { Own: null }) return $"IIf(IsNothing({name}), \"\", CStr({name}))";
         var expression = groups[level].Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');
         if (string.IsNullOrEmpty(expression)) throw new NotSupportedException($"Cannot read the group key for {{{field.Name}}}.");
         string date = TimeOnly(report, definition) ? "" : "yyyy-MM-dd ";
-        string value = definition.Condition switch
+        string value = (named?.Condition ?? definition.Condition) switch
         {
             GroupCondition.Monthly => $"Format({expression}, \"MMMM - yyyy\")",
             GroupCondition.Quarterly or GroupCondition.Semiannually or GroupCondition.Daily or GroupCondition.Weekly or
@@ -110,6 +124,8 @@ internal static class PrintGroupNames
             _ => $"CStr({expression})"
         };
         value = $"IIf(IsNothing({expression}), \"\", {value})";
+        // The last key of a group with named ones is the value of a record that keeps its own group.
+        if (named != null) return $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, {value}, {name})";
         if (definition.TopN is { DiscardOthers: false } top)
         {
             string rank = "Fields!" + RdlConverter.TopNRankField(definition.Level) + ".Value";

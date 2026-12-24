@@ -25,8 +25,6 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     return option;
   }
   const placements = layout.sections.flatMap(section => section.objects).filter(o => o.subreportId);
-  // Only Number and String values can create their own link parameter.
-  const createsParameter = source => [6,11].includes(source.parameterType);
   const toRow = link => ({link, value:link.source ?? null, filtered:link.selectData === true, field:link.selectionField ?? null});
   // The blank row becomes "Pm-<source>" when a source is added to it.
   const newRow = canSetSelection => toRow({parameter:"", isNew:true, canSetSelection});
@@ -37,7 +35,7 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
       ...(obj.subreportLinkParameters ?? []),
       ...(obj.otherSubreportLinks ?? []).map(link => ({...link, fixed:true}))
     ].map(toRow);
-    if (!readOnly && obj.canLinkNewParameter && sources.some(createsParameter)) rows.push(newRow(fields != null));
+    if (!readOnly && obj.canLinkNewParameter && sources.some(f => f.createsParameter)) rows.push(newRow(fields != null));
     return {obj, fields:fields ?? [], rows};
   });
   const parameterName = row => !row.link.isNew ? row.link.parameter : row.value ? row.link.parameter + " (new)" : "New parameter";
@@ -113,7 +111,7 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     const row = current();
     available.replaceChildren();
     for (const source of sources) {
-      if (row?.link.isNew) { if (!createsParameter(source)) continue; }
+      if (row?.link.isNew) { if (!source.createsParameter) continue; }
       else if (row && !row.link.fixed && (row.link.source ? source.type : source.parameterType) !== row.link.type) continue;
       available.add(sourceOption(source.source,source.source));
     }

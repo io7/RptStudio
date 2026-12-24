@@ -49,7 +49,7 @@ internal static class EngineClient
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null, TemplatePrintDateAndTime? printDateAndTime = null,
         TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null, TemplateRunningTotalChange? runningTotalChange = null,
-        TemplateNewCrossTab? crossTab = null)
+        TemplateNewCrossTab? crossTab = null, TemplateGroupOrderChange? groupOrder = null, TemplateTextContent? textContent = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -58,7 +58,7 @@ internal static class EngineClient
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
                 summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null || printDateAndTime != null ||
-                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null) ? null : edits,
+                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null || groupOrder != null || textContent != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             InsertCrossTab = crossTab,
@@ -68,10 +68,12 @@ internal static class EngineClient
             SetDatabasePictureField = pictureBinding,
             SetScript = script,
             SetObjectFormat = format,
+            SetTextContent = textContent,
             SetPrintDateAndTime = printDateAndTime,
             SetParameter = parameter,
             InsertRunningTotal = runningTotal,
             SetRunningTotal = runningTotalChange,
+            SetGroupOrder = groupOrder,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -84,15 +86,17 @@ internal static class EngineClient
             { Id = grid.Id, FormatIndex = grid.FormatIndex, Data = json, Measure = measure })).ConfigureAwait(false));
     }
 
-    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json)
+    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json, string? reportPath = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
-        return Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
+        return Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json, File = reportPath })).ConfigureAwait(false));
     }
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
     public static async Task<TemplatePropertySheet> InspectFormatAsync(byte[] report, TemplateFormatTarget target) =>
         Deserialize<TemplatePropertySheet>(await RunAsync(report, "inspect-format", Serialize(target)).ConfigureAwait(false));
+    public static async Task<TemplateTextEditor> InspectTextAsync(byte[] report, TemplateTextTarget target) =>
+        Deserialize<TemplateTextEditor>(await RunAsync(report, "inspect-text", Serialize(target)).ConfigureAwait(false));
     public static async Task<string> CheckObjectFormatAsync(byte[] report, TemplateObjectFormat format) =>
         Deserialize<string>(await RunAsync(report, "check-object-format", Serialize(format)).ConfigureAwait(false));
     public static async Task<string> CheckScriptAsync(byte[] report, TemplateScript script) =>
@@ -101,9 +105,9 @@ internal static class EngineClient
         Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges,
-        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, CancellationToken token)
+        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, string? reportPath, CancellationToken token)
     {
-        var request = PrintRequest.ForReport(data, ranges, sqlitePath, useSavedRows, sqlServer);
+        var request = PrintRequest.ForReport(data, ranges, sqlitePath, useSavedRows, sqlServer, reportPath);
         return Deserialize<PrintSnapshot>(await RunAsync(report, request.Command, request.Payload, token).ConfigureAwait(false));
     }
 
@@ -111,6 +115,18 @@ internal static class EngineClient
     {
         var request = PrintRequest.ForSubreport(data, path, saved);
         return Deserialize<PrintSnapshot>(await RunAsync(report, request.Command, request.Payload, token).ConfigureAwait(false));
+    }
+
+    // Cancelling takes the job out of the print queue. The outcome then says so.
+    public static async Task<PrintJobOutcome> PrintJobAsync(byte[] pdf, PrintJobRequest job, CancellationToken token)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, limit.Token);
+        var outcome = Deserialize<PrintJobOutcome>(await RunAsync(pdf, PrintJob, Serialize(job), stop.Token).ConfigureAwait(false));
+        // The user did not ask for this cancel, so it must not pass as one.
+        if (limit.IsCancellationRequested && outcome.State == "cancelled")
+            return new PrintJobOutcome { State = "problem", Message = "The print job took longer than 15 minutes. " + outcome.Message };
+        return outcome;
     }
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>

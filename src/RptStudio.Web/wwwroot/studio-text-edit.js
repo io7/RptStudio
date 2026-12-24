@@ -25,7 +25,7 @@ export function createTextEditor({
     const value = currentText(obj);
     const item = canvasItems.get(obj);
     if (item) {
-      item.textContent = value;
+      (item.querySelector(".placed") ?? item).textContent = value;
       item.title = (obj.name || obj.kind) + (value ? " · " + value : "");
       if (!state.preview) item.classList.toggle("single-line", singleLine(obj));
     }

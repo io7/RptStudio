@@ -2,7 +2,7 @@
   "name": "rptstudio",
   "displayName": "RptStudio",
   "description": "Open and edit Crystal Reports templates with the local .NET 10 report engine.",
-  "version": "0.3.276",
+  "version": "0.3.277",
   "publisher": "io7",
   "license": "MIT",
   "repository": {
@@ -73,7 +73,7 @@
     "build": "node scripts/build.cjs",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies --out ../../artifacts/rptstudio-vscode.vsix",
-    "test": "node --test test/document.test.cjs test/engine.test.cjs test/legacy-sections.test.cjs test/database-fields.test.cjs test/editor-history-parity.test.cjs test/print-ranges.test.cjs test/package-record.test.cjs",
+    "test": "node --test test/document.test.cjs test/engine.test.cjs test/legacy-sections.test.cjs test/database-fields.test.cjs test/editor-history-parity.test.cjs test/text-draft.test.cjs test/print-ranges.test.cjs test/package-record.test.cjs test/print-job.test.cjs",
     "test:desktop": "node test/components.cjs"
   },
   "devDependencies": {

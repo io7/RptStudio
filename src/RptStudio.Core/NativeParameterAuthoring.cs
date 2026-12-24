@@ -426,7 +426,11 @@ internal sealed class NativeParameterAuthoring
 /// <summary>Rewrites <c>{?Name}</c> field references in formula text outside string literals and comments.</summary>
 internal static class FormulaReferences
 {
-    internal static string Rename(string text, bool basic, string oldReference, string newReference, Action<int, int>? skipped = null)
+    internal static string Rename(string text, bool basic, string oldReference, string newReference, Action<int, int>? skipped = null) =>
+        Rename(text, basic, reference => reference.Equals(oldReference, StringComparison.OrdinalIgnoreCase) ? newReference : null, skipped);
+
+    /// <summary>Asks for the new name of every field reference, null to keep it.</summary>
+    internal static string Rename(string text, bool basic, Func<string, string?> rename, Action<int, int>? skipped = null)
     {
         var result = new StringBuilder(text.Length);
         int i = 0;
@@ -461,8 +465,7 @@ internal static class FormulaReferences
             {
                 int j = text.IndexOf('}', i + 1);
                 if (j < 0) { result.Append(text, i, text.Length - i); break; }
-                bool match = text.AsSpan(i + 1, j - i - 1).Equals(oldReference, StringComparison.OrdinalIgnoreCase);
-                result.Append(match ? "{" + newReference + "}" : text[i..(j + 1)]);
+                result.Append(rename(text[(i + 1)..j]) is { } renamed ? "{" + renamed + "}" : text[i..(j + 1)]);
                 i = j + 1;
                 continue;
             }

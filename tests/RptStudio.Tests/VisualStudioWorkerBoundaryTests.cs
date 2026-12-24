@@ -21,9 +21,10 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
 
     public void Dispose() => Directory.Delete(folder, true);
 
-    // These four commands belong to the browser editor and VS Code. Visual Studio uses
-    // edit-v1 for design changes and commits the returned bytes to disk itself.
-    private static readonly string[] OtherClients = ["save", "save-design", "insert-control", "commit-file"];
+    // These five commands belong to the browser editor and VS Code. Visual Studio uses
+    // edit-v1 for design changes, commits the returned bytes to disk itself and lists
+    // the printers in the Windows print dialog.
+    private static readonly string[] OtherClients = ["save", "save-design", "insert-control", "commit-file", "print-queues"];
 
     private static string[] Inventory()
     {
@@ -81,10 +82,11 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
     }
 
     // For commands that would reach SQL Server or render, stop at the worker's reader with the desktop options.
-    private static async Task<EditorProtocol> Framed(byte[] file, byte[] request)
+    // A print job stops there too: a test must never reach a printer.
+    private static async Task<EditorProtocol> Framed(byte[] file, byte[] request, bool frameFile = false)
     {
         var input = new MemoryStream();
-        await Host.EngineTransport.WriteInputAsync(input, file, request, null);
+        await Host.EngineTransport.WriteInputAsync(input, file, request, null, frameFile);
         input.Position = 0;
         return new EditorProtocol(input, Stream.Null, JsonSerializerOptions.Default);
     }
@@ -173,6 +175,32 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         };
         var result = await Worker(command, report, Host.EngineJson.Serialize(edit));
         Assert.Equal("Formula checked.", Host.EngineJson.Deserialize<string>(result));
+    }
+
+    // Edit Text Object reads the text, and its answer goes back as it came: a run and a field that are kept, and a new field.
+    [Theory]
+    [InlineData("inspect-text")]
+    [InlineData("edit-v1")]
+    public async Task EditTextObjectKeepsTheStoredRunsAndAddsAField(string command)
+    {
+        byte[] report = Fixture("MixedTextFields.rpt");
+        var doc = ReportDocument.Open(report);
+        var target = new Host.TemplateTextTarget { Index = TextContentTests.Named(doc, "SizeProbe").FormatIndex!.Value };
+        var text = Host.EngineJson.Deserialize<Host.TemplateTextEditor>(await Worker("inspect-text", report, Host.EngineJson.Serialize(target)));
+        var runs = Assert.Single(text.Paragraphs).Runs;
+        Assert.Equal(TextContentTests.Inspect(doc, "SizeProbe").Paragraphs[0].Runs.Select(r => (r.Text, r.Field, r.Element)), runs.Select(r => (r.Text, r.Field, r.Element)));
+        Assert.Contains(text.Fields, f => f is { Kind: "Special", Source: "Page Number" });
+        if (command == "inspect-text") return;
+
+        text.Paragraphs[0].Runs = [new() { Font = runs[0].Font, Color = "#000000", Field = "Page Number", FieldKind = "Special" }, .. runs,
+            new() { Font = runs[1].Font, Color = runs[1].Color, Field = runs[1].Field, Element = runs[1].Element, Copy = true }];
+        byte[] saved = await Worker(command, report, Host.EngineJson.Serialize(new Host.TemplateWrite
+        {
+            Revision = doc.Layout.Revision!,
+            SetTextContent = new() { Index = target.Index, Paragraphs = text.Paragraphs }
+        }));
+        Assert.Equal(["Page Number", .. runs.Select(r => r.Field), runs[1].Field],
+            TextContentTests.Inspect(ReportDocument.Open(saved), "SizeProbe").Paragraphs[0].Runs.Select(r => r.Field));
     }
 
     // The Chart tool places a bar chart; the Chart Expert then sets its type and second value.
@@ -349,6 +377,32 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.True(Host.EngineJson.Deserialize<bool>(output));
         Assert.True(File.Exists(target));
         Assert.NotEmpty(ReportDocument.Open(File.ReadAllBytes(target)).Layout.Revision ?? "");
+    }
+
+    [Theory]
+    [InlineData("print-job")]
+    public async Task APrintJobCarriesTheDialogsChoicesAndStopsWhenItsInputCloses(string command)
+    {
+        Assert.Equal(Host.EngineTransport.PrintJob, command);
+        byte[] settings = [0, 255, 62, 63, 1], pdf = [.. "%PDF-1.4"u8, 0, 255];
+        var protocol = await Framed(pdf, Host.EngineJson.Serialize(new Host.PrintJobRequest
+        {
+            Printer = @"\\server\Øst/Vest", Title = "Kunder på A4", Pages = "2-3", Copies = 2, Collate = true, FitToPage = true,
+            Settings = Convert.ToBase64String(settings)
+        }), frameFile: true);
+        var job = protocol.Request().Change<PrintJob>();
+        Assert.Equal((@"\\server\Øst/Vest", "Kunder på A4", "2-3", 2, true, true),
+            (job.Printer, job.Title, job.Pages, job.Copies, job.Collate, job.FitToPage));
+        Assert.Equal(settings, job.Settings);
+        Assert.Equal(pdf, protocol.PdfFrame());
+        using var stop = protocol.StopWhenInputCloses();
+        Assert.True(stop.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)));
+
+        var plain = (await Framed(pdf, Host.EngineJson.Serialize(new Host.PrintJobRequest { Printer = "Office", Title = "", Copies = 1 }), true))
+            .Request().Change<PrintJob>();
+        Assert.Equal((null, null, false, false), (plain.Pages, plain.Settings, plain.Collate, plain.FitToPage));
+        var outcome = Host.EngineJson.Deserialize<Host.PrintJobOutcome>(JsonSerializer.SerializeToUtf8Bytes(new PrintOutcome("problem", "Øverste skuff er tom.")));
+        Assert.Equal(("problem", "Øverste skuff er tom."), (outcome.State, outcome.Message));
     }
 
     [Theory]

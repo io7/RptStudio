@@ -920,8 +920,8 @@ internal sealed partial class PrintRunningTotals
             .SelectMany(band => band?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
             .Concat(footerRows[..^count]);
         // Every item that can print, so a page that shows only a band rectangle or a line of a
-        // section still counts its record.
-        foreach (var item in bands.SelectMany(row => row.Descendants()).Where(e =>
+        // section still counts its record. A row that only breaks the page shows none.
+        foreach (var item in bands.Where(row => !PrintBreakExpressions.IsBreakRow(row, ns)).SelectMany(row => row.Descendants()).Where(e =>
                      (e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" || e.Name == ns + "Line" || e.Name == ns + "Image") &&
                      ((string?)e.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray())
             PrintItemMarks.Append(item, tag);
@@ -1230,7 +1230,7 @@ internal sealed partial class PrintRunningTotals
                 // SP40 skips failed and null operands, and leaves Sum blank until a number
                 // contributes. Reuse the converter's evaluate and reset expressions for the count.
                 string expression = value.Value[1..];
-                string operand = "Fields!" + RdlConverter.SubreportRdlName("", sum.SummarizedFieldName[1..]) + ".Value";
+                string operand = "Fields!" + (PrintFieldNames.Own(report, sum.SummarizedFieldName) ?? RdlConverter.SubreportRdlName("", sum.SummarizedFieldName[1..])) + ".Value";
                 int at = expression.LastIndexOf(operand, StringComparison.Ordinal);
                 if (at < 0) continue;
                 string count = expression[..at] + $"IIf(IsNothing({operand}), 0, 1)" + expression[(at + operand.Length)..];

@@ -485,6 +485,74 @@ impl Expansion<'_, '_> {
         Ok(())
     }
 
+    // Name what the print's own report engine evaluates differently, so that the print uses this one.
+    fn note_operation(&mut self, code: u8, left: &Node, right: &Node) {
+        if self.bindings.is_none() {
+            return;
+        }
+        let literal = |node: &Node| matches!(node.kind, NodeKind::Str(_));
+        // The report engine handles equality with a literal itself.
+        let compares = matches!(
+            code,
+            op::LT
+                | op::GT
+                | op::GE
+                | op::LE
+                | op::IN
+                | op::LIKE
+                | op::STARTS_WITH
+                | op::CASE_EQ
+                | op::CASE_NE
+        ) || matches!(code, op::EQ | op::NE) && !literal(left) && !literal(right);
+        let mut is_text = |node: &Node| {
+            super::script_result_type(node, self.lookup, &mut self.variable_types).to_scalar()
+                == ResultKind::String
+        };
+        let text_comparison = compares && (is_text(left) || is_text(right));
+        let literal_equality = matches!(code, op::EQ | op::NE) && (literal(left) || literal(right));
+        // Mod and \ round the divisor first.
+        let rounds = matches!(code, op::BACKSLASH | op::MOD);
+        let zero_divisor = (rounds || matches!(code, op::SLASH | op::PERCENT))
+            && constant_value(right)
+                .and_then(|v| v.as_number())
+                .is_none_or(|n| if rounds { n.round() } else { n } == 0.0);
+        if let Some(bindings) = &mut self.bindings {
+            bindings.text_comparison |= text_comparison;
+            bindings.literal_equality |= literal_equality;
+            bindings.excluded_text |= literal_equality && code == op::NE;
+            bindings.zero_divisor |= zero_divisor;
+        }
+    }
+
+    // A computed or invalid start or length in a text function. A valid constant needs no check.
+    fn note_text_function(&mut self, name: &str, args: &[Node]) {
+        if self.bindings.is_none() {
+            return;
+        }
+        let valid = |node: &Node, least: f64| {
+            constant_value(node)
+                .and_then(|v| v.as_number())
+                .is_some_and(|n| n >= least && n.fract() == 0.0)
+        };
+        let computed = match (name, args) {
+            ("left" | "right", [_, length]) => !valid(length, 0.0),
+            ("mid", [_, start]) | ("instrrev", [_, _, start, ..]) => !valid(start, 1.0),
+            ("mid", [_, start, length]) => !valid(start, 1.0) || !valid(length, 0.0),
+            // The start comes first. A text there is the shorter form without one.
+            ("instr", [first, _, _, ..]) => {
+                super::script_result_type(first, self.lookup, &mut self.variable_types)
+                    != ResultKind::String
+                    && !valid(first, 1.0)
+            }
+            _ => false,
+        };
+        if let Some(bindings) = &mut self.bindings {
+            bindings.computed_position |= computed;
+            // The report engine has no StrCmp.
+            bindings.text_comparison |= name == "strcmp";
+        }
+    }
+
     fn format_concatenated_currency(&mut self, node: &mut Node) {
         let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
         if let Some(bindings) = &mut self.bindings {
@@ -654,6 +722,7 @@ impl Expansion<'_, '_> {
                     if rpt_formula::is_record_nav(&key) {
                         return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
                     }
+                    self.note_text_function(&key, args);
                     if matches!(key.as_str(), "totext" | "cstr") {
                         self.check_numeric_text(args)?;
                         return Ok(());
@@ -870,7 +939,13 @@ impl Expansion<'_, '_> {
                 self.require_number(index)?;
                 self.check_element(element, value)?;
             }
-            NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
+            NodeKind::Unary { op, expr } => {
+                let negates = *op == op::NOT;
+                self.expand(expr, locals)?;
+                if let Some(bindings) = &mut self.bindings {
+                    bindings.excluded_text |= negates && bindings.literal_equality;
+                }
+            }
             NodeKind::Binary {
                 left,
                 op: comparison,
@@ -891,6 +966,11 @@ impl Expansion<'_, '_> {
             NodeKind::Binary { op, left, right } => {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
+                self.note_operation(*op, left, right);
+                if self.bindings.is_none() && empty_text_test(*op, left, right) {
+                    accept_null(node);
+                    return Ok(());
+                }
                 if *op == op::AMP {
                     self.format_concatenated_currency(left);
                     self.format_concatenated_currency(right);
@@ -1261,4 +1341,47 @@ fn monthly_date_text(arg: Node, kind: rpt_formula::ResultKind, sequence: usize) 
         span,
     );
     Node::new(NodeKind::Seq(vec![assign, converted]), span)
+}
+
+// `{field} = ""` and `{field} <> ""`, in either order.
+pub(super) fn empty_text_test(code: u8, left: &Node, right: &Node) -> bool {
+    let field = |n: &Node| {
+        matches!(
+            n.kind,
+            NodeKind::Reference {
+                kind: RefKind::Field,
+                ..
+            }
+        )
+    };
+    let empty = |n: &Node| matches!(&n.kind, NodeKind::Str(text) if text.is_empty());
+    matches!(code, op::EQ | op::NE) && (field(left) && empty(right) || empty(left) && field(right))
+}
+
+// SP40 takes a null field for an empty text in this one test. Any other read of it ends the formula.
+fn accept_null(node: &mut Node) {
+    let span = node.span;
+    let test = std::mem::replace(node, Node::new(NodeKind::Empty, span));
+    let NodeKind::Binary { op, left, right } = &test.kind else {
+        return;
+    };
+    let field = if matches!(left.kind, NodeKind::Str(_)) { right } else { left };
+    let null = Node::new(
+        NodeKind::Call {
+            name: "IsNull".into(),
+            args: vec![(**field).clone()],
+        },
+        span,
+    );
+    let (left, op) = if *op == op::EQ {
+        (null, op::OR)
+    } else {
+        let expr = Box::new(null);
+        (Node::new(NodeKind::Unary { op: op::NOT, expr }, span), op::AND)
+    };
+    node.kind = NodeKind::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(test),
+    };
 }

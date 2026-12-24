@@ -23,8 +23,9 @@ internal static class PrintPdf
         }
     }
 
-    internal sealed class SubreportInk(PageLayout paper)
+    internal sealed class SubreportInk(PageLayout paper, PrintObjectLooks? looks = null)
     {
+        internal PrintObjectLooks.Turn? TurnOf(PageItem item) => looks?.TurnOf(item);
         internal PageLayout Paper { get; } = paper;
         internal float SheetWidth { get; } = paper.WidthTwips / 20f;
         internal Dictionary<PageItem, float> Clips { get; } = [];
@@ -34,13 +35,18 @@ internal static class PrintPdf
     }
 
     // Clip outside the writer's text measurement. Its own ClipSides uses the same
-    // width for alignment, wrapping and clipping.
-    internal static async Task WritePages(Report report, MemoryStreamGen output, Pages pages, SubreportInk ink)
+    // width for alignment, wrapping and clipping. Without ink, nothing is clipped.
+    internal static async Task WritePages(Report report, MemoryStreamGen output, Pages pages, SubreportInk? ink = null)
     {
         using var writer = Create(report, output);
         using var wrapped = new BorrowedPages(report);
         foreach (Page page in pages)
         {
+            if (ink == null)
+            {
+                wrapped.AddPage(new UnclippedPage(page, writer));
+                continue;
+            }
             int number = ink.OnNextSheet.Count == 0 ? page.PageNumber : wrapped.Count + 1;
             wrapped.AddPage(new PrintablePage(page, number, pages.PageHeight, writer, ink));
             if (ink.OnNextSheet.Count > 0 && page.Cast<PageItem>().Any(ink.OnNextSheet.Contains))
@@ -51,15 +57,32 @@ internal static class PrintPdf
         await Renderer.GetMethod("End")!.CreateDelegate<Func<Task>>(writer)();
     }
 
+    private static readonly FieldInfo CurrentPage = Renderer.GetField("_currentPage", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new MissingFieldException(Renderer.FullName, "_currentPage");
+
+    // The writer draws an item before it asks for the next one.
+    private static IEnumerable<PageItem> WithLetterPairs(IEnumerable items, IDisposable writer)
+    {
+        var pairs = new PrintLetterPairs((PdfCanvas)CurrentPage.GetValue(writer)!);
+        foreach (PageItem item in items)
+        {
+            int start = pairs.Position;
+            yield return item;
+            pairs.Correct(start, item);
+        }
+    }
+
+    private sealed class UnclippedPage(Page source, IDisposable writer) : Page(source.PageNumber), IEnumerable
+    {
+        IEnumerator IEnumerable.GetEnumerator() => WithLetterPairs(source, writer).GetEnumerator();
+    }
+
     // The pinned PDF writer visits each page through IEnumerable. Keep the side
     // margins for all rows, with narrower local clips for embedded report content.
     private sealed class PrintablePage(Page source, int number, float height, IDisposable writer,
         SubreportInk ink, bool side = false)
         : Page(number), IEnumerable
     {
-        private static readonly FieldInfo CurrentPage = Renderer.GetField("_currentPage", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new MissingFieldException(Renderer.FullName, "_currentPage");
-
         private void ClipToMargins(PdfCanvas canvas)
         {
             // PDF page height is truncated to whole points. Measure the
@@ -86,9 +109,33 @@ internal static class PrintPdf
                     canvas.ClipRectangle(paper.LeftMarginTwips / 20f, 0,
                         (paper.WidthTwips - paper.LeftMarginTwips - paper.RightMarginTwips) / 20f, height);
                 }
-                foreach (var item in Items(canvas)) yield return item;
+                foreach (var item in WithLetterPairs(Items(canvas), writer)) yield return item;
             }
             finally { canvas.RestoreState(); }
+        }
+
+        // The writer places a turned object's text upright. Turn the page under it about the object's middle.
+        private IEnumerable<PageItem> Drawn(PdfCanvas canvas, PageItem item, float shift = 0)
+        {
+            if (ink.TurnOf(item) is not { } turn) { yield return item; yield break; }
+            if (turn.Frame != null) yield return Moved(turn.Frame);
+            canvas.SaveState();
+            try
+            {
+                canvas.Rotate(-turn.Degrees, turn.X + shift, turn.Y);
+                yield return Moved(turn.Text);
+            }
+            finally { canvas.RestoreState(); }
+
+            PageItem Moved(PageItem part)
+            {
+                if (shift == 0) return part;
+                var copy = part is PageText text ? (PageText)((ICloneable)text).Clone() : (PageItem)part.Clone();
+                copy.X += shift;
+                if (copy is PageLine line) line.X2 += shift;
+                if (copy is PageTextHtml html) html.Reset();
+                return copy;
+            }
         }
 
         private IEnumerable<PageItem> Items(PdfCanvas canvas)
@@ -109,7 +156,8 @@ internal static class PrintPdf
                     try
                     {
                         canvas.ClipRectangle(copy.X, 0, copy.W, height);
-                        yield return copy;
+                        if (ink.TurnOf(item) == null) yield return copy;
+                        else foreach (var part in Drawn(canvas, item, copy.X - item.X)) yield return part;
                     }
                     finally { canvas.RestoreState(); }
                 }
@@ -140,14 +188,14 @@ internal static class PrintPdf
                 }
                 if (!ink.Clips.TryGetValue(item, out var right))
                 {
-                    yield return item;
+                    foreach (var part in Drawn(canvas, item)) yield return part;
                     continue;
                 }
                 canvas.SaveState();
                 try
                 {
                     canvas.ClipRectangle(0, 0, right, height);
-                    yield return item;
+                    foreach (var part in Drawn(canvas, item)) yield return part;
                 }
                 finally { canvas.RestoreState(); }
             }

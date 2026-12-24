@@ -30,8 +30,11 @@ public sealed partial class ReportDocument
             return ApplySubreportLink(change with { Action = "Add", Parameter = target.Parameter });
         }
         if (NativeSubreportLink.NewParameterType(field.ParameterType) is not { } type)
-            throw new ArgumentException("RptStudio creates link parameters for Number and String values. " +
-                "For another type, create the parameter field in the subreport first and then link it.");
+        {
+            string refused = field.ParameterType switch { 7 => "a Currency link parameter", 10 => "a Time link parameter", _ => "a link parameter of this type" };
+            throw new ArgumentException($"RptStudio cannot create {refused}. " +
+                "Create the parameter field in the subreport first and then link it.");
+        }
         // A stored link can name a number that has no definition. A new parameter must not revive it.
         var linked = NativeParameterAuthoring.LinkedIds(rootPart!);
         int id = NativeParameterAuthoring.NextId(rootPart!, original);

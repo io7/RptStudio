@@ -60,6 +60,26 @@ internal sealed class PrintInterval
 }
 
 [DataContract]
+internal sealed class PrintJobRequest
+{
+    [DataMember] public string Printer { get; set; } = "";
+    [DataMember] public string Title { get; set; } = "";
+    [DataMember] public string? Pages { get; set; }
+    [DataMember] public int Copies { get; set; }
+    [DataMember] public bool Collate { get; set; }
+    [DataMember] public bool FitToPage { get; set; }
+    /// <summary>The DEVMODE from the system's print dialog, in base64.</summary>
+    [DataMember] public string? Settings { get; set; }
+}
+
+[DataContract]
+internal sealed class PrintJobOutcome
+{
+    [DataMember] public string State { get; set; } = "";
+    [DataMember] public string Message { get; set; } = "";
+}
+
+[DataContract]
 internal sealed class PrintPage
 {
     [DataMember] public int Number { get; set; }

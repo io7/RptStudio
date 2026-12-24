@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$InstallationPath,
     [switch]$InvoiceHandoffOnly,
-    [switch]$HandoffOnly
+    [switch]$HandoffOnly,
+    [switch]$PrintJobsOnly
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -220,8 +221,8 @@ EndGlobal
     Write-Host "Started Visual Studio process $($process.Id)."
     $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
-    $ide.SuppressUI = $true
-    Wait-For { $ide.MainWindow.Visible = $true; return $true } 'visible Visual Studio window' | Out-Null
+    # Visual Studio rejects calls while it starts.
+    Wait-For { $ide.SuppressUI = $true; $ide.MainWindow.Visible = $true; return $true } 'visible Visual Studio window' | Out-Null
     if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
     function Open-Report([string]$path, [switch]$designer, [switch]$canvasOnly) {
         # DTE can reject OpenFile or Activate while the shell is busy.
@@ -392,6 +393,8 @@ EndGlobal
     }
 
     . "$PSScriptRoot/Test-PrintPreview.ps1"
+    . "$PSScriptRoot/Test-PrintJob.ps1"
+    if ($PrintJobsOnly) { Test-PrintJob; return }
     if ($InvoiceHandoffOnly -or $HandoffOnly) {
         . "$PSScriptRoot/Test-Canvas.ps1"
         . "$PSScriptRoot/Test-InvoiceHandoff.ps1"
@@ -406,6 +409,8 @@ EndGlobal
             Test-UpgradeHandoff
             . "$PSScriptRoot/Test-InsertCrossTab.ps1"
             Test-CrossTabHandoff "$root/artifacts/invoice-handoff/cross-tab"
+            . "$PSScriptRoot/Test-FormattedText.ps1"
+            Test-FormattedTextHandoff "$root/artifacts/invoice-handoff/formatted-text"
         }
         return
     }
@@ -613,8 +618,12 @@ EndGlobal
     Test-UpgradeCopy "$root/tests/fixtures/Legacy85Upgrade.rpt"
     . "$PSScriptRoot/Test-OlapGrid.ps1"
     Test-OlapGrid "$root/tests/fixtures/OlapGrid.rpt"
+    . "$PSScriptRoot/Test-OleObjects.ps1"
+    Test-OleObjects "$root/tests/fixtures/OleObjects.rpt"
     . "$PSScriptRoot/Test-FormulaGroup.ps1"
     Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
+    . "$PSScriptRoot/Test-GroupOrder.ps1"
+    Test-GroupOrder "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     . "$PSScriptRoot/Test-InsertGroup.ps1"
     Test-InsertGroup "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-InsertCrossTab.ps1"
@@ -626,6 +635,8 @@ EndGlobal
     Test-CarrierGroup "$root/tests/fixtures/meridian/CarrierScorecard.rpt" "$root/tests/fixtures/meridian/DateScorecards.json" 'carrier_scorecard.period_month' 'Monthly'
     . "$PSScriptRoot/Test-SummaryFunctions.ps1"
     Test-SummaryFunctions "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/SummaryCustomers.json"
+    . "$PSScriptRoot/Test-ObjectLooks.ps1"
+    Test-ObjectLooks "$root/tests/fixtures/ObjectLooks.rpt"
     . "$PSScriptRoot/Test-WideShape.ps1"
     Test-WideShape "$root/tests/fixtures/meridian/WideShape.rpt"
     . "$PSScriptRoot/Test-DrawingStyles.ps1"
@@ -682,9 +693,12 @@ EndGlobal
     }
     Write-Host 'Installed Visual Studio distinguished the literal and field font formulas, saved the second occurrence and reopened both independent sizes.'
     Close-Report $mixed
+    . "$PSScriptRoot/Test-FormattedText.ps1"
+    Test-FormattedText "$root/tests/fixtures/EmbeddedPrintCounter.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-DeleteControls.ps1"
     Test-DeleteControls "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
+    Test-PrintJob
     $aging = Join-Path $temp 'InvoiceAging.rpt'
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging
     Open-Report $aging -Designer

@@ -39,7 +39,7 @@ async function withWorkbench(input, check, fixtures = []) {
     console.log('Installed the report designer in the disposable profile.');
     const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const port = server.address().port; await new Promise(resolve=>server.close(resolve));
-    child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
+    child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--force-disable-user-env','--skip-welcome','--skip-release-notes',
       '--disable-updates','--no-sandbox','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,workspace,report],
       {stdio:'ignore',windowsHide:true, env:{...process.env,HTTPS_PROXY:'http://127.0.0.1:9',HTTP_PROXY:'http://127.0.0.1:9',NO_PROXY:'localhost,127.0.0.1'}});
     const endpoint = 'http://127.0.0.1:'+port;
@@ -123,11 +123,26 @@ async function withWorkbench(input, check, fixtures = []) {
       await tab.waitFor({state:'detached'});
     };
     await page.locator('.monaco-workbench').waitFor();
+    // A refused key leaves only a notice, which is gone long before a wait ends. Keep the last ones for a failure.
+    await page.evaluate(() => {
+      const notices = globalThis.testNotices = [];
+      new MutationObserver(changes => {
+        for (const toast of changes.flatMap(change => [...change.addedNodes]))
+          if (toast.nodeType === 1 && toast.closest('.notifications-toasts') && toast.matches('.notification-toast-container'))
+            setTimeout(() => { notices.push(toast.innerText.replace(/\s+/g,' ').trim()); notices.splice(0,notices.length-5); },100);
+      }).observe(document.body,{childList:true,subtree:true});
+    });
     // Open the first file with its folder. A cold Windows workbench can replace an Open File
     // query while it is still loading its initial directory.
     await page.getByRole('tab',{name:path.basename(report),exact:true}).waitFor({timeout:60000});
     await editor(path.basename(report));
-    await check({page,editor,palette,history,report,dir,openFile,closeFile,saveFile});
+    try { await check({page,editor,palette,history,report,dir,openFile,closeFile,saveFile}); }
+    catch (error) {
+      const state = await page.evaluate(() => ({lastNotices:globalThis.testNotices, windowFocused:document.hasFocus(),
+        focus:document.activeElement?.tagName+' '+document.activeElement?.getAttribute('class')})).catch(() => undefined);
+      console.log('Workbench after the failure: '+JSON.stringify(state));
+      throw error;
+    }
   } finally {
     if(child && child.exitCode === null) {
       child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);

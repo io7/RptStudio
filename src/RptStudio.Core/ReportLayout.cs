@@ -16,6 +16,15 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool CanEditParagraphs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<LayoutTextElement>? TextElements { get; init; }
+    /// <summary>The lines of a caption that differ in font or color. The editors still edit such a caption as one text.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LayoutTextElement>? CaptionLines { get; init; }
+    internal IReadOnlyList<LayoutTextElement>? PrintedElements => TextElements ?? (NativeTextContent.PrintsLinesApart(this) ? CaptionLines : null);
+    /// <summary>The runs to print where the converter alone gives them the font of another one.</summary>
+    internal IReadOnlyList<LayoutTextElement>? LostElements => TextElements ?? (NativeTextContent.PrintsLinesApart(this, always: true) ? CaptionLines : null);
+    /// <summary>Edit Text Object can change the styles and the fields inside this text.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanFormatText { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal PlacedParameter? PlacedParameter { get; init; }
@@ -27,7 +36,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal string? NumberLanguage { get; init; }
     internal BooleanDisplay? BooleanDisplay { get; init; }
     internal TemporalDisplay? TemporalDisplay { get; init; }
-    internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
+    // The function that gives a placed special field its value (see PlacedSpecialFields).
+    internal (string Function, byte Type, int ModelIndex)? PlacedFunction { get; init; }
     // A placed running total's display format for each type its operation can give.
     internal IReadOnlyDictionary<byte, string?>? RunningTotalFormats { get; init; }
     internal (string Source, int ModelIndex)? RecoveredRunningTotal { get; init; }
@@ -51,8 +61,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
     internal (string Source, int ModelIndex)? PlacedSummary { get; init; }
-    internal byte? SummaryOperation { get; init; }
-    internal int SummaryParameter { get; init; }
+    internal (PrintedSummary Definition, int ModelIndex)? PrintedSummary { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
@@ -83,6 +92,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool HasChartExpert => Chart != null;
     public string? PictureId { get; init; }
     public ReportFont? Font { get; init; }
+    /// <summary>Rotation, vertical alignment, field indents and picture borders; null when all have their defaults.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ObjectLook? Look { get; init; }
     public bool WholePointFont { get; init; }
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
@@ -91,9 +103,10 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal ReportFormula? StoredSuppression { get; init; }
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
     // SP40 renders a text object's saved run font even when an older file contains font formulas.
-    internal IEnumerable<FormatRule> AppliedFormatRules => Kind is "Text" or "Field heading"
+    // A turned object does not grow: SAP's user guide says that rotation clears Can Grow.
+    internal IEnumerable<FormatRule> AppliedFormatRules => (Kind is "Text" or "Field heading"
         ? (StoredFormatRules ?? []).Where(r => r.Property is not ("FontName" or "FontSize" or "FontStyle" or "FontColor" or "Underline" or "Strikeout"))
-        : StoredFormatRules ?? [];
+        : StoredFormatRules ?? []).Where(r => r.Property != "CanGrow" || Look is not { Rotation: not 0 });
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormatRule>? FormatRules
     {
@@ -192,6 +205,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
     internal sealed record SelectionText(string Record, string Group);
     internal SelectionText Selections { get; init; } = new("", "");
+    // The field and the date interval of each group, outermost first, and whether each run of records is a group of its own.
+    internal IReadOnlyList<(string Field, Majorsilence.Crystal.Model.GroupCondition Condition, bool Original)> GroupLevels { get; init; } = [];
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
@@ -201,6 +216,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }
+    internal SummaryInformation? Summary { get; init; }
+    // Set for one print or preview.
+    internal SpecialFieldValues? SpecialValues { get; init; }
+    // The formulas that hold a constant of the print, with the special field function that each stands for.
+    internal IReadOnlyDictionary<string, string> ConstantFormulas { get; init; } = new Dictionary<string, string>();
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, bool readDefinitions) =>
         From(report, part, NativeLinkParameter.UniqueIds(part), null, readDefinitions ? NativeParameterAuthoring.LinkedIds(part) : null);
@@ -236,6 +256,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         bool canLinkNew = false;
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
+        var groupLabels = NativeGroupOrder.Labels(report);
 
         NativeFormula? Suppression(ControlRecord? control, string? formula) =>
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
@@ -252,6 +273,18 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         IReadOnlyList<FormatRule>? ObjectRules(ControlRecord? control) =>
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
+
+        // What a summary's caption leaves out: the total a percentage divides by, and the second field.
+        string Inputs(PrintedSummary summary)
+        {
+            string total = summary.ShareOf switch
+            {
+                0 => " · Share of the report total",
+                int number when groupLabels.TryGetValue(number - 1, out var outer) => " · Share of the total for each " + outer.Text,
+                _ => ""
+            };
+            return total + (summary.Second is { } second ? " · Second field " + second : "");
+        }
 
         var reportNumbers = string.IsNullOrEmpty(report.Language) ? CultureInfo.CurrentCulture.NumberFormat :
             CultureInfo.GetCultureInfo(report.Language).NumberFormat;
@@ -310,7 +343,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 StoredSuppression = suppression?.Expression,
                 SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
                 FormatRules = ObjectRules(control),
-                TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray() };
+                TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray(),
+                CaptionLines = control == null ? null : NativeTextContent.CaptionLines(part, control),
+                CanFormatText = control != null && NativeTextContent.CanEdit(part, control) };
             if (control != null && obj is FieldObject) display = NumberFormat(display, control, obj.Format);
             if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
@@ -334,15 +369,24 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { RecordNumberIndex = modelIndex };
             if (obj is FieldObject { SummaryFunction: null } && control is { SpecialFieldSlot: not null, Reference: { } placedSpecial })
                 display = display with { PlacedSpecial = (placedSpecial, modelIndex) };
-            if (obj is FieldObject { SummaryFunction: null } && control?.SpecialFieldSlot is int slot &&
-                part.ReportFields.ClockField(slot, control.Reference) is { } clock)
-                display = display with { PlacedClock = (clock.Function, clock.Type, modelIndex),
-                    TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, clock.Type) };
+            // The converter prints the older form of the other special fields itself.
+            if (obj is FieldObject { SummaryFunction: null } && (control?.SpecialFieldSlot ??
+                    (SpecialFieldFunction.FindAdded(control?.Reference ?? "") == null ? null : control!.OlderSpecialFieldSlot)) is int slot &&
+                part.ReportFields.SpecialFunction(slot, control!.Reference) is { } special)
+                display = display with { PlacedFunction = (special.Name, special.Type, modelIndex),
+                    TemporalFormat = special.Type is not (9 or 10) ? null :
+                        Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, special.Type),
+                    // The parser gives a special field no number format. Its placement stores one.
+                    NumberPattern = special.Type > 7 ? null :
+                        NumberDisplay.Read(part.Records, control, special.Type, part.Formulas, obj.Format)?.StoredPattern(obj.Format) };
             if (obj is FieldObject { SummaryFunction: { } function } && control?.Reference is { } summary)
             {
                 display = display with { Detail = summary };
                 if (control.SummarySlot is int summarySlot && part.ReportFields.SummarySource(summarySlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
+                // The definition decides the calculation, also when the caption still names another one.
+                if (control.SummarySlot is int definedSlot && part.ReportFields.PrintedStatistic(definedSlot) is { } defined)
+                    display = display with { Detail = summary + Inputs(defined), PrintedSummary = (defined, modelIndex) };
                 // The model drops the table name. Read the full source from the stored reference.
                 const string sumPrefix = "Sum of ";
                 if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type is SectionType.GroupFooter or SectionType.ReportFooter &&
@@ -360,7 +404,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 control is { SummarySlot: int statisticSlot, Reference: { } statisticSummary } &&
                 part.ReportFields.PrintedStatistic(statisticSlot) is { } statistic)
             {
-                display = display with { Detail = statisticSummary, SummaryOperation = statistic.Operation, SummaryParameter = statistic.Parameter };
+                display = display with { Detail = statisticSummary + Inputs(statistic), PrintedSummary = (statistic, modelIndex) };
                 if (part.ReportFields.SummarySource(statisticSlot) is { } qualified)
                     display = display with { PlacedSummary = (qualified, modelIndex) };
             }
@@ -480,7 +524,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     "Chart" when c.Chart is { } chart => string.Join("\n", new[] { chart.Family + " chart", chart.Subtitle,
                         chart.CategoryAxis, chart.ValueAxis }.Where(s => s.Length > 0)),
                     "Map" => c.Reference == null ? null : "Geographic field: " + c.Reference,
-                    "Picture" when picture?.DataUrl == null => "No supported cached picture.",
+                    "Picture" => picture == null ? $"It {PictureResource.NoPicture}." : picture.Detail,
                     "BLOB field" => "Print preview reads this picture from SQLite or from base64 PNG, JPEG or BMP data in the preview rows.", _ => null
                 } };
         }
@@ -576,13 +620,16 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             RunningTotalDefinitions = nativeTotals,
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),
+            GroupLevels = report.Groups.Select(g => (g.TableName.Length == 0 || g.FieldName.StartsWith('@') ? g.FieldName : g.TableName + "." + g.FieldName, g.Condition,
+                report.Groups.Any(o => o.Level <= g.Level && o.SortOrder == GroupSortOrder.OriginalOrder) &&
+                !report.Groups.Any(o => o.TopN != null || o.Condition != GroupCondition.EachValue || o.SortOrder == GroupSortOrder.Specified))).ToArray(),
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
                 NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             // A range source is read for stored links, but no new link takes it.
             SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 && !canLinkNew ? null : linkSources.Values
                 .Where(f => !f.Range && (linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType) ||
-                    canLinkNew && NativeSubreportLink.NewParameterType(f.ParameterType) != null))
+                    canLinkNew && f.CreatesParameter))
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
@@ -649,7 +696,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
-            LinkFormat = c?.LinkFormat,
+            LinkFormat = c?.LinkFormat, Look = ObjectLook.Read(part, c),
             CanEditParagraphs = c?.Caption != null,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",

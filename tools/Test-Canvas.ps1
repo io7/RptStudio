@@ -15,6 +15,14 @@ function FormatControl([string]$id) {
 function InvokeFormat([string]$id) {
     (FormatControl $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+# Visual Studio can still be placing a report that it has just opened. The editor ignores the button at
+# that moment. A second press only activates a window that is already open.
+function Open-FormulaWorkshop {
+    for ($press = 1; $press -le 3; $press++) {
+        Invoke-EditorButton 'RptStudioFormulaWorkshop'
+        try { $null = FormatControl 'RptStudioWorkshopDialog'; return } catch { if ($press -eq 3) { throw } }
+    }
+}
 
 function Find-ReportCloseButton([string]$fileName, [string]$buttonName) {
     $type = [Windows.Automation.AutomationElement]::ControlTypeProperty

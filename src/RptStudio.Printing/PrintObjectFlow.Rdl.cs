@@ -89,12 +89,17 @@ internal sealed partial class PrintObjectFlow
                             MarkFragment(box, index, part);
                             if (part > 0)
                             {
+                                var mark = GroupDrawingPrint.PieceMark(box);
                                 box.Element(ns + "ToolTip")?.Remove();
+                                if (mark != null) box.Add(mark);
                                 box.Element(ns + "Style")?.SetElementValue(ns + "PaddingTop", $"={RdlType}.PaddingTop({position}, {index}, {part})");
+                                // Each further part of the text starts at its own top.
+                                box.Element(ns + "Style")?.Element(ns + "VerticalAlign")?.Remove();
                             }
                         }
                         else if (part > 0)
-                            items.ReplaceNodes(new XElement(ns + "Textbox", new XAttribute("Name", Name()), new XElement(ns + "Value", "")));
+                            items.ReplaceNodes(new XElement(ns + "Textbox", new XAttribute("Name", Name()), new XElement(ns + "Value", ""),
+                                GroupDrawingPrint.PieceMark(items.Element(ns + "Textbox"))));
                     }
                     foreach (var named in piece.Descendants().Attributes("Name")) named.Value = Name();
                     piece.SetElementValue(ns + "Height", (height / 1000d).ToString("0.###", CultureInfo.InvariantCulture) + "pt");

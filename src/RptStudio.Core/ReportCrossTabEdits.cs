@@ -44,7 +44,7 @@ public sealed partial class ReportDocument
         var summaries = NativeCrossTabEdit.Read(part, layout, change.Target.Index, out var grid);
         if (NativeCrossTabLayout.Read(part, change.Target.Index, grid) is { } written)
         {
-            byte[] rewritten = written.Change(values);
+            byte[] rewritten = written.Change(values, ReportScripts.LinkedFormulaSlots(part, rootPart));
             if (ReferenceEquals(rewritten, part.Payload)) return style.Length == 0 ? original : SetObjectFormat(settings);
             TextRecord.ValidateFrames(rewritten);
             byte[] saved = WriteContents(part, ContentsCodec.Encode(rewritten, part.Envelope));

@@ -99,7 +99,7 @@ pub(super) fn group_name_needs_context(field: &str) -> EvalError {
 /// Whether a (lowercased) call name is a Crystal summary operation. Covers the aliases the engine
 /// accepts in a formula body; used only to gate the reference-operand form (an array argument to the
 /// same name is the ordinary aggregate builtin).
-fn is_summary_func(op_lower: &str) -> bool {
+pub fn is_summary_func(op_lower: &str) -> bool {
     matches!(
         op_lower,
         "sum"

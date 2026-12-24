@@ -455,7 +455,7 @@ public sealed class OneCurrencySymbolPerPageTests
         var (printed, _) = await PrintWatched(HideEvenNames(Floating(new("OneCurrencySymbolPerPage", Value: "false", Formula: "1/0 > 0", Syntax: "Crystal"))), 4);
         var warning = Assert.Single(printed.Warnings);
         Assert.StartsWith("DetCreditLimit: print preview uses the saved One symbol per page setting, because the print-time formulas fail with its formula: ", warning);
-        Assert.EndsWith("division by zero", warning);
+        Assert.EndsWith("Division by zero.", warning);
         Assert.Equal(["R1", "R3"], Names(printed.Pdf));
         Assert.Equal(4, Dollars(printed.Pdf));
     }

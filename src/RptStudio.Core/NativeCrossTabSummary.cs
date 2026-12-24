@@ -35,7 +35,9 @@ internal sealed record NativeCrossTabSummary(CrossTabMeasure Measure, string? Er
         if (field.Slot != source.Slot)
             return new(measure, "The cross-tab summary does not match its database field slot.");
         if (function == null || summary.Secondary is not { Name.Length: 0, Pool: 0, Slot: ushort.MaxValue })
-            return new(measure, "This cross-tab uses an unsupported summary operation.");
+            return new(measure, CrossTabCalculation.Unsupported(summary.Operation, field.Source));
+        if (summary.GridShare != 0)
+            return new(measure, $"This cross-tab shows {measure.Label} as a percentage. RptStudio does not calculate it: no print from Crystal shows which total it divides by.");
         if (summary.Operation == 14 && summary.Parameter > 100 ||
             summary.Operation is 15 or 16 or 18 && summary.Parameter == 0)
             return new(measure, "This cross-tab has an invalid summary parameter.");

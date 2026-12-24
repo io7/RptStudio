@@ -88,8 +88,13 @@ internal sealed class TemplateGroup
     [DataMember] public string? Interval { get; set; }
     [DataMember] public string[]? Intervals { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
+    [DataMember] public bool CanSetOrder { get; set; }
+    [DataMember] public string[]? NamedGroupOperators { get; set; }
+    [DataMember] public TemplateGroupOrderDetails? OrderDetails { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
+    [DataMember] public int Level { get; set; }
+    [DataMember] public string Label { get; set; } = "";
     [DataMember] public int HeaderSection { get; set; }
 }
 
@@ -101,6 +106,8 @@ internal sealed class TemplateGroupSummary
     [DataMember] public string Function { get; set; } = "";
     [DataMember(EmitDefaultValue = false)] public int? Parameter { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool WholeReport { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? PercentageOf { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? SecondaryField { get; set; }
 }
 
 [DataContract]
@@ -188,6 +195,8 @@ internal sealed class TemplateSection
 internal sealed class TemplateObject
 {
     [DataMember] public TemplateTextElement[]? TextElements { get; set; }
+    [DataMember] public TemplateTextElement[]? CaptionLines { get; set; }
+    [DataMember] public bool CanFormatText { get; set; }
     [DataMember] public bool HasChartExpert { get; set; }
     [DataMember] public int? FormatIndex { get; set; }
     [DataMember] public int? FormulaOrdinal { get; set; }
@@ -219,6 +228,7 @@ internal sealed class TemplateObject
     [DataMember] public string? PictureId { get; set; }
     [DataMember] public TemplateFont? Font { get; set; }
     [DataMember] public bool WholePointFont { get; set; }
+    [DataMember] public TemplateLook? Look { get; set; }
     [DataMember] public string? FormatCommand { get; set; }
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
@@ -245,6 +255,29 @@ internal sealed class TemplateTextElement
     [DataMember] public TemplateFont Font { get; set; } = new();
     [DataMember] public string? Color { get; set; }
     internal TemplateObject? Owner { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateLook
+{
+    [DataMember] public int Rotation { get; set; }
+    [DataMember] public string? VerticalAlignment { get; set; }
+    [DataMember] public int FirstIndent { get; set; }
+    [DataMember] public int LeftIndent { get; set; }
+    [DataMember] public int RightIndent { get; set; }
+    [DataMember] public TemplatePictureFrame? Frame { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplatePictureFrame
+{
+    [DataMember] public string? Left { get; set; }
+    [DataMember] public string? Right { get; set; }
+    [DataMember] public string? Top { get; set; }
+    [DataMember] public string? Bottom { get; set; }
+    [DataMember] public string? Color { get; set; }
+    [DataMember] public string? Fill { get; set; }
+    [DataMember] public bool Shadow { get; set; }
 }
 
 [DataContract]
@@ -352,6 +385,7 @@ internal sealed class TemplateLinkField
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public byte Type { get; set; }
     [DataMember] public byte ParameterType { get; set; }
+    [DataMember] public bool CreatesParameter { get; set; }
 }
 
 [DataContract]

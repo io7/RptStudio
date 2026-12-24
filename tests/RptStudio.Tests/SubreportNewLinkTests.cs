@@ -248,12 +248,12 @@ public sealed partial class ControlTests
     }
 
     [Fact]
-    public void ASourceWithoutAnSp40ParameterFormIsRefused()
+    public void ASourceWithoutAStoredParameterFormIsRefused()
     {
         var doc = ReportDocument.Open(CreateLinkedSubreportSample());
-        doc = ReportDocument.Open(doc.SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Cutoff", Type = "Date" })));
+        doc = ReportDocument.Open(doc.SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Cutoff", Type = "Currency" })));
         var error = Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(NewLink(Placement(doc, "ByName").Id, "?Cutoff")));
-        Assert.Contains("Number and String", error.Message);
+        Assert.Contains("Create the parameter field in the subreport first", error.Message);
         Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(NewLink(Placement(doc, "ByName").Id, CitySource) with { Parameter = "Mine" }));
     }
 }

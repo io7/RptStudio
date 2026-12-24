@@ -2,6 +2,9 @@
 const vscode = require('vscode');
 const {run} = require('./engine');
 
+// A moment after a prompt closes, VS Code hands the focus back to the report. A prompt that opened in
+// the meantime would close again, so every prompt that follows another one sets ignoreFocusOut.
+
 // The webview can ask for a picker. Only native prompts can authorize a connection.
 async function chooseSqlServer(layout, token) {
   const required = layout && new Set(layout.databaseFields);
@@ -21,7 +24,7 @@ async function chooseSqlServer(layout, token) {
   }
   if (!choices.length) throw new Error('No table or view matches all fields in the report.');
   const picked = await vscode.window.showQuickPick(choices, {
-    title:'SQL Server · Choose a table or view',
+    title:'SQL Server · Choose a table or view', ignoreFocusOut:true,
     placeHolder:required ? 'Only sources matching the report fields are shown.' : 'Search by schema or name'
   },token);
   if (!picked || token?.isCancellationRequested) return;
@@ -31,7 +34,7 @@ async function chooseSqlServer(layout, token) {
   }));
   if (required) {
     const key = await vscode.window.showQuickPick(columns,{
-      title:'Refresh '+picked.label+' · Order rows by',
+      title:'Refresh '+picked.label+' · Order rows by', ignoreFocusOut:true,
       placeHolder:'Ascending order. Choose a unique field for running totals. Up to 10,000 rows.'
     }, token);
     if (key && !token?.isCancellationRequested) return {connection,table,orderBy:key.column.name};
@@ -47,7 +50,7 @@ async function chooseSqlServer(layout, token) {
       for (const item of columns) item.picked = keep.has(item);
     }
     fields = await vscode.window.showQuickPick(columns,{
-      title, canPickMany:true, placeHolder:'The report saves field definitions only. Place fields on the design, then refresh in Print preview.'
+      title, canPickMany:true, ignoreFocusOut:true, placeHolder:'The report saves field definitions only. Place fields on the design, then refresh in Print preview.'
     });
     if (!fields) return;
   } while (fields.length < 1 || fields.length > 256);
@@ -59,13 +62,13 @@ async function connectSqlServer(token) {
   if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before connecting to SQL Server.');
   if (vscode.env.remoteName) throw new Error('Open the report in a local window to connect with your current account.');
   const server = await vscode.window.showInputBox({
-    title:'SQL Server · Server', placeHolder:'Server, server\\instance or server,port',
+    title:'SQL Server · Server', ignoreFocusOut:true, placeHolder:'Server, server\\instance or server,port',
     prompt:'Use your current account. Enter a server you trust. RptStudio does not save the connection.',
     validateInput:value => !value.trim() || /[;={}\r\n]/.test(value) ? 'Enter only a server name or address.' : undefined
   },token);
   if (!server || token?.isCancellationRequested) return;
   const database = await vscode.window.showInputBox({
-    title:'SQL Server · Database', placeHolder:'Database name',
+    title:'SQL Server · Database', ignoreFocusOut:true, placeHolder:'Database name',
     prompt:'Press Enter to list tables and views on '+server.trim()+' using your current account.',
     validateInput:value => !value.trim() || /[;={}\r\n]/.test(value) ? 'Enter only a database name.' : undefined
   },token);

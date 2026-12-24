@@ -37,7 +37,22 @@ public sealed class EditorWorkerTests
             Assert.Equal(2, result.Exit);
             Assert.Empty(result.Output);
             Assert.StartsWith("Unknown editor command or protocol version. Expected inspect, ", result.Error);
-            Assert.EndsWith("print-page, parameter-list or commit-file.", result.Error);
+            Assert.EndsWith("print-job, parameter-list or commit-file.", result.Error);
+        }
+    }
+
+    // An editor closes the input to cancel a print job, also while it still sends the pages.
+    [Fact]
+    public async Task APrintJobCancelledBeforeItsPagesArriveSendsNothing()
+    {
+        byte[] whole = [.. Request("""{"printer":"Nowhere","title":"Cut","copies":1}"""), .. Frame([1, 2, 3, 4])];
+        foreach (int length in new[] { 0, 2, 20, whole.Length - 6, whole.Length - 1 })
+        {
+            var result = await Run(whole[..length], ["print-job"]);
+            Assert.Equal((0, ""), (result.Exit, result.Error));
+            using var outcome = JsonDocument.Parse(result.Output);
+            Assert.Equal("cancelled", outcome.RootElement.GetProperty("State").GetString());
+            Assert.Contains("Nothing was sent", outcome.RootElement.GetProperty("Message").GetString());
         }
     }
 

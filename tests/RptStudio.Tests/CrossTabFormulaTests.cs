@@ -107,6 +107,26 @@ public sealed class CrossTabFormulaTests
         }
     }
 
+    // The rows of a cross-tab are ready before its subreport opens. The parameter has the answer of the main report.
+    [Fact]
+    public async Task AGroupingFormulaOfASubreportReadsTheAnswerOfTheMainReport()
+    {
+        var child = WithBucket(new() { Name = "Area", Type = "String" }, """If {region.name} = {?Area} Then "Local" Else "Other" """);
+        var main = ReportDocument.Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+        main = ReportDocument.Open(main.SetParameter(new("", "Create", Definition: new() { Name = "Area", Type = "String" })));
+        int details = main.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = main.InsertControl(new("", details, "Subreport", "Aging", new(0, 0, 11000, 3000)) { ReportName = "Aging.rpt", Report = child });
+        using var source = JsonDocument.Parse(Invoices);
+        foreach (var (area, expected) in new[] { ("West", "Local 0.00 1,234.50 1,234.50"), ("East", "Local -2.25 0.00 -2.25") })
+        {
+            var input = JsonSerializer.SerializeToElement(new { rows = new[] { new { id = 1 } }, subreports = new { Aging = source.RootElement.GetProperty("rows") }, parameters = new { Area = area } });
+            var printed = await PrintedReport.RenderAsync(report, input);
+            var text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
+            Assert.Contains(expected, text);
+            Assert.Contains("Other", text);
+        }
+    }
+
     [Fact]
     public async Task GridUsesTheSavedCityUntilOverriddenWithoutLeakingItToTheNextPreview()
     {

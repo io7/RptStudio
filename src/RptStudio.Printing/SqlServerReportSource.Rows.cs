@@ -13,7 +13,7 @@ public static partial class SqlServerReportSource
     private const int MaxRows = 10_000;
 
     public static async Task<PrintedReport> PrintAsync(byte[] template, SqlServerSelection selection, JsonElement previous,
-        JsonElement ranges = default)
+        JsonElement ranges = default, string? reportPath = null)
     {
         VerifyReport(template, selection);
         using var data = WithConnection(selection.Connection, connection =>
@@ -24,7 +24,7 @@ public static partial class SqlServerReportSource
             using var reader = command.ExecuteReader(CommandBehavior.SequentialAccess);
             return PreviewData(ReadJson(reader), selection.Table, previous);
         });
-        var result = await PrintedReport.RenderAsync(template, data.RootElement, ranges);
+        var result = await PrintedReport.RenderAsync(template, data.RootElement, ranges, reportPath: reportPath);
         int count = data.RootElement.GetProperty("tables").GetProperty(selection.Table.Name).GetArrayLength();
         return result with { RefreshedData = data.RootElement.GetRawText(),
             RefreshMessage = count == 1 ? "Loaded 1 row from SQL Server." : $"Loaded {count} rows from SQL Server." };
@@ -142,6 +142,7 @@ public static partial class SqlServerReportSource
             {
                 json.WriteStartObject();
                 PrintData.WriteRefreshSettings(json, previous, includeSubreportParameters: false);
+                DataClock.At(DateTime.Now).Write(json);
                 json.WriteStartObject("tables");
                 json.WritePropertyName(table.Name);
                 json.WriteRawValue(rows, skipInputValidation: true); // Parsed and checked above.

@@ -28,6 +28,7 @@ internal static class EditorWorker
         { "new-subreport-clock", Query(CaptureClock) },
         { "inspect-format", Query((doc, r) => doc.InspectFormat(r.Read<FormatTarget>())) },
         { "check-object-format", Query(CheckObjectFormat) },
+        { "inspect-text", Query((doc, r) => doc.InspectText(r.Read<TextContentTarget>())) },
         { "check-suppress", Query(CheckSuppress) },
         { "check-format", Query(CheckFormat) },
         { "check-script", Query((doc, r) => doc.CheckScript(r.Read<ScriptChange>())) },
@@ -39,6 +40,8 @@ internal static class EditorWorker
         { "print-sqlite", PrintCommands.Sqlite },
         { "print-saved", PrintCommands.Saved },
         { "print-page", Sync(PrintCommands.Page) },
+        { "print-queues", Sync(PrintCommands.Queues) },
+        { "print-job", PrintCommands.Job },
         { "parameter-list", Sync(FileCommands.ParameterList) },
         { "commit-file", Sync(FileCommands.Commit) }
     };
@@ -146,6 +149,6 @@ internal static class EditorWorker
     private static FormulaPreview PreviewRow(ReportDocument doc, EditorRequest request)
     {
         var row = request.Read<GridRequest>();
-        return doc.PreviewRow(row.Id, row.Data);
+        return doc.PreviewRow(row.Id, row.Data, row.File);
     }
 }

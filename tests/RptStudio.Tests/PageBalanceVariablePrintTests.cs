@@ -478,11 +478,11 @@ public sealed class PageBalanceVariablePrintTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AmbiguousCalculatedNamesCannotSubstituteAnotherFormulaInTheSubtotal(bool indirect)
+    public async Task CalculatedNamesThatPrintAlikeKeepTheirOwnValueInTheSubtotal(bool indirect)
     {
         var (report, layout) = MakeSyntheticBindingReport((r, f) =>
         {
-            // Both names become Net_Amt in RDL. The first field would give 47.50 instead of 237.50.
+            // The converter would call both Net_Amt in RDL. The first field would give 47.50 instead of 237.50.
             f["Net Amt"] = new ReportFormula("{Items.Amount} * 2");
             r.Fields.Add(new FormulaField { Name = "Net Amt", FormulaText = f["Net Amt"].Text, ResultType = "Float64" });
             AddPlacedFormula(r, f, SectionType.Details, "Net_Amt", "{Items.Amount} * 10", 900);
@@ -490,10 +490,8 @@ public sealed class PageBalanceVariablePrintTests
             AddSubtotal(r, f, indirect ? "{@Total}" : "{@Net_Amt}");
         });
         var result = await RenderSyntheticAsync(report, layout);
-        string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
-        Assert.DoesNotContain("SUB=", text);
-        Assert.Contains(result.Warnings, w => w.Contains("ambiguous", StringComparison.OrdinalIgnoreCase) &&
-            w.Contains("@Net_Amt", StringComparison.Ordinal));
+        Assert.Contains("SUB=237.50", PrintedReport.ReadPage(result.Pdf, 1).Text);
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("Net_Amt", StringComparison.Ordinal));
     }
 
     [Theory]

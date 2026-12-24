@@ -57,9 +57,10 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
-        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
+        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplateTextTarget, Task<TemplateTextEditor>> inspectText,
+        Func<TemplateTextContent, string?> setTextContent, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
         Func<TemplateParameterChange, string?> setParameter, Func<TemplateNewRunningTotal, string?> insertRunningTotal,
-        Func<TemplateRunningTotalChange, string?> setRunningTotal, RenderPreview print, Func<string> reportPath)
+        Func<TemplateRunningTotalChange, string?> setRunningTotal, Func<TemplateGroupOrderChange, string?> setGroupOrder, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -79,10 +80,13 @@ internal sealed partial class TemplateView : UserControl
         this.inspectFormat = inspectFormat;
         this.validateObjectFormat = validateObjectFormat;
         this.setObjectFormat = setObjectFormat;
+        this.inspectText = inspectText;
+        this.setTextContent = setTextContent;
         this.setPrintDateAndTime = setPrintDateAndTime;
         this.setParameter = setParameter;
         this.insertRunningTotal = insertRunningTotal;
         this.setRunningTotal = setRunningTotal;
+        this.setGroupOrder = setGroupOrder;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -416,6 +420,20 @@ internal sealed partial class TemplateView : UserControl
         return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
     }
 
+    private static Run ElementRun(TemplateTextElement element)
+    {
+        var face = element.Font;
+        var run = new Run(element.Text) { FontSize = Math.Max(1, Math.Min(400, face.Size)) * 96d / 72,
+            FontWeight = face.Bold ? FontWeights.Bold : FontWeights.Normal, FontStyle = face.Italic ? FontStyles.Italic : FontStyles.Normal,
+            Foreground = ColorBrush(element.Color) ?? Brushes.Black };
+        if (InstalledFonts.TryGetValue(face.Family, out var family)) run.FontFamily = family;
+        var lines = new TextDecorationCollection();
+        if (face.Underline) lines.Add(TextDecorations.Underline);
+        if (face.Strikeout) lines.Add(TextDecorations.Strikethrough);
+        run.TextDecorations = lines;
+        return run;
+    }
+
     private void AddObject(TreeViewItem section, Canvas[] bands, double[] starts, int index, TemplateObject obj, RowValue? row)
     {
         var node = new TreeViewItem { Tag = obj, Header = ObjectTitle(obj, TextOf(obj)), ToolTip = obj.Name };
@@ -467,7 +485,8 @@ internal sealed partial class TemplateView : UserControl
             text.TextDecorations=lines;
         }
         var box = Bounds(obj);
-        if (row == null && obj.TextElements is { Length: > 0 } elements)
+        // The runs of a text with several styles, or the lines of a caption that differ. Such lines are no elements to select.
+        if (row == null && (obj.TextElements ?? (TextOf(obj) == obj.Text ? obj.CaptionLines : null)) is { Length: > 0 } elements)
         {
             text.Inlines.Clear();
             text.TextDecorations = null;
@@ -475,6 +494,8 @@ internal sealed partial class TemplateView : UserControl
             foreach (var element in elements)
             {
                 while (paragraph < element.Paragraph) { text.Inlines.Add(new LineBreak()); paragraph++; }
+                text.Inlines.Add(ElementRun(element));
+                if (obj.TextElements == null) continue;
                 element.Owner = obj;
                 var elementNode = new TreeViewItem { Tag = element, Header = (element.Index + 1) + ". " +
                     (string.IsNullOrWhiteSpace(element.Text) ? "(blank text)" : element.Text.Trim()) };
@@ -490,20 +511,19 @@ internal sealed partial class TemplateView : UserControl
                 }
                 AddCommand("Text Formatting…", "RptStudioTextFormatting");
                 if (element.IsField) AddCommand("Format Embedded Field…", "RptStudioFormatEmbeddedField");
+                if (CanFormatText(obj))
+                {
+                    var editAll = new MenuItem { Header = "Edit Text Object…" };
+                    AutomationProperties.SetAutomationId(editAll, "RptStudioEditTextElements");
+                    editAll.Click += (_, _) => { node.IsSelected = true; _ = OpenTextObjectAsync(); };
+                    menu.Items.Add(editAll);
+                }
                 menu.Opened += (_, _) => elementNode.IsSelected = true;
                 elementNode.ContextMenu = menu;
-                var face = element.Font;
-                var run = new Run(element.Text) { ContextMenu = menu, FontSize = Math.Max(1, Math.Min(400, face.Size)) * 96d / 72,
-                    FontWeight = face.Bold ? FontWeights.Bold : FontWeights.Normal, FontStyle = face.Italic ? FontStyles.Italic : FontStyles.Normal,
-                    Foreground = ColorBrush(element.Color) ?? Brushes.Black };
-                if (InstalledFonts.TryGetValue(face.Family, out var elementFamily)) run.FontFamily = elementFamily;
-                var lines = new TextDecorationCollection();
-                if (face.Underline) lines.Add(TextDecorations.Underline);
-                if (face.Strikeout) lines.Add(TextDecorations.Strikethrough);
-                run.TextDecorations = lines;
-                text.Inlines.Add(run);
+                text.Inlines.LastInline.ContextMenu = menu;
             }
         }
+        if (obj.Look != null) PlaceText(text, obj, FormatValue("VerticalAlignment") ?? obj.Look.VerticalAlignment);
         var frame = new ControlFrame(this, obj)
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
@@ -527,9 +547,73 @@ internal sealed partial class TemplateView : UserControl
         Canvas.SetLeft(frame, box.Left / 15d);
         Canvas.SetTop(frame, box.Top / 15d);
         frame.Visibility = row?.Hidden == true ? Visibility.Collapsed : Visibility.Visible;
+        // The fill and the shadow lie behind the picture.
+        if (row?.Hidden != true && obj.Kind is "Picture" or "OLE object" or "BLOB field") DrawPictureFrame(obj, frame, bands[index], box, row);
         bands[index].Children.Add(frame);
         if (obj.Stroke != null && row?.Hidden != true && bands[index].Visibility == Visibility.Visible) DrawShape(obj, frame, bands, starts, index, box, row?.Background);
         visuals.Add(obj, (node, frame, text));
+    }
+
+    // A turned object reads upwards (90 degrees) or downwards (270 degrees). The top of its text is then at a side.
+    private static void PlaceText(TextBlock text, TemplateObject obj, string? vertical)
+    {
+        var look = obj.Look!;
+        double left = Math.Max(0, look.LeftIndent) / 15d;
+        text.Padding = new Thickness(Math.Max(0, left + look.FirstIndent / 15d), 0, Math.Max(0, look.RightIndent) / 15d, 0);
+        if (look.Rotation == 0)
+        {
+            text.VerticalAlignment = vertical == "Bottom" ? VerticalAlignment.Bottom : vertical == "Middle" ? VerticalAlignment.Center : VerticalAlignment.Top;
+            return;
+        }
+        text.LayoutTransform = new RotateTransform(look.Rotation == 90 ? -90 : 90);
+        text.VerticalAlignment = VerticalAlignment.Stretch;
+        text.TextWrapping = obj.Kind == "Field" || obj.Bounds.Width / 15d <= (obj.FontSize ?? 10) * 2 ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        text.HorizontalAlignment = vertical == "Middle" ? HorizontalAlignment.Center
+            : vertical == "Bottom" == (look.Rotation == 90) ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+    }
+
+    // The print stands a picture's frame 1.5 pt outside the picture, on each side that has a line.
+    private static void DrawPictureFrame(TemplateObject obj, Border picture, Canvas band, TemplateBounds box, RowValue? row)
+    {
+        var stored = obj.Look?.Frame;
+        string? Row(string key) => row?.Styles != null && row.Styles.TryGetValue(key, out var value) ? value : null;
+        string? left = Edge(Row("LeftLine") ?? stored?.Left), right = Edge(Row("RightLine") ?? stored?.Right);
+        string? top = Edge(Row("TopLine") ?? stored?.Top), bottom = Edge(Row("BottomLine") ?? stored?.Bottom);
+        var fill = ColorBrush(row?.Background ?? stored?.Fill);
+        var ink = ColorBrush(Row("BorderColor") ?? stored?.Color) ?? Brushes.Black;
+        bool shadow = Row("DropShadow") is string shade ? shade == "true" : stored?.Shadow == true;
+        double x = box.Left / 15d, y = box.Top / 15d, width = box.Width / 15d, height = box.Height / 15d;
+        double x1 = x - (left == null ? 0 : 2), x2 = x + width + (right == null ? 0 : 2), y1 = y - (top == null ? 0 : 2), y2 = y + height + (bottom == null ? 0 : 2);
+        if (shadow)
+        {
+            Fill(x + 2.13, y + height + 2, width + 4, 4.13, Brushes.Black);
+            Fill(x + width + 2, y + 2.13, 4.13, height + 4, Brushes.Black);
+        }
+        if (fill != null) Fill(x1, y1, x2 - x1, y2 - y1, fill);
+        if (left != null) Line(left, x1, y1, x1, y2);
+        if (right != null) Line(right, x2, y1, x2, y2);
+        if (top != null) Line(top, x1, y1, x2, y1);
+        if (bottom != null) Line(bottom, x1, y2, x2, y2);
+
+        static string? Edge(string? line) => line == "None" ? null : line;
+        void Fill(double fromX, double fromY, double w, double h, Brush brush) =>
+            Place(new System.Windows.Shapes.Rectangle { Width = Math.Max(1, w), Height = Math.Max(1, h), Fill = brush }, fromX, fromY);
+        void Line(string pattern, double fromX, double fromY, double toX, double toY)
+        {
+            var line = new System.Windows.Shapes.Line { X2 = toX - fromX, Y2 = toY - fromY, Stroke = ink, StrokeThickness = 1.33 };
+            if (pattern == "Dashed") line.StrokeDashArray = new DoubleCollection { 4, 2 };
+            if (pattern == "Dotted") line.StrokeDashArray = new DoubleCollection { 1, 2 };
+            Place(line, fromX, fromY);
+        }
+        // The frame moves with the picture and leaves every click to it.
+        void Place(System.Windows.Shapes.Shape shape, double fromX, double fromY)
+        {
+            shape.IsHitTestVisible = false;
+            shape.RenderTransform = picture.RenderTransform;
+            Canvas.SetLeft(shape, fromX);
+            Canvas.SetTop(shape, fromY);
+            band.Children.Add(shape);
+        }
     }
 
     private Thickness Outline(TemplateObject obj)

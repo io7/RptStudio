@@ -47,6 +47,20 @@ internal sealed class EditorProtocol(Stream input, Stream output, JsonSerializer
     internal byte[] Template() => ReadFile(ReportDocument.MaxFileSize, "Choose a report of 16 MiB or less.").ToArray();
     internal byte[] Pdf() => ReadFile(PrintedReport.MaxPdfSize, "The printed PDF exceeds 32 MiB.").ToArray();
 
+    // A print job stays connected to its editor. The PDF has a length, and closing the input stops the job.
+    internal byte[] PdfFrame() => ReadFrame(1, PrintedReport.MaxPdfSize);
+    internal CancellationTokenSource StopWhenInputCloses()
+    {
+        var stop = new CancellationTokenSource();
+        _ = Task.Run(() =>
+        {
+            try { while (input.Read(new byte[16]) != 0) { } }
+            catch (IOException) { }
+            stop.Cancel();
+        });
+        return stop;
+    }
+
     private MemoryStream ReadFile(int limit, string message)
     {
         var file = new MemoryStream();

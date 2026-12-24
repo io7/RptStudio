@@ -22,10 +22,12 @@ internal static class PrintGroupNumbers
     internal static string Expression(XElement[] groups, int level, string tableName)
     {
         XNamespace ns = groups[level].Name.Namespace;
-        var keys = groups.Take(level + 1)
-            .SelectMany(g => g.Element(ns + "Grouping")!.Element(ns + "GroupExpressions")!.Elements(ns + "GroupExpression"))
-            .Select(e => e.Value.TrimStart('='))
-            .Select(key => $"IIf(IsNothing({key}), \"-1:\", CStr(Len(CStr({key}))) & \":\" & CStr({key}))");
-        return $"RunningValue({string.Join(" & ", keys)}, CountDistinct, \"{tableName}\")";
+        return $"RunningValue({string.Join(" & ", groups.Take(level + 1).Select(g => Key(g.Element(ns + "Grouping")!)))}, CountDistinct, \"{tableName}\")";
     }
+
+    // The part of the counted text that belongs to one group.
+    internal static string Key(XElement grouping) => string.Join(" & ",
+        grouping.Element(grouping.Name.Namespace + "GroupExpressions")!.Elements(grouping.Name.Namespace + "GroupExpression").Select(e => Key(e.Value.TrimStart('='))));
+
+    internal static string Key(string key) => $"IIf(IsNothing({key}), \"-1:\", CStr(Len(CStr({key}))) & \":\" & CStr({key}))";
 }

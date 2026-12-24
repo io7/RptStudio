@@ -12,6 +12,8 @@ public sealed record SubreportLinkChange(string Id, string Parameter, string? So
 public sealed record SubreportLinkField(string Source, byte Type)
 {
     public byte ParameterType => NativeSubreportLink.ParameterType(Type);
+    /// <summary>Whether a link from this source can create the parameter that it feeds.</summary>
+    public bool CreatesParameter => NativeSubreportLink.NewParameterType(ParameterType) != null;
     internal byte Pool { get; init; }
     internal int Slot { get; init; }
     // A parameter that takes a range. Stored links keep it as a source, and no new link takes it.
@@ -40,8 +42,12 @@ internal static class NativeSubreportLink
     /// <summary>SP40's name for the parameter a link creates: <c>Pm-Table.Column</c>, <c>Pm-@Formula</c> or <c>Pm-?Parameter</c>.</summary>
     internal static string NewParameterName(string source) => "Pm-" + source;
 
-    /// <summary>The type of the parameter a link can create for a source value, or null. Only these two have an SP40 example.</summary>
-    internal static string? NewParameterType(byte parameterType) => parameterType switch { 6 => "Number", 11 => "String", _ => null };
+    /// <summary>
+    /// The type of the parameter a link can create for a source value, or null. No report with a Currency or Time
+    /// parameter that a link created is known, so its stored form is unknown.
+    /// </summary>
+    internal static string? NewParameterType(byte parameterType) =>
+        parameterType switch { 6 => "Number", 8 => "Boolean", 9 => "Date", 11 => "String", 15 => "DateTime", _ => null };
 
     // Crystal stores an Int32 source field feeding a Number child parameter in the Boyum reports.
     internal static byte ParameterType(byte fieldType) => fieldType == 4 ? (byte)6 : fieldType;

@@ -37,7 +37,7 @@ public sealed class SqlitePreviewTests : IDisposable
         Assert.Equal(Fixture("PreviewCustomers.sqlite"), File.ReadAllBytes(Database));
         Assert.EndsWith("75.00", PrintedReport.ReadPage(first.Pdf, 1).Text);
         using var input = JsonDocument.Parse(first.RefreshedData!);
-        Assert.Equal(["reportDate", "reportTime", "parameters", "subreportParameters", "tables", "subreports"],
+        Assert.Equal(["reportDate", "reportTime", "parameters", "subreportParameters", "dataDate", "dataTime", "tables", "subreports"],
             input.RootElement.EnumerateObject().Select(p => p.Name));
         Assert.Empty(input.RootElement.GetProperty("subreportParameters").EnumerateObject());
         Assert.DoesNotContain("obsolete", first.RefreshedData);
