@@ -29,8 +29,10 @@ internal sealed class PrintChartShapes
 
     internal XElement Fill(string color) => new(ns + "Style", new XElement(ns + "BackgroundColor", color));
 
-    internal XElement Stroke(double size) => new(ns + "Style",
-        new XElement(ns + "BorderStyle", new XElement(ns + "Default", "Solid")),
+    // Without sides the whole outline is drawn.
+    internal XElement Stroke(double size, params string[] sides) => new(ns + "Style",
+        new XElement(ns + "BorderStyle", new XElement(ns + "Default", sides.Length == 0 ? "Solid" : "None"),
+            sides.Select(side => new XElement(ns + side, "Solid"))),
         new XElement(ns + "BorderColor", new XElement(ns + "Default", "Black")),
         new XElement(ns + "BorderWidth", new XElement(ns + "Default", Points(size))));
 
