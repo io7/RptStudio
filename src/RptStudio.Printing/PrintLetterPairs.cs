@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Majorsilence.Pdf;
@@ -10,13 +11,15 @@ namespace RptStudio.Printing;
 // The PDF writer moves the letters of every pair in the font's kern table together. The archived SP40
 // pages have no such pair in Tahoma. In Arial and Times New Roman they have them only inside a run of
 // letters or of digits, and a space belongs to the run before it: "Invoice Aging" has a narrow space,
-// "6:41:47 AM" and "28 April" a full one. Other fonts and signs are not in those pages and stay as they are.
+// "6:41:47 AM" and "28 April" a full one. Other fonts, and pairs with other signs, are not in those pages
+// and stay as they are.
 //
 // The finished lines are corrected here, after the engine has measured and broken the text, so a line
 // can't wrap in another place and a field can't grow by it.
 internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
 {
-    private enum Run { Letters, Digits, Point }
+    // A run of other signs has no measured border.
+    private enum Run { Signs, Letters, Digits, Point }
 
     private static readonly PropertyInfo Content = typeof(PdfCanvas).GetProperty("Content", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new MissingMemberException(typeof(PdfCanvas).FullName, "Content");
@@ -37,43 +40,53 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
         var style = text.SI;
         // The gaps of a justified line are already fitted to the words.
         if (style.TextAlign == TextAlignEnum.Justified || style.Direction == DirectionEnum.RTL || !text.Text.All(IsPlain)) return;
-        TrueTypeFont? font = null;
-        if (!Is("Tahoma"))
-        {
-            if (!Is("Arial") && !Is("Times New Roman")) return;
-            var key = (style.FontFamily, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
-            if (!fonts.TryGetValue(key, out font)) fonts.Add(key, font = DrawnFont(key.FontFamily, key.Item2, key.Item3));
-            // A sign that the font lacks comes from another font, with other glyph numbers.
-            if (font == null || text.Text.Any(c => !char.IsControl(c) && font.GetGlyphId(c) == 0)) return;
-        }
+        bool never = Is("Tahoma");
+        if (!never && !Is("Arial") && !Is("Times New Roman")) return;
+        var key = (style.FontFamily, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
+        if (!fonts.TryGetValue(key, out var font)) fonts.Add(key, font = DrawnFont(key.FontFamily, key.Item2, key.Item3));
+        // A sign that the font lacks comes from another font, with other glyph numbers.
+        if (font != null && text.Text.Any(c => !char.IsControl(c) && font.GetGlyphId(c) == 0)) font = null;
+        if (!never && font == null) return;
         string drawn = content.ToString(start, content.Length - start);
         if (!drawn.Contains("] TJ\n", StringComparison.Ordinal)) return;
 
         float before = style.TextAlign switch { TextAlignEnum.Right => 1, TextAlignEnum.Center => 0.5f, _ => 0 };
-        bool decorated = style.TextDecoration != TextDecorationEnum.None && style.WritingMode == WritingModeEnum.lr_tb;
+        bool level = style.WritingMode == WritingModeEnum.lr_tb;
+        bool decorated = style.TextDecoration != TextDecorationEnum.None && level;
+        float room = text.W - style.PaddingLeft - style.PaddingRight;
+        // The writer cuts a field of one line at its sides, but it measured the line before the correction. A line
+        // of a wrapped text stays whole: the cut would take a part of its last letter.
+        bool cut = level && room > 0 && font != null && NoWrap(text) && ClipSides(text);
         float wider = 0;
         string corrected = Marks().Replace(drawn, mark =>
         {
             if (mark.Groups["runs"].Success)
             {
                 wider = 0;
-                var run = Run.Letters;
+                float width = 0;
+                var run = Run.Signs;
                 string runs = Pairs().Replace(mark.Groups["runs"].Value, line =>
                 {
                     float size = Number(line.Groups["size"]);
-                    string array = Loosen(line.Groups["array"].Value, font, ref run, out float em);
-                    wider += em * size;
+                    string array = Loosen(line.Groups["array"].Value, font, never, ref run, out float gained, out float em);
+                    wider += gained * size;
+                    width += em * size;
                     return $"{line.Groups["font"].Value} {line.Groups["size"].Value} Tf\n[<{array}>] TJ\n";
                 });
-                return wider == 0 ? mark.Value
-                    : $"BT\n{Text(Number(mark.Groups["x"]) - before * wider)} {mark.Groups["y"].Value} Td\n{runs}ET\n";
+                if (wider == 0) return mark.Value;
+                float baseline = Number(mark.Groups["y"]);
+                string moved = $"BT\n{Text(Number(mark.Groups["x"]) - before * wider)} {mark.Groups["y"].Value} Td\n{runs}ET\n";
+                if (!cut || width <= room || width - wider > room) return moved;
+                string sides = $"{Text(text.X + style.PaddingLeft)} {Text(baseline - style.FontSize)} {Text(room)} {Text(3 * style.FontSize)}";
+                return $"q\n{sides} re W n\n{moved}Q\n";
             }
-            // The decoration follows its line. The writer ends it at the edge of the field.
+            // The first stroke after a line is its decoration, which the writer ends at the edge of the field.
+            // The strokes after that are the borders of the field.
             if (!decorated || wider == 0) return mark.Value;
-            float end = Number(mark.Groups["to"]) + (1 - before) * wider;
+            float start = Number(mark.Groups["from"]) - before * wider, end = Number(mark.Groups["to"]) + (1 - before) * wider;
+            wider = 0;
             if (text.W > 0) end = Math.Min(end, text.X + text.W);
-            return $"{Text(Number(mark.Groups["from"]) - before * wider)} {mark.Groups["height"].Value} m " +
-                $"{Text(end)} {mark.Groups["height2"].Value} l S\n";
+            return $"{Text(start)} {mark.Groups["height"].Value} m {Text(end)} {mark.Groups["height2"].Value} l S\n";
         });
         if (corrected == drawn) return;
         content.Length = start;
@@ -82,10 +95,10 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
         bool Is(string family) => string.Equals(style.FontFamily, family, StringComparison.OrdinalIgnoreCase);
     }
 
-    // Leaves out the moves that SP40 doesn't make, and adds up the width that the line gains, in em.
-    private static string Loosen(string array, TrueTypeFont? font, ref Run run, out float wider)
+    // Leaves out the moves that SP40 doesn't make. Adds up the width that the line gains by it, and its new width, in em.
+    private static string Loosen(string array, TrueTypeFont? font, bool never, ref Run run, out float wider, out float width)
     {
-        wider = 0;
+        wider = width = 0;
         var result = new StringBuilder(array.Length);
         string? move = null;
         foreach (var part in array.Split('<', '>'))
@@ -98,13 +111,22 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
             }
             for (int i = 0; i < part.Length; i += 4)
             {
-                var glyph = part.AsSpan(i, 4);
-                var next = font == null ? Run.Letters : RunOf(font, ushort.Parse(glyph, NumberStyles.HexNumber, CultureInfo.InvariantCulture), run);
-                if (move != null && font != null && next == run) result.Append('>').Append(move).Append('<');
-                else if (move != null) wider += float.Parse(move, CultureInfo.InvariantCulture) / 1000;
-                move = null;
+                var glyph = ushort.Parse(part.AsSpan(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                var next = font == null ? run : RunOf(font, glyph, run);
+                if (move != null)
+                {
+                    float em = float.Parse(move, CultureInfo.InvariantCulture) / 1000;
+                    if (never || next != run && next != Run.Signs && run != Run.Signs) wider += em;
+                    else
+                    {
+                        result.Append('>').Append(move).Append('<');
+                        width -= em;
+                    }
+                    move = null;
+                }
+                if (font != null) width += (float)font.GetAdvanceWidth(glyph) / font.UnitsPerEm;
                 run = next;
-                result.Append(glyph);
+                result.Append(part, i, 4);
             }
         }
         return result.ToString();
@@ -112,16 +134,27 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
 
     private static Run RunOf(TrueTypeFont font, ushort glyph, Run before)
     {
-        if (glyph == font.GetGlyphId(' ')) return before;
-        if (glyph == font.GetGlyphId('.') || glyph == font.GetGlyphId(',')) return Run.Point;
-        for (char digit = '0'; digit <= '9'; digit++)
-            if (glyph == font.GetGlyphId(digit)) return Run.Digits;
-        return Run.Letters;
+        if (!font.TryGetCharacterFor(glyph, out int code) || code > char.MaxValue) return Run.Signs;
+        return (char)code switch
+        {
+            ' ' => before,
+            '.' or ',' => Run.Point,
+            >= '0' and <= '9' => Run.Digits,
+            var c when char.IsLetter(c) => Run.Letters,
+            _ => Run.Signs
+        };
     }
 
-    // Text in other scripts, and text with direction marks, takes another way through the writer.
-    private static bool IsPlain(char c) => c < '\u0590' || c is >= '\u1E00' and < '\u2E80' and not (>= '\u200B' and <= '\u200F')
-        and not (>= '\u2028' and <= '\u202E') and not (>= '\u2060' and <= '\u206F');
+    // Text in other scripts, and text with direction marks or combining marks, takes another way through the writer.
+    private static bool IsPlain(char c) => c is < '\u0300' or >= '\u0370' and <= '\u0482' or >= '\u048A' and < '\u0590'
+        or >= '\u1E00' and < '\u200B' or >= '\u2010' and < '\u2028' or >= '\u202F' and < '\u2060'
+        or >= '\u2070' and < '\u20D0' or >= '\u2100' and < '\u2E80';
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_NoWrap")]
+    private static extern bool NoWrap(PageText text);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ClipSides")]
+    private static extern bool ClipSides(PageText text);
 
     private static float Number(Group value) => float.Parse(value.ValueSpan, CultureInfo.InvariantCulture);
     private static string Text(float value) => value.ToString("0.###", CultureInfo.InvariantCulture);

@@ -34,6 +34,15 @@ public sealed class LetterPairPrintTests
         else Assert.InRange(space, -0.011, 0.011);
     }
 
+    // The writer places a combining mark with the same moves that it uses for a pair.
+    [Fact]
+    public async Task ALineWithACombiningMarkStaysAsWritten()
+    {
+        using var pdf = await Print("Tahoma", "Tom m\u0308", "1");
+        var letters = pdf.GetPage(1).Letters;
+        Assert.InRange((letters[1].StartBaseLine.X - letters[0].EndBaseLine.X) / letters[0].PointSize, -0.15, -0.015);
+    }
+
     // Both contexts in one line: each space follows its own neighbor.
     [Fact]
     public async Task OneLineCanHoldBothKindsOfSpace()
@@ -73,7 +82,8 @@ public sealed class LetterPairPrintTests
     [InlineData("3", true)]
     public async Task ADecorationIsAsLongAsItsText(string alignment, bool strike)
     {
-        using var pdf = await Print("Tahoma", "Total To Tom", alignment, new("Underline", "true"), new("Strikeout", strike ? "true" : "false"));
+        using var pdf = await Print("Tahoma", "Total To Tom", alignment,
+            [new("Underline", "true"), new("Strikeout", strike ? "true" : "false")]);
         var page = pdf.GetPage(1);
         var marks = page.Paths.Where(path => path.IsStroked).Select(path => path.GetBoundingRectangle()!.Value).ToArray();
         Assert.Equal(strike ? 2 : 1, marks.Length);
@@ -84,6 +94,45 @@ public sealed class LetterPairPrintTests
         });
     }
 
+    // The writer draws the borders of a field with the same strokes as its underline.
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    [InlineData("3")]
+    public async Task TheBordersOfAnUnderlinedFieldStayInPlace(string alignment)
+    {
+        PropertyEdit[] looks = [new("Underline", "true"), new("LeftLine", "1"), new("RightLine", "1"), new("TopLine", "1"), new("BottomLine", "1")];
+        using var pdf = await Print("Tahoma", "Total To Tom", alignment, looks);
+        using var reference = await Print("Tahoma", "noon", alignment, looks);
+        var letters = pdf.GetPage(1).Letters;
+        var strokes = Strokes(pdf);
+        var underline = Assert.Single(strokes, s => Math.Abs(s.Left - letters[0].StartBaseLine.X) < 0.02 && Math.Abs(s.Right - letters[^1].EndBaseLine.X) < 0.02);
+        Assert.Equal(Frame(strokes.Where(s => s != underline)), Frame(Strokes(reference).Where(s => s.Right - s.Left is < 1 or > 200)));
+
+        static string[] Frame(IEnumerable<(double Left, double Right, double Bottom, double Top)> strokes) =>
+            strokes.Select(s => FormattableString.Invariant($"{s.Left:0.0} {s.Right:0.0} {s.Bottom:0.0} {s.Top:0.0}")).ToArray();
+        static (double Left, double Right, double Bottom, double Top)[] Strokes(PdfDocument pdf) => pdf.GetPage(1).Paths.Where(path => path.IsStroked)
+            .Select(path => path.GetBoundingRectangle()!.Value).Select(r => (r.Left, r.Right, r.Bottom, r.Top)).ToArray();
+    }
+
+    // The writer cuts a line that is too long for its field. It measures the line with its pairs together.
+    [Fact]
+    public async Task ALineThatOnlyFitsWithItsPairsTogetherIsCutAtTheField()
+    {
+        const string text = "To To To To To";
+        PropertyEdit[] oneLine = [new("CanGrow", "false")];
+        var letters = await Letters("Tahoma", text);
+        double wide = letters[^1].EndBaseLine.X - letters[0].StartBaseLine.X;
+        using var roomy = await Print("Tahoma", text, "1", oneLine, (int)(wide * 20) + 40, 240);
+        using var tight = await Print("Tahoma", text, "1", oneLine, (int)(wide * 20) - 40, 240);
+        Assert.Equal(text, string.Concat(tight.GetPage(1).Letters.Select(letter => letter.Value)));
+        Assert.Equal(Clips(roomy) + 1, Clips(tight));
+        var operators = tight.GetPage(1).Operations.Select(o => o.Operator).ToArray();
+        Assert.Equal(operators.Count(o => o == "q"), operators.Count(o => o == "Q"));
+
+        static int Clips(PdfDocument pdf) => pdf.GetPage(1).Operations.Count(o => o.Operator == "W");
+    }
+
     private static async Task<IReadOnlyList<Letter>> Letters(string font, string text, string alignment = "1")
     {
         using var pdf = await Print(font, text, alignment);
@@ -92,12 +141,12 @@ public sealed class LetterPairPrintTests
         return letters;
     }
 
-    private static async Task<PdfDocument> Print(string font, string text, string alignment, params PropertyEdit[] more)
+    private static async Task<PdfDocument> Print(string font, string text, string alignment, PropertyEdit[]? more = null, int width = 6000, int height = 300)
     {
         var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Text", "Caption",
-            new(90, 60, 6000, 300), text));
+            new(90, 60, width, height), text));
         var saved = ReportDocument.Open(inserted).SetObjectFormat(new(new("", 0) { FormatDialog = true },
-            [new("FontName", font), new("FontSize", "10"), new("ParagraphAlignment", alignment), .. more]));
+            [new("FontName", font), new("FontSize", "10"), new("ParagraphAlignment", alignment), .. more ?? []]));
         return PdfDocument.Open((await PrintedReport.RenderAsync(saved,
             JsonSerializer.SerializeToElement(new { rows = new[] { new { } } }))).Pdf);
     }
