@@ -34,7 +34,14 @@ internal static class PrintGroupSelection
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
+            DataTable rows;
+            try { rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false); }
+            catch (ArgumentException error) when (RecordError != null)
+            {
+                // The report engine drops an error from here, and the subreport with it.
+                RecordError(error.Message);
+                return Source.Clone();
+            }
             var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
             // The instance's running totals start from nothing and read only the records it prints.
             return RunningTotals == null ? prepared :

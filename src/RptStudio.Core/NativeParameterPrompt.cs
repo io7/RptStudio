@@ -49,9 +49,12 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
         if (input.ValueKind == JsonValueKind.Object && input.EnumerateObject().Count() == 1 && input.TryGetProperty("date", out var tagged))
             input = tagged;
         // Existing scalar DateTime inputs also accept a civil date at midnight. A coerced time may carry an RDL date.
+        // Any other way to write it is read as the report engine reads it, such as a time without seconds.
         if (input.ValueKind == JsonValueKind.String &&
-            DateTime.TryParseExact(input.GetString(), ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss",
-                "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var civil))
+            (DateTime.TryParseExact(input.GetString(), ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss",
+                "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var civil) ||
+            DateTime.TryParse(input.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out civil) ||
+            DateTime.TryParse(input.GetString(), CultureInfo.CurrentCulture, DateTimeStyles.None, out civil)))
         {
             string format = NativeType switch { 9 => "yyyy-MM-dd", 10 => "HH:mm:ss", _ => "yyyy-MM-dd HH:mm:ss" };
             return JsonSerializer.SerializeToElement(new { date = civil.ToString(format, CultureInfo.InvariantCulture) });
