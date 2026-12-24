@@ -210,6 +210,8 @@ public sealed class CrossTabGroupSelectionTests
     {
         byte[] report = GroupOrderPrintTests.Direct(Report("Sum({sales.amount}, {sales.city}) >= 80"), 1, 9);
         Assert.NotEmpty(Preview(report, Data()));
+        // The unknown order of the group outside does not follow the records.
+        Assert.NotEmpty(Preview(GroupOrderPrintTests.Direct(GroupOrderPrintTests.Direct(report, 0, 9), 1, 2), Data()));
         report = Open(report).SetScript(new("", "Choice", "Crystal", "Number", "If {?Least} = 100 Then crAscendingOrder Else crOriginalOrder"));
         report = GroupOrderPrintTests.SetOrder(GroupOrderPrintTests.Direct(report, 0, 2), "Formula", new() { Formula = "{@Choice}" });
         Assert.Contains("cannot read the order of the group on sales.city", Assert.Throws<ArgumentException>(() => Preview(report, Data())).Message);

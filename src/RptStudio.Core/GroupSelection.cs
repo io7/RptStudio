@@ -462,9 +462,8 @@ internal sealed class GroupSelection
             if (v is null or DBNull) continue;
             string? text = v is IConvertible ? Convert.ToString(v, CultureInfo.InvariantCulture) : null;
             bool number = double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double d);
-            // A formula answers with a double. One that is a decimal amount adds up as that amount, but 1 / 3 is none: three of them are 1.
-            if (v is double or float) text = d.ToString("G15", CultureInfo.InvariantCulture);
-            if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal exact) && (v is not (double or float) || Nearest(exact) == d)) numbers.Add(exact);
+            // A formula answers with a double. It adds up as the amount that it prints as, like a column with the same values.
+            if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal exact) && (v is decimal || Nearest(exact) == d)) numbers.Add(exact);
             else if (number) numbers.Add(d);
         }
         if (numbers.Count == 0) return fn == "sum" ? 0d : null;
@@ -481,12 +480,28 @@ internal sealed class GroupSelection
     // The conversion of a long decimal can miss the nearest double, which is the one that a formula reads from the same digits.
     private static double Nearest(object number) => number is decimal exact ? double.Parse(exact.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) : (double)number;
 
-    /// <summary>The sum of decimals and doubles. Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal.</summary>
+    /// <summary>The sum of decimals and doubles. Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal. A number with more
+    /// than 15 digits is a quotient or a product whose last digit is off. The sum is the shortest amount within those errors, so three
+    /// times 1 / 3 is 1.</summary>
     internal static object Total(IReadOnlyCollection<object> numbers)
     {
-        try { if (numbers.All(n => n is decimal)) return numbers.Sum(n => (decimal)n); }
-        catch (OverflowException) { }
-        return numbers.Sum(Convert.ToDouble);
+        if (!numbers.All(n => n is decimal)) return numbers.Sum(Convert.ToDouble);
+        try
+        {
+            decimal total = 0, error = 0;
+            foreach (decimal number in numbers)
+            {
+                total += number;
+                double near = Math.Abs(Nearest(number));
+                if (decimal.Parse(near.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture) != Math.Abs(number))
+                    error += (decimal)(Math.BitIncrement(near) - near);
+            }
+            if (error > 0 && numbers.Count > 1)
+                for (int places = 0; places < 28; places++)
+                    if (decimal.Round(total, places) is var amount && Math.Abs(amount - total) <= error) return amount;
+            return total;
+        }
+        catch (OverflowException) { return numbers.Sum(Convert.ToDouble); }
     }
 
     private static bool IsTruthy(JsonElement value) => value.ValueKind switch

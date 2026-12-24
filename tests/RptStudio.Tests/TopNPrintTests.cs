@@ -320,6 +320,22 @@ public sealed class TopNPrintTests
         Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: caption), null,
             "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them."));
 
+    [Fact]
+    public async Task ASortWithALongerNameDoesNotRankByTheShorterOne()
+    {
+        byte[] report = Script(Script(Report(false), "Net", "-{ledger.amount}"), "Net paid", "{ledger.amount}");
+        await Lines(Rank(report, 1, field: "@Net", caption: "Sum of @Net paid"), null,
+            "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
+    }
+
+    // Three thirds and one whole are equal, so the first of the two groups prints.
+    [Fact]
+    public async Task ARankingByAQuotientSeesEqualTotals()
+    {
+        var rows = Rows([("Center", 1, 1m), ("Center", 2, 1m), ("Center", 3, 1m), ("North", 4, 3m)]);
+        Assert.StartsWith("Center", (await Lines(Rank(Script(Report(false), "Third", "{ledger.amount} / 3"), 1, field: "@Third"), rows))[0]);
+    }
+
     // The formula has the name of the column, of its table or of the summary.
     [Theory]
     [InlineData("amount")]

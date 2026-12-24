@@ -48,7 +48,7 @@ internal static class GroupSelectionPreview
                 RequireAnswers(own, layout, parameters, [formula]);
                 if (!Sorts(formula, own[0])) throw Unavailable($"a formula sets the order of the group on {used[i].Field}");
             }
-            else if (runsPossible && !original && layout.Groups[i].Order is "Formula" or "Unknown") throw Unavailable($"RptStudio cannot read the order of the group on {used[i].Field}");
+            else if (used[i].Original && !original && layout.Groups[i].Order is "Formula" or "Unknown") throw Unavailable($"RptStudio cannot read the order of the group on {used[i].Field}");
             else original |= layout.Groups[i].Order == "OriginalOrder";
             used[i] = used[i] with { Original = runsPossible && original };
         }

@@ -691,12 +691,16 @@ public sealed class GroupOrderPrintTests
     [InlineData("Average({ledger.amount}) = 10 / 3", false, 3.0, 3.0, 4.0)]
     [InlineData("Sum({@Third}) = 1", false, 1.0, 1.0, 1.0)]
     [InlineData("Sum({@Third}) = 0", false, -1.0, -1.0, -1.0, 3.0)]
+    [InlineData("Sum({@Third}) = 0.01", false, 1.0, -1.0, 30.0, 0.03, -30.0)]
+    [InlineData("Sum({@Tenth}) = 1 And {@Tenth} <> 0.3", false, 3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)]
+    [InlineData("Sum({@Copy}) = 1 And Sum({ledger.amount}) = 1", false, 1 / 3.0, 1 / 3.0, 1 / 3.0)]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) = {@Copy}", false, 1 / 3.0, 3 * 0.1)]
     [InlineData("Maximum({@Third}, {ledger.region}) = {ledger.amount} / 3", false, 0.10, 0.20, 1.0)]
     public async Task ASelectionCountsAmountsExactly(string selection, bool nulls, params double?[] amounts)
     {
-        byte[] report = Select(Script(Script(Report(), "Copy", "{ledger.amount}"), "Third", "{ledger.amount} / 3"), selection);
+        byte[] report = Select(Script(Script(Script(Report(), "Copy", "{ledger.amount}"), "Third", "{ledger.amount} / 3"), "Tenth", "{ledger.amount} * 0.1"), selection);
         var rows = JsonSerializer.SerializeToElement(new { rows = amounts.Select((amount, i) => new Dictionary<string, object?>
-            { ["ledger.id"] = i + 1, ["ledger.region"] = "R" + i, ["ledger.amount"] = (decimal?)amount }) });
+            { ["ledger.id"] = i + 1, ["ledger.region"] = "R" + i, ["ledger.amount"] = amount }) });
         Assert.Equal(amounts.Length, (await Lines(nulls ? ConvertNulls(report) : report, rows)).Count(l => l[0] == 'R'));
     }
 
