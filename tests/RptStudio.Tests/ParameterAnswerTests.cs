@@ -6,6 +6,7 @@ using static RptStudio.Tests.CrewReport;
 namespace RptStudio.Tests;
 
 // The report engine and the formula engine each read the text of an answer for themselves, and could read two values.
+[InvariantCulture]
 public sealed class ParameterAnswerTests
 {
     // The same parameter in a formula that the formula engine evaluates and in formulas that belong to the read pass and the print pass.
@@ -56,7 +57,20 @@ public sealed class ParameterAnswerTests
         }
     }
 
-    // The test above cannot tell the two readings apart on a computer in UTC. There, only the kind of the time does.
+    // The print has the formats of the computer, and every formula the same ones.
+    [Theory]
+    [Culture("nb-NO")]
+    [InlineData("DateTime", "2024-03-10T08:30:00Z", "10.03.2024 08:30:00")]
+    [InlineData("Date", "2024-03-10T23:30:00Z", "10.03.2024")]
+    [InlineData("Time", "08:30:00Z", "08:30:00")]
+    public Task EveryFormulaHasTheTimeInNorwegianToo(string type, string answer, string printed) => EveryFormulaHasTheTimeAsStated(type, answer, printed);
+
+    // A comma is the decimal point of an answer there.
+    [Fact]
+    [Culture("nb-NO")]
+    public Task AnAnswerInNorwegianIsOneCurrencyToo() => ACurrencyKeepsItsFormatInEveryFormula("1234,5");
+
+    // The first test cannot tell the two readings apart on a computer in UTC. There, only the kind of the time does.
     [Theory]
     [InlineData("2024-03-10T08:30:00Z")]
     [InlineData("2024-03-10T08:30:00")]
