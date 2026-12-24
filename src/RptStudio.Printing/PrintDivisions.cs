@@ -48,7 +48,8 @@ internal sealed partial class PrintDivisions : IDisposable
             {
                 var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
                 // The box of the formula, or of another object that prints when the formula is hidden.
-                var shown = section.Objects.Where(o => o is FieldObject or TextObject && o.SuppressOverride != true && !markers.Any(m => m.Marker == o))
+                var shown = section.Objects.Where(o => (o is FieldObject || o is TextObject text && !string.IsNullOrWhiteSpace(text.Text)) &&
+                        o.SuppressOverride != true && !markers.Any(m => m.Marker == o))
                     .OrderBy(o => o is FieldObject { FieldName: var source } && PrintSpecialFields.IsName(source)).ToArray();
                 var owner = shown.FirstOrDefault(o => o.Bounds == bounds) ?? shown.FirstOrDefault();
                 section.Objects.Add(site);
@@ -119,13 +120,16 @@ internal sealed partial class PrintDivisions : IDisposable
         foreach (var (_, _, owner) in held) formats!.Target(owner!);
         var result = Again();
         var owners = Boxes(result, held.Select(m => m.Owner!.Format.ForeColor!));
-        if (held.Any(m => found[m.Marker.Format.ForeColor!].Any(b => !owners[m.Owner!.Format.ForeColor!].Any(o => o.Report == b.Report))))
+        // The converter can show no box for an owner. The field takes its place in the band again, but not in Details.
+        var lost = held.Where(m => found[m.Marker.Format.ForeColor!].Any(b => !owners[m.Owner!.Format.ForeColor!].Any(o => o.Report == b.Report))).ToArray();
+        if (lost.Length > 0)
         {
-            // The converter shows no box for one of the formulas.
-            foreach (var (section, marker, _) in held) section.Objects.Add(marker);
-            return Again();
+            foreach (var (section, marker, _) in lost.Where(m => m.Section.Type != SectionType.Details)) section.Objects.Add(marker);
+            held = held.Except(lost).ToArray();
+            result = Again();
+            owners = Boxes(result, held.Select(m => m.Owner!.Format.ForeColor!));
         }
-        foreach (var (_, marker, owner) in held)
+        foreach (var (section, marker, owner) in held)
             // A band has a copy of its boxes for a report without records.
             foreach (var part in found[marker.Format.ForeColor!].GroupBy(b => (b.Report, Empty: IsCopy(b.Box))))
             {
@@ -133,7 +137,7 @@ internal sealed partial class PrintDivisions : IDisposable
                 var places = all.Where(b => IsCopy(b) == part.Key.Empty).ToArray();
                 if (places.Length == 0) places = all;
                 var boxes = part.Select(b => b.Box).ToArray();
-                for (int n = 0; n < boxes.Length; n++) Put(boxes[n], places[n * places.Length / boxes.Length]);
+                for (int n = 0; n < boxes.Length; n++) Put(boxes[n], places[n * places.Length / boxes.Length], section.Type == SectionType.PageFooter);
             }
         var changed = owners.SelectMany(o => o).DistinctBy(o => o.Report).ToDictionary(o => o.Report, o => o.Box.Document!.ToString(SaveOptions.DisableFormatting));
         return (changed.GetValueOrDefault("", result.Main), result.Subreports.ToDictionary(p => p.Key, p => changed.GetValueOrDefault(p.Key, p.Value), StringComparer.Ordinal));
@@ -150,14 +154,17 @@ internal sealed partial class PrintDivisions : IDisposable
     internal const string Held = "RptStudioDivision";
 
     // The box stands as deep as it did, so what hides or holds one object alone does not hide it. The cell of a table has room
-    // for one box, which then keeps it until the formats are written.
-    private static void Put(XElement box, XElement owner)
+    // for one box, which then keeps it until the formats are written. So does one alone in its frame, which gives the height of
+    // a repeated header (see GroupDrawingPrint), and one in a page footer: a page that another record ends takes the values of
+    // its own footer from the boxes that print (see PrintPageFooterRecords).
+    private static void Put(XElement box, XElement owner, bool footer)
     {
         var ns = owner.Name.Namespace;
         var item = owner;
         for (int extra = owner.Ancestors().Count() - box.Ancestors().Count(); extra > 0 && item.Parent != null; extra--) item = item.Parent;
         box = new(box);
-        if (item.Parent?.Name != ns + "ReportItems" || item.Parent.Parent?.Name == ns + "TableCell")
+        if (item.Parent?.Name != ns + "ReportItems" || item.Parent.Parent?.Name == ns + "TableCell" ||
+            footer || item == owner && item.Parent.Elements().Count() == 1)
         {
             owner.Add(new XElement(ns + Held, box));
             return;
