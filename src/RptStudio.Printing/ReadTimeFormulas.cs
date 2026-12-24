@@ -168,7 +168,7 @@ internal sealed class ReadTimeFormulas
         var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: layout.Functions);
         var byName = formulas.Select((f, i) => new Field(f.Key, f.Value, checks[i])).ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var objects = report.Sections.SelectMany(s => s.Objects).ToArray();
-        var roots = objects.OfType<FieldObject>().Select(o => o.FieldName).Concat(PrintScripts.InText(report, layout))
+        var roots = objects.OfType<FieldObject>().Select(o => o.FieldName).Concat(PrintScripts.InText(report, layout).Select(f => f.Name))
             .Concat(report.Groups.Select(g => g.FieldName)).Concat(report.SortFields.Select(s => s.FieldName))
             .Concat(objects.OfType<CrossTabObject>().SelectMany(g => g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))))
             .Concat(objects.OfType<ChartObject>().SelectMany(c => c.CategoryFields.Append(c.SeriesField)))

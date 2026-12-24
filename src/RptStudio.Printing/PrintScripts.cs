@@ -314,21 +314,22 @@ internal static partial class PrintScripts
             .Concat(designs.Select(o => o.StoredSuppression?.Text ?? "")).Concat(totals.SelectMany(t => new[] { t.Evaluate.Formula?.Text ?? "", t.Reset.Formula?.Text ?? "" }))
             .Concat(definition.Groups.Select(g => g.SortOrderFormula ?? ""))
             .Append(selection).Append(definition.RecordSelectionFormula ?? "").Append(definition.GroupSelectionFormula ?? "");
-        return bindings.Concat(texts.SelectMany(text => FormulaReference().Matches(text).Select(m => m.Groups[1].Value)))
+        return bindings.Concat(InText(definition, scope).Select(f => f.Name)).Concat(texts.SelectMany(text => FormulaReference().Matches(text).Select(m => m.Groups[1].Value)))
             .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>The formulas that the text objects show, themselves or as a total ({Sum of @Name}), as "@Name".</summary>
-    internal static IEnumerable<string> InText(ReportDefinition report, ReportLayout layout)
+    /// <summary>The formulas that the text objects show as "@Name", themselves or as a total ({Sum of @Name}).</summary>
+    internal static IEnumerable<(string Name, bool Total)> InText(ReportDefinition report, ReportLayout layout)
     {
-        // Only a text without fields of its own has the names in its words.
-        var fields = layout.Sections.SelectMany(s => s.Objects).Where(o => o.TextElements != null).ToLookup(o => (o.Name, o.Bounds), o => o.TextElements!.Where(e => e.IsField).Select(e => e.Text));
-        return report.Sections.SelectMany(s => s.Objects).OfType<TextObject>()
-            .SelectMany(o => fields.Contains((o.Name, o.Bounds)) ? fields[(o.Name, o.Bounds)].SelectMany(names => names) : [o.Text])
-            .SelectMany(text => ShownFormula().Matches(text)).Select(m => m.Groups[1].Value);
+        // Only a text without fields of its own has the names in its words. Two texts can have one name and place.
+        var designs = layout.Sections.SelectMany(s => s.Objects).ToLookup(o => (o.Name, o.Bounds), o => o.TextElements);
+        return report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().SelectMany(o => designs[(o.Name, o.Bounds)].DefaultIfEmpty()
+                .SelectMany(elements => elements == null ? [o.Text] : elements.Where(e => e.IsField).Select(e => e.Text)))
+            .SelectMany(text => ShownFormula().Matches(text)).Select(m => (m.Groups[2].Value, m.Groups[1].Success));
     }
 
-    [GeneratedRegex("""\{(?:[^{}@]* of )?(@[^}]*)\}""", RegexOptions.CultureInvariant)]
+    // The converter's names for a total in a text.
+    [GeneratedRegex("""\{\s*(?:(Sum|Count|DistinctCount|Distinct Count|Average|Avg|Maximum|Max|Minimum|Min) of )?\s*(@[^}]*?)\s*\}""", RegexOptions.CultureInvariant)]
     private static partial Regex ShownFormula();
 
     [GeneratedRegex("""\{(@[^}]*)\}""", RegexOptions.CultureInvariant)]

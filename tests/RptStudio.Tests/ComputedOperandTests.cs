@@ -116,15 +116,28 @@ public sealed class ComputedOperandTests
         Assert.Equal("@Rate: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Text("100 / {customer.credit_limit}"))).Message);
     }
 
-    // The amounts 10 and 20 are 10 and 30 while records are read.
+    // A total in a text reads every record, as a placed one does.
     [Fact]
-    public async Task ATextShowsTheTotalOfAFormulaThatRunsWhileRecordsAreRead()
+    public async Task ATextShowsTheTotalOfAFormula()
     {
-        var doc = TextContentTests.Letter();
-        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + {customer.credit_limit}; n")));
-        doc = Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Text", "Total", new(0, 0, 4000, 240), "Total {Sum of @Rate}")));
-        var rows = new[] { 10, 20 }.Select((limit, i) => new Dictionary<string, object> { ["customer.name"] = "N" + i, ["customer.credit_limit"] = limit, ["customer.tier"] = "Gold" });
-        Assert.Matches(@"Total 40\b", (await PrintAsync(doc.SaveDesign(new()), System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text);
+        async Task<string> Total(string formula, string text, params int[] limits)
+        {
+            var doc = TextContentTests.Letter();
+            doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", formula)));
+            doc = Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Text", "Total", new(0, 0, 4000, 240), "Total " + text)));
+            var rows = limits.Select((limit, i) => new Dictionary<string, object> { ["customer.name"] = "N" + i, ["customer.credit_limit"] = limit, ["customer.tier"] = "Gold" });
+            string print = (await PrintAsync(doc.SaveDesign(new()), System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text;
+            return System.Text.RegularExpressions.Regex.Match(print, @"Total (.*)").Groups[1].Value.Trim();
+        }
+        // The amounts 10 and 20 are 10 and 30 while records are read.
+        const string running = "WhileReadingRecords; NumberVar n; n := n + {customer.credit_limit}; n";
+        Assert.Equal("40", await Total(running, "{Sum of @Rate}", 10, 20));
+        Assert.Equal("40", await Total(running, "{Sum of @Rate }", 10, 20));
+        Assert.Equal("1", await Total("If StrCmp({customer.name}, \"n1\", 1) = 0 Then 1 Else 0", "{Sum of @Rate}", 10, 20));
+        foreach (string stage in new[] { "", "WhileReadingRecords; " })
+            Assert.Contains(Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Total(stage + "100 / {customer.credit_limit}", "{Sum of @Rate}", 10, 0))).Message);
+        // These words are no total.
+        Assert.Equal("{Copy of @Rate}", await Total("WhileReadingRecords; 100 / {customer.credit_limit}", "{Copy of @Rate}", 10, 0));
     }
 
     // The words of a text with fields of its own are no fields.
