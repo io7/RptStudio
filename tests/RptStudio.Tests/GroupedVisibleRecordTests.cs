@@ -353,6 +353,27 @@ public sealed class GroupedVisibleRecordTests
         return PageWords(result.Pdf, "GroupHead|GroupEnd|Line[A-Z]|FinalBand");
     }
 
+    // The print marks a group that is kept together. The first has seven records, the others have three.
+    [Fact]
+    public async Task ASelectionLeavesOutGroupsOnAFormulaThatAreKeptTogether()
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")))
+            .SetScript(new("", "Band", "Crystal", "Number", "{customer.credit_limit} * 2")));
+        doc = Label(ReportDocument.Open(doc.InsertGroup(new("", "@Band", "Ascending"))), "Group header 0", "GroupHead");
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "Count({customer.name}, {@Band}) > 5") { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        int account = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetAccount").FormatIndex!.Value;
+        var report = SetPaging(doc.SetObjectFormat(new(new("", account), [new("CanGrow", "true")])), 0, 0, 0);
+        var rows = Enumerable.Range(0, 13).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = "Line" + (char)('A' + i), ["customer.account_code"] = "x",
+            ["customer.tier"] = "x", ["customer.credit_limit"] = i < 7 ? 1 : i < 10 ? 2 : 3
+        });
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal("GroupHead LineA LineB LineC LineD LineE LineF LineG", PageWords(result.Pdf, "GroupHead|Line[A-Z]"));
+    }
+
     [Fact]
     public async Task OuterFooterCanContinueWithoutReopeningItsLastInnerGroup()
     {

@@ -110,7 +110,7 @@ internal static class PrintGroupSelection
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
         // A fixed subreport that its headers fill has no groups left in its RDL (see PrintFixedSubreports).
         bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@') || RdlConverter.GroupsByRun(report, g)) &&
-            rdl.Contains("<TableGroup>", StringComparison.Ordinal);
+            rdl.Contains("<TableGroup", StringComparison.Ordinal);
         if (groupInputs != null || calculated)
         {
             if (hasUnboundLinkParam)
