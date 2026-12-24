@@ -85,9 +85,10 @@ internal sealed class PrintSpecialFields : IDisposable
                 bool Fits() => fits ??= !ReferenceEquals(LinesByFont(converter, text).FirstOrDefault(), text);
                 var renamed = PrintRunningTotalNames.RenameFields(text, LongestName, source =>
                 {
-                    // A text with nothing but the name takes the format of its box. The converter looks for the fields of a page band.
+                    // A text with nothing but the name takes the format of its box. The converter looks for the fields of a page band,
+                    // so PrintGroupOrders.Rewrite names the groups in those.
                     string? caption = section.Type is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.Details &&
-                        text.Text.Trim().Length > source.Length + 2 ? captions.GetValueOrDefault(source) : null;
+                        text.Text.Length > source.Length + 2 ? captions.GetValueOrDefault(source) : null;
                     if (caption == null && !Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
                     if (caption != null) return names[source] = "@" + Add(report, source, caption, NameInText(source, Fits()), records: true);

@@ -347,6 +347,7 @@ internal static partial class PrintGroupOrders
         if (groups.Length == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
+        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
         foreach (var (group, index, named) in groups)
         {
             string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value", value = $"Fields!{named.Value}.Value";
@@ -375,6 +376,10 @@ internal static partial class PrintGroupOrders
                     new XElement(ns + "FilterValues", new XElement(ns + "FilterValue", "=" + named.Count.ToString(CultureInfo.InvariantCulture)))));
             }
             if (named.Own == null) continue;
+            // PrintSpecialFields has named the groups in most texts already.
+            string caption = Caption(group);
+            foreach (var text in document.Descendants(ns + "Textbox").Where(IsText).Elements(ns + "Value"))
+                if (text.Value != "=" + name && !text.Value.Contains(caption, StringComparison.Ordinal)) text.Value = text.Value.Replace(name, caption, StringComparison.Ordinal);
             string own = PrintGroupNames.Caption(null, named.Own);
             // A number or a date that keeps its own group prints in the format of the placed group name, like an ordinary group.
             foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == "=" + name))
@@ -387,5 +392,11 @@ internal static partial class PrintGroupOrders
             }
         }
         return document.ToString(SaveOptions.DisableFormatting);
+
+        // The converter gives a line in its own font, and the copy of a row for an empty result, the name of the text with an ending.
+        bool IsText(XElement box) => (string?)box.Attribute("Name") is { } name && texts.Contains(TextEnding().Replace(name, ""));
     }
+
+    [GeneratedRegex(@"(_Line\d+)?(_NoRows)?$")]
+    private static partial Regex TextEnding();
 }

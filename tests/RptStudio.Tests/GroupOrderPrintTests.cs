@@ -312,6 +312,41 @@ public sealed class GroupOrderPrintTests
         })).Where(l => l.Contains("Total for", StringComparison.Ordinal)).Select(l => string.Join(' ', l[l.IndexOf("Total", StringComparison.Ordinal)..].Split(' ').Take(3))).ToArray();
     }
 
+    // No record is in the named group, so the report prints what it prints without the order.
+    [Theory]
+    [InlineData(SectionType.ReportHeader)]
+    [InlineData(SectionType.PageHeader)]
+    [InlineData(SectionType.GroupHeader)]
+    [InlineData(SectionType.Details)]
+    [InlineData(SectionType.GroupFooter)]
+    [InlineData(SectionType.ReportFooter)]
+    [InlineData(SectionType.PageFooter)]
+    public async Task ATextInEachBandNamesTheGroupsThatKeepTheirNumbers(SectionType section)
+    {
+        var ordinary = Report("ledger.id");
+        var ordered = SetOrder(ordinary, "Specified", Named("Separate", Group("Never", "Equal", "99999")));
+        var rows = Rows([("South", 1234, 10m), ("North", 5, 20m)]);
+        foreach (bool alone in new[] { false, true })
+            foreach (string[] lines in new string[][] { ["Total for {Group #1 Name}"], ["{Group #1 Name} "], ["\n{Group #1 Name}"], ["Total\n", "{Group #1 Name}"] })
+            {
+                var printed = await PrintModel(ordinary, rows, Edit);
+                Assert.Contains(printed, l => l.Contains(section is SectionType.ReportFooter or SectionType.PageFooter ? "1234" : "5", StringComparison.Ordinal));
+                Assert.Equal(printed, await PrintModel(ordered, rows, Edit));
+
+                void Edit(ReportDefinition report)
+                {
+                    var band = report.Sections.First(s => s.Type == section);
+                    if (alone) band.Objects.Clear();
+                    band.Objects.Add(new TextObject
+                    {
+                        Name = "Total", Text = string.Concat(lines), Bounds = new(alone || section != SectionType.GroupHeader ? 0 : 5000, 0, 4000, 600),
+                        // Each line in its own font prints in a box of its own.
+                        Runs = lines.Length == 1 ? [] : lines.Select((l, i) => new TextRun(l, "Arial", 14 - 4 * i, false, false, false)).ToArray()
+                    });
+                }
+            }
+    }
+
     // Prints a report with an edit that RptStudio cannot write.
     private static async Task<string[]> PrintModel(byte[] file, JsonElement rows, Action<ReportDefinition> edit)
     {
