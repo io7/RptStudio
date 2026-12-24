@@ -209,6 +209,17 @@ public sealed class CrossTabGroupSelectionTests
     public void ThePreviewTakesATextForAPromptOfANumber() =>
         Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(Report("Sum({sales.amount}, {sales.city}) > {?Least}"), Data().Replace("\"Least\":100", "\"Least\":\"100\"")));
 
+    [Fact]
+    public void ThePreviewTakesATextForAPromptThatAGroupFormulaReads()
+    {
+        string data = Data();
+        byte[] report = Report("Sum({sales.amount}, {@Double}) > 100", inner: "@Double");
+        report = Open(report).SetScript(new("", "Double", "Crystal", "Number", "If {?Least} = 100 Then 1 Else {sales.amount}") { Ordinal = Open(report).Layout.Scripts.Single(s => s.Name == "Double").Ordinal });
+        string[] lines = Preview(report, data);
+        Assert.NotEmpty(lines);
+        Assert.Equal(lines, Preview(report, data.Replace("\"Least\":100", "\"Least\":\"100\"")));
+    }
+
     // A report that converts nulls prints a null amount and a zero as one group.
     [Fact]
     public async Task ANullAndAZeroAreOneGroupWhenTheReportConvertsNulls()

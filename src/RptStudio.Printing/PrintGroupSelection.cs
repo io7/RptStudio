@@ -99,7 +99,7 @@ internal static class PrintGroupSelection
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
         // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
-        SelectionProbe.GroupRow?[]? groupNumbers = null;
+        SelectionProbe.GroupRow?[]? groupNumbers = null, everyGroup = null;
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
         bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@') || RdlConverter.GroupsByRun(report, g));
         if (groupInputs != null || calculated)
@@ -110,15 +110,15 @@ internal static class PrintGroupSelection
             var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
             // Two groups with one value stay two when the selection leaves out the group between them.
             if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
-            groupNumbers = await SelectionProbe.GroupRowsAsync(report, PrintTopN.WithoutFilters(report, rdl), ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
+            string unranked = PrintTopN.WithoutFilters(report, rdl);
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
+            // A specified order can leave records without a printed group. The summaries of the groups above and of the report count them.
+            if (groupInputs != null && selection.HasSummaries && Array.IndexOf(groupNumbers, null) >= 0)
+                everyGroup = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, [], everyGroup: true);
         }
         else if (!hasUnboundLinkParam)
             selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
-
-        // A specified order can leave records without a group out of the report. The report's total counts them.
-        IEnumerable<int>? counted = !selection.CountsReport ? null : (groupNumbers == null ? selected : await SelectionProbe.SelectedIndicesAsync(rdl, data, parms))
-            ?? Enumerable.Range(0, data.Rows.Count);
 
         int targetLevel = selection.TargetLevel;
         // If any group column up to targetLevel is missing from the table, we cannot partition safely.
@@ -153,7 +153,8 @@ internal static class PrintGroupSelection
         var tables = report.DataSources.SelectMany(s => s.Tables).ToList();
         var kept = selection.Keep(new(data, definitions)
         {
-            Clock = printClock, Layout = layout, RecordSelection = report.RecordSelectionFormula ?? "", AvailableCells = availableCells, Selected = counted,
+            Clock = printClock, Layout = layout, RecordSelection = report.RecordSelectionFormula ?? "", AvailableCells = availableCells,
+            Counted = everyGroup?.Select(row => row?.Levels.Select(n => n.ToString(CultureInfo.InvariantCulture)).ToArray()).ToArray(),
             PrimaryTable = tables.Count == 1 ? string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias : null,
             Parameters = report.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             Answers = [.. parms?.Cast<DictionaryEntry>().Where(p => p.Key is string).Select(p => KeyValuePair.Create((string)p.Key, p.Value)) ?? [], .. rawParameters ?? new Dictionary<string, object?>()],

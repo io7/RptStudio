@@ -662,6 +662,64 @@ public sealed class GroupOrderPrintTests
         Assert.Equal(["North", "South"], lines.Where(l => char.IsLetter(l[0])));
     }
 
+    // The group outside a specified order counts them too, and a formula is not asked for a record that no summary counts.
+    [Fact]
+    public async Task AnOuterTotalInAGroupSelectionCountsTheDiscardedRecords()
+    {
+        byte[] report = ReportDocument.Open(Report()).InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount"));
+        report = SetOrder(report, "Specified", Named("Separate", Group("One", "Equal", "1"), Group("Two", "Equal", "2")), 1);
+        report = Select(GroupOrderAuthoringTests.WithOthers(report, 1), "Sum({ledger.amount}, {ledger.id}) > Sum({ledger.amount}, {ledger.region}) * 0.4 And GroupName({ledger.id}) <> 'x'");
+        string text = string.Join(" ", await Lines(report, Rows([("North", 1, 50m), ("North", 2, 35m), ("North", 3, 25m)])));
+        Assert.Contains("One", text);
+        Assert.DoesNotContain("Two", text);
+    }
+
+    [Fact]
+    public async Task ASelectionDoesNotReadAFormulaOnARecordThatItsSummaryLeavesOut()
+    {
+        byte[] report = SetOrder(Report(), "Specified", Named("Separate", Group("One", "Equal", "1"), Group("Two", "Equal", "2")));
+        report = Script(GroupOrderAuthoringTests.WithOthers(report, 1), "Number", "ToNumber({ledger.region})");
+        report = Select(report, "GroupName({ledger.region}) <> 'x' And Sum({@Number}, {ledger.region}) > 1 And Count({ledger.id}) = 3");
+        Assert.Equal("Two 2.00 20.00", string.Join(" ", await Lines(report, Rows([("1", 1, 10m), ("2", 2, 20m), ("Other", 3, 30m)]))));
+    }
+
+    [Theory]
+    [InlineData("Sum({@Copy}) = Sum({ledger.amount})", false, 0.10, 0.20)]
+    [InlineData("Sum({ledger.amount}) = 0.3 And Average({ledger.amount}) = 0.1", true, 0.10, 0.20, null)]
+    [InlineData("Average({ledger.amount}) <= 0.70", false, 0.70, 0.70, 0.70)]
+    [InlineData("Average({ledger.amount}) = 7.89 And Average({@Copy}) = 7.89", false, 7.89, 7.89, 7.89)]
+    [InlineData("Average({ledger.amount}) = 10 / 3", false, 3.0, 3.0, 4.0)]
+    [InlineData("Maximum({@Third}, {ledger.region}) = {ledger.amount} / 3", false, 0.10, 0.20, 1.0)]
+    public async Task ASelectionCountsAmountsExactly(string selection, bool nulls, params double?[] amounts)
+    {
+        byte[] report = Select(Script(Script(Report(), "Copy", "{ledger.amount}"), "Third", "{ledger.amount} / 3"), selection);
+        var rows = JsonSerializer.SerializeToElement(new { rows = amounts.Select((amount, i) => new Dictionary<string, object?>
+            { ["ledger.id"] = i + 1, ["ledger.region"] = "R" + i, ["ledger.amount"] = (decimal?)amount }) });
+        Assert.Equal(amounts.Length, (await Lines(nulls ? ConvertNulls(report) : report, rows)).Count(l => l[0] == 'R'));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Average({ledger.amount}, {ledger.amount}) = 0")]
+    [InlineData("{ledger.amount} = 0")]
+    public async Task AGroupOfConvertedNullsInOriginalOrderPrintsAsInAscendingOrder(string selection)
+    {
+        byte[] report = ConvertNulls(selection == "" ? Report("ledger.amount") : Select(Report("ledger.amount"), selection));
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { 1, 2 }.Select(id => new Dictionary<string, object?> { ["ledger.id"] = id, ["ledger.region"] = "South", ["ledger.amount"] = null }) });
+        string[] ascending = await Lines(report, rows);
+        Assert.Equal(["1.00", "2.00", "0.00"], ascending[1..]);
+        Assert.Equal(ascending, await Lines(Direct(report, 0, 2), rows));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; ")]
+    public async Task ATimeFormulaComparesWithItsMaximum(string time)
+    {
+        byte[] report = Select(Script(Report(), "Clock", time + "CTime({ledger.id}, 0, 0)", "Time"), "{@Clock} = Maximum({@Clock}, {ledger.region}) And {@Clock} > CTime(1, 0, 0)");
+        Assert.Equal("South 2.00 20.00", string.Join(" ", await Lines(report, Rows([("North", 1, 10m), ("South", 2, 20m)]))));
+    }
+
     // The group footer prints the same value as the selection compares.
     [Theory]
     [InlineData("Average", "ledger.amount", "5", "5.00")]

@@ -39,7 +39,17 @@ internal static class SelectionProbe
         // the formula, so the probe reads it back for every group on one.
         var formulaGroups = report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList();
         var (selected, formulaValues) = await SelectedRowsAsync(rdl, data, parms, formulaGroups);
-        return TableJoiner.AddGroupRuns(report, ConvertedKeys(report, data), selected, formulaValues);
+        var numbered = TableJoiner.AddGroupRuns(report, ConvertedKeys(report, data), selected, formulaValues);
+        if (!report.ConvertDatabaseNulls) return numbered;
+        if (!HasRuns(report, numbered)) return data;
+        // Only the runs count a null as converted. The page and the formulas do that themselves.
+        var result = data.Copy();
+        foreach (var run in numbered.Columns.Cast<DataColumn>().Where(c => !data.Columns.Contains(c.ColumnName)))
+        {
+            var column = result.Columns.Add(run.ColumnName, run.DataType);
+            for (int row = 0; row < result.Rows.Count; row++) result.Rows[row][column] = numbered.Rows[row][run];
+        }
+        return result;
     }
 
     // A null that the report converts is in one run with the zero or the empty text beside it.

@@ -320,13 +320,15 @@ public sealed class TopNPrintTests
         Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: caption), null,
             "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them."));
 
-    // The formula and the column have one name.
-    [Fact]
-    public async Task ASortWithTheNameOfTheColumnDoesNotRankByTheFormula()
+    // The formula has the name of the column, or of its table.
+    [Theory]
+    [InlineData("amount")]
+    [InlineData("ledger")]
+    public async Task ASortWithTheNameOfTheColumnDoesNotRankByTheFormula(string name)
     {
-        byte[] report = Script(Report(false), "amount", "-{ledger.amount}");
-        Assert.Equal("South 10.00", string.Join(" ", await Lines(Rank(report, 1, field: "@amount"))));
-        await Lines(Rank(report, 1, field: "@amount", caption: "Sum of ledger.amount"), null,
+        byte[] report = Script(Report(false), name, "-{ledger.amount}");
+        Assert.Equal("South 10.00", string.Join(" ", await Lines(Rank(report, 1, field: "@" + name))));
+        await Lines(Rank(report, 1, field: "@" + name, caption: "Sum of ledger.amount"), null,
             "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
     }
 

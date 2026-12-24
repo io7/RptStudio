@@ -17,6 +17,10 @@ internal static class GroupSelectionPreview
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < groups.Count; i++) GroupSelection.Name(levels, "", groups[i].Field, i);
         if (rows.Count == 0 || groups.Count == 0 || GroupSelection.Read(layout.Selections.Group, levels) is not { } selection) return rows;
+        var input = rows;
+        parameters = parameters?.ToDictionary(p => p.Key, p => Typed(p.Key, p.Value));
+        rows = rows.Select(row => row.ValueKind == JsonValueKind.Object && row.EnumerateObject().Any(f => IsAnswer(f.Name, layout) && f.Value.ValueKind == JsonValueKind.String)
+            ? JsonSerializer.SerializeToElement(row.EnumerateObject().DistinctBy(f => f.Name).ToDictionary(f => f.Name, f => IsAnswer(f.Name, layout) ? Typed(f.Name, f.Value) : f.Value)) : row).ToArray();
         if (GroupSelection.Dependencies(selection.Predicate, layout.Formulas, layout.Functions).Any(c => c.Groups.Count > 0 || c.Identifiers.Contains("groupnumber")))
             throw Unavailable("it uses the number or the name of a group");
 
@@ -44,7 +48,7 @@ internal static class GroupSelectionPreview
                 RequireAnswers(own, layout, parameters, [formula]);
                 if (!Sorts(formula, own[0])) throw Unavailable($"a formula sets the order of the group on {used[i].Field}");
             }
-            else original |= layout.Groups[i].Order == "OriginalOrder";
+            else original |= layout.Groups[i].Order == "OriginalOrder" || layout.Groups[i].Order is "Formula" or "Unknown" && used[i].Original;
             used[i] = used[i] with { Original = runsPossible && original };
         }
 
@@ -73,16 +77,16 @@ internal static class GroupSelectionPreview
         var kept = selection.Keep(new(table, layout.Formulas)
         {
             Clock = clock, Layout = layout, PrimaryTable = tables is [var only] ? only : null, Parameters = layout.Parameters.Select(p => p.Name).ToArray(),
-            Answers = parameters?.Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)Typed(p.Key, p.Value))).ToArray() ?? [],
-            RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)Typed(p.Name, p.Value)))
+            Answers = parameters?.Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)p.Value)).ToArray() ?? [],
+            RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)p.Value))
         }, keys);
-        return kept == null ? rows : rows.Where((_, index) => kept.Contains(index)).ToArray();
+        return kept == null ? input : input.Where((_, index) => kept.Contains(index)).ToArray();
 
         bool Sorts(ReportFormula formula, JsonProperty[] first)
         {
             var answers = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = Typed(name, value);
-            foreach (var answer in first) answers.TryAdd(answer.Name, Typed(answer.Name, answer.Value));
+            foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = value;
+            foreach (var answer in first) answers.TryAdd(answer.Name, answer.Value);
             var record = JsonSerializer.SerializeToElement(answers);
             var result = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(record) ?? record], layout.Formulas, [new("order", formula)], clock, false,
                 parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];
