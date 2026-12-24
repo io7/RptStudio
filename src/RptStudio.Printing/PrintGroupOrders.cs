@@ -379,7 +379,8 @@ internal static partial class PrintGroupOrders
             // PrintSpecialFields has named the groups in most texts already.
             string caption = Caption(group);
             foreach (var text in document.Descendants(ns + "Textbox").Where(IsText).Elements(ns + "Value"))
-                if (text.Value != "=" + name && !text.Value.Contains(caption, StringComparison.Ordinal)) text.Value = text.Value.Replace(name, caption, StringComparison.Ordinal);
+                if (text.Value.StartsWith('=') && text.Value != "=" + name)
+                    text.Value = string.Join(caption, text.Value.Split(caption).Select(part => part.Replace(name, caption, StringComparison.Ordinal)));
             string own = PrintGroupNames.Caption(null, named.Own);
             // A number or a date that keeps its own group prints in the format of the placed group name, like an ordinary group.
             foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == "=" + name))
@@ -394,7 +395,7 @@ internal static partial class PrintGroupOrders
         return document.ToString(SaveOptions.DisableFormatting);
 
         // The converter gives a line in its own font, and the copy of a row for an empty result, the name of the text with an ending.
-        bool IsText(XElement box) => (string?)box.Attribute("Name") is { } name && texts.Contains(TextEnding().Replace(name, ""));
+        bool IsText(XElement box) => (string?)box.Attribute("Name") is { } name && (texts.Contains(name) || texts.Contains(TextEnding().Replace(name, "")));
     }
 
     [GeneratedRegex(@"(_Line\d+)?(_NoRows)?$")]

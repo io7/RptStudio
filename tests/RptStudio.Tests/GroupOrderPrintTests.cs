@@ -327,7 +327,7 @@ public sealed class GroupOrderPrintTests
         var ordered = SetOrder(ordinary, "Specified", Named("Separate", Group("Never", "Equal", "99999")));
         var rows = Rows([("South", 1234, 10m), ("North", 5, 20m)]);
         foreach (bool alone in new[] { false, true })
-            foreach (string[] lines in new string[][] { ["Total for {Group #1 Name}"], ["{Group #1 Name} "], ["\n{Group #1 Name}"], ["Total\n", "{Group #1 Name}"] })
+            foreach (string[] lines in new string[][] { ["Total for {Group #1 Name}"], ["{Group #1 Name} "], ["\n{Group #1 Name}"], ["{Group #1 Name} / {Group #1 }"], ["Total\n", "{Group #1 Name}"] })
             {
                 var printed = await PrintModel(ordinary, rows, Edit);
                 Assert.Contains(printed, l => l.Contains(section is SectionType.ReportFooter or SectionType.PageFooter ? "1234" : "5", StringComparison.Ordinal));
@@ -339,12 +339,22 @@ public sealed class GroupOrderPrintTests
                     if (alone) band.Objects.Clear();
                     band.Objects.Add(new TextObject
                     {
-                        Name = "Total", Text = string.Concat(lines), Bounds = new(alone || section != SectionType.GroupHeader ? 0 : 5000, 0, 4000, 600),
+                        // The converter ends the name of a line's box in the same way.
+                        Name = "Total_Line1", Text = string.Concat(lines), Bounds = new(alone || section != SectionType.GroupHeader ? 0 : 5000, 0, 4000, 600),
                         // Each line in its own font prints in a box of its own.
                         Runs = lines.Length == 1 ? [] : lines.Select((l, i) => new TextRun(l, "Arial", 14 - 4 * i, false, false, false)).ToArray()
                     });
                 }
             }
+    }
+
+    [Fact]
+    public async Task ATextWithTheWordsOfAnExpressionPrintsAsItIs()
+    {
+        var report = SetOrder(Report("ledger.id"), "Specified", Named("Separate", Group("Never", "Equal", "99999")));
+        var lines = await PrintModel(report, Rows([("South", 5, 10m)]), model => model.Sections.First(s => s.Type == SectionType.PageHeader).Objects
+            .Add(new TextObject { Name = "Words", Text = "Fields!RptStudioRecordValue1.Value", Bounds = new(0, 0, 9000, 240) }));
+        Assert.Contains("Fields!RptStudioRecordValue1.Value", lines);
     }
 
     // Prints a report with an edit that RptStudio cannot write.
