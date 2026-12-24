@@ -61,7 +61,8 @@ public sealed class TopNPrintTests
         var summary = NativeSummaryDefinition.Read(body)! with { Operation = operation, Parameter = parameter, ShareOf = shareOf };
         if (field[0] == '@') summary = summary with { Summarized = new(field, 1, StoredFormula.Read(records).ToList().FindIndex(f => f.Name == field[1..])) };
         else if (field != Amount) summary = summary with { Summarized = new(field, 0, ReportDocument.Open(report).Layout.DatabaseFields.ToList().IndexOf(field)) };
-        if (weight != null) summary = summary with { Secondary = new(weight, 0, ReportDocument.Open(report).Layout.DatabaseFields.ToList().IndexOf(weight)) };
+        if (weight != null) summary = summary with { Secondary = weight[0] == '@' ? new(weight, 1, StoredFormula.Read(records).ToList().FindIndex(f => f.Name == weight[1..])) :
+            new(weight, 0, ReportDocument.Open(report).Layout.DatabaseFields.ToList().IndexOf(weight)) };
         byte[] definition = Frame(127, [.. summary.Encode(new(6, 8, 8)), .. definitions[slot].Data[^4..]]);
 
         var condition = records.Single(r => r.Tag == 229 && r.Data.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes($"@Group #{level + 1} Order")) >= 0);
@@ -289,6 +290,26 @@ public sealed class TopNPrintTests
         Assert.Equal("1 b", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
     }
 
+    // The weights are 1, 2, 3 and 4. With equal weights b would come first.
+    [Fact]
+    public async Task AWeightCanBeAFormulaWithAVariable()
+    {
+        byte[] report = Script(Report(false), "Weight", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        var printed = await PrintedReport.RenderAsync(Rank(report, 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight"),
+            Rows([("a", 1, 1m), ("a", 9, 1m), ("b", 6, 1m), ("b", 6, 1m)]));
+        Assert.Equal("1 a", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
+    }
+
+    [Theory]
+    [InlineData("Weighted average of ledger.id with ledger.amount", true)]
+    [InlineData("Weighted average of ledger.id paid with ledger.amount", false)]
+    [InlineData("Weighted average of ledger.id with ledger.region", false)]
+    public async Task ASortWithTwoFieldsNamesBoth(string caption, bool ranked)
+    {
+        var printed = await PrintedReport.RenderAsync(Rank(Report(false), 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: Amount, caption: caption), Rows());
+        Assert.Equal(ranked, !printed.Warnings.Contains("Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them."));
+    }
+
     [Fact]
     public async Task ADistinctCountTellsLongNumbersApart()
     {
@@ -328,12 +349,19 @@ public sealed class TopNPrintTests
             "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
     }
 
-    // Three thirds and one whole are equal, so the first of the two groups prints.
-    [Fact]
-    public async Task ARankingByAQuotientSeesEqualTotals()
+    // The two totals are equal but for the last digit of a quotient or a product, so the first of the two groups prints.
+    [Theory]
+    [InlineData("Sum", 0, "{ledger.amount} / 3", "1 1 1", "3")]
+    [InlineData("Sum", 0, "{ledger.amount} / 3", "1 1 1 1", "4")]
+    [InlineData("Sum", 0, "{ledger.amount} * 100", "0.29 0.71", "1")]
+    [InlineData("Average", 1, "{ledger.amount} / 3", "1", "1 1 1")]
+    [InlineData("Sum", 0, "{ledger.amount}", "0.1 0.2", "0.3")]
+    public async Task EqualTotalsKeepTheOrderOfTheGroups(string function, int operation, string formula, string center, string north)
     {
-        var rows = Rows([("Center", 1, 1m), ("Center", 2, 1m), ("Center", 3, 1m), ("North", 4, 3m)]);
-        Assert.StartsWith("Center", (await Lines(Rank(Script(Report(false), "Third", "{ledger.amount} / 3"), 1, field: "@Third"), rows))[0]);
+        var rows = Rows(center.Split(' ').Select(a => ("Center", a)).Concat(north.Split(' ').Select(a => ("North", a)))
+            .Select((r, i) => ((string?)r.Item1, i + 1, decimal.Parse(r.a, System.Globalization.CultureInfo.InvariantCulture))));
+        foreach (bool bottom in new[] { false, true })
+            Assert.Equal("Center", (await Lines(Rank(Script(Report(false), "Value", formula), 1, bottom, field: "@Value", function: function, operation: (byte)operation), rows))[0].Split(' ')[0]);
     }
 
     // The formula has the name of the column, of its table or of the summary.

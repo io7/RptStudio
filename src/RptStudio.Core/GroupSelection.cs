@@ -395,7 +395,7 @@ internal sealed class GroupSelection
     private static object? NormalizeValue(object? value) => value switch
     {
         null or DBNull => null,
-        decimal d => Nearest(d),
+        decimal d => (double)d,
         DateTime dt => new { date = dt.TimeOfDay == TimeSpan.Zero ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) },
         DateOnly d => new { date = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
         TimeOnly t => new { date = t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) },
@@ -455,53 +455,23 @@ internal sealed class GroupSelection
             };
         }
 
-        var numbers = new List<object>();
+        var numbers = new List<double>();
         foreach (int r in rows)
         {
             object? v = Value(r);
             if (v is null or DBNull) continue;
-            string? text = v is IConvertible ? Convert.ToString(v, CultureInfo.InvariantCulture) : null;
-            bool number = double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double d);
-            // A formula answers with a double. It adds up as the amount that it prints as, like a column with the same values.
-            if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal exact) && (v is decimal || Nearest(exact) == d)) numbers.Add(exact);
-            else if (number) numbers.Add(d);
+            if (v is IConvertible && double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out double d))
+                numbers.Add(d);
         }
         if (numbers.Count == 0) return fn == "sum" ? 0d : null;
         return fn switch
         {
-            "sum" => Nearest(Total(numbers)),
-            "average" or "avg" => Total(numbers) is decimal total ? Nearest(total / numbers.Count) : numbers.Sum(Nearest) / numbers.Count,
-            "minimum" or "min" => numbers.Min(Nearest),
-            "maximum" or "max" => numbers.Max(Nearest),
+            "sum" => numbers.Sum(),
+            "average" or "avg" => numbers.Average(),
+            "minimum" or "min" => numbers.Min(),
+            "maximum" or "max" => numbers.Max(),
             _ => null
         };
-    }
-
-    // The conversion of a long decimal can miss the nearest double, which is the one that a formula reads from the same digits.
-    private static double Nearest(object number) => number is decimal exact ? double.Parse(exact.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) : (double)number;
-
-    /// <summary>The sum of decimals and doubles. Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal. A number with more
-    /// than 15 digits is a quotient or a product whose last digit is off. The sum is the shortest amount within those errors, so three
-    /// times 1 / 3 is 1.</summary>
-    internal static object Total(IReadOnlyCollection<object> numbers)
-    {
-        if (!numbers.All(n => n is decimal)) return numbers.Sum(Convert.ToDouble);
-        try
-        {
-            decimal total = 0, error = 0;
-            foreach (decimal number in numbers)
-            {
-                total += number;
-                double near = Math.Abs(Nearest(number));
-                if (decimal.Parse(near.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture) != Math.Abs(number))
-                    error += (decimal)(Math.BitIncrement(near) - near);
-            }
-            if (error > 0 && numbers.Count > 1)
-                for (int places = 0; places < 28; places++)
-                    if (decimal.Round(total, places) is var amount && Math.Abs(amount - total) <= error) return amount;
-            return total;
-        }
-        catch (OverflowException) { return numbers.Sum(Convert.ToDouble); }
     }
 
     private static bool IsTruthy(JsonElement value) => value.ValueKind switch

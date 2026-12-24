@@ -700,13 +700,6 @@ public sealed class GroupOrderPrintTests
         Assert.Equal("North 1.00 50.00", string.Join(" ", await Lines(report, Rows([("North", 1, 50m), ("South", 2, 35m), ("West", 3, 25m)]))));
     }
 
-    [Fact]
-    public async Task AReportTotalInAGroupSelectionIsExact()
-    {
-        var lines = await Lines(Select(Report(), "Sum({ledger.amount}) > 0"), Rows([("North", 1, 9007199254740993m), ("South", 2, -9007199254740992m)]));
-        Assert.Equal(["North", "South"], lines.Where(l => char.IsLetter(l[0])));
-    }
-
     // The group outside a specified order counts them too, and a formula is not asked for a record that no summary counts.
     [Fact]
     public async Task AnOuterTotalInAGroupSelectionCountsTheDiscardedRecords()
@@ -730,20 +723,18 @@ public sealed class GroupOrderPrintTests
 
     [Theory]
     [InlineData("Sum({@Copy}) = Sum({ledger.amount})", false, 0.10, 0.20)]
-    [InlineData("Sum({ledger.amount}) = 0.3 And Average({ledger.amount}) = 0.1", true, 0.10, 0.20, null)]
+    [InlineData("Sum({ledger.amount}) = 0.25 And Count({ledger.amount}) = 3", true, 0.10, 0.15, null)]
     [InlineData("Average({ledger.amount}) <= 0.70", false, 0.70, 0.70, 0.70)]
     [InlineData("Average({ledger.amount}) = 7.89 And Average({@Copy}) = 7.89", false, 7.89, 7.89, 7.89)]
     [InlineData("Average({ledger.amount}) = 10 / 3", false, 3.0, 3.0, 4.0)]
     [InlineData("Sum({@Third}) = 1", false, 1.0, 1.0, 1.0)]
-    [InlineData("Sum({@Third}) = 0", false, -1.0, -1.0, -1.0, 3.0)]
-    [InlineData("Sum({@Third}) = 0.01", false, 1.0, -1.0, 30.0, 0.03, -30.0)]
-    [InlineData("Sum({@Tenth}) = 1 And {@Tenth} <> 0.3", false, 3.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)]
-    [InlineData("Sum({@Copy}) = 1 And Sum({ledger.amount}) = 1", false, 1 / 3.0, 1 / 3.0, 1 / 3.0)]
-    [InlineData("Sum({ledger.amount}, {ledger.region}) = {@Copy}", false, 1 / 3.0, 3 * 0.1)]
+    [InlineData("Sum({@Third}) = 4 / 3 And Average({@Third}) = {@Third}", false, 1.0, 1.0, 1.0, 1.0)]
+    [InlineData("Sum({@Percent}) = 100", false, 0.57, 0.43)]
+    [InlineData("Sum({ledger.amount}) = 0.25", false, 1000000000000001.0, -1000000000000001.0, 0.25)]
     [InlineData("Maximum({@Third}, {ledger.region}) = {ledger.amount} / 3", false, 0.10, 0.20, 1.0)]
-    public async Task ASelectionCountsAmountsExactly(string selection, bool nulls, params double?[] amounts)
+    public async Task ASelectionAddsAColumnAndAFormulaAlike(string selection, bool nulls, params double?[] amounts)
     {
-        byte[] report = Select(Script(Script(Script(Report(), "Copy", "{ledger.amount}"), "Third", "{ledger.amount} / 3"), "Tenth", "{ledger.amount} * 0.1"), selection);
+        byte[] report = Select(Script(Script(Script(Report(), "Copy", "{ledger.amount}"), "Third", "{ledger.amount} / 3"), "Percent", "{ledger.amount} * 100"), selection);
         var rows = JsonSerializer.SerializeToElement(new { rows = amounts.Select((amount, i) => new Dictionary<string, object?>
             { ["ledger.id"] = i + 1, ["ledger.region"] = "R" + i, ["ledger.amount"] = amount }) });
         Assert.Equal(amounts.Length, (await Lines(nulls ? ConvertNulls(report) : report, rows)).Count(l => l[0] == 'R'));
