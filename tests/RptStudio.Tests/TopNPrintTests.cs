@@ -612,17 +612,18 @@ public sealed class TopNPrintTests
 
     // The header with the chart fills the box, so the groups themselves do not print. The chart still shows only the ranked ones.
     [Theory]
-    [InlineData("Sum", (byte)0)]
-    [InlineData("Maximum", (byte)4)]
-    public async Task AChartInAHeaderThatFillsAFixedSubreportShowsTheRankedGroups(string function, byte operation)
+    [InlineData("Sum", (byte)0, Amount)]
+    [InlineData("Maximum", (byte)4, Amount)]
+    [InlineData("Sum", (byte)0, "@Less")]
+    public async Task AChartInAHeaderThatFillsAFixedSubreportShowsTheRankedGroups(string function, byte operation, string field)
     {
-        var child = ReportDocument.Open(Report(false));
+        var child = ReportDocument.Open(Script(Report(false), "Less", "-{ledger.amount}"));
         child = ReportDocument.Open(child.InsertControl(new("", child.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header"), "Chart", "Bars", new(0, 0, 7200, 4320))
             { Chart = new("Bar", "ledger.region", [new(Amount)]) }));
         int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
         var parent = ReportDocument.Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Integer)]));
         parent = ReportDocument.Open(parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Subreport", "Sub", new(0, 0, 9000, height))
-            { Report = Rank(child.SaveDesign(new()), 2, function: function, operation: operation), ReportName = "Sub.rpt" }));
+            { Report = Rank(child.SaveDesign(new()), 2, function: function, operation: operation, field: field), ReportName = "Sub.rpt" }));
         byte[] report = parent.SetObjectFormat(new(new("", parent.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Sub").FormatIndex!.Value), [new("CanGrow", "false")]));
         async Task<byte[]> Bars(IEnumerable<(string? Region, int Id, decimal Amount)> records)
         {
@@ -636,7 +637,7 @@ public sealed class TopNPrintTests
             return Assert.Single(pdf.GetPages().SelectMany(p => p.GetImages())).RawBytes.ToArray();
         }
         var all = GroupOrderPrintTests.Records;
-        var first = all.GroupBy(r => r.Region).OrderByDescending(g => function == "Sum" ? g.Sum(r => r.Amount) : g.Max(r => r.Amount)).ThenBy(g => g.Key).Take(2).Select(g => g.Key).ToHashSet();
+        var first = all.GroupBy(r => r.Region).OrderByDescending(g => (function == "Sum" ? g.Sum(r => r.Amount) : g.Max(r => r.Amount)) * (field == Amount ? 1 : -1)).ThenBy(g => g.Key).Take(2).Select(g => g.Key).ToHashSet();
         Assert.Equal(await Bars(all.Where(r => first.Contains(r.Region))), await Bars(all));
         Assert.NotEqual(await Bars(all.Where(r => r.Region == first.First())), await Bars(all));
     }

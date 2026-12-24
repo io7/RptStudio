@@ -31,21 +31,26 @@ internal static class PrintGroupSelection
             {
                 if (!fields.TryGetValue(parameter.Name, out var field)) continue;
                 var value = await parameter.GetValueAsync().ConfigureAwait(false);
+                // The report engine has no value for a list or a range. The answer of the main report stays.
+                if (value == null && Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range)) continue;
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            DataTable rows;
-            try { rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation, Rdl).ConfigureAwait(false); }
-            catch (ArgumentException error) when (RecordError != null)
+            try
+            {
+                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Layout.Selections.Group)]);
+                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation, Rdl).ConfigureAwait(false);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
+                // The instance's running totals start from nothing and read only the records it prints.
+                return RunningTotals == null ? prepared :
+                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+            }
+            catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
             {
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);
                 return Source.Clone();
             }
-            var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
-            // The instance's running totals start from nothing and read only the records it prints.
-            return RunningTotals == null ? prepared :
-                await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
         }
     }
 
@@ -108,9 +113,7 @@ internal static class PrintGroupSelection
         // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
         SelectionProbe.GroupRow?[]? groupNumbers = null, everyGroup = null;
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
-        // A fixed subreport that its headers fill has no groups left in its RDL (see PrintFixedSubreports).
-        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@') || RdlConverter.GroupsByRun(report, g)) &&
-            rdl.Contains("<TableGroup", StringComparison.Ordinal);
+        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@') || RdlConverter.GroupsByRun(report, g));
         if (groupInputs != null || calculated)
         {
             if (hasUnboundLinkParam)
