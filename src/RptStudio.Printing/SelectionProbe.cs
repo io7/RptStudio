@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Peter Gill. See PRINTING-LICENSES.txt.
 using System.Collections;
 using System.Data;
+using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -38,7 +39,22 @@ internal static class SelectionProbe
         // the formula, so the probe reads it back for every group on one.
         var formulaGroups = report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList();
         var (selected, formulaValues) = await SelectedRowsAsync(rdl, data, parms, formulaGroups);
-        return TableJoiner.AddGroupRuns(report, data, selected, formulaValues);
+        return TableJoiner.AddGroupRuns(report, ConvertedKeys(report, data), selected, formulaValues);
+    }
+
+    // A null that the report converts is in one run with the zero or the empty text beside it.
+    private static DataTable ConvertedKeys(ReportDefinition report, DataTable data)
+    {
+        if (!report.ConvertDatabaseNulls) return data;
+        var converted = data.Copy();
+        foreach (var column in report.Groups.Where(g => !g.FieldName.StartsWith('@')).Select(g => PrintData.FindColumn(converted, PrintGroupOrders.Qualified(g))).OfType<DataColumn>())
+        {
+            if (column.DataType == typeof(DateTime) || column.DataType == typeof(byte[])) continue;
+            object value = column.DataType == typeof(string) ? "" : Convert.ChangeType(0, column.DataType, CultureInfo.InvariantCulture);
+            foreach (DataRow row in converted.Rows)
+                if (row.IsNull(column)) row[column] = value;
+        }
+        return converted;
     }
 
     internal static bool HasRuns(ReportDefinition report, DataTable data) => report.Groups.Any(g => data.Columns.Contains(RdlConverter.GroupRunField(g.Level)));

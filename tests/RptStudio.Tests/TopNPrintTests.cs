@@ -320,6 +320,16 @@ public sealed class TopNPrintTests
         Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: caption), null,
             "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them."));
 
+    // The formula and the column have one name.
+    [Fact]
+    public async Task ASortWithTheNameOfTheColumnDoesNotRankByTheFormula()
+    {
+        byte[] report = Script(Report(false), "amount", "-{ledger.amount}");
+        Assert.Equal("South 10.00", string.Join(" ", await Lines(Rank(report, 1, field: "@amount"))));
+        await Lines(Rank(report, 1, field: "@amount", caption: "Sum of ledger.amount"), null,
+            "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
+    }
+
     // Such an N is left in the file when the group gets another order. The group inside it keeps its own sort.
     [Fact]
     public async Task ANWithoutASortLeavesNoGroupOut()
@@ -367,6 +377,17 @@ public sealed class TopNPrintTests
         // North has two records.
         string rest = " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
         await Lines(Rank(report, 1, level: 1), null, ["The totals of Group 1 ({ledger.region}) count" + rest, .. warning == null ? Array.Empty<string>() : [warning + rest]]);
+    }
+
+    // The chart on the first group has the filter of that group, and the records that the second leaves.
+    [Fact]
+    public async Task AChartOnOneRankedGroupSaysThatAnotherLeavesRecordsOut()
+    {
+        byte[] report = ReportDocument.Open(ReportDocument.Open(Report(false)).InsertGroupSummary(new(":g0", Amount, "Sum", WholeReport: true))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        var doc = ReportDocument.Open(report);
+        report = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", "ledger.region", [new(Amount)]) });
+        const string Rest = " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
+        await Lines(Rank(Rank(report, 2), 1, level: 1), null, "The totals of Group 1 ({ledger.region}) count" + Rest, "The chart beside a field in the report header or footer counts" + Rest);
     }
 
     // RptStudio inserts neither in a group, so the test moves them there.

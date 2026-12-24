@@ -116,6 +116,10 @@ internal static class PrintGroupSelection
         else if (!hasUnboundLinkParam)
             selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
 
+        // A specified order can leave records without a group out of the report. The report's total counts them.
+        IEnumerable<int>? counted = !selection.CountsReport ? null : (groupNumbers == null ? selected : await SelectionProbe.SelectedIndicesAsync(rdl, data, parms))
+            ?? Enumerable.Range(0, data.Rows.Count);
+
         int targetLevel = selection.TargetLevel;
         // If any group column up to targetLevel is missing from the table, we cannot partition safely.
         for (int i = 0; i <= targetLevel; i++)
@@ -149,7 +153,7 @@ internal static class PrintGroupSelection
         var tables = report.DataSources.SelectMany(s => s.Tables).ToList();
         var kept = selection.Keep(new(data, definitions)
         {
-            Clock = printClock, Layout = layout, RecordSelection = report.RecordSelectionFormula ?? "", AvailableCells = availableCells,
+            Clock = printClock, Layout = layout, RecordSelection = report.RecordSelectionFormula ?? "", AvailableCells = availableCells, Selected = counted,
             PrimaryTable = tables.Count == 1 ? string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias : null,
             Parameters = report.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             Answers = [.. parms?.Cast<DictionaryEntry>().Where(p => p.Key is string).Select(p => KeyValuePair.Create((string)p.Key, p.Value)) ?? [], .. rawParameters ?? new Dictionary<string, object?>()],

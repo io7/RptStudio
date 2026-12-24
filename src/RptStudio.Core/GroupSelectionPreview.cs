@@ -33,15 +33,20 @@ internal static class GroupSelectionPreview
         foreach (string formula in formulas)
             RequireAnswers(own.Where((_, index) => !rows[index].TryGetProperty(formula, out JsonElement _)), layout, parameters, [new("{" + formula + "}")]);
 
-        // The records make other groups in original order. A formula that does not give ascending or descending can mean that.
+        // The records make other groups in original order, also of a group inside one. A formula that does not give ascending or
+        // descending can mean that.
+        bool runsPossible = used.Any(g => g.Original), original = false;
         for (int i = 0; i < used.Length && i < layout.Groups.Count; i++)
+        {
             if (layout.Groups[i].OrderDetails is { Formula: { } text } order)
             {
                 var formula = new ReportFormula(text, order.Syntax == "Basic");
                 RequireAnswers(own, layout, parameters, [formula]);
                 if (!Sorts(formula, own[0])) throw Unavailable($"a formula sets the order of the group on {used[i].Field}");
-                used[i] = used[i] with { Original = false };
             }
+            else original |= layout.Groups[i].Order == "OriginalOrder";
+            used[i] = used[i] with { Original = runsPossible && original };
+        }
 
         var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout);
         var columns = used.Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
@@ -68,25 +73,26 @@ internal static class GroupSelectionPreview
         var kept = selection.Keep(new(table, layout.Formulas)
         {
             Clock = clock, Layout = layout, PrimaryTable = tables is [var only] ? only : null, Parameters = layout.Parameters.Select(p => p.Name).ToArray(),
-            Answers = parameters?.Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)p.Value)).ToArray() ?? [],
-            RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)p.Value))
+            Answers = parameters?.Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)Typed(p.Key, p.Value))).ToArray() ?? [],
+            RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)Typed(p.Name, p.Value)))
         }, keys);
         return kept == null ? rows : rows.Where((_, index) => kept.Contains(index)).ToArray();
 
         bool Sorts(ReportFormula formula, JsonProperty[] first)
         {
             var answers = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = value;
-            foreach (var answer in first) answers.TryAdd(answer.Name, answer.Value);
-            // The print reads "1" as the answer to a prompt for a number.
-            foreach (var (name, value) in answers.ToArray())
-                if (value.ValueKind == JsonValueKind.String && layout.Inputs?.Prompts.GetValueOrDefault(name[1..])?.FormulaType is 1 or 2 &&
-                    double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double number)) answers[name] = JsonSerializer.SerializeToElement(number);
+            foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = Typed(name, value);
+            foreach (var answer in first) answers.TryAdd(answer.Name, Typed(answer.Name, answer.Value));
             var record = JsonSerializer.SerializeToElement(answers);
             var result = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(record) ?? record], layout.Formulas, [new("order", formula)], clock, false,
                 parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];
             return result is { Error: null, Value.ValueKind: JsonValueKind.Number } && result.Value.GetDouble() is 0 or 1;
         }
+
+        // The print reads "1" as the answer to a prompt for a number.
+        JsonElement Typed(string name, JsonElement value) => value.ValueKind == JsonValueKind.String &&
+            layout.Inputs?.Prompts.GetValueOrDefault(name.TrimStart('?')) is { Multiple: false, Range: false, FormulaType: 1 or 2 } &&
+            double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? JsonSerializer.SerializeToElement(number) : value;
 
         static ArgumentException Unavailable(string reason) =>
             new($"The preview cannot apply the group selection: {reason}. Print the report to see this cross-tab.");

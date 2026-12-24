@@ -637,7 +637,29 @@ public sealed class GroupOrderPrintTests
         Assert.Equal(["1.00", "2.00", "0.00"], (await Lines(report, rows))[1..]);
         var plain = await Lines(ConvertNulls(Select(Report("ledger.amount"), "Count({ledger.id}, {ledger.amount}) > 1")), rows);
         Assert.Equal(["1.00", "2.00", "0.00"], plain[1..]);
+        // In original order the two are one run.
+        var original = await Lines(ConvertNulls(Select(Direct(Report("ledger.amount"), 0, 2), "Count({ledger.id}, {ledger.amount}) > 1")), rows);
+        Assert.Equal(["1.00", "2.00", "0.00"], original[1..]);
         static object Row(int id, decimal? amount) => new Dictionary<string, object?> { ["ledger.id"] = id, ["ledger.region"] = "South", ["ledger.amount"] = amount };
+    }
+
+    // The total of the report counts the records that the specified order discards, whatever else the selection reads.
+    [Theory]
+    [InlineData("")]
+    [InlineData(" And GroupName({ledger.region}) <> 'x'")]
+    public async Task AReportTotalInAGroupSelectionCountsTheDiscardedRecords(string also)
+    {
+        byte[] report = SetOrder(Report(), "Specified", Named("Separate", Group("North", "Equal", "North"), Group("South", "Equal", "South")));
+        report = Select(GroupOrderAuthoringTests.WithOthers(report, 1), "Sum({ledger.amount}, {ledger.region}) > Sum({ledger.amount}) * 0.4" + also);
+        // North is 45 percent of the report, and South is less.
+        Assert.Equal("North 1.00 50.00", string.Join(" ", await Lines(report, Rows([("North", 1, 50m), ("South", 2, 35m), ("West", 3, 25m)]))));
+    }
+
+    [Fact]
+    public async Task AReportTotalInAGroupSelectionIsExact()
+    {
+        var lines = await Lines(Select(Report(), "Sum({ledger.amount}) > 0"), Rows([("North", 1, 9007199254740993m), ("South", 2, -9007199254740992m)]));
+        Assert.Equal(["North", "South"], lines.Where(l => char.IsLetter(l[0])));
     }
 
     // The group footer prints the same value as the selection compares.

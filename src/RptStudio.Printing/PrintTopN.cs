@@ -163,7 +163,7 @@ internal static class PrintTopN
             if (others && !top.DiscardOthers)
                 warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
             if (others && top.DiscardOthers)
-                foreach (string part in Partial(rdl, level, Name))
+                foreach (string part in Partial(rdl, level, column.ColumnName, Name))
                     warnings.Add($"{part} only the {which} of {Name(level)}: RptStudio cannot add the groups that are left out.");
         }
         return ranked;
@@ -196,8 +196,8 @@ internal static class PrintTopN
             var filled = numbers.OfType<object>().ToArray();
             object? value = operation switch
             {
-                0 => Total(filled),
-                1 => filled.Length == 0 ? null : Total(filled) is decimal sum ? sum / filled.Length : Convert.ToDouble(Total(filled)) / filled.Length,
+                0 => GroupSelection.Total(filled),
+                1 => filled.Length == 0 ? null : GroupSelection.Total(filled) is decimal sum ? sum / filled.Length : Convert.ToDouble(GroupSelection.Total(filled)) / filled.Length,
                 2 or 3 => PrintGroupStatistics.Calculate(operation == 3, numbers),
                 7 or 8 => PrintGroupStatistics.CalculatePopulation(operation == 8, numbers),
                 10 or 11 or 12 => PrintGroupStatistics.CalculatePair(operation, numbers, rows.Select(row => Number(Cell(row, second!))).ToList()),
@@ -211,14 +211,6 @@ internal static class PrintTopN
             };
             return value is int count ? (decimal)count : value;
         };
-
-        // Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal.
-        static object Total(object[] numbers)
-        {
-            try { if (numbers.All(n => n is decimal)) return numbers.Sum(n => (decimal)n); }
-            catch (OverflowException) { }
-            return numbers.Sum(Convert.ToDouble);
-        }
 
         // Texts, dates and booleans.
         object? Accumulated(List<object?> cells)
@@ -321,7 +313,7 @@ internal static class PrintTopN
 
     // What the converted report counts after the filter: the totals of the groups above a level, and a chart or cross-tab in a row
     // of the table that is outside the level. The print engine gives that one the records of the row.
-    private static IEnumerable<string> Partial(string rdl, int level, Func<int, string> name)
+    private static IEnumerable<string> Partial(string rdl, int level, string rank, Func<int, string> name)
     {
         if (MainTable(XDocument.Parse(rdl)) is not { } table) return [];
         XNamespace ns = table.Name.Namespace;
@@ -332,8 +324,8 @@ internal static class PrintTopN
         var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? []).Take(level).Select((g, l) => (Band: g, Place: $"in {name(l)}"))
             .Prepend((Band: table, Place: "beside a field in the report header or footer"));
         return totals.Concat(bands.SelectMany(b => b.Band.Elements(ns + "Header").Concat(b.Band.Elements(ns + "Footer")).Descendants()
-            // Crystal charts the printed groups in a chart on the group itself. The converter gives that one the same filter.
-            .Where(e => e.Name.LocalName == "Matrix" || e.Name.LocalName == "Chart" && !e.Descendants(ns + "Filters").Any())
+            // Crystal charts the printed groups in a chart on the group itself. The converter gives that one the filter of the group.
+            .Where(e => e.Name.LocalName == "Matrix" || e.Name.LocalName == "Chart" && !e.Descendants(ns + "FilterExpression").Any(f => f.Value.Contains($"Fields!{rank}.Value", StringComparison.Ordinal)))
             .Select(e => $"The {(e.Name.LocalName == "Chart" ? "chart" : "cross-tab")} {b.Place} counts")).Distinct());
     }
 

@@ -187,6 +187,28 @@ public sealed class CrossTabGroupSelectionTests
         Assert.Contains(expected.Replace('|', ' '), await Print(report, data));
     }
 
+    // A group inside one in original order starts again with each run too. An order formula changes only its own group.
+    [Theory]
+    [InlineData(0, "crOriginalOrder", "30|60")]
+    [InlineData(1, "crDescendingOrder", "")]
+    [InlineData(0, "crDescendingOrder", "90")]
+    public async Task ThePreviewFollowsTheOrderOfEachLevel(int level, string order, string kept)
+    {
+        byte[] report = Report("Sum({sales.amount}, {sales.city}) >= 80");
+        report = Open(report).SetScript(new("", "Choice", "Crystal", "Number", "If {?Least} = 100 Then " + order + " Else crAscendingOrder"));
+        report = GroupOrderPrintTests.SetOrder(GroupOrderPrintTests.Direct(report, 0, 2), "Formula", new() { Formula = "{@Choice}" }, level);
+        string data = JsonSerializer.Serialize(new { rows = new[] { ("Oslo", 30), ("Moss", 10), ("Oslo", 60) }
+            .Select(r => new Dictionary<string, object> { ["sales.region"] = "North", ["sales.city"] = r.Item1, ["sales.amount"] = r.Item2, ["sales.day"] = "d" }), parameters = new { Least = 100 } });
+        string printed = await Print(report, data);
+        if (order == "crOriginalOrder") Assert.Throws<ArgumentException>(() => Preview(report, data));
+        else Assert.Equal(kept == "" ? ["Total "] : [$"North {kept}.00 {kept}.00", $"Total {kept}.00 {kept}.00"], Preview(report, data).Select(l => l.TrimEnd() + (l.TrimEnd() == "Total" ? " " : "")));
+        Assert.Equal(kept == "90", printed.Contains("90.00"));
+    }
+
+    [Fact]
+    public void ThePreviewTakesATextForAPromptOfANumber() =>
+        Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(Report("Sum({sales.amount}, {sales.city}) > {?Least}"), Data().Replace("\"Least\":100", "\"Least\":\"100\"")));
+
     // A report that converts nulls prints a null amount and a zero as one group.
     [Fact]
     public async Task ANullAndAZeroAreOneGroupWhenTheReportConvertsNulls()

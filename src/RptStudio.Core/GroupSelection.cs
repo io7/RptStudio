@@ -24,12 +24,17 @@ internal sealed class GroupSelection
 
     // A summary without a group counts every record that the record selection keeps.
     private const int WholeReport = -1;
+    // The formula engine's result kind of a time. Its column has a date too.
+    private const int Time = 5;
 
     private readonly string formula;
     private readonly List<AggregateSpec> aggregates = [];
 
     /// <summary>The groups at this level are kept or left out: the innermost that the formula names, unless the caller chooses.</summary>
     internal int TargetLevel { get; set; }
+
+    /// <summary>Whether a summary of the formula counts the whole report.</summary>
+    internal bool CountsReport => aggregates.Any(a => a.GroupLevel == WholeReport);
 
     /// <summary>The fields that the formula's summaries count.</summary>
     internal IEnumerable<string> ValueFields => aggregates.Select(a => a.ValueField);
@@ -79,6 +84,8 @@ internal sealed class GroupSelection
         internal ReportLayout? Layout { get; init; }
         internal string RecordSelection { get; init; } = "";
         internal long? AvailableCells { get; init; }
+        /// <summary>The records that a summary of the whole report counts, where they are more than those of the groups.</summary>
+        internal IEnumerable<int>? Selected { get; init; }
         /// <summary>The numbers and names of a record's groups in the printed order, where the formula reads them.</summary>
         internal Func<int, IEnumerable<KeyValuePair<string, object?>>>? Groups { get; init; }
     }
@@ -100,6 +107,7 @@ internal sealed class GroupSelection
 
         var targetPartitions = levelPartitions[TargetLevel];
         if (targetPartitions.Count == 0) return [];
+        int[] report = CountsReport ? (input.Selected ?? Enumerable.Range(0, keys.Count).Where(r => keys[r] != null)).ToArray() : [];
 
         Dictionary<string, object?> ReadRow(int index)
         {
@@ -111,7 +119,7 @@ internal sealed class GroupSelection
                 if (col.DataType == typeof(byte[])) continue;
                 object? cell = row[col];
                 if (cell is byte[] || (cell is string text && text.Length > 8192)) continue;
-                object? val = NormalizeValue(cell);
+                object? val = NormalizeValue(cell is DateTime moment && layout?.Inputs?.Types.GetValueOrDefault(col.ColumnName) == Time ? TimeOnly.FromDateTime(moment) : cell);
                 values[col.ColumnName] = val;
                 int dot = col.ColumnName.LastIndexOf('.');
                 if (dot >= 0 && dot + 1 < col.ColumnName.Length)
@@ -210,7 +218,7 @@ internal sealed class GroupSelection
         }
         if (inputs.Count > 0)
         {
-            var records = targetPartitions.Values.SelectMany(rows => rows);
+            var records = targetPartitions.Values.SelectMany(rows => rows).Union(report);
             foreach (var (index, answers) in Evaluate(records, index => BindRow(ReadRow(index)), inputs))
                 foreach (var (name, answer) in answers)
                 {
@@ -243,7 +251,7 @@ internal sealed class GroupSelection
                     values[agg.Key] = known;
                     continue;
                 }
-                var aggRows = agg.GroupLevel == WholeReport ? Enumerable.Range(0, keys.Count).Where(r => keys[r] != null).ToList() : levelPartitions[agg.GroupLevel][aggKey];
+                IReadOnlyList<int> aggRows = agg.GroupLevel == WholeReport ? report : levelPartitions[agg.GroupLevel][aggKey];
                 var computed = calculated.GetValueOrDefault(agg.ValueField);
                 var column = computed == null ? FindColumn(data, agg.ValueField) : null;
                 if (computed == null && column == null && agg.ValueField.Length != 0 &&
@@ -392,18 +400,18 @@ internal sealed class GroupSelection
     internal static object? Empty(string field, FormulaNulls? nulls) => nulls?.ConvertDatabase != true ? null
         : nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) switch { 1 or 2 => 0d, 3 => false, 7 => "", _ => null };
 
-    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated, FormulaInputs? inputs)
+    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, IReadOnlyList<int> rows, object?[]? calculated, FormulaInputs? inputs)
     {
         string fn = aggregate.Function.ToLowerInvariant();
         if (aggregate.ValueField.Length == 0) return fn == "count" ? rows.Count : null;
-        // The engine's result kind of the field or formula: 1 number, 2 currency, 5 time.
+        // The engine's result kind of the field or formula: 1 number, 2 currency.
         int kind = inputs?.Types.GetValueOrDefault(aggregate.ValueField) ?? 0;
         object? empty = calculated != null ? null : Empty(aggregate.ValueField, inputs?.Nulls);
         // An omitted declared column contributes the same values as a column of database nulls.
         object? Value(int index) => (calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column]) switch
         {
             null or DBNull => empty,
-            DateTime moment when kind == 5 => TimeOnly.FromDateTime(moment),
+            DateTime moment when kind == Time => TimeOnly.FromDateTime(moment),
             var value => value
         };
         if (fn == "count")
@@ -441,23 +449,32 @@ internal sealed class GroupSelection
             };
         }
 
-        var numbers = new List<double>();
+        var numbers = new List<object>();
         foreach (int r in rows)
         {
             object? v = Value(r);
             if (v is null or DBNull) continue;
-            if (v is IConvertible && double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out double d))
-                numbers.Add(d);
+            string? text = v is IConvertible ? Convert.ToString(v, CultureInfo.InvariantCulture) : null;
+            if (v is not (double or float) && decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal exact)) numbers.Add(exact);
+            else if (double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double d)) numbers.Add(d);
         }
         if (numbers.Count == 0) return fn == "sum" ? 0d : null;
         return fn switch
         {
-            "sum" => numbers.Sum(),
-            "average" or "avg" => numbers.Average(),
-            "minimum" or "min" => numbers.Min(),
-            "maximum" or "max" => numbers.Max(),
+            "sum" => Convert.ToDouble(Total(numbers)),
+            "average" or "avg" => Convert.ToDouble(Total(numbers)) / numbers.Count,
+            "minimum" or "min" => numbers.Min(Convert.ToDouble),
+            "maximum" or "max" => numbers.Max(Convert.ToDouble),
             _ => null
         };
+    }
+
+    /// <summary>The sum of decimals and doubles. Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal.</summary>
+    internal static object Total(IReadOnlyCollection<object> numbers)
+    {
+        try { if (numbers.All(n => n is decimal)) return numbers.Sum(n => (decimal)n); }
+        catch (OverflowException) { }
+        return numbers.Sum(Convert.ToDouble);
     }
 
     private static bool IsTruthy(JsonElement value) => value.ValueKind switch
