@@ -72,7 +72,9 @@ internal static class PrintRecordFormulas
         // The saved clock and selection text still print in a heading when selection removes every row.
         if (scripts.Count > 0)
         {
-            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: names.Compared);
+            // A record can bring its own answer to a parameter, and the selection reads that one.
+            var compared = names.Compared.Where(name => "@" + name != selectionField).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: compared);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);

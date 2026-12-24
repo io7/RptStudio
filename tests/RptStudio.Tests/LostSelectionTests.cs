@@ -129,6 +129,16 @@ public sealed class LostSelectionTests
         { "Sgn({@Read2} - {@Least}) = 1", "200 30" },
     };
 
+    // Preview data can hold an answer for one record.
+    [Theory]
+    [InlineData("Not {?On}", "10")]
+    [InlineData("Not {@Asks}", "200")]
+    public async Task ASelectionReadsTheAnswerOfItsRecord(string selection, string printed)
+    {
+        var rows = new[] { (10, false, true), (200, true, false) }.Select(r => new Dictionary<string, object> { ["sales.city"] = "Oslo", ["sales.amount"] = r.Item1, ["?On"] = r.Item2, ["?Off"] = r.Item3 });
+        Assert.Equal((printed, []), await Print(Select(Plain.Value, selection), new { rows, parameters = Answers }));
+    }
+
     // The read pass takes the formulas that its own formulas read into columns. In a subreport with a parameter these are
     // empty until it prints.
     private static ReportDocument Shared(bool parameters, string? score)
