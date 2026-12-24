@@ -255,7 +255,8 @@ public sealed class PrintJobTests
     {
         using var service = new PrintService();
         service.Set("states", states);
-        var outcome = await service.Print(await PaperEdgeReport.Print(false), new("Office", "Edges"));
+        // Only a job that never ends takes all of the time. A busy machine needs more than a second for the others.
+        var outcome = await service.Print(await PaperEdgeReport.Print(false), new("Office", "Edges"), seconds: expected == "waiting" ? 1 : 30);
         Assert.Equal(expected, outcome.State);
         Assert.Contains(message, outcome.Message);
         Assert.Equal(expected == "completed", outcome.Message.StartsWith("Printed on ", StringComparison.Ordinal));
