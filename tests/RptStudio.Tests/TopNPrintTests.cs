@@ -129,8 +129,9 @@ public sealed class TopNPrintTests
     [InlineData("Group header 0", "{@Twice} + 1", "141.00", "101.00", true)]
     [InlineData("Group header 1", "{@tWICE} + 1", "141.00", "101.00", true)]
     [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "220", "200", true)]
-    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum(({ledger.amount}), {ledger.region}); ToText(bal, 0)", "220", "200", true)]
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum((({ledger.amount})), {ledger.region} // by region\n); ToText(bal, 0)", "220", "200", true)]
     [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200", false)]
+    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; // Average({ledger.amount}, {ledger.region})\nbal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200", false)]
     [InlineData("Details", "If {ledger.amount} > 0 Then 'x := Sum({ledger.amount}, {ledger.region})' Else ''", "{ledger.region})", "{ledger.region})", false)]
     [InlineData("Details", "If {ledger.amount} > 0 Then 'Fields!Twice.Value' Else ''", "Fields!Twice.Value", "Fields!Twice.Value", false)]
     [InlineData("Details", "Sum({ledger.amount})", "220.00", "220.00", false)]
@@ -259,6 +260,19 @@ public sealed class TopNPrintTests
         byte[] report = SuppressBlank(Linked(child));
         await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, rows));
         Assert.Equal(["South", "10.00"], await Lines(Select(report, "Record selection", "{ledger.id} > 0"), rows));
+    }
+
+    // The group selection leaves out the record that fails, and the child has no other. It is not blank: it has an error.
+    [Fact]
+    public async Task ASubreportWithAnErrorIsNotBlank()
+    {
+        byte[] child = Script(Report(false), "Ratio", "CCur(100) / {ledger.amount}");
+        child = ReportDocument.Open(child).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        byte[] report = SuppressBlank(Linked(Select(Select(child, "Record selection", "{ledger.amount} >= {?Key}"), "Group selection", "Sum({@Ratio}, {ledger.region}) > 100")));
+        var rows = LinkedRows([0, 5], [("North", 1, 0), ("North", 2, 50)]);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, rows));
+        Assert.Contains("zero", error.Message);
+        await Lines(Select(report, "Record selection", "{ledger.id} > 0"), rows);
     }
 
     [Theory]

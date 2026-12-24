@@ -396,7 +396,7 @@ internal static partial class PrintTopN
     {
         var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return report.Fields.OfType<FormulaField>().Where(f => placed.Contains(f.Name.TrimStart('@')) && (f.Syntax == FormulaSyntax.Basic || f.FormulaText.Contains(":=", StringComparison.Ordinal)))
-            .SelectMany(f => PrintGroupOrders.TotalledGroups(f.FormulaText));
+            .SelectMany(f => PrintGroupOrders.TotalledGroups(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic)));
     }
 
     /// <summary>The report before a top or bottom N leaves groups out.</summary>

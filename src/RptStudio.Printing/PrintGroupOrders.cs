@@ -296,11 +296,12 @@ internal static partial class PrintGroupOrders
     });
 
     /// <summary>The group fields that the totals in a formula name.</summary>
-    internal static IEnumerable<string> TotalledGroups(string text) => Call().Matches(FieldInParentheses().Replace(text, "$1"))
+    internal static IEnumerable<string> TotalledGroups(ReportFormula formula) => Call().Matches(FieldInParentheses().Replace(FormulaEvaluationTime.WithoutLiterals(formula), "$1"))
         .Where(call => FirstGroupArgument(call.Groups["name"].Value) > 0).SelectMany(call => FieldArgument().Matches(call.Groups["arguments"].Value)
             .Where(m => Position(call.Groups["arguments"].Value[..m.Index]) >= FirstGroupArgument(call.Groups["name"].Value)).Select(m => m.Groups["field"].Value.Trim()));
 
-    [GeneratedRegex(@"(?<=[(,]\s*)\(\s*(\{[^{}]*\})\s*\)")]
+    // One pair or more.
+    [GeneratedRegex(@"(?<=[(,]\s*)(?:(?<open>\()\s*)+(\{[^{}]*\})(?:\s*(?<-open>\)))+(?(open)(?!))")]
     private static partial Regex FieldInParentheses();
 
     private static int Position(string before) => Quoted().Replace(before, "").Count(c => c == ',');
