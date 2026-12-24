@@ -58,11 +58,13 @@ internal static class SubreportPresence
         using var sentinel = new DataTable();
         sentinel.Columns.Add("Row", typeof(int));
         sentinel.Rows.Add(1);
+        // This also counts the records of children that do not print. The print itself reports the problems of those that do, and
+        // decides whether their running totals can be calculated.
+        var instances = selection == null ? null : selection with { Warnings = null, RecordError = _ => { }, RunningTotals = null };
         report.SubreportDataRetrieval += (_, args) =>
         {
             args.Report.DataSets?[RdlConverter.RowSentinelDataSetName]?.SetData(sentinel).GetAwaiter().GetResult();
-            // The print itself gives the warnings, for the instances that it prints.
-            var selected = selection == null ? childRows : (selection with { Warnings = null }).RowsAsync(args.Report, 0).GetAwaiter().GetResult();
+            var selected = instances == null ? childRows : instances.RowsAsync(args.Report, 0).GetAwaiter().GetResult();
             args.Report.DataSets!["DataSet1"].SetData(selected).GetAwaiter().GetResult();
         };
         await report.RunGetData(parameters ?? new Hashtable());

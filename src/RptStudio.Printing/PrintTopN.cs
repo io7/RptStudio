@@ -295,7 +295,7 @@ internal static partial class PrintTopN
         foreach (var text in table.Elements(ns + "Header").Concat(table.Elements(ns + "Footer")).SelectMany(Expressions).ToArray())
             text.Value = OverAllRecords(text.Value, data.Value);
         // A calculated field names the group of each total but that of the whole report. Beside the second dataset of a subreport,
-        // the print engine would count only the records of the table there.
+        // the print engine would count only the records that the table prints.
         foreach (var value in document.Descendants(ns + "DataSet").Where(d => (string?)d.Attribute("Name") == data.Value).Descendants(ns + "Field").Elements(ns + "Value"))
             value.Value = OverAllRecords(value.Value, data.Value);
         return document.ToString(SaveOptions.DisableFormatting);
@@ -355,7 +355,8 @@ internal static partial class PrintTopN
                 (string?)text.Ancestors(ns + "TableGroup").FirstOrDefault()?.Element(ns + "Grouping")?.Attribute("Name") ?? ""))
             .Concat(Calculated(table).SelectMany(Calls).Select(c => c.Scope ?? ""))
             .Where(above.ContainsKey).Select(scope => above[scope])
-            .Concat(Carried(report).SelectMany(field => above.Values.Where(l => Field(report.Groups[l]).Equals(field, StringComparison.OrdinalIgnoreCase))))
+            .Concat(Carried(report).SelectMany(field => above.Values.Where(l => new[] { Field(report.Groups[l]), Qualified(report.Groups[l].TableName, report.Groups[l].FieldName) }
+                .Contains(field, StringComparer.OrdinalIgnoreCase))))
             .Distinct().Order().Select(l => $"The totals of {name(l)} count");
         var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? []).Take(level).Select((g, l) => (Band: g, Place: $"in {name(l)}"))
             .Prepend((Band: table, Place: "beside a field in the report header or footer"));
@@ -395,11 +396,8 @@ internal static partial class PrintTopN
     {
         var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return report.Fields.OfType<FormulaField>().Where(f => placed.Contains(f.Name.TrimStart('@')) && (f.Syntax == FormulaSyntax.Basic || f.FormulaText.Contains(":=", StringComparison.Ordinal)))
-            .SelectMany(f => GroupTotal().Matches(f.FormulaText)).Select(m => m.Groups[1].Value);
+            .SelectMany(f => PrintGroupOrders.TotalledGroups(f.FormulaText));
     }
-
-    [GeneratedRegex(@"\b(?:Sum|Count)\s*\(\s*\{[^{}]+\}\s*,\s*\{([^{}]+)\}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
-    private static partial Regex GroupTotal();
 
     /// <summary>The report before a top or bottom N leaves groups out.</summary>
     internal static string WithoutFilters(ReportDefinition report, string rdl)

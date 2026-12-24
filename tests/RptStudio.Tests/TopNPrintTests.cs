@@ -46,7 +46,7 @@ public sealed class TopNPrintTests
         return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Id", new(4000, 0, 1500, 240)) { Binding = "ledger.id" });
     }
 
-    internal static byte[] Nested(string band, string formula)
+    private static byte[] Nested(string band, string formula)
     {
         byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
         return Whole(report, band, formula);
@@ -129,7 +129,9 @@ public sealed class TopNPrintTests
     [InlineData("Group header 0", "{@Twice} + 1", "141.00", "101.00", true)]
     [InlineData("Group header 1", "{@tWICE} + 1", "141.00", "101.00", true)]
     [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "220", "200", true)]
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum(({ledger.amount}), {ledger.region}); ToText(bal, 0)", "220", "200", true)]
     [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200", false)]
+    [InlineData("Details", "If {ledger.amount} > 0 Then 'x := Sum({ledger.amount}, {ledger.region})' Else ''", "{ledger.region})", "{ledger.region})", false)]
     [InlineData("Details", "If {ledger.amount} > 0 Then 'Fields!Twice.Value' Else ''", "Fields!Twice.Value", "Fields!Twice.Value", false)]
     [InlineData("Details", "Sum({ledger.amount})", "220.00", "220.00", false)]
     [InlineData("Details", "Sum({ledger.amount}, {ledger.id}) * 3", "60.00", "150.00", false)]
@@ -154,6 +156,16 @@ public sealed class TopNPrintTests
         child = Select(child, "Record selection", "{ledger.amount} < {?Key}");
         foreach (byte[] report in new[] { child, Rank(child, 2) })
             Assert.Contains(expected, string.Join(' ', await Lines(Linked(report), LinkedRows([100]))).Split(' '));
+    }
+
+    // A specified order gives the group a column of its own.
+    [Fact]
+    public async Task ABalanceOfNamedGroupsAroundATopNSaysWhatItCounts()
+    {
+        byte[] report = Nested("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)");
+        report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Up", "Equal", "North")));
+        Assert.Contains("220", await Lines(report));
+        Assert.Contains("200", await Lines(Rank(report, 1, level: 1), null, OuterTotal));
     }
 
     // A total that no group of the print shows: in a hidden section, or around a group that the outer top N leaves out.
@@ -210,10 +222,19 @@ public sealed class TopNPrintTests
         return parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Key", "ledger.id", "Add"));
     }
 
-    private static JsonElement LinkedRows(int[] ids) => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+    private static byte[] SuppressBlank(byte[] report)
+    {
+        var doc = ReportDocument.Open(report);
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: details), [new("SuppressBlankSection", "true")])));
+        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Sub");
+        return doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value) { FormatDialog = true }, [new("SuppressBlankSubreport", "true")]));
+    }
+
+    private static JsonElement LinkedRows(int[] ids, IEnumerable<(string? Region, int Id, decimal Amount)>? records = null) => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
     {
         ["rows"] = ids.Select(id => new Dictionary<string, object?> { ["ledger.id"] = id }), ["parameters"] = new { },
-        ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows().GetProperty("rows") }
+        ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows(records).GetProperty("rows") }
     });
 
     // The search for blank subreports prepares the child of each record, also of those that the report leaves out.
@@ -221,16 +242,23 @@ public sealed class TopNPrintTests
     public async Task ASubreportThatDoesNotPrintGivesNoWarning()
     {
         byte[] child = ReportDocument.Open(Nested("Group header 0", "Sum({ledger.amount}, {ledger.region}) * 2")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
-        byte[] report = Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, level: 1));
-        var doc = ReportDocument.Open(report);
-        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
-        report = doc.SetObjectFormat(new(new("", Section: details), [new("SuppressBlankSection", "true")]));
-        doc = ReportDocument.Open(report);
-        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Sub");
-        report = doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value) { FormatDialog = true }, [new("SuppressBlankSubreport", "true")]));
+        byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, level: 1)));
         // North has 20 and 50.
         await Lines(report, LinkedRows([100, 45]), OuterTotal);
         await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 45]));
+    }
+
+    // The child of the record that the report leaves out has a record of 0.
+    [Fact]
+    public async Task ASubreportThatDoesNotPrintDoesNotStopThePrint()
+    {
+        byte[] child = Script(Report(false), "Ratio", "100 / {ledger.amount}");
+        child = ReportDocument.Open(child).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        child = Rank(Select(child, "Record selection", "{ledger.amount} >= {?Key}"), 1, field: "@Ratio");
+        var rows = LinkedRows([0, 5], [("North", 1, 0), ("North", 2, 50), ("South", 3, 10)]);
+        byte[] report = SuppressBlank(Linked(child));
+        await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, rows));
+        Assert.Equal(["South", "10.00"], await Lines(Select(report, "Record selection", "{ledger.id} > 0"), rows));
     }
 
     [Theory]
