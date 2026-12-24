@@ -704,7 +704,8 @@ public sealed class GroupOrderPrintTests
         var doc = ReportDocument.Open(Script(Report(), "Odd", "{ledger.id} Mod 2"));
         var report = SetOrder(doc.InsertGroup(new("", "@Odd", "Ascending", "ledger.amount")), "Specified", Regions);
         Assert.Equal(["Near", "1.0", "1.00", "3.00", "40.00", "40.00", "The rest", "0.0", "4.00", "6.00", "100.00", "100.00"],
-            await Lines(Select(report, "Count({ledger.id}, {@Odd}) = 2")));
+            // The name of the group has the decimal sign of the computer's language.
+            (await Lines(Select(report, "Count({ledger.id}, {@Odd}) = 2"))).Select(line => line.Replace(',', '.')));
     }
 
     // A number has a column of its own for the groups that are not named, which is empty in the records of a named group.
