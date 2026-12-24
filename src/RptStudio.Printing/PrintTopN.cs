@@ -37,16 +37,13 @@ internal static partial class PrintTopN
     private static Measure? Of(GroupTopN top)
     {
         if (Measures.TryGetValue(top, out var measure)) return measure;
-        foreach (var (code, function) in Functions)
-            if (function == top.Function) return new(code, 0, Qualified(top.TableName, top.FieldName), "");
-        return null;
+        byte? operation = top.Function switch
+        {
+            AggregateFunction.Sum => 0, AggregateFunction.Average => 1, AggregateFunction.Variance => 2, AggregateFunction.StandardDeviation => 3,
+            AggregateFunction.Maximum => 4, AggregateFunction.Minimum => 5, AggregateFunction.Count => 6, AggregateFunction.DistinctCount => 9, _ => null
+        };
+        return operation is byte code ? new(code, 0, Qualified(top.TableName, top.FieldName), "") : null;
     }
-
-    private static readonly Dictionary<byte, AggregateFunction> Functions = new()
-    {
-        [0] = AggregateFunction.Sum, [1] = AggregateFunction.Average, [2] = AggregateFunction.Variance, [3] = AggregateFunction.StandardDeviation,
-        [4] = AggregateFunction.Maximum, [5] = AggregateFunction.Minimum, [6] = AggregateFunction.Count, [9] = AggregateFunction.DistinctCount
-    };
 
     /// <summary>What the summaries that rank the groups read.</summary>
     internal static IEnumerable<string> Sources(ReportDefinition report) =>
@@ -133,7 +130,7 @@ internal static partial class PrintTopN
     private static bool Names(ReportField field, string name) => field.Name.TrimStart('@').Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The rows with the rank of each instance that the report prints, 1 first.</summary>
-    internal static async Task<DataTable> AddRanksAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string> warnings)
+    internal static async Task<DataTable> AddRanksAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string> warnings, string? cut = null)
     {
         // The instance of a record at each level, numbered in the order in which they would print without ranks.
         var rows = await SelectionProbe.GroupRowsAsync(report, rdl, data, parms, []).ConfigureAwait(false);
@@ -150,7 +147,7 @@ internal static partial class PrintTopN
                     warnings.Add($"{name} prints in ascending order: RptStudio cannot print the original order in a report with a top or bottom N.");
                 continue;
             }
-            string which = Which(top);
+            string which = $"{(top.Bottom ? "bottom" : "top")} {top.Count.ToString(CultureInfo.InvariantCulture)}";
             if (Values(report, data, top) is not { } value)
             {
                 warnings.Add($"{name} prints all its groups, not only the {which}: RptStudio cannot calculate the summary that ranks them.");
@@ -178,7 +175,7 @@ internal static partial class PrintTopN
             if (others && !top.DiscardOthers)
                 warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
             if (others && top.DiscardOthers)
-                foreach (string part in Partial(report, rdl, level, column.ColumnName, Name))
+                foreach (string part in Partial(report, cut ?? rdl, level, column.ColumnName, Name))
                     warnings.Add($"{part} only the {which} of {Name(level)}: RptStudio cannot add the groups that are left out.");
         }
         return ranked;
@@ -186,24 +183,9 @@ internal static partial class PrintTopN
         string Name(int level) => $"Group {level + 1} ({{{Field(report.Groups[level])}}})";
     }
 
-    /// <summary>The ranks for a chart of the groups in a report that does not print the groups themselves, from the columns of the data.</summary>
-    internal static async Task<DataTable> AddChartRanksAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string> warnings)
-    {
-        var charted = report.Groups.Select((g, i) => (Group: g, Index: i, Top: g.TopN))
-            .Where(g => g.Top != null && rdl.Contains($"Fields!{RdlConverter.TopNRankField(g.Group.Level)}.Value", StringComparison.Ordinal)).ToArray();
-        if (charted.Length == 0) return data;
-        bool known = true;
-        foreach (var (_, _, top) in charted)
-            if (Of(top!) is { } measure && Functions.TryGetValue(measure.Operation, out var function)) top!.Function = function;
-            else known = false;
-        var ranked = known ? TableJoiner.AddTopNRanks(report, data, await SelectionProbe.SelectedIndicesAsync(rdl, data, parms).ConfigureAwait(false)) : data;
-        foreach (var (group, index, top) in charted)
-            if (!ranked.Columns.Contains(RdlConverter.TopNRankField(group.Level)))
-                warnings.Add($"Group {index + 1} ({{{Field(group)}}}) prints all its groups, not only the {Which(top!)}: RptStudio cannot calculate the summary that ranks them.");
-        return ranked;
-    }
-
-    private static string Which(GroupTopN top) => $"{(top.Bottom ? "bottom" : "top")} {top.Count.ToString(CultureInfo.InvariantCulture)}";
+    /// <summary>Whether something in the RDL has the filter of a ranked group.</summary>
+    internal static bool IsRead(ReportDefinition report, string rdl) => report.Groups.Any(g => g.TopN != null &&
+        rdl.Contains($"Fields!{RdlConverter.TopNRankField(g.Level)}.Value", StringComparison.Ordinal));
 
     private static string Field(GroupDefinition group) => PrintGroupOrders.For(group)?.Field ?? Qualified(group.TableName, group.FieldName);
 

@@ -211,8 +211,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
         mainRdl = PrintSubreportParameters.SkipMissingParentLinks(numericDetailLinks, mainRdl);
+        // A fixed box can cut the groups away. The rows are still prepared with the whole subreport.
+        var wholeRdls = new Dictionary<string, string>(StringComparer.Ordinal);
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
-            definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges);
+            definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges, wholeRdls);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var keptChildren = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))
@@ -238,6 +240,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             {
                 var child = placement.Report!;
                 subreportRdls[stem] = PrintSubreportParameters.RequireParentKeys(placement, subreportRdls[stem]);
+                string? cut = null;
+                string childRdl = subreportRdls[stem];
+                if (wholeRdls.TryGetValue(stem, out var whole))
+                    (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
                 var supplied = placement.ParameterValueOverrides;
                 var childValues = overrides.Parameters;
                 System.Collections.IDictionary? staticValues = null;
@@ -258,12 +264,12 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
-                        totals, warnings);
+                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
+                        totals, warnings, cut);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
-                    availableCells: availableCells, warnings: warnings);
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
+                    availableCells: availableCells, warnings: warnings, cut: cut);
                 if (totals != null)
                     subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
             }
