@@ -24,7 +24,7 @@ Each saved file is checked for the position, font and caption of both labels. Ea
 
 The examples use fictional data. Paths for reports and data start at [tests/fixtures](../tests/fixtures). Native means a later editable RPT file. Record the writer version separately if known. The desktop hosts are Visual Studio and VS Code. App rows use the .NET printing API. Unless a row says otherwise, the output is a PDF and the test supplies no prompts. A native file with no writer version listed has an unverified writer version. Treat the matching SP40 export as missing unless the row identifies archived pages.
 
-**Tested** means the linked check covers the stated operation. **Missing** means the feature or reference is absent. **Open** means the operation needs verification. Each result applies only to the named example. A test of the engine leaves the installed editor check open. The table describes version 0.3.277. The Visual Studio tests run on Visual Studio 2026, the VS Code tests on VS Code 1.149.0 for Windows and Linux.
+**Tested** means the linked check covers the stated operation. **Missing** means the feature or reference is absent. **Open** means the operation needs verification. Each result applies only to the named example. A test of the engine leaves the installed editor check open. The table describes version 0.3.278. The Visual Studio tests run on Visual Studio 2026, the VS Code tests on VS Code 1.149.0 for Windows and Linux.
 
 | Report and task | File, input and host | Read | Edit | Create | Expected result or gap |
 |---|---|---|---|---|---|
