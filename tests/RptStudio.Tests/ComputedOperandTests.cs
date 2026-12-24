@@ -67,6 +67,114 @@ public sealed class ComputedOperandTests
         Assert.Contains(words, w => w.StartsWith("Ends ", StringComparison.Ordinal));
     }
 
+    // Every word stands where it does with the sum typed as a number, also when the band or the formula is hidden.
+    [Theory]
+    [InlineData("hidden section")]
+    [InlineData("hidden fields")]
+    [InlineData("one column")]
+    [InlineData("two sections")]
+    [InlineData("page count")]
+    [InlineData("page count in a text")]
+    [InlineData("page count in a group")]
+    [InlineData("page footer")]
+    [InlineData("many formulas")]
+    public async Task ACheckForAZeroMovesNoWord(string design)
+    {
+        async Task<string[]> Words(string sum)
+        {
+            byte[] start = New.SaveDesign(new());
+            if (design is "one column" or "two sections") start = Open(start).DeleteControl(Open(start).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").Id);
+            if (design == "two sections") start = SectionAreaPagingTests.WithAreaNewPage(start, "", sectionTag: 149, duplicateSectionCount: 2);
+            if (design is not ("page count" or "page count in a text" or "page footer")) start = Open(start).InsertGroup(new("", "Crew.Low", "Ascending", null));
+            var doc = Open(Open(start).SetScript(new("", "Answer", "Crystal", "Number", "100 * " + (design.StartsWith("page", StringComparison.Ordinal) ? "7" : "{Crew.Units}") + $" / {sum}")));
+            int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer", StringComparison.Ordinal));
+            int last = Section(doc, "Report footer");
+            switch (design)
+            {
+                case "hidden section":
+                    Field("Details", "Answer", 6000, 1900);
+                    Text(footer, "Ends {Group #1 Name}", 6100, 1500);
+                    doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "true")])));
+                    break;
+                case "hidden fields":
+                    Field("Details", "Answer", 6000, 1900);
+                    Text(footer, "Ends {Group #1 Name}", 0, 1500);
+                    foreach (string name in new[] { "KeyField", "Answer" }) Hide(name);
+                    break;
+                case "one column":
+                    Field("Details", "Answer", 0, 2000);
+                    Text(footer, "Total", 0, 2000);
+                    doc = Open(doc.SetObjectFormat(new(new("", Object("Text").FormatIndex!.Value), [new("Alignment", "3")])));
+                    Text(Section(doc, "Report header"), "Shares", 0, 8000);
+                    break;
+                case "two sections":
+                    int first = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Details", StringComparison.Ordinal));
+                    Field(doc.Layout.Sections[first].Name, "Answer", 0, 4800);
+                    Field(doc.Layout.Sections[first + 1].Name, "Name", 1600, 3200);
+                    Text(footer, "Ends {Group #1 Name}", 5400, 1500);
+                    break;
+                case "page count":
+                    doc = Open(doc.InsertControl(new("", last, "Field", "Pages", new(0, 0, 3000, 240)) { Binding = "Page N of M", BindingKind = "Special" }));
+                    Field("Report footer", "Answer", 6000, 1900);
+                    Hide("Answer");
+                    break;
+                case "page footer":
+                    int bottom = Section(doc, "Page footer");
+                    Text(bottom, "Foot", 0, 3000);
+                    doc = Open(doc.InsertControl(new("", bottom, "Text", "Below", new(4000, 0, 3000, 2 * doc.Layout.Sections[bottom].HeightTwips), "Below")));
+                    Hide("Below");
+                    Field("Report footer", "Answer", 6000, 1900);
+                    break;
+                case "many formulas":
+                    for (int n = 1; n <= 28; n++) doc = Open(doc.SetScript(new("", "Part" + n, "Crystal", "Number", $"{n} * 945 / {sum}")));
+                    Text(footer, "Ends", 0, 11000);
+                    Embed([.. Enumerable.Range(1, 28).Select(n => "@Part" + n)]);
+                    break;
+                case "page count in a text":
+                    Text(last, "Ends", 0, 6000);
+                    Embed("@Answer", "Page N of M");
+                    break;
+                default:
+                    Text(footer, "Ends", 9000, 2500);
+                    Embed("@Answer", "Page N of M");
+                    break;
+            }
+            using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(rows: Enumerable.Range(0, 15).SelectMany(_ => Rows())))).Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords().Select(w => FormattableString.Invariant($"{p.Number}: {w.Text} {w.BoundingBox.Left:0} {w.BoundingBox.Bottom:0}"))).ToArray();
+
+            void Field(string section, string name, int left, int width) =>
+                doc = Open(doc.InsertControl(new("", Section(doc, section), "Field", name, new(left, 0, width, 240))
+                    { Binding = name == "Answer" ? "@Answer" : "Crew." + name, BindingKind = name == "Answer" ? "Formula" : null }));
+            void Text(int section, string text, int left, int width) => doc = Open(doc.InsertControl(new("", section, "Text", text == "Total" ? "Text" : "Label", new(left, 0, width, 240), text)));
+            void Embed(params string[] fields) => doc = Open(TextContentTests.Set(doc, "Label", new TextContentParagraph([.. fields.SelectMany(f => new TextContentRun[]
+            {
+                new(" Ends ", new("Arial", 6, false, false, false, false)) { Color = "#000000" },
+                new("", new("Arial", 6, false, false, false, false)) { FieldKind = f[0] == '@' ? "Formula" : "Special", Field = f, Color = "#000000" }
+            })])));
+            void Hide(string name) => doc = Open(doc.SetObjectFormat(new(new("", Object(name).FormatIndex!.Value), [new("Suppress", "true")])));
+            LayoutObject Object(string name) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+        }
+        var words = await Words("Sum({Crew.Units})");
+        Assert.Equal(await Words("945"), words);
+        // What a hidden Details prints has no check, as before.
+        if (!design.StartsWith("hidden", StringComparison.Ordinal))
+            Assert.EndsWith(": " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Words("Sum({Crew.Low})"))).Message);
+        Assert.Contains(words, w => w.Contains(design.StartsWith("page", StringComparison.Ordinal) ? design == "page footer" ? " Foot " : " of " : design == "one column" ? " Total " : " Ends ", StringComparison.Ordinal));
+    }
+
+    // Low is 1 in the last record, which hides the text and its frame.
+    [Fact]
+    public async Task AFrameThatHidesATextDoesNotHideTheZero()
+    {
+        var doc = Formula(New, "Number", "100 / Sum({Crew.Low})", section: "Report footer");
+        doc = Open(doc.InsertControl(new("", Section(doc, "Report footer"), "Text", "Label", new(0, 0, 3000, 240), "Ends")));
+        int Index(string name) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", Index("AnswerField")), [new("Suppress", "true")])));
+        doc = Open(doc.SetObjectFormat(new(new("", Index("Label")), [new("CanGrow", "true"), new("BackColor", "#FFFF00"), new("Suppress", Formula: "{Crew.Low} = 1", Syntax: "Crystal")])));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
     // Only a division that the formula reaches counts, and only one that prints.
     [Theory]
     [InlineData("If Sum({Crew.Low}) = 0 Then 0 Else Sum({Crew.Units}) / Sum({Crew.Low})", "0.00")]

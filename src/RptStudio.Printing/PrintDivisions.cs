@@ -48,7 +48,8 @@ internal sealed partial class PrintDivisions : IDisposable
             {
                 var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
                 // The box of the formula, or of another object that prints when the formula is hidden.
-                var shown = section.Objects.Where(o => o is FieldObject or TextObject && o.SuppressOverride != true && !markers.Any(m => m.Marker == o)).ToArray();
+                var shown = section.Objects.Where(o => o is FieldObject or TextObject && o.SuppressOverride != true && !markers.Any(m => m.Marker == o))
+                    .OrderBy(o => o is FieldObject { FieldName: var source } && PrintSpecialFields.IsName(source)).ToArray();
                 var owner = shown.FirstOrDefault(o => o.Bounds == bounds) ?? shown.FirstOrDefault();
                 section.Objects.Add(site);
                 markers.Add((section, site, owner));
@@ -103,46 +104,70 @@ internal sealed partial class PrintDivisions : IDisposable
     }
 
     // The converter lays a band out from everything in it, so a field that looks for a zero would move the others. Once its
-    // expression is known it leaves the report, and the box of the formula holds it until the formats are written.
-    internal (string Main, Dictionary<string, string> Subreports) Convert(Func<(string Main, Dictionary<string, string> Subreports)> convert, PrintConditionalFormats.Plan? formats)
+    // box is known it leaves the report, and the box goes into the finished layout.
+    internal (string Main, Dictionary<string, string> Subreports) Convert(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert, PrintConditionalFormats.Plan? formats)
     {
-        var converted = convert();
-        var held = markers.Where(m => m.Owner != null).ToArray();
-        if (held.Length == 0) return converted;
-        var found = Boxes(converted, held.Select(m => m.Marker.Format.ForeColor!));
-        held = held.Where(m => found[m.Marker.Format.ForeColor!].Any()).ToArray();
-        foreach (var (section, marker, owner) in held)
-        {
-            section.Objects.Remove(marker);
-            formats!.Target(owner!);
-        }
-        var result = convert();
+        if (markers.Count == 0) return convert();
+        // The converter makes a section as high as its objects, and it would find that height the next time.
+        var heights = report.Sections.Concat(report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().SelectMany(s => s.Report?.Sections ?? []))
+            .Distinct().Select(s => (Section: s, s.HeightTwips)).ToArray();
+        var found = Boxes(convert(), markers.Select(m => m.Marker.Format.ForeColor!));
+        // A band that does not print has no box. In Details, a field beside hidden ones alone would still count as a column.
+        foreach (var (section, marker, owner) in markers)
+            if (owner != null || section.Type == SectionType.Details || !found[marker.Format.ForeColor!].Any()) section.Objects.Remove(marker);
+        var held = markers.Where(m => m.Owner != null && found[m.Marker.Format.ForeColor!].Any()).ToArray();
+        foreach (var (_, _, owner) in held) formats!.Target(owner!);
+        var result = Again();
         var owners = Boxes(result, held.Select(m => m.Owner!.Format.ForeColor!));
         if (held.Any(m => found[m.Marker.Format.ForeColor!].Any(b => !owners[m.Owner!.Format.ForeColor!].Any(o => o.Report == b.Report))))
         {
             // The converter shows no box for one of the formulas.
             foreach (var (section, marker, _) in held) section.Objects.Add(marker);
+            return Again();
+        }
+        foreach (var (_, marker, owner) in held)
+            // A band has a copy of its boxes for a report without records.
+            foreach (var part in found[marker.Format.ForeColor!].GroupBy(b => (b.Report, Empty: IsCopy(b.Box))))
+            {
+                var all = owners[owner!.Format.ForeColor!].Where(o => o.Report == part.Key.Report).Select(o => o.Box).ToArray();
+                var places = all.Where(b => IsCopy(b) == part.Key.Empty).ToArray();
+                if (places.Length == 0) places = all;
+                var boxes = part.Select(b => b.Box).ToArray();
+                for (int n = 0; n < boxes.Length; n++) Put(boxes[n], places[n * places.Length / boxes.Length]);
+            }
+        var changed = owners.SelectMany(o => o).DistinctBy(o => o.Report).ToDictionary(o => o.Report, o => o.Box.Document!.ToString(SaveOptions.DisableFormatting));
+        return (changed.GetValueOrDefault("", result.Main), result.Subreports.ToDictionary(p => p.Key, p => changed.GetValueOrDefault(p.Key, p.Value), StringComparer.Ordinal));
+
+        (string Main, Dictionary<string, string> Subreports) Again()
+        {
+            foreach (var (section, height) in heights) section.HeightTwips = height;
             return convert();
         }
-        int next = 0;
-        foreach (var (_, marker, owner) in held)
-            foreach (var report in owners[owner!.Format.ForeColor!].GroupBy(o => o.Report))
-            {
-                // A band without records can have a copy of its boxes.
-                var values = found[marker.Format.ForeColor!].Where(b => b.Report == report.Key).ToArray();
-                foreach (var (box, index) in report.Select((o, n) => (o.Box, n)))
-                    if (values.Length > 0)
-                    {
-                        var copy = new XElement(values[Math.Min(index, values.Length - 1)].Box);
-                        copy.SetAttributeValue("Name", marker.Name + "_" + (++next).ToString(CultureInfo.InvariantCulture));
-                        box.Add(new XElement(box.Name.Namespace + Held, copy));
-                    }
-            }
-        var changed = owners.SelectMany(o => o).Where(o => o.Box.Document != null).DistinctBy(o => o.Report).ToDictionary(o => o.Report, o => o.Box.Document!.ToString(SaveOptions.DisableFormatting));
-        return (changed.GetValueOrDefault("", result.Main), result.Subreports.ToDictionary(p => p.Key, p => changed.GetValueOrDefault(p.Key, p.Value), StringComparer.Ordinal));
+
+        static bool IsCopy(XElement box) => ((string?)box.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true;
     }
 
     internal const string Held = "RptStudioDivision";
+
+    // The box stands as deep as it did, so what hides or holds one object alone does not hide it. The cell of a table has room
+    // for one box, which then keeps it until the formats are written.
+    private static void Put(XElement box, XElement owner)
+    {
+        var ns = owner.Name.Namespace;
+        var item = owner;
+        for (int extra = owner.Ancestors().Count() - box.Ancestors().Count(); extra > 0 && item.Parent != null; extra--) item = item.Parent;
+        box = new(box);
+        if (item.Parent?.Name != ns + "ReportItems" || item.Parent.Parent?.Name == ns + "TableCell")
+        {
+            owner.Add(new XElement(ns + Held, box));
+            return;
+        }
+        foreach (string side in new[] { "Top", "Left" })
+            if (box.Element(ns + side) == null) box.SetElementValue(ns + side, (string?)item.Element(ns + side) ?? "0pt");
+        foreach (string size in new[] { "Width", "Height" })
+            if (box.Element(ns + size) == null) box.SetElementValue(ns + size, "0.05pt");
+        item.AddAfterSelf(box);
+    }
 
     // The text boxes with one of these colors, which are marks here, and the report of each. The main report has no name.
     private static ILookup<string, (string Report, XElement Box)> Boxes((string Main, Dictionary<string, string> Subreports) converted, IEnumerable<string> marks)
