@@ -72,9 +72,30 @@ public sealed class FixedSubreportTests
             .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
     }
 
+    // The report engine drops an error while it opens a subreport, and the subreport with it. The print stops instead.
+    [Theory]
+    [InlineData("1 / (Sum({Crew.Units}, {Crew.Low}) - 9) > 0", "Division by zero")]
+    [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0 And \"ADA\" In {?Names}", "Supply 'Names'")]
+    [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0", null)]
+    public async Task AGroupSelectionThatFailsInASubreportStopsThePrint(string selection, string? message)
+    {
+        var child = CrewReport.Parameter(CrewReport.New, new() { Name = "Names", Type = "String", AllowMultipleValues = true });
+        child = CrewReport.Select(CrewReport.Open(child.InsertGroup(new("", "Crew.Low", "Ascending", "Crew.Units"))), selection, "Group selection");
+        var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, 400))
+            { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
+        var rows = CrewReport.Rows();
+        var data = JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers });
+        if (message != null) Assert.Contains(message, (await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(doc.SaveDesign(new()), data))).Message);
+        // The sums of the three groups.
+        else Assert.Matches(@"9\.00[\s\S]*18\.00[\s\S]*36\.00", PrintedReport.ReadPage((await PrintedReport.RenderAsync(doc.SaveDesign(new()), data)).Pdf, 1).Text);
+    }
+
     // The headers fill the box, so no group prints. The selection has none to read, and the box still prints.
-    [Fact]
-    public async Task ABoxThatItsHeadersFillPrintsWithASelectionOnAFormulaGroup()
+    // The parameters of the subreport include a list, which the report engine does not hold.
+    [Theory]
+    [InlineData("false")]
+    [InlineData("true")]
+    public async Task ABoxThatItsHeadersFillPrintsWithASelectionOnAFormulaGroup(string grows)
     {
         var child = CrewReport.Open(CrewReport.New.SetScript(new("", "Band", "Crystal", "Number", "{Crew.Low} * 2")));
         child = CrewReport.Open(child.InsertGroup(new("", "@Band", "Ascending", "Crew.Units")));
@@ -82,7 +103,7 @@ public sealed class FixedSubreportTests
         int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
         var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, height))
             { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
-        doc = CrewReport.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Crews").FormatIndex!.Value), [new("CanGrow", "false")])));
+        doc = CrewReport.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Crews").FormatIndex!.Value), [new("CanGrow", grows)])));
         var rows = CrewReport.Rows();
         var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers }));
         Assert.Contains("63.00", PrintedReport.ReadPage(print.Pdf, 1).Text, StringComparison.Ordinal);

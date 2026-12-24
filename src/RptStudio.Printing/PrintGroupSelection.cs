@@ -31,21 +31,26 @@ internal static class PrintGroupSelection
             {
                 if (!fields.TryGetValue(parameter.Name, out var field)) continue;
                 var value = await parameter.GetValueAsync().ConfigureAwait(false);
+                // The report engine has no value for a list or a range. The answer of the main report stays.
+                if (value == null && Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range)) continue;
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            DataTable rows;
-            try { rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false); }
-            catch (ArgumentException error) when (RecordError != null)
+            try
+            {
+                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Layout.Selections.Group)]);
+                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
+                // The instance's running totals start from nothing and read only the records it prints.
+                return RunningTotals == null ? prepared :
+                    await RunningTotals.FillAsync(Definition, Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+            }
+            catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
             {
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);
                 return Source.Clone();
             }
-            var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
-            // The instance's running totals start from nothing and read only the records it prints.
-            return RunningTotals == null ? prepared :
-                await RunningTotals.FillAsync(Definition, Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
         }
     }
 
