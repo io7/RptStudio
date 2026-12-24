@@ -42,11 +42,10 @@ internal sealed record GroupRanking(int Count, bool Discard, string OthersName, 
                 continue;
             }
             if ((high << 8 | low) != level + 1) continue;
-            // Crystal writes "Sum of @amount" for a formula, which is not "Sum of ledger.amount" or "Sum of @amount paid". A second field can
-            // follow, after a word such as "with".
-            string other = summary.Secondary.Name;
-            string second = other.Length > 0 && sort.Caption.Contains(other, StringComparison.OrdinalIgnoreCase) ? $@"[\s,]+(\w+[\s,]+)?{Regex.Escape(other)}" : "";
-            return Regex.IsMatch(sort.Caption, $@"(?<![\w.@]){Regex.Escape(summary.Summarized.Name)}{second}\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            // Crystal writes "Sum of @amount" for a formula, which is not "Sum of ledger.amount" or "Sum of @amount paid". It writes
+            // "Weighted average of X with Y" for two fields. A report converted from Crystal Reports 8.5 has only the first.
+            string name = $@"(?<![\w.@]){Regex.Escape(summary.Summarized.Name)}", other = Regex.Escape(summary.Secondary.Name);
+            return Regex.IsMatch(sort.Caption, other.Length == 0 ? $@"{name}\s*$" : $@"{name}[\s,]+(\w+[\s,]+)?{other}\s*$|^[^.@]*{name}\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? new(count, discard, othersName, sort.Direction == 0, Origin.Definition, summary) : new(count, discard, othersName, sort.Direction == 0, Origin.Unclear);
         }
         return new(count, discard, othersName, false, source);

@@ -28,6 +28,9 @@ internal static class PrintTopN
 
     private static string Qualified(string table, string field) => table.Length == 0 ? field : table + "." + field;
 
+    /// <summary>The second field of the summary that ranks the groups, or an empty text.</summary>
+    internal static string Weight(GroupTopN top) => Of(top)?.Second ?? "";
+
     // The parsed model has a function for some of the summaries. A stored definition replaces it.
     private static Measure? Of(GroupTopN top)
     {
@@ -175,7 +178,7 @@ internal static class PrintTopN
         a is decimal x && b is decimal y ? x.CompareTo(y) : a is decimal or double && b is decimal or double ? Convert.ToDouble(a).CompareTo(Convert.ToDouble(b)) : Texts.Compare(a, b));
     private static readonly RunningTotalAccumulator.ValueComparer Texts = new(ignoreCase: true);
 
-    // A formula's quotient or product has an error in its last digits. Two totals that agree in 15 digits are equal, so three times 1 / 3 is 1.
+    // A quotient or a product in a double has an error in its last digits. Two totals that agree in 15 digits are equal, so three times 1 / 3 is 1.
     private static object? Ranked(object? value) => value switch
     {
         decimal number when Math.Abs(number) < 1_000_000_000_000_000m => decimal.Parse(number.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture),
@@ -196,6 +199,8 @@ internal static class PrintTopN
         if (Column(measure.SourceHelper ?? measure.Source) is not { } first) return null;
         var second = operation is 10 or 11 or 12 ? Column(measure.SecondHelper ?? measure.Second) : null;
         if (operation is 10 or 11 or 12 && second == null) return null;
+        // The amounts of a column add up exactly. The variances, the correlation and the covariance are calculated with doubles.
+        bool exact = operation is not (2 or 3 or 7 or 8 or 10 or 11) && !measure.Source.StartsWith('@') && !measure.Second.StartsWith('@');
         bool numeric = first.DataType != typeof(string) && first.DataType != typeof(bool) && first.DataType != typeof(DateTime);
         return rows =>
         {
@@ -217,8 +222,7 @@ internal static class PrintTopN
                 9 when numeric => (decimal)filled.Select(n => n is decimal exact ? exact / 1.0000000000000000000000000000m : n).Distinct().Count(),
                 _ => Accumulated(cells)
             };
-            // A column has the amounts themselves.
-            return value is int count ? (decimal)count : measure.Source.StartsWith('@') ? Ranked(value) : value;
+            return value is int count ? (decimal)count : exact ? value : Ranked(value);
         };
 
         // Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal.

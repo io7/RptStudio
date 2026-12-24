@@ -290,14 +290,22 @@ public sealed class TopNPrintTests
         Assert.Equal("1 b", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
     }
 
-    // The weights are 1, 2, 3 and 4. With equal weights b would come first.
+    // The variances of 1, 2, 4 and 1, 3, 4 are equal, and so are the averages of 5.5 with weights that are thirds.
     [Fact]
-    public async Task AWeightCanBeAFormulaWithAVariable()
+    public async Task EqualStatisticsKeepTheOrderOfTheGroups()
+    {
+        Assert.Equal("a", (await Lines(Rank(Report(false), 1, function: "Variance", operation: 2), Rows([("a", 1, 1m), ("a", 2, 2m), ("a", 3, 4m), ("b", 4, 1m), ("b", 5, 3m), ("b", 6, 4m)])))[0]);
+        var printed = await PrintedReport.RenderAsync(Rank(Script(Report(false), "Weight", "{ledger.amount} / 3"), 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight"),
+            Rows([("a", 5, 3m), ("a", 6, 3m), ("b", 3, 1m), ("b", 6, 5m)]));
+        Assert.Equal("1 a", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
+    }
+
+    [Fact]
+    public async Task AWeightThatNeedsTheOrderOfTheRecordsSaysThatNothingIsLeftOut()
     {
         byte[] report = Script(Report(false), "Weight", "WhileReadingRecords; NumberVar n; n := n + 1; n");
-        var printed = await PrintedReport.RenderAsync(Rank(report, 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight"),
-            Rows([("a", 1, 1m), ("a", 9, 1m), ("b", 6, 1m), ("b", 6, 1m)]));
-        Assert.Equal("1 a", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
+        var printed = await PrintedReport.RenderAsync(Rank(report, 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight"), Rows());
+        Assert.Contains("Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.", printed.Warnings);
     }
 
     [Theory]
@@ -305,6 +313,8 @@ public sealed class TopNPrintTests
     [InlineData("Weighted average of ledger.id paid with ledger.amount", false)]
     [InlineData("Weighted average of ledger.id with ledger.region", false)]
     [InlineData("Weighted average of ledger.amount with ledger.id", false)]
+    [InlineData("Weighted average of ledger.price with ledger.id", false)]
+    [InlineData("Weighted average of ledger.id", true)]
     public async Task ASortWithTwoFieldsNamesBoth(string caption, bool ranked)
     {
         var printed = await PrintedReport.RenderAsync(Rank(Report(false), 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: Amount, caption: caption), Rows());
@@ -320,7 +330,7 @@ public sealed class TopNPrintTests
         report = doc.SetObjectFormat(new(new("", Section: doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer", StringComparison.Ordinal))), [new("SectionSuppress", "true")]));
         var rows = JsonSerializer.SerializeToElement(new { rows = new[] { "a", "b" }.Select((region, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = region }) });
         var printed = await PrintedReport.RenderAsync(Rank(report, 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight"), rows);
-        Assert.Contains(printed.Warnings, w => w.Contains("ledger.amount", StringComparison.Ordinal));
+        Assert.Contains(printed.Warnings, w => w.StartsWith("The rows have no column for ledger.amount", StringComparison.Ordinal));
     }
 
     [Theory]
