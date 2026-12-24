@@ -60,6 +60,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
         // A subreport printed on its own keeps the page its storage gives it.
         if (mainReport) DefaultPageMargins.Apply(parsed);
+        PrintStoredReferences.Restore(parsed.Report, opened, template);
         var values = new SpecialFieldValues(read, opened.Summary, reportPath);
         var layout = PlacedSpecialFields.ForPrinting(opened, parsed.Report, mainReport ? values : values.ForSubreport());
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);

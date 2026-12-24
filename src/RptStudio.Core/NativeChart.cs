@@ -136,8 +136,7 @@ internal static class NativeChart
     internal static IEnumerable<string> Values(NativeDatabaseFields fields) =>
         fields.Sources.Where(s => fields.Resolve(s) is var f && Numeric(TypeOf(f)) && Fits(s));
 
-    // The print reader scans the records for printable names; keep the field names plain.
-    private static bool Fits(string source) => source.All(c => c is >= ' ' and <= '~') && source.IndexOfAny(['{', '}']) < 0;
+    private static bool Fits(string source) => TextRecord.IsSupported(source) && source.IndexOfAny(['{', '}']) < 0;
 
     internal static string Column(string source) => source[(source.IndexOf('.') + 1)..];
 
