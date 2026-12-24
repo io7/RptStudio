@@ -304,10 +304,32 @@ public sealed class TopNPrintTests
     [InlineData("Weighted average of ledger.id with ledger.amount", true)]
     [InlineData("Weighted average of ledger.id paid with ledger.amount", false)]
     [InlineData("Weighted average of ledger.id with ledger.region", false)]
+    [InlineData("Weighted average of ledger.amount with ledger.id", false)]
     public async Task ASortWithTwoFieldsNamesBoth(string caption, bool ranked)
     {
         var printed = await PrintedReport.RenderAsync(Rank(Report(false), 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: Amount, caption: caption), Rows());
         Assert.Equal(ranked, !printed.Warnings.Contains("Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them."));
+    }
+
+    // The footer that shows the weighted average is hidden, so only the ranking reads the weight.
+    [Fact]
+    public async Task ARankingSaysThatTheRowsLackItsWeight()
+    {
+        byte[] report = Script(Report(false), "Weight", "{ledger.amount} * 2");
+        var doc = ReportDocument.Open(report);
+        report = doc.SetObjectFormat(new(new("", Section: doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer", StringComparison.Ordinal))), [new("SectionSuppress", "true")]));
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { "a", "b" }.Select((region, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = region }) });
+        var printed = await PrintedReport.RenderAsync(Rank(report, 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight"), rows);
+        Assert.Contains(printed.Warnings, w => w.Contains("ledger.amount", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1234567890.123456, 1234567890.123457)]
+    [InlineData(0.1234567890123456, 0.1234567890123457)]
+    public async Task AColumnRanksByAllItsDigits(double less, double more)
+    {
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { ("a", less), ("b", more) }.Select((r, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = r.Item1, ["ledger.amount"] = r.Item2 }) });
+        Assert.StartsWith("b", (await Lines(Rank(Report(false), 1), rows))[0]);
     }
 
     [Fact]

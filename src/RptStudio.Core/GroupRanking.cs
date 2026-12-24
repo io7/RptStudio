@@ -44,7 +44,8 @@ internal sealed record GroupRanking(int Count, bool Discard, string OthersName, 
             if ((high << 8 | low) != level + 1) continue;
             // Crystal writes "Sum of @amount" for a formula, which is not "Sum of ledger.amount" or "Sum of @amount paid". A second field can
             // follow, after a word such as "with".
-            string second = summary.Secondary.Name.Length == 0 ? "" : $@"([\s,]+(\w+[\s,]+)?{Regex.Escape(summary.Secondary.Name)})?";
+            string other = summary.Secondary.Name;
+            string second = other.Length > 0 && sort.Caption.Contains(other, StringComparison.OrdinalIgnoreCase) ? $@"[\s,]+(\w+[\s,]+)?{Regex.Escape(other)}" : "";
             return Regex.IsMatch(sort.Caption, $@"(?<![\w.@]){Regex.Escape(summary.Summarized.Name)}{second}\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? new(count, discard, othersName, sort.Direction == 0, Origin.Definition, summary) : new(count, discard, othersName, sort.Direction == 0, Origin.Unclear);
         }

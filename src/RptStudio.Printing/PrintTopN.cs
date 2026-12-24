@@ -29,9 +29,6 @@ internal static class PrintTopN
     private static string Qualified(string table, string field) => table.Length == 0 ? field : table + "." + field;
 
     // The parsed model has a function for some of the summaries. A stored definition replaces it.
-    /// <summary>The fields of the summary that ranks the groups.</summary>
-    internal static IEnumerable<string> Fields(GroupTopN? top) => top == null ? [] : Of(top) is { } measure ? [measure.Source, measure.Second] : [top.FieldName];
-
     private static Measure? Of(GroupTopN top)
     {
         if (Measures.TryGetValue(top, out var measure)) return measure;
@@ -153,7 +150,7 @@ internal static class PrintTopN
                 var instances = outer.GroupBy(r => rows[r]!.Levels[level]).Select(g => (Number: g.Key, Rows: g.ToArray(), Value: value(g))).ToArray();
                 // An instance without a value comes last, and equal ones keep the ascending order of the group's field.
                 var filled = instances.OrderBy(g => g.Value == null);
-                var ordered = (top.Bottom ? filled.ThenBy(g => Ranked(g.Value), Comparer) : filled.ThenByDescending(g => Ranked(g.Value), Comparer))
+                var ordered = (top.Bottom ? filled.ThenBy(g => g.Value, Comparer) : filled.ThenByDescending(g => g.Value, Comparer))
                     .ThenBy(g => group.SortOrder == GroupSortOrder.Descending ? -g.Number : g.Number);
                 int rank = 0;
                 foreach (var instance in ordered)
@@ -178,10 +175,10 @@ internal static class PrintTopN
         a is decimal x && b is decimal y ? x.CompareTo(y) : a is decimal or double && b is decimal or double ? Convert.ToDouble(a).CompareTo(Convert.ToDouble(b)) : Texts.Compare(a, b));
     private static readonly RunningTotalAccumulator.ValueComparer Texts = new(ignoreCase: true);
 
-    // A sum of quotients or products has an error in its last digits. Two that agree in 15 digits are equal, so three times 1 / 3 is 1.
+    // A formula's quotient or product has an error in its last digits. Two totals that agree in 15 digits are equal, so three times 1 / 3 is 1.
     private static object? Ranked(object? value) => value switch
     {
-        decimal number when Math.Abs(number) < 1_000_000_000_000_000m => decimal.Parse(((double)number).ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture),
+        decimal number when Math.Abs(number) < 1_000_000_000_000_000m => decimal.Parse(number.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture),
         double number => double.Parse(number.ToString("G15", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture),
         _ => value
     };
@@ -220,7 +217,8 @@ internal static class PrintTopN
                 9 when numeric => (decimal)filled.Select(n => n is decimal exact ? exact / 1.0000000000000000000000000000m : n).Distinct().Count(),
                 _ => Accumulated(cells)
             };
-            return value is int count ? (decimal)count : value;
+            // A column has the amounts themselves.
+            return value is int count ? (decimal)count : measure.Source.StartsWith('@') ? Ranked(value) : value;
         };
 
         // Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal.
