@@ -131,6 +131,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - Some record selections are ignored, and the report then prints every record. One example is `Not {@Large}`, where `@Large` is a Boolean formula. There is no warning.
 - A group selection counts equal values together when the group is in the order of the data. A selection on the minimum or maximum of a text keeps no group. There is no warning.
+- `Sum({amount}, {date}, "monthly")` in a formula, and the other totals for an interval of a date, print the total of the whole report. There is no warning. Place the total in the group footer instead.
 - In a report that RptStudio made from a table, a formula that reads a column with a letter such as `ø` in its name prints an empty field. The column itself prints.
 - A formula loses the period after a number inside a text: `"2025. Final"` prints as `2025 Final`.
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.

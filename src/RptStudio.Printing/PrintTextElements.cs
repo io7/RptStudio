@@ -270,8 +270,8 @@ internal sealed class PrintTextElements
                     if (run.IsField)
                     {
                         string named = run.Text[1..^1];
-                        // A bare name is the special field, also when a parameter or a column shares it.
-                        bool special = PrintSpecialFields.IsName(named);
+                        // A bare name is the special field or the group name, also when a parameter or a column shares it.
+                        bool special = PrintSpecialFields.IsName(named) || groups.ContainsKey(named);
                         string reference = special ? named : PrintFieldNames.Reference(report, named);
                         if (element.PrintedName != null) element.ValueFormat = format(reference);
                         if (!fields.ContainsKey(reference) && PlacedFieldBindings.PhysicalField(report, reference) is { } saved &&

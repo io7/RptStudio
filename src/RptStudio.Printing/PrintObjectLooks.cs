@@ -73,8 +73,8 @@ internal sealed class PrintObjectLooks
 
     /// <summary>Whether a text prints in one box, although the converter would give each of its fonts a box.</summary>
     internal static bool KeepsOneBox(LayoutObject design) => design.Look is { Rotation: not 0 } or { VerticalAlignment: not null } ||
-        // The result of a formula for the background gives the box a color after its runs are chosen.
-        design.AppliedFormatRules.Any(r => r.Property is "VerticalAlignment" or "BackColor");
+        // The result of a formula for the box comes after its runs are chosen, and belongs to all lines together.
+        design.AppliedFormatRules.Any(r => r.Property is "VerticalAlignment" or "BackColor" or "LeftLine" or "RightLine" or "TopLine" or "BottomLine" or "DropShadow");
 
     private static IEnumerable<(ReportDefinition Report, ReportLayout Layout, ReportObject Object, LayoutObject Design)> Objects(
         IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes, Func<LayoutObject, bool> included)

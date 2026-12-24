@@ -116,6 +116,29 @@ public sealed class ComputedOperandTests
         Assert.Equal("@Rate: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Text("100 / {customer.credit_limit}"))).Message);
     }
 
+    // The amounts 10 and 20 are 10 and 30 while records are read.
+    [Fact]
+    public async Task ATextShowsTheTotalOfAFormulaThatRunsWhileRecordsAreRead()
+    {
+        var doc = TextContentTests.Letter();
+        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + {customer.credit_limit}; n")));
+        doc = Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Text", "Total", new(0, 0, 4000, 240), "Total {Sum of @Rate}")));
+        var rows = new[] { 10, 20 }.Select((limit, i) => new Dictionary<string, object> { ["customer.name"] = "N" + i, ["customer.credit_limit"] = limit, ["customer.tier"] = "Gold" });
+        Assert.Matches(@"Total 40\b", (await PrintAsync(doc.SaveDesign(new()), System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text);
+    }
+
+    // The words of a text with fields of its own are no fields.
+    [Fact]
+    public async Task ANameInTheWordsOfATextDoesNotRunItsFormula()
+    {
+        var doc = TextContentTests.Letter();
+        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "WhileReadingRecords; 100 / {customer.credit_limit}")));
+        var font = new ReportFont("Arial", 10, false, false, false, false);
+        byte[] file = TextContentTests.Set(doc, "Letter", new TextContentParagraph([new("Type {@Rate} for ", font) { Color = "#FF0000" }, new("", font) { FieldKind = "Database", Field = "customer.name", Color = "#000000" }]));
+        var rows = new[] { new Dictionary<string, object> { ["customer.name"] = "Ada", ["customer.credit_limit"] = 0, ["customer.tier"] = "Gold" } };
+        Assert.Contains("Type {@Rate} for Ada", (await PrintAsync(file, System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text);
+    }
+
     // Crystal calculates a hidden field too. A formula for its format does not change that.
     [Theory]
     [InlineData("Negative", "If {Crew.Low} < 0 Then crBracketed Else crLeadingMinus")]

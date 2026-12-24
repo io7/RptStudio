@@ -613,7 +613,7 @@ internal static class PrintConditionalFormats
 
     internal static bool HasRules(ReportLayout layout, ReportDefinition? report = null) =>
         layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
-            o.CaptionLines != null && PrintObjectLooks.KeepsOneBox(o) ||
+            (o.CaptionLines != null || o.TextElements is { Count: > 1 }) && PrintObjectLooks.KeepsOneBox(o) ||
             EmbeddedFormulas(o).Any(name => layout.Formulas.TryGetValue(name, out var source) && PossibleEmbeddedValue(source)))) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout)) ||
         report != null && (HasStaticDetailsDropShadow(report) || HasLostRuns(report, PrintTextLines.For(report)));

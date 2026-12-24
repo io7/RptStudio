@@ -88,6 +88,14 @@ public sealed class CrossTabGroupSelectionTests
             { [table + "region"] = r.Item1, [table + "amount"] = r.Item2, [table + "sales_amount"] = r.Item3, [table + "day"] = "d" }) });
         Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(report, data));
         Assert.Contains("North 120.00 120.00 Total 120.00 120.00", await Print(report, data));
+        // The record selection removes the only row that has the column.
+        slot = Open(report).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        report = Open(report).SetScript(new("", slot.Name, "Crystal", "Boolean", "{sales.region} <> \"West\"") { Kind = slot.Kind, Ordinal = slot.Ordinal });
+        data = JsonSerializer.Serialize(new { rows = new[] {
+            new Dictionary<string, object> { [table + "region"] = "North", [table + "sales_amount"] = 900, [table + "day"] = "d" },
+            new Dictionary<string, object> { [table + "region"] = "West", [table + "amount"] = 5, [table + "sales_amount"] = 5, [table + "day"] = "d" } } });
+        Assert.DoesNotContain("North", string.Join('|', Preview(report, data)));
+        Assert.DoesNotContain("North", await Print(report, data));
     }
 
     // A named group has the records that its conditions take, not those with one value of the field.

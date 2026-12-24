@@ -318,9 +318,18 @@ internal static partial class PrintScripts
             .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>The formulas that the text objects show, as "@Name".</summary>
-    internal static IEnumerable<string> InText(IEnumerable<ReportObject> objects) =>
-        objects.OfType<TextObject>().SelectMany(o => FormulaReference().Matches(o.Text)).Select(m => m.Groups[1].Value);
+    /// <summary>The formulas that the text objects show, themselves or as a total ({Sum of @Name}), as "@Name".</summary>
+    internal static IEnumerable<string> InText(ReportDefinition report, ReportLayout layout)
+    {
+        // Only a text without fields of its own has the names in its words.
+        var fields = layout.Sections.SelectMany(s => s.Objects).Where(o => o.TextElements != null).ToLookup(o => (o.Name, o.Bounds), o => o.TextElements!.Where(e => e.IsField).Select(e => e.Text));
+        return report.Sections.SelectMany(s => s.Objects).OfType<TextObject>()
+            .SelectMany(o => fields.Contains((o.Name, o.Bounds)) ? fields[(o.Name, o.Bounds)].SelectMany(names => names) : [o.Text])
+            .SelectMany(text => ShownFormula().Matches(text)).Select(m => m.Groups[1].Value);
+    }
+
+    [GeneratedRegex("""\{(?:[^{}@]* of )?(@[^}]*)\}""", RegexOptions.CultureInvariant)]
+    private static partial Regex ShownFormula();
 
     [GeneratedRegex("""\{(@[^}]*)\}""", RegexOptions.CultureInvariant)]
     private static partial Regex FormulaReference();

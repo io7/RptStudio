@@ -331,15 +331,18 @@ public sealed class TextContentPrintTests
 
     // A box that may grow has no limit on its lines, so its lines stand where they belong.
     [Theory]
-    [InlineData("7")]
-    [InlineData("8")]
-    public async Task LinesInSeveralSizesAreAlignedByTheirOwnHeights(string alignment)
+    [InlineData("7", false)]
+    [InlineData("8", false)]
+    [InlineData("7", true)]
+    [InlineData("8", true)]
+    public async Task LinesInSeveralSizesAreAlignedByTheirOwnHeights(string alignment, bool field)
     {
         async Task<double[]> Lines(bool grow)
         {
             var small = Arial with { Size = 9 };
-            var doc = ReportDocument.Open(Set(Letter(1200, grow), Line(Literal("Large", Arial with { Size = 24 })), Line(Literal("One", small)), Line(Literal("Two", small)), Line(Literal("Three", small))));
-            using var pdf = await Print(doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new("VerticalAlignment", alignment)])), "Ada");
+            var doc = ReportDocument.Open(Set(Letter(1200, grow), Line(Literal("Large", Arial with { Size = 24 })),
+                Line(field ? new TextContentRun("", small) { FieldKind = "Database", Field = "customer.name", Color = "#000000" } : Literal("One", small)), Line(Literal("Two", small)), Line(Literal("Three", small))));
+            using var pdf = await Print(doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new("VerticalAlignment", alignment)])), "One");
             var words = Words(pdf);
             Assert.True(words.Length == 5, (grow ? "growing: " : "fixed: ") + string.Join(" | ", words.Select(w => w.Text + " " + w.Baseline)));
             return Baselines(words);
@@ -351,6 +354,8 @@ public sealed class TextContentPrintTests
     [Theory]
     [InlineData("BackColor", "If {customer.name} = \"Ada\" Then crYellow Else crWhite")]
     [InlineData("BackColor", "WhilePrintingRecords; crYellow")]
+    [InlineData("TopLine", "crSingleLine")]
+    [InlineData("DropShadow", "{customer.name} = \"Ada\"")]
     [InlineData("VerticalAlignment", "If {customer.name} = \"Ada\" Then crTopAligned Else crBottomAligned")]
     public async Task ACaptionInSeveralSizesWithAFormulaKeepsItsLastLine(string property, string formula)
     {
@@ -407,6 +412,19 @@ public sealed class TextContentPrintTests
         Assert.Empty(print.Warnings);
         using var pdf = PdfDocument.Open(print.Pdf);
         Assert.Equal("Page 1", string.Join(" ", Words(pdf).Where(w => w.Left > 300).Select(w => w.Text).TakeLast(2)));
+    }
+
+    [Fact]
+    public async Task AGroupNamePrintsItsOwnValueBesideAColumnWithItsName()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("sales", [new("region", TableColumnType.Text), new("Group #1 Name", TableColumnType.Text)]));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "sales.region", "Ascending")));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
+        doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Letter", new(6000, 0, 4000, 300), "Text")));
+        byte[] file = Set(doc, Line(Literal("In ", Bold, "#FF0000"), Field("Group name", "Group #1 Name")));
+        var print = await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["sales.region"] = "North", ["sales.Group #1 Name"] = "Wrong" } } }));
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal("In North", string.Join(" ", Words(pdf).Where(w => w.Left > 300).Select(w => w.Text).SkipWhile(t => t != "In").Take(2)));
     }
 
     // The converter leaves out the lines under a full box. The last one that prints keeps its own indent.

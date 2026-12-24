@@ -178,6 +178,16 @@ public sealed class GroupOrderPrintTests
     }
 
     [Fact]
+    public async Task ANumberInATextCountsTwoNumberGroupsWithOneName()
+    {
+        var doc = ReportDocument.Open(Report("ledger.id"));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
+        var report = doc.InsertControl(new("", header, "Text", "Label", new(6000, 0, 2000, 240), "No. {Group Number}"));
+        var lines = await Lines(SetOrder(report, "Specified", Named("Separate", Group("10", "Equal", "20"))), Rows([("a", 20, 1m), ("b", 10, 2m)]));
+        Assert.Equal(["10 No. 1", "10 No. 2"], lines.Where(l => l.Contains("No.", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task RunningTotalsAndGroupSelectionFollowTheNamedGroups()
     {
         var report = SetOrder(Report(), "Specified", Regions);
