@@ -132,7 +132,8 @@ internal static partial class ReportEngineFormulas
             node.Term.Name is CrystalFormulaGrammar.CaseValueListRule or CrystalFormulaGrammar.CaseValueRule ? node.ChildNodes.SelectMany(Values) : [node];
 
         // The converter ignores case and trailing spaces once it knows that a side is text. It cannot tell that a field
-        // or a parameter is, and RTrim shows it. It handles equality with a literal, and its rule for a null, itself.
+        // or a parameter is, and RTrim shows it. In a formula that calculates, it reads every text field as a number unless
+        // the formula joins a text. It handles equality with a literal, and its rule for a null, itself.
         void Compare(ParseTreeNode[] operands)
         {
             var sides = operands.Select(Unwrap).ToArray();
@@ -144,7 +145,7 @@ internal static partial class ReportEngineFormulas
             {
                 int start = token.Location.Position, end = start + token.Length;
                 before[start] = before.GetValueOrDefault(start) + "RTrim(";
-                after[end] = ")" + after.GetValueOrDefault(end);
+                after[end] = " & \"\")" + after.GetValueOrDefault(end);
             }
         }
 

@@ -28,7 +28,7 @@ internal static class PrintRecordFormulas
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
-                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText);
+                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout));
         return errors;
 
         void Reserve(long cells)
@@ -38,9 +38,13 @@ internal static class PrintRecordFormulas
         }
     }
 
+    // The formula engine gives 2 as 2.0, and a group name shows every decimal of its value.
+    internal static decimal Plain(decimal value) => value == decimal.Truncate(value) ? decimal.Truncate(value) : value;
+
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
-        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText,
+        bool opens, ReadTimeFormulas? reading)
     {
         var scripts = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         var helpers = report.Fields.OfType<FormulaField>().Where(f => (scripts.Contains(f.Name) || names.Divided.Contains(f.Name)) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
@@ -49,7 +53,8 @@ internal static class PrintRecordFormulas
         if (dividedSelection != null) report.Fields.Remove(dividedSelection);
         var selectionField = helpers.Select(f => "@" + f.Name)
             .FirstOrDefault(field => report.RecordSelectionFormula?.EndsWith("{" + field + "}", StringComparison.Ordinal) == true);
-        bool linkedSelection = selectionField != null && report.RecordSelectionFormula != "{" + selectionField + "}";
+        // An error in an on-demand subreport waits until someone opens it, as in a linked one.
+        bool linkedSelection = selectionField != null && (!opens || report.RecordSelectionFormula != "{" + selectionField + "}");
         if (helpers.Length > 0)
         {
             var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -67,14 +72,16 @@ internal static class PrintRecordFormulas
         // The saved clock and selection text still print in a heading when selection removes every row.
         if (scripts.Count > 0)
         {
-            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: names.Compared);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
-                layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f)).ToArray() : [];
+                layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f) &&
+                // The columns of a subreport with a parameter have their values when it opens. The group reads them then.
+                reading?.WaitsForOpening(layout.Formulas[f.Name], layout) != true).ToArray() : [];
         var computed = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name)).Concat(groups).Distinct().ToArray();
         // Only a failed division in these matters here.
         var divided = names.Divided.Select(name => "@" + name).Except(gridKeys.Concat(computed.Select(f => "@" + f.Name)), StringComparer.OrdinalIgnoreCase)
@@ -200,7 +207,7 @@ internal static class PrintRecordFormulas
                     {
                         var value = record.GetProperty(field);
                         if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {
-                            JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
+                            JsonValueKind.Number when value.TryGetDecimal(out var number) => Plain(number),
                             JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                             JsonValueKind.String => value.GetString()!,
                             _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
@@ -210,6 +217,9 @@ internal static class PrintRecordFormulas
             Project(recordFields, databaseInputs);
         }
 
+        string? recordColumn = null;
+        var empty = PrintScripts.WithoutRecord(computed.Where(f => names.Compared.Contains(f.Name) && !groupKeys.Contains("@" + f.Name) && "@" + f.Name != selectionField &&
+            layout.Formulas.ContainsKey(f.Name)).ToArray(), layout, databaseInputs.Select(i => i.Field), printClock, parameters);
         foreach (var formula in computed)
         {
             string field = "@" + formula.Name;
@@ -231,6 +241,11 @@ internal static class PrintRecordFormulas
                 }
                 value = $"If Not {{{flag}}} Then {value} Else\n{fallback}";
             }
+            if (empty.TryGetValue(formula.Name, out string? literal))
+            {
+                recordColumn ??= AddColumn("Boolean", true, counted: false);
+                value = $"If IsNull({{{recordColumn}}}) Then {literal} Else {value}";
+            }
             formula.FormulaText = value;
             formula.Syntax = FormulaSyntax.Crystal;
             if (field == selectionField && !fallbackFlags.ContainsKey(field))
@@ -245,9 +260,10 @@ internal static class PrintRecordFormulas
         }
         string Column(string field) => columns.GetValueOrDefault(field, field);
 
-        string AddColumn(string type, object defaultValue)
+        string AddColumn(string type, object defaultValue, bool counted = true)
         {
-            reserve(rowCount);
+            // A mark on the records takes a byte in each, so a report at the limit still prints.
+            if (counted) reserve(rowCount);
             string name;
             do { name = "RptStudioRecordValue" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
             Type dataType = type switch {

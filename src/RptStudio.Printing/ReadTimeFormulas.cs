@@ -25,6 +25,7 @@ internal sealed class ReadTimeFormulas
     private readonly HashSet<Field> early;
     private readonly ReportDefinition definition;
     private readonly ReportLayout source;
+    private readonly bool perInvocation;
     private readonly string? orderRdl;
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
@@ -36,6 +37,10 @@ internal sealed class ReadTimeFormulas
     internal Dictionary<string, string> Columns { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal bool UsesGlobal(string name) => fields.Any(f => f.Check.Variables.Any(v =>
         v.Scope == 1 && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+    // Whether a formula reads a column that is empty until its subreport opens.
+    internal bool WaitsForOpening(ReportFormula formula, ReportLayout layout) => perInvocation &&
+        PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(check => check.References.Any(r => types.ContainsKey(r.Name)));
 
     internal bool ReadsStoredValue(FormulaEngine.Check check, string? current) =>
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
@@ -56,8 +61,9 @@ internal sealed class ReadTimeFormulas
         return layout with { Formulas = formulas };
     }
 
-    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges)
+    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation)
     {
+        this.perInvocation = perInvocation;
         definition = report;
         source = layout;
         this.fields = fields;
@@ -126,7 +132,7 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges);
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition));
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(tables, definition == report);
@@ -416,7 +422,7 @@ internal sealed class ReadTimeFormulas
                 string column = Columns["@" + field.Name];
                 var answer = results[initialResults.TryGetValue(field.Name, out int initial) ? initial : next++];
                 object? value = answer.ValueKind switch {
-                    JsonValueKind.Null => null, JsonValueKind.Number => answer.GetDecimal(),
+                    JsonValueKind.Null => null, JsonValueKind.Number => PrintRecordFormulas.Plain(answer.GetDecimal()),
                     JsonValueKind.True or JsonValueKind.False => answer.GetBoolean(), JsonValueKind.String => answer.GetString(),
                     JsonValueKind.Object when answer.TryGetProperty("iso", out var iso) => iso.GetDateTime(),
                     _ => throw new ArgumentException($"@{field.Name} must return a scalar value.") };

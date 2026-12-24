@@ -131,6 +131,8 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - A formatting formula that reads `Previous` or `Next` through a named formula takes the value from the order of the data, or is ignored. There is no warning. Write `Previous` in the formatting formula itself instead.
 - A counter in a `WhileReadingRecords` formula also counts the records that the record selection leaves out when that selection reads a formula, or a prompt without an answer. There is no warning.
 - When a report has the same subreport in two places, a `WhileReadingRecords` formula in it prints an empty field in the second place. There is no warning.
+- A formula in Basic syntax prints an empty field when one of its lines ends with ` _`, or when it has `WhilePrintingRecords` and no variable. There is no warning.
+- A formatting formula takes a calculated time as later than any `Time(…)`. A suppression such as `{@At} > Time(12, 0, 0)` then hides every record. There is no warning.
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - A group selection counts equal values together when the group is in the order of the data. A selection on the minimum or maximum of a text keeps no group. There is no warning.
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
