@@ -72,13 +72,17 @@ public sealed class FixedSubreportTests
             .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
     }
 
-    // The headers fill the box, so no group prints. The selection has none to read, and the box still prints.
-    [Fact]
-    public async Task ABoxThatItsHeadersFillPrintsWithASelectionOnAFormulaGroup()
+    // The headers fill the box, so no group prints. A selection or a top N has none to read, and the box still prints.
+    [Theory]
+    [InlineData("selection")]
+    [InlineData("top N")]
+    public async Task ABoxThatItsHeadersFillPrintsWithoutItsGroups(string choice)
     {
         var child = CrewReport.Open(CrewReport.New.SetScript(new("", "Band", "Crystal", "Number", "{Crew.Low} * 2")));
         child = CrewReport.Open(child.InsertGroup(new("", "@Band", "Ascending", "Crew.Units")));
-        child = CrewReport.Formula(CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection"), "Number", "Sum({Crew.Units})", section: "Report header");
+        if (choice == "selection") child = CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection");
+        else child = CrewReport.Open(TopNPrintTests.Rank(child.SaveDesign(new()), 1, field: "Crew.Units"));
+        child = CrewReport.Formula(child, "Number", "Sum({Crew.Units})", section: "Report header");
         int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
         var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, height))
             { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
