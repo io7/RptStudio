@@ -44,7 +44,7 @@ public sealed partial class ReportDocument
         ArgumentNullException.ThrowIfNull(target);
         var (part, layout) = WritableScope(target.Scope);
         var content = NativeTextContent.Read(part, target.Index);
-        return new(content.Control.Name, content.Paragraphs, NativeTextContent.Fields(part, SectionOf(layout, content.Control)));
+        return new(content.Control.Name, content.Paragraphs, NativeTextContent.Fields(part, layout, SectionOf(layout, content.Control)));
     }
 
     /// <summary>Replace the content of a text object. Every run that did not change keeps its stored bytes.</summary>
@@ -57,7 +57,7 @@ public sealed partial class ReportDocument
         if (content.Matches(paragraphs)) return (byte[])original.Clone();
         foreach (var run in paragraphs.SelectMany(p => p.Runs).Where(r => r is { Element: null, Field: not null }))
         {
-            var field = NativeTextContent.Resolve(part, SectionOf(layout, content.Control), run).Field;
+            var field = NativeTextContent.Resolve(part, layout, SectionOf(layout, content.Control), run).Field;
             if (field.Declaration is not { } pending) continue;
             // The report has the column but no declaration for it yet. Add that first: the declaration comes
             // before the sections, so the text object keeps its index and its elements.
@@ -65,7 +65,7 @@ public sealed partial class ReportDocument
                 part.Records[content.Control.Start].StreamOffset);
             return Open(WriteContents(part, ContentsCodec.Encode(declared, part.Envelope))).SetTextContent(change);
         }
-        return WriteContents(part, ContentsCodec.Encode(content.Write(part, paragraphs, SectionOf(layout, content.Control)), part.Envelope));
+        return WriteContents(part, ContentsCodec.Encode(content.Write(part, layout, paragraphs, SectionOf(layout, content.Control)), part.Envelope));
     }
 
     private static LayoutSection? SectionOf(ReportLayout layout, ControlRecord control) =>

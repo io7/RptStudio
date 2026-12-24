@@ -284,6 +284,26 @@ public sealed class TextContentTests
     }
 
     [Fact]
+    public void ATextTakesAGroupNumberOnlyWhereAGroupIsPrinted()
+    {
+        const string Number = "Group Number";
+        var plain = Letter();
+        Assert.DoesNotContain(Inspect(plain, "Letter").Fields, f => f.Source == Number);
+        Assert.Contains("Place Group Number in", Assert.Throws<ArgumentException>(() => Set(plain, "Letter", Line(Field("Special", Number)))).Message);
+
+        var grouped = ReportDocument.Open(plain.InsertGroup(new("", "customer.tier", "Ascending")));
+        Assert.Equal("No. {Group Number}", Independent(Set(grouped, "Letter", Line(Literal("No. "), Field("Special", Number))), "Letter").Text);
+        foreach (string section in new[] { "Report header", "Page header", "Page footer", "Report footer" })
+        {
+            int index = grouped.Layout.Sections.ToList().FindIndex(s => s.Name == section);
+            var top = ReportDocument.Open(grouped.InsertControl(new("", index, "Text", "Top", new(0, 0, 3000, 300), "x")));
+            Assert.DoesNotContain(Inspect(top, "Top").Fields, f => f.Source == Number);
+            // The lookup ignores case, and so does the refusal.
+            Assert.Contains("Place Group Number in", Assert.Throws<ArgumentException>(() => Set(top, "Top", Line(Field("Special", "group number")))).Message);
+        }
+    }
+
+    [Fact]
     public void ATextWithAnUnknownPartIsKeptAndTheEditorSaysWhy()
     {
         var file = NativeReportFixture.ReplaceContents(Set(Letter(), "Letter", Invented), "", encoded =>

@@ -54,6 +54,18 @@ internal sealed class NativeReportFields
     // Crystal has these too. A placement stores a name and a form that no known report shows.
     private static readonly string[] WithoutExample = ["Group Selection Formula", "Template Field"];
 
+    // Why a section cannot hold this special field, for a field object and for a field in a text.
+    internal static string? PlaceRefusal(ReportLayout layout, string scope, string? section, string source) => source switch
+    {
+        // Printing numbers records only beside the rows: in Details and the main report's group headers.
+        "Record Number" when section != "Details" && !(scope.Length == 0 && section?.StartsWith("Group header ", StringComparison.Ordinal) == true) =>
+            "Place Record Number in a Details section or a main report group header.",
+        // Only these sections belong to one group. The number of a page's or the report's group has no example.
+        "Group Number" when section?.StartsWith("Group ", StringComparison.Ordinal) != true && !(section == "Details" && layout.Groups.Count > 0) =>
+            "Place Group Number in a group header, a group footer or the Details section of a grouped report.",
+        _ => null
+    };
+
     public static NativeReportFields Read(ReportDefinitionPart part, ReportDefinition report)
     {
         var result = new NativeReportFields();

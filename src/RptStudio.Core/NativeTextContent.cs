@@ -70,24 +70,22 @@ internal sealed class NativeTextContent
     internal static bool PrintsLinesApart(LayoutObject obj, bool always = false) => obj.CaptionLines is { } lines && !lines.Any(l => l.Text.Contains('{')) &&
         (always || lines.Where(l => l.Text.Length > 0).Select(l => (l.Color, l.Font.Strikeout)).Distinct().Count() > 1);
 
-    internal static IReadOnlyList<ReportFieldChoice> Fields(ReportDefinitionPart part, LayoutSection? section) =>
+    internal static IReadOnlyList<ReportFieldChoice> Fields(ReportDefinitionPart part, ReportLayout layout, LayoutSection? section) =>
         part.DatabaseFields.Sources.Select(source => new ReportFieldChoice("Database", source))
-            .Concat(part.ReportFields.Choices.Where(c => FieldKinds.Contains(c.Kind) && !NumbersNoRecord(part, section, c.Source))).ToArray();
+            .Concat(part.ReportFields.Choices.Where(c => FieldKinds.Contains(c.Kind) && PlaceRefusal(part, layout, section, c) == null)).ToArray();
 
-    // Printing numbers records only beside the rows, as for a field object.
-    internal static bool NumbersNoRecord(ReportDefinitionPart part, LayoutSection? section, string source) =>
-        source == "Record Number" && section?.Name != "Details" &&
-        !(part.Scope.Length == 0 && section?.Name.StartsWith("Group header ", StringComparison.Ordinal) == true);
+    // A text object takes a special field in the same sections as a field object.
+    private static string? PlaceRefusal(ReportDefinitionPart part, ReportLayout layout, LayoutSection? section, ReportFieldChoice field) =>
+        field.Kind == "Special" ? NativeReportFields.PlaceRefusal(layout, part.Scope, section?.Name, field.Source) : null;
 
-    internal static (NativeDatabaseFields.Field Field, byte Pool) Resolve(ReportDefinitionPart part, LayoutSection? section, TextContentRun run)
+    internal static (NativeDatabaseFields.Field Field, byte Pool) Resolve(ReportDefinitionPart part, ReportLayout layout, LayoutSection? section, TextContentRun run)
     {
         if (run.FieldKind == "Database") return (part.DatabaseFields.Resolve(run.Field), 0);
         if (run.FieldKind is "Parameter" or "Running total")
             throw new ArgumentException("RptStudio cannot add a parameter or a running total to a text object. Use a formula that returns it.");
         if (!FieldKinds.Contains(run.FieldKind)) throw new ArgumentException("Choose a field to insert in the text.");
         var resolved = part.ReportFields.Resolve(run.FieldKind!, run.Field);
-        if (NumbersNoRecord(part, section, resolved.Field.Source))
-            throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
+        if (PlaceRefusal(part, layout, section, new(run.FieldKind!, resolved.Field.Source)) is { } refusal) throw new ArgumentException(refusal);
         return resolved;
     }
 
@@ -153,7 +151,7 @@ internal sealed class NativeTextContent
     internal bool Matches(IReadOnlyList<TextContentParagraph> paragraphs) => paragraphs.Count == Paragraphs.Count &&
         paragraphs.Zip(Paragraphs).All(p => p.First.Source == p.Second.Source && p.First.Runs.SequenceEqual(p.Second.Runs));
 
-    internal byte[] Write(ReportDefinitionPart part, IReadOnlyList<TextContentParagraph> paragraphs, LayoutSection? section)
+    internal byte[] Write(ReportDefinitionPart part, ReportLayout layout, IReadOnlyList<TextContentParagraph> paragraphs, LayoutSection? section)
     {
         byte[] payload = part.Payload;
         paragraphs = KeepCaptionFormulas(part, paragraphs);
@@ -192,7 +190,7 @@ internal sealed class NativeTextContent
 
         byte[] Embedded(TextContentRun run)
         {
-            var (field, pool) = Resolve(part, section, run);
+            var (field, pool) = Resolve(part, layout, section, run);
             return NativeControlWriter.EmbeddedRun(field, pool);
         }
     }
