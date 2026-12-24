@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -9,7 +10,7 @@ namespace RptStudio.Printing;
 // A selection that reads a running total, a summary or another value of the print runs before that value is known.
 // The editor refuses such a selection. A later edit of a formula that the selection uses can still bring one in, so
 // the print, where the wrong records would show, tells about it.
-internal static class PrintLateSelections
+internal static partial class PrintLateSelections
 {
     internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout, bool savedSelection)
     {
@@ -40,6 +41,22 @@ internal static class PrintLateSelections
 
     // A formula can use a global variable for its own steps only: "NumberVar x := {t.a} * 2; x". The converter then
     // makes one expression of it, which the selection reads. It has an empty text for a formula that it cannot follow.
-    private static bool Settled(ReportFormula formula) => FormulaTranspiler.ToRdlExpression(new FormulaField
-        { Name = "", FormulaText = formula.Text, Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal }) != "=\"\"";
+    // A string that only one path sets gets an empty text on the other, where Crystal has the text of an earlier record.
+    // The converter gives up on a number there, so a string is tried as one.
+    private static bool Settled(ReportFormula formula, bool selection)
+    {
+        string expression = FormulaTranspiler.ToRdlExpression(new FormulaField
+        {
+            Name = "", Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal,
+            FormulaText = formula.Basic ? BasicString().Replace(formula.Text, "As Number") : CrystalString().Replace(formula.Text, "NumberVar")
+        });
+        // The converter makes a filter only of a selection that compares something.
+        return expression != "=\"\"" && (!selection || expression.IndexOfAny(['=', '<', '>'], 1) > 0);
+    }
+
+    [GeneratedRegex(@"(?i)\bAs\s+String\b")]
+    private static partial Regex BasicString();
+
+    [GeneratedRegex(@"(?i)\bStringVar\b")]
+    private static partial Regex CrystalString();
 }

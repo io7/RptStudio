@@ -90,10 +90,15 @@ internal sealed class PrintFieldNames
         }
         // The converter gives a bare name to the first column that has it.
         foreach (var column in columns.DistinctBy(c => c.ColumnName, Names))
-            if (print.TryGetValue(column, out var name) && !others.Contains(column.ColumnName)) references.TryAdd(column.ColumnName, name);
+            if (print.TryGetValue(column, out var name))
+            {
+                if (!others.Contains(column.ColumnName)) references.TryAdd(column.ColumnName, name);
+                // A chart has no parameter or running total. Its formulas start with "@".
+                else if (column.ColumnName[0] != '@') captions.TryAdd(column.ColumnName, name);
+            }
         foreach (var column in columns.Where(c => c.TableName.Length > 0).DistinctBy(c => c.TableName + " " + c.ColumnName, Names))
             if (print.TryGetValue(column, out var name) && !columns.Any(c => Names.Equals(c.ColumnName, column.TableName + " " + column.ColumnName)))
-                captions.Add(column.TableName + " " + column.ColumnName, name);
+                captions.TryAdd(column.TableName + " " + column.ColumnName, name);
 
         void Add(ReportField field, string? reference)
         {

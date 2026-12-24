@@ -259,6 +259,8 @@ public sealed class PrintFieldNameTests
         };
         PrintFieldNames.Choose(report);
         Assert.Equal("{?Limit} + {#Run} + {sales._Limit_2} + {sales._Run_2}", PrintFieldNames.Text(report, "{?Limit} + {#Run} + {sales.?Limit} + {sales.#Run}"));
+        // A chart has only columns and formulas.
+        Assert.Equal("_Limit_2", PrintFieldNames.OfChart(report, "?Limit"));
     }
 
     // Every place in a report where the converter reads a field. Afterwards the report has its own names again.

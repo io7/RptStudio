@@ -44,6 +44,8 @@ public sealed class LateSelectionTests
     [InlineData("Amount", "PageNumber * 20", "{@Amount}, which uses PageNumber")]
     [InlineData("Amount", "If GroupName({sales.city}) = \"A\" Then 30 Else 0", "{@Amount}, which uses GroupName({sales.city})")]
     [InlineData("Amount", "NumberVar g; g := g + {sales.amount}; g", "{@Amount}, which uses the global variable g")]
+    // Crystal has the text of the last record in A here, where the converter puts an empty text.
+    [InlineData("Amount", "StringVar t; If {sales.city} = \"A\" Then t := \"yes\"; Length(t) * 10", "{@Amount}, which uses the global variable t")]
     [InlineData("Amount", "If NextIsNull({sales.amount}) Then 30 Else 0", "{@Amount}, which uses the value of {sales.amount} in another record")]
     [InlineData("Amount", "CurrentFieldValue", "{@Amount}, which uses CurrentFieldValue")]
     [InlineData("Inner", "{#Run}", "{@Inner}, which uses the running total {#Run}")]
@@ -55,6 +57,21 @@ public sealed class LateSelectionTests
         Assert.Empty(before.Warnings);
         var after = await Print(Script(report, name, text));
         Assert.Contains($"The record selection reads {reads}. RptStudio selects the records before it knows that value, so this print can have the wrong records.", after.Warnings);
+    }
+
+    // The converter leaves out a selection that compares nothing, so the print has every record.
+    [Theory]
+    [InlineData("NumberVar g := {sales.amount}; g > 25", false)]
+    [InlineData("Global BooleanVar g := {@Large}; g", true)]
+    public async Task ASelectionWithAGlobalVariableIsNamedOnlyWhenItIsLost(string selection, bool lost)
+    {
+        byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]);
+        report = Open(report).SetScript(new("", "Large", "Crystal", "Boolean", "{sales.amount} > 25") { Kind = "Formula field" });
+        report = Script(report, Open(report).Layout.Scripts.Single(s => s.Kind == "Record selection").Name, selection, "Record selection");
+        report = Open(report).InsertControl(new("", Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Value", new(0, 0, 1500, 240)) { Binding = "sales.amount" });
+        var print = await Print(report);
+        Assert.Equal(lost ? "30.00 10.00 20.00" : "30.00", print.Text);
+        Assert.Equal(lost, print.Warnings.Any(w => w.StartsWith("The record selection reads the global variable g.", StringComparison.Ordinal)));
     }
 
     [Theory]
@@ -75,6 +92,7 @@ public sealed class LateSelectionTests
     // A global variable that the formula sets before it reads it, and an array that is filled while the records are read.
     [InlineData("Record selection", "NumberVar x := {sales.amount}; x")]
     [InlineData("Record selection", "NumberVar x; If {sales.amount} > 25 Then x := 30 Else x := 1; x")]
+    [InlineData("Record selection", "StringVar t; If {sales.amount} > 25 Then t := \"yes\" Else t := \"\"; Length(t) * 10")]
     [InlineData("Record selection", "NumberVar Array a := [{sales.amount}, 1]; a[1]")]
     [InlineData("Record selection", "WhileReadingRecords; Global NumberVar g; g := g + {sales.amount}; g")]
     [InlineData("Record selection", "// {#Run} and Sum({sales.amount})\n{sales.amount}")]
@@ -84,7 +102,21 @@ public sealed class LateSelectionTests
     {
         var print = await Print(Script(Report(kind), "Amount", text));
         Assert.Empty(print.Warnings);
-        if (text.Contains(" x := {") || text.Contains("Array") || text.Contains("Else x")) Assert.Equal(kind == "Record selection" ? "A 30.00" : "A 30.00 10.00", print.Text);
+        if (text.Contains(" x := {") || text.Contains("Array") || text.Contains("Else ")) Assert.Equal(kind == "Record selection" ? "A 30.00" : "A 30.00 10.00", print.Text);
+    }
+
+    // The same in Basic syntax.
+    [Theory]
+    [InlineData("Global t As String\nIf {sales.city} = \"A\" Then t = \"yes\"\nformula = Length(t) * 10", true)]
+    [InlineData("Global t As String\nt = \"yes\"\nformula = Length(t) * 10", false)]
+    [InlineData("Global n As Number\nn = {sales.amount}\nformula = n", false)]
+    public async Task ABasicFormulaIsReadToo(string text, bool late)
+    {
+        byte[] report = Report("Record selection");
+        report = Open(report).SetScript(new("", "Amount", "Basic", "Number", text) { Kind = "Formula field", Ordinal = Open(report).Layout.Scripts.Single(s => s.Name == "Amount").Ordinal });
+        var print = await Print(report);
+        Assert.Equal(late, print.Warnings.Any(w => w.StartsWith("The record selection reads {@Amount}, which uses the global variable t.", StringComparison.Ordinal)));
+        if (!late) Assert.Empty(print.Warnings);
     }
 
     [Fact]

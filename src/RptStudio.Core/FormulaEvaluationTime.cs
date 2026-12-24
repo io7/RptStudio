@@ -240,8 +240,8 @@ internal static partial class FormulaEvaluationTime
     /// <summary>The first value that a selection reads before the print has it, directly or through the formulas and custom
     /// functions that it uses, or null. An edit of any of those can bring one in, long after the selection was checked,
     /// so the print asks this about the report as it is. A formula that is settled needs nothing that an earlier record
-    /// left in its global variables.</summary>
-    internal static string? LateValue(ReportLayout layout, string selection, bool groups, Func<ReportFormula, bool>? settled = null)
+    /// left in its global variables. The selection itself has true as the second argument.</summary>
+    internal static string? LateValue(ReportLayout layout, string selection, bool groups, Func<ReportFormula, bool, bool>? settled = null)
     {
         if (string.IsNullOrWhiteSpace(selection)) return null;
         var allow = groups ? Allow.Variables | Allow.Summaries | Allow.Groups : Allow.Variables;
@@ -254,7 +254,7 @@ internal static partial class FormulaEvaluationTime
             for (int i = 0; i < checks.Length; i++)
             {
                 var (name, formula) = pending[i];
-                if (Own(formula, checks[i], allow).Concat(PrintOnly(formula, checks[i])).FirstOrDefault() is { } value)
+                if (Own(formula, checks[i], allow).Concat(PrintOnly(formula, checks[i], name == null)).FirstOrDefault() is { } value)
                     return name == null ? value : $"{name}, which uses {value}";
                 foreach (string node in Next(checks[i], references: formula.FunctionName == null).Where(visited.Add))
                     if (node[0] == '@' && layout.Formulas.TryGetValue(node[1..], out var field)) next.Add(($"{{{node}}}", field));
@@ -266,11 +266,11 @@ internal static partial class FormulaEvaluationTime
         return null;
 
         // Crystal can calculate these while it reads the records. RptStudio calculates them in the print, after the selection.
-        IEnumerable<string> PrintOnly(ReportFormula formula, FormulaEngine.Check check)
+        IEnumerable<string> PrintOnly(ReportFormula formula, FormulaEngine.Check check, bool root)
         {
             if (check.Identifiers.Contains("currentfieldvalue")) yield return "CurrentFieldValue";
             if (groups || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) yield break;
-            if (check.Variables.FirstOrDefault(v => v.Scope == 1) is { } variable && settled?.Invoke(formula) != true) yield return $"the global variable {variable.Name}";
+            if (check.Variables.FirstOrDefault(v => v.Scope == 1) is { } variable && settled?.Invoke(formula, root) != true) yield return $"the global variable {variable.Name}";
             foreach (var adjacent in check.Adjacent) yield return $"the value of {{{adjacent.Name}}} in another record";
         }
     }

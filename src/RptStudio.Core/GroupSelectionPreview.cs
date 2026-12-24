@@ -1,7 +1,6 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
-using Majorsilence.Crystal.Model;
 
 namespace RptStudio.Core;
 
@@ -22,17 +21,18 @@ internal static class GroupSelectionPreview
             throw Unavailable("it uses the number or the name of a group");
 
         var used = groups.Take(selection.TargetLevel + 1).ToArray();
-        if (used.FirstOrDefault(g => g.Field.StartsWith('@') && g.Original && g.Condition == GroupCondition.EachValue) is { Field: { } original })
+        if (used.FirstOrDefault(g => g.Field.StartsWith('@') && g.Original) is { Field: { } original })
             throw Unavailable($"the group on {original} follows the order of the records");
 
         var own = rows.Select(row => row.ValueKind != JsonValueKind.Object ? throw new ArgumentException("Every preview row must be a JSON object.")
-            : row.EnumerateObject().Where(field => field.Name.StartsWith('?')).ToArray()).ToArray();
+            : row.EnumerateObject().Where(field => IsAnswer(field.Name, layout)).ToArray()).ToArray();
         // A group can be on a formula, which each record has its own value of. The rows can have that value already.
         var formulas = used.Select(g => g.Field).Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var read = selection.ValueFields.Where(f => f.StartsWith('@')).Concat(formulas.Where(f => !rows.All(row => row.TryGetProperty(f, out _))));
-        RequireAnswers(own, layout, parameters, [selection.Predicate, .. read.Select(f => new ReportFormula("{" + f + "}"))]);
+        RequireAnswers(own, layout, parameters, [selection.Predicate, .. selection.ValueFields.Where(f => f.StartsWith('@')).Select(f => new ReportFormula("{" + f + "}"))]);
+        foreach (string formula in formulas)
+            RequireAnswers(own.Where((_, index) => !rows[index].TryGetProperty(formula, out JsonElement _)), layout, parameters, [new("{" + formula + "}")]);
 
-        var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout.Inputs);
+        var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout);
         var columns = used.Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
         if (Array.IndexOf(columns, null) is >= 0 and var missing) throw Unavailable($"the rows have no value for the group on {used[missing].Field}");
         var keys = table.Rows.Cast<DataRow>().Select(row =>
@@ -56,13 +56,17 @@ internal static class GroupSelectionPreview
             new($"The preview cannot apply the group selection: {reason}. Print the report to see this cross-tab.");
     }
 
-    // The print stops at a prompt without an answer, so the preview does too.
-    private static void RequireAnswers(JsonProperty[][] own, ReportLayout layout, IReadOnlyDictionary<string, JsonElement>? parameters, ReportFormula[] formulas)
+    private static bool IsAnswer(string field, ReportLayout layout) =>
+        field.StartsWith('?') && layout.Parameters.Any(p => p.Name.Equals(field[1..], StringComparison.OrdinalIgnoreCase));
+
+    // As for the record selection of a preview: without an answer the selection would leave groups out without a word.
+    // A value that the parent report gives to a subreport is needed too.
+    private static void RequireAnswers(IEnumerable<JsonProperty[]> own, ReportLayout layout, IReadOnlyDictionary<string, JsonElement>? parameters, ReportFormula[] formulas)
     {
         if (layout.Inputs is not { Prompts.Count: > 0 } inputs) return;
         var prompts = formulas.SelectMany(f => GroupSelection.Dependencies(f, layout.Formulas, layout.Functions)).SelectMany(c => c.References)
             .Where(r => r.Name.StartsWith('?')).Select(r => inputs.Prompts.GetValueOrDefault(r.Name[1..])).OfType<NativeParameterPrompt>().Distinct()
-            .ToDictionary(p => "?" + p.Name, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(p => "?" + p.Name, p => layout.IsParentParameter(p.Name) ? p with { Optional = false } : p, StringComparer.OrdinalIgnoreCase);
         if (prompts.Count == 0) return;
         foreach (var answers in own.DistinctBy(row => string.Join('\n', row.Select(a => a.Name + (a.Value.ValueKind == JsonValueKind.Null)))))
         {
@@ -73,16 +77,16 @@ internal static class GroupSelectionPreview
     }
 
     // The same values as the print has: exact numbers, and a date for a column that is declared as one.
-    private static DataTable Table(IEnumerable<JsonElement> rows, FormulaInputs? inputs)
+    private static DataTable Table(IEnumerable<JsonElement> rows, ReportLayout layout)
     {
         var table = new DataTable();
         foreach (var row in rows)
         {
             var cells = table.NewRow();
-            foreach (var field in row.EnumerateObject().Where(f => !f.Name.StartsWith('?')))
+            foreach (var field in row.EnumerateObject().Where(f => !IsAnswer(f.Name, layout)))
             {
                 var column = table.Columns[field.Name] ?? table.Columns.Add(field.Name, typeof(object));
-                cells[column] = Value(field.Value, inputs?.DateFormat(field.Name)) ?? DBNull.Value;
+                cells[column] = Value(field.Value, layout.Inputs?.DateFormat(field.Name)) ?? DBNull.Value;
             }
             table.Rows.Add(cells);
         }

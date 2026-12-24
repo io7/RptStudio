@@ -120,12 +120,13 @@ public sealed class CrossTabGroupSelectionTests
     }
 
     [Fact]
-    public void ARowCanAnswerAParameterForItself()
+    public async Task ARowCanAnswerAParameterForItself()
     {
         byte[] report = Report("Sum({sales.amount}, {sales.city}) > {?Least}");
         // Moss asks for more than 20, the others for more than 100.
         string data = Data().Replace("\"sales.city\":\"Moss\"", "\"?Least\":20,\"sales.city\":\"Moss\"");
         Assert.Equal(["North 150.00 150.00", "Total 150.00 150.00"], Preview(report, data));
+        Assert.Contains("North 150.00 150.00 Total 150.00 150.00", await Print(report, data));
     }
 
     [Fact]
