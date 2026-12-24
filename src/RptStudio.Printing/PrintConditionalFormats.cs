@@ -238,9 +238,12 @@ internal static class PrintConditionalFormats
             if (recordErrorPrefix == null) return;
             for (int p = 0; p < pages.Count; p++)
                 foreach (Majorsilence.Reporting.Rdl.PageItem item in pages[p])
-                    if (item.Bookmark?.StartsWith(recordErrorPrefix, StringComparison.Ordinal) == true)
-                        throw new ArgumentException(item.Bookmark[recordErrorPrefix.Length..]);
+                    // The mark of a page count goes before it.
+                    if (item.Bookmark?.IndexOf(recordErrorPrefix, StringComparison.Ordinal) is int start and >= 0)
+                        throw new ArgumentException(item.Bookmark[(start + recordErrorPrefix.Length)..].Split('\t')[0]);
         }
+
+        internal bool MarksRecordError(string bookmark) => recordErrorPrefix != null && bookmark.Contains(recordErrorPrefix, StringComparison.Ordinal);
         internal sealed record ObjectLink(ObjectLinkFormat Format)
         {
             internal string? Column { get; set; }
@@ -532,7 +535,14 @@ internal static class PrintConditionalFormats
                         if (siteValue != null) values = values.Prepend(siteValue);
                         var inputs = values.Select(value => $"IIf(InStr({value}, \"{PrintDivisions.Message}\") > 0, {value}, Nothing)");
                         if (target.RecordErrorExpression is string expression && siteValue == null) inputs = inputs.Prepend(expression);
-                        string input = inputs.Aggregate((first, second) => $"IIf(IsNothing({first}), {second}, {first})");
+                        string[] all = [.. inputs];
+                        string input = all[0];
+                        if (all.Length > 1)
+                        {
+                            // Each input stands in it a fixed number of times. A tab ends the first message.
+                            input = string.Join(" & ", all.Select(i => $"IIf(IsNothing({i}), \"\", {i} & \"\t\")"));
+                            input = $"IIf(Len({input}) = 0, Nothing, {input})";
+                        }
                         held.Remove();
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);

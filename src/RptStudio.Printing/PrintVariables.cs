@@ -176,7 +176,8 @@ internal sealed partial class PrintVariables
         var labels = body.Descendants(ns + "Textbox").Where(t => t.Element(ns + "Value")?.Value is ['=', ..] value &&
             value.Contains("Globals!TotalPages", StringComparison.Ordinal) &&
             !JoinedPages().Replace(value, "").Contains("Globals!TotalPages", StringComparison.Ordinal) &&
-            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal))).ToArray();
+            (t.Element(ns + "Bookmark") is not { } mark || mark.Value.StartsWith(PrintCaptionDecorations.MarkStart, StringComparison.Ordinal) ||
+                formats?.MarksRecordError(mark.Value) == true)).ToArray();
         if (labels.Length == 0) return plan;
         plan ??= new PrintVariables();
         plan.pageLabel = "RptStudioPageLabel" + Guid.NewGuid().ToString("N");
