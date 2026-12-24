@@ -68,6 +68,8 @@ public sealed class PageFooterRecordTests
     [InlineData("Sum({customer.credit_limit})", "450.00", "450.00")]
     // The last record and the number of the page itself.
     [InlineData("{customer.credit_limit} * 1000 + PageNumber", "40,001.00", "90,002.00")]
+    // The print looks for a division by zero in it.
+    [InlineData("Sum({customer.credit_limit}) / Count({customer.credit_limit})", "50.00", "50.00")]
     public async Task ABreakKeepsAFooterWithAFormulaThatIsKnownForItsPage(string formula, string first, string second)
     {
         byte[] report = WithFormula(Report("label", 0), "Number", formula);
@@ -295,6 +297,19 @@ public sealed class PageFooterRecordTests
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(With(Fails(last)), Rows(70)));
         Assert.StartsWith(FormattableString.Invariant($"@FootValue on row {last}:"), error.Message);
         using var next = PdfDocument.Open((await PrintedReport.RenderAsync(With(Fails(last + 1)), Rows(70))).Pdf);
+        Assert.Equal(2, next.NumberOfPages);
+    }
+
+    [Fact]
+    public async Task AFooterReportsTheDivisionByZeroOfTheRecordItShows()
+    {
+        byte[] With(int row) => WithFormula(Report("label", 0), "Number", FormattableString.Invariant($"Sum({{customer.credit_limit}}) / ({{customer.credit_limit}} - {row * 10})"));
+        using var whole = PdfDocument.Open((await PrintedReport.RenderAsync(With(-1), Rows(70))).Pdf);
+        int last = whole.GetPage(1).GetWords().Where(w => w.Text.StartsWith("Row", StringComparison.Ordinal)).Max(w => int.Parse(w.Text.AsSpan(3), CultureInfo.InvariantCulture));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(With(last), Rows(70)));
+        Assert.Equal("@FootValue: Division by zero.", error.Message);
+        // The engine prints the first footer with the record after it, which prints no footer of its own.
+        using var next = PdfDocument.Open((await PrintedReport.RenderAsync(With(last + 1), Rows(70))).Pdf);
         Assert.Equal(2, next.NumberOfPages);
     }
 

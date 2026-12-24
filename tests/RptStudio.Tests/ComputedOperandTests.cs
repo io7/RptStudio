@@ -78,6 +78,7 @@ public sealed class ComputedOperandTests
     [InlineData("page count in a group")]
     [InlineData("page footer")]
     [InlineData("many formulas")]
+    [InlineData("blank text")]
     public async Task ACheckForAZeroMovesNoWord(string design)
     {
         async Task<string[]> Words(string sum)
@@ -117,6 +118,16 @@ public sealed class ComputedOperandTests
                     doc = Open(doc.InsertControl(new("", last, "Field", "Pages", new(0, 0, 3000, 240)) { Binding = "Page N of M", BindingKind = "Special" }));
                     Field("Report footer", "Answer", 6000, 1900);
                     Hide("Answer");
+                    break;
+                case "blank text":
+                    // The converter shows no box for the blank text, and the check of the footer has no other object.
+                    Field("Details", "Name", 0, 1900);
+                    Field("Details", "Answer", 4000, 1900);
+                    Text(doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group header", StringComparison.Ordinal)), "Ends", 4000, 1500);
+                    doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", $"100 / {sum}")));
+                    doc = Open(doc.InsertControl(new("", footer, "Text", "Blank", new(0, 0, 1500, 240), " ")));
+                    doc = Open(doc.InsertControl(new("", footer, "Field", "Rate", new(0, 0, 1500, 240)) { Binding = "@Rate", BindingKind = "Formula" }));
+                    Hide("Rate");
                     break;
                 case "page footer":
                     int bottom = Section(doc, "Page footer");

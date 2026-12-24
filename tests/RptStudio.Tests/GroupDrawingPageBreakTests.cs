@@ -588,6 +588,24 @@ public sealed class GroupDrawingPageBreakTests
         }
     }
 
+    // The print looks for a division by zero in the formula of the header.
+    [Theory]
+    [InlineData("100")]
+    [InlineData("Sum({customer.credit_limit})")]
+    public async Task InnerFramesResumeBelowARepeatedFormulaWithCanGrow(string sum)
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsNestedRepeatOuter.rpt"));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Objects.Any(o => o.Name == "GroupName1"));
+        var bounds = doc.Layout.Sections[header].Objects.Single(o => o.Name == "GroupName1").Bounds;
+        while (doc.Layout.Sections[header].Objects is [var first, ..]) doc = ReportDocument.Open(doc.DeleteControl(first.Id));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Heading", "Crystal", "String", $"If 100 / {sum} > 0 Then {{customer.tier}} Else \"Other\"")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", header, "Field", "HeadingField", bounds) { Binding = "@Heading", BindingKind = "Formula" }));
+        int field = doc.Layout.Sections[header].Objects.Single().FormatIndex!.Value;
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SetObjectFormat(new(new("", field), [new("CanGrow", "true")])), NestedRows())).Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages().Skip(1)) Assert.Equal(2, Sides(page, InnerGuide).Length);
+    }
+
     [Fact]
     public async Task AContinuedFrameClearsThePrintedLinesOfTheRepeatedName()
     {
