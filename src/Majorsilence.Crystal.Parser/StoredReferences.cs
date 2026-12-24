@@ -108,7 +108,8 @@ public sealed partial class RptParser
     {
         string name = Summarized(text);
         bool period = Marked(name) && name.Contains('.');
-        if (!period && text.All(Plain)) return text;
+        // A name that already has such a group of characters must come back as it was too.
+        if (!period && text.All(Plain) && !Spelled.IsMatch(text)) return text;
         var result = new StringBuilder();
         for (int i = 0; i < text.Length; i++)
             if (!Plain(text[i]) || text[i] == '~' || period && text[i] == '.' && i >= text.Length - name.Length)

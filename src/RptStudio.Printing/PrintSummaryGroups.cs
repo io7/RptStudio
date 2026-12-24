@@ -40,7 +40,11 @@ internal static partial class PrintSummaryGroups
     private static bool Known(GroupDefinition group, string argument) => group.Condition == GroupCondition.EachValue && group.SortOrder != GroupSortOrder.Specified &&
         Field(argument) is { } field && (field.StartsWith('@') ? field : field[(field.LastIndexOf('.') + 1)..]).Equals(group.FieldName, StringComparison.OrdinalIgnoreCase);
 
-    private static string? Field(string argument) => argument is ['{', .., '}'] && argument.IndexOf('}') == argument.Length - 1 ? argument[1..^1].Trim() : null;
+    private static string? Field(string argument)
+    {
+        while (argument is ['(', .., ')']) argument = argument[1..^1].Trim();
+        return argument is ['{', .., '}'] && argument.IndexOf('}') == argument.Length - 1 ? argument[1..^1].Trim() : null;
+    }
 
     private static (GroupDefinition Group, int Level)? Find(ReportDefinition report, FormulaCalls.Call call, int at)
     {
@@ -72,7 +76,7 @@ internal static partial class PrintSummaryGroups
 
     private static void Require(ReportDefinition report, string owner, string text, bool basic) => FormulaCalls.Replace(text, basic, call =>
     {
-        if (GroupArgument(call) is int at && call.Arguments.Length > at && call.Arguments[at - 1].StartsWith('{') && Find(report, call, at) == null)
+        if (GroupArgument(call) is int at && call.Arguments.Length > at && Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null)
             throw new ArgumentException($"{owner}: this report has no group for {call.Text}. Change the formula or add the group.");
         return null;
     });

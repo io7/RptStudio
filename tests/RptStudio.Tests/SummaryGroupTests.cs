@@ -1,5 +1,9 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Runtime;
 using RptStudio.Core;
+using RptStudio.Printing;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
 
@@ -9,8 +13,8 @@ namespace RptStudio.Tests;
 // a field. For every other one the formula printed the total of the whole report as that of the group.
 public sealed class SummaryGroupTests
 {
-    // Amounts 30 and 20 in January, 40 in February and 5 in June, on two days in January.
-    private static readonly (int Amount, string Day)[] Sales = [(30, "2026-01-05T10:15:20"), (40, "2026-02-05T10:15:40"), (20, "2026-01-20T10:45:20"), (5, "2026-06-30T22:15:20")];
+    // Amounts 30 and 20 in January, 40 in February and 5 in July of the next year, on two days in January.
+    private static readonly (int Amount, string Day)[] Sales = [(30, "2026-01-05T10:15:20"), (40, "2026-02-05T10:15:40"), (20, "2026-01-20T10:45:20"), (5, "2027-07-30T22:15:20")];
 
     private static ReportDocument Dated(string interval = "Monthly", string order = "Ascending") =>
         Open(Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt"))).InsertGroup(new("", "customer.since_date", order) { Interval = interval }));
@@ -60,13 +64,21 @@ public sealed class SummaryGroupTests
         Assert.Equal(printed, await Print(Formula(Dated(), "F", "formula = \"<\" & ToText(" + summary.Replace('\'', '"') + ", 0) & \">\"", syntax: "Basic")));
     }
 
+    // The converter reads past comments and brackets, so the search for the group does too.
+    [Theory]
+    [InlineData("Sum( // the amount\n {customer.customer_id}, // by (day\n {customer.since_date} // of the sale\n, \"monthly\" // \"weekly\"\n)", "Crystal")]
+    [InlineData("Sum // of a month\n(({customer.customer_id}), ({customer.since_date}), \"monthly\")", "Crystal")]
+    [InlineData("Sum({customer.customer_id}, {customer.since_date} // by day\n)", "Crystal")]
+    public async Task ACommentHidesNoGroup(string summary, string syntax) =>
+        Assert.Equal("50 50 40 5", await Print(Formula(Dated(), "F", "\"<\" & ToText(" + summary + ", 0) & \">\"", syntax: syntax)));
+
     [Theory]
     [InlineData("Daily", "daily", "30 20 40 5")]
     [InlineData("Weekly", "weekly", "30 20 40 5")]
     [InlineData("Monthly", "monthly", "50 50 40 5")]
     [InlineData("Quarterly", "quarterly", "90 90 90 5")]
-    [InlineData("Semiannually", "semiannually", "95 95 95 95")]
-    [InlineData("Annually", "annually", "95 95 95 95")]
+    [InlineData("Semiannually", "semiannually", "90 90 90 5")]
+    [InlineData("Annually", "annually", "90 90 90 5")]
     [InlineData("BySecond", "by second", "30 20 40 5")]
     [InlineData("ByMinute", "by minute", "30 20 40 5")]
     [InlineData("ByHour", "by hour", "30 20 40 5")]
@@ -121,8 +133,8 @@ public sealed class SummaryGroupTests
     public async Task ASummaryOfAnotherGroupStopsThePrint(string summary)
     {
         var doc = Open(Dated().SetScript(new("", "Inner", "Crystal", "Number", summary)));
-        // Nothing prints it yet.
-        Assert.Equal("30 20 40 5", await Print(Formula(doc, "F", "\"<\" & ToText({customer.customer_id}, 0) & \">\"")));
+        // Nothing prints it yet. A comment and a text only mention it.
+        Assert.Equal("30 20 40 5", await Print(Formula(doc, "F", "(If \"{@Inner}\" = \"\" Then \"\" Else \"<\") & ToText({customer.customer_id}, 0) & \">\" // formerly {@Inner}")));
         doc = Formula(doc, "F", "\"<\" & ToText({@Inner}, 0) & \">\"");
         foreach (bool child in new[] { false, true })
         {
@@ -138,15 +150,36 @@ public sealed class SummaryGroupTests
     [InlineData("Specified")]
     public async Task AGroupOnARenamedFieldIsFound(string order)
     {
-        var doc = Open(ReportDocument.CreateFromTable("sale", [new("Net-Area", TableColumnType.Text), new("Net_Area", TableColumnType.Text), new("amount", TableColumnType.Number)]));
-        doc = Open(doc.InsertGroup(new("", "sale.Net_Area", order == "Specified" ? "Ascending" : order)));
-        if (order == "Specified")
-            doc = Open(GroupOrderPrintTests.SetOrder(doc.SaveDesign(new()), "Specified", GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Best", "Equal", "West"))));
-        doc = Formula(doc, "F", "\"<\" & {sale.Net_Area} & ToText(Sum({sale.amount}, {sale.Net_Area}), 0) & \"/\" & ToText(100 / Sum({sale.amount}, {sale.Net_Area}), 0) & \">\"");
-        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { ("East", 4), ("West", 20), ("East", 6) }
+        var (text, warnings) = await PrintAsync(Areas(order).SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { ("East", 4), ("West", 20), ("East", 6) }
             .Select(r => new Dictionary<string, object> { ["sale.Net-Area"] = "x", ["sale.Net_Area"] = r.Item1, ["sale.amount"] = r.Item2 }) }));
         Assert.Equal(order == "Ascending" ? "East10/10 East10/10 West20/5" : "West20/5 East10/10 East10/10",
             string.Join(" ", System.Text.RegularExpressions.Regex.Matches(text, "<([^>]*)>").Select(m => m.Groups[1].Value)));
         Assert.Empty(warnings);
+    }
+
+    // The print works on two copies of a subreport that is placed twice. They share their groups.
+    [Fact]
+    public void EachCopyOfASubreportFindsTheGroup()
+    {
+        using var file = new MemoryStream(Inside(Areas("Specified")));
+        var report = RptParser.Parse(file).Report!;
+        var section = report.Sections.Single(s => s.Objects.OfType<SubreportObject>().Any());
+        var placed = section.Objects.OfType<SubreportObject>().Single();
+        section.Objects.Add(new SubreportObject { Name = "Again", SubreportName = placed.SubreportName, SubdocumentIndex = placed.SubdocumentIndex, Report = placed.Report, Bounds = placed.Bounds });
+        var copy = SubreportCompanions.Resolve(report)!.Report;
+        PrintFieldNames.Choose(copy, report);
+        var (_, children) = PrintFieldNames.ConvertReport(copy, () => RenderPrep.ConvertWithSubreports(copy, omitConnections: true));
+        Assert.Equal(2, children.Count);
+        Assert.All(children.Values, rdl => Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(rdl, @"Sum\(Fields!amount\.Value, ""Group1""\)").Count));
+        Assert.Equal("Net_Area", placed.Report!.Groups.Single().FieldName);
+    }
+
+    private static ReportDocument Areas(string order)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("sale", [new("Net-Area", TableColumnType.Text), new("Net_Area", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Open(doc.InsertGroup(new("", "sale.Net_Area", order == "Specified" ? "Ascending" : order)));
+        if (order == "Specified")
+            doc = Open(GroupOrderPrintTests.SetOrder(doc.SaveDesign(new()), "Specified", GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Best", "Equal", "West"))));
+        return Formula(doc, "F", "\"<\" & {sale.Net_Area} & ToText(Sum({sale.amount}, {sale.Net_Area}), 0) & \"/\" & ToText(100 / Sum({sale.amount}, {sale.Net_Area}), 0) & \">\"");
     }
 }

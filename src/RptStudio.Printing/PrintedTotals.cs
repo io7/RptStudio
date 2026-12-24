@@ -45,8 +45,8 @@ internal static partial class PrintedTotals
 
     private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings)
     {
-        // This also finds the words in a comment, a text or a field name.
-        if (!layout.Formulas.Values.Any(f => PrintedOrder().IsMatch(f.Text)) || !layout.Formulas.Values.Any(f => f.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(f.Text)))
+        // The second one finds other calls with a field in them too.
+        if (!layout.Formulas.Values.Any(FollowsPrint) || !layout.Formulas.Values.Any(f => f.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(f.Text)))
             return layout;
         var names = layout.Formulas.Keys.ToArray();
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
@@ -64,10 +64,12 @@ internal static partial class PrintedTotals
         {
             var (source, check) = (formulas[name], checks[name]);
             var added = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            int next = helpers.Count;
             string text = Replace(source, check, total =>
             {
                 if (helpers.TryGetValue(total, out var known) || added.TryGetValue(total, out known)) return known;
-                string helper = Prefix + (helpers.Count + added.Count + 1).ToString(CultureInfo.InvariantCulture);
+                string helper;
+                do { helper = Prefix + (++next).ToString(CultureInfo.InvariantCulture); } while (formulas.ContainsKey(helper));
                 added.Add(total, helper);
                 return helper;
             });
@@ -107,6 +109,10 @@ internal static partial class PrintedTotals
         }
     }
 
+    /// <summary>Whether a formula reads a value that follows the printed order.</summary>
+    internal static bool FollowsPrint(ReportFormula formula) =>
+        PrintedOrder().IsMatch(formula.Text) && PrintedOrder().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
+
     private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber");
 
     private static bool ReadsTotal(FormulaEngine.Check check) => check.References.Any(r => r.Summary != null || r.Name.StartsWith('#'));
@@ -116,14 +122,14 @@ internal static partial class PrintedTotals
     {
         var summaries = check.References.Select(r => r.Summary).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         return FormulaCalls.Replace(formula.Text, formula.Basic,
-            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.StartsWith('{')) ? "{@" + helper(call.Text) + "}" : null,
+            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.TrimStart('(', ' ').StartsWith('{')) ? "{@" + helper(call.Text) + "}" : null,
             field => field.StartsWith("{#", StringComparison.Ordinal) ? "{@" + helper(field) + "}" : null);
     }
 
     [GeneratedRegex(@"\b(?:Previous(?:Value|IsNull)?|Next(?:Value|IsNull)?|GroupNumber)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PrintedOrder();
 
-    // A summary has a field as its first or second argument.
-    [GeneratedRegex(@"\b\w+\s*\([^(){}]*\{", RegexOptions.CultureInvariant)]
+    // A summary has a field as its first or second argument. A comment or a bracket can stand before it.
+    [GeneratedRegex(@"\([^{}]*\{", RegexOptions.CultureInvariant)]
     private static partial Regex SummaryCall();
 }

@@ -8,6 +8,28 @@ internal static class FormulaCalls
 {
     internal sealed record Call(string Name, string Text, string[] Arguments);
 
+    /// <summary>The formula without its comments. The line breaks after them stay.</summary>
+    internal static string WithoutComments(string text, bool basic) => Without(text, basic, texts: false);
+
+    /// <summary>The words of the formula itself: without its comments, its quoted texts and the names of its fields.</summary>
+    internal static string Words(string text, bool basic) => Without(FormulaReferences.Rename(text, basic, _ => ""), basic, texts: true);
+
+    private static string Without(string text, bool basic, bool texts)
+    {
+        var result = new StringBuilder(text.Length);
+        int from = 0;
+        FormulaReferences.Rename(text, basic, _ => null, (start, length) =>
+        {
+            if (!texts && !IsComment(text, start, basic)) return;
+            result.Append(text, from, start - from);
+            from = start + length;
+        });
+        return from == 0 ? text : result.Append(text, from, text.Length - from).ToString();
+    }
+
+    // Of the parts that the scanner skips, the others are quoted texts.
+    private static bool IsComment(string text, int start, bool basic) => basic ? text[start] != '"' : text[start] == '/';
+
     /// <summary>The formula with another text for each call and each field that the functions give one for.</summary>
     internal static string Replace(string text, bool basic, Func<Call, string?> call, Func<string, string?>? field = null)
     {
@@ -39,7 +61,7 @@ internal static class FormulaCalls
 
         Call? Read(string name, int start, int at)
         {
-            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+            while (at < text.Length && (char.IsWhiteSpace(text[at]) || skipped.ContainsKey(at) && IsComment(text, at, basic))) at = Part(at);
             if (at == text.Length || text[at] != '(') return null;
             var arguments = new List<string>();
             int from = at + 1;
@@ -49,7 +71,7 @@ internal static class FormulaCalls
                 if (text[at] is '(' or '[') depth++;
                 else if (text[at] is ')' or ']') depth--;
                 if (depth > 0 && (depth > 1 || text[at] != ',')) continue;
-                arguments.Add(text[from..at].Trim());
+                arguments.Add(WithoutComments(text[from..at], basic).Trim());
                 from = at + 1;
                 if (depth == 0) return new(name, text[start..from], [.. arguments]);
             }

@@ -162,11 +162,15 @@ internal sealed class PrintFieldNames
         var undo = new Stack<Action>();
         try
         {
+            // A formula finds its group by the report's own name of the field, and the copies of one subreport share
+            // their groups. So the groups get the print names after every formula has been read.
+            var groups = new List<Action>();
             foreach (var definition in Definitions(report))
             {
                 var names = Chosen.TryGetValue(definition, out var chosen) ? chosen : None;
-                if (!names.inForce) names.PutInForce(definition, undo);
+                if (!names.inForce) names.PutInForce(definition, undo, groups);
             }
+            foreach (var rename in groups) rename();
             return RdlCulture.Convert(convert);
         }
         finally { while (undo.TryPop(out var restore)) restore(); }
@@ -201,7 +205,7 @@ internal sealed class PrintFieldNames
         return rdl;
     }
 
-    private void PutInForce(ReportDefinition report, Stack<Action> undo)
+    private void PutInForce(ReportDefinition report, Stack<Action> undo, List<Action> groups)
     {
         if (this != None)
         {
@@ -290,12 +294,12 @@ internal sealed class PrintFieldNames
                 }
             }
         }
-        // The formulas above find their groups by the report's own names.
         foreach (var group in report.Groups)
-        {
-            Sort(group.TableName, group.FieldName, v => group.FieldName = v);
-            if (group.TopN is { } top) Sort(top.TableName, top.FieldName, v => top.FieldName = v);
-        }
+            groups.Add(() =>
+            {
+                Sort(group.TableName, group.FieldName, v => group.FieldName = v);
+                if (group.TopN is { } top) Sort(top.TableName, top.FieldName, v => top.FieldName = v);
+            });
     }
 
     // A text object can hold a field or a summary of one: "{Sum of sales.Net_Amount}".

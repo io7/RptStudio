@@ -25,6 +25,8 @@ internal sealed class ReadTimeFormulas
     private readonly ReportDefinition definition;
     private readonly ReportLayout source;
     private readonly string? orderRdl;
+    // A record selection that the report engine cannot apply.
+    private readonly Field? selection;
     private readonly ReportDefinition? orderModel;
     private readonly Dictionary<string, Type> types = new(StringComparer.OrdinalIgnoreCase);
     internal IReadOnlyList<FormulaEngine.PrintScript> Scripts { get; }
@@ -45,9 +47,14 @@ internal sealed class ReadTimeFormulas
         this.fields = fields;
         this.early = early;
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
-        orderModel = ReadTimeOrder.From(report, PrintScripts.RecordSelection(layout) is { } filter ? ReportEngineFormulas.Write(filter, layout.Inputs) : null, ranges, layout.Functions);
+        string? filter = PrintScripts.RecordSelection(layout);
+        orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
+        if (orderModel?.RecordSelectionFormula is { } written && ConvertedSelection.Lost(orderModel, written))
+        {
+            selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
+            orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
+        }
         if (orderModel == null) return;
-        ConvertedSelection.Bind(orderModel);
         PrintFieldNames.Choose(orderModel);
         orderRdl = PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel));
     }
@@ -154,12 +161,32 @@ internal sealed class ReadTimeFormulas
             var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
+        rows = Selected(rows, names, supplied, ranges, clock);
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var events = new List<FormulaEngine.PrintEvent>();
         ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
         var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
         return events;
+    }
+
+    private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
+    {
+        if (selection == null || rows.Length == 0) return rows;
+        var parameters = Parameters(definition, [selection], supplied, ranges);
+        // An unanswered parameter lets every record through.
+        if (parameters.Values.Contains(null)) return rows;
+        var events = new List<FormulaEngine.PrintEvent>();
+        ScheduleEvents(rows, names, source.Inputs, [selection], [], parameters, [], events);
+        try
+        {
+            var keep = FormulaEngine.EvaluatePrintEvents([new(selection.Name, selection.Source, 0)], [source], events, clock);
+            return rows.Where((_, i) => keep[i].ValueKind == JsonValueKind.True).ToArray();
+        }
+        catch (ArgumentException e) when (e.Message.StartsWith("@" + selection.Name, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Record selection" + e.Message[(selection.Name.Length + 1)..], e);
+        }
     }
 
     private static (List<Field> Fields, HashSet<Field> Early)? Order(ReportDefinition report, ReportLayout layout, bool hasRows, IReadOnlySet<string>? linkedRecords)

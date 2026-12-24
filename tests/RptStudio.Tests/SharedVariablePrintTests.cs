@@ -1306,8 +1306,8 @@ public sealed class SharedVariablePrintTests
     [Theory]
     [InlineData("Shared NumberVar other; other := other + 10; {@LblName}",
         "@HeadCall: @HiddenUpdate refers to @LblName, which the report prints or reads separately.")]
-    [InlineData("Shared NumberVar other; other := other + 10; Previous({customer.name})",
-        "@HeadCall: @HiddenUpdate: print preview cannot give Previous, Next or GroupName values")]
+    [InlineData("Shared NumberVar other; other := other + 10; GroupName({customer.tier})",
+        "@HeadCall: @HiddenUpdate: print preview cannot give GroupName values")]
     public async Task UnsupportedCallsToAnUnplacedWriterAreReportedForTheirCallerOnly(string helper, string message)
     {
         var bytes = HeaderField(HiddenWriter("Crystal", helper), "HeadCall", "Crystal", "WhilePrintingRecords; {@HiddenUpdate}", 4000);
@@ -1344,17 +1344,17 @@ public sealed class SharedVariablePrintTests
     [Theory]
     [InlineData("KeptRule", "@DetName.FontSize: a format formula or drilldown caption cannot call @HiddenUpdate in print preview.")]
     [InlineData("PageRule", "a format formula or drilldown caption cannot call @HiddenUpdate in print preview.")]
-    [InlineData("TwoCallees", "@HeadCall: @Bad: print preview cannot give Previous, Next or GroupName values")]
-    [InlineData("UnsupportedSuppress", "@BadSuppress: print preview cannot give Previous, Next or GroupName values")]
+    [InlineData("TwoCallees", "@HeadCall: @Bad: print preview cannot give GroupName values")]
+    [InlineData("UnsupportedSuppress", "@BadSuppress: print preview cannot give GroupName values")]
     public async Task AnUnrunnableCallTakesTheFormulasThatShareItsWritesOutOfPrintPreview(string caller, string message)
     {
         var bytes = HeaderField(HiddenWriter("Crystal", HiddenUpdate), "HeadOnly", "Crystal", HeadReader, 4000);
         if (caller == "TwoCallees")
-            bytes = HeaderField(Unplaced(bytes, "Bad", "Previous({customer.name})"), "HeadCall", "Crystal", "WhilePrintingRecords; {@Bad} & {@HiddenUpdate}", 5800);
+            bytes = HeaderField(Unplaced(bytes, "Bad", "GroupName({customer.tier})"), "HeadCall", "Crystal", "WhilePrintingRecords; {@Bad} & {@HiddenUpdate}", 5800);
         else
         {
             if (caller == "UnsupportedSuppress")
-                bytes = Unplaced(bytes, "BadSuppress", "Shared NumberVar n; n := n + 10; Previous({customer.name})");
+                bytes = Unplaced(bytes, "BadSuppress", "Shared NumberVar n; n := n + 10; GroupName({customer.tier})");
             var doc = ReportDocument.Open(bytes);
             var name = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
             var edit = caller == "UnsupportedSuppress"

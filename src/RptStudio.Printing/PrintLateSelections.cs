@@ -23,7 +23,7 @@ internal static partial class PrintLateSelections
             const string Records = " RptStudio selects the records before it knows that value, so this print can have the wrong records.";
             string? saved = savedSelection ? scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text : null;
             // The print joins the two in brackets, where the converter follows no variable.
-            bool joined = !string.IsNullOrWhiteSpace(saved) && !string.IsNullOrWhiteSpace(scope.Selections.Record);
+            bool joined = PrintScripts.Written(saved) != null && PrintScripts.Written(scope.Selections.Record) != null;
             bool Read(ReportFormula formula, bool selection) => !(selection && joined) && Settled(formula);
             if (FormulaEvaluationTime.LateValue(scope, scope.Selections.Record, groups: false, Read) is { } record)
                 yield return $"{owner}The record selection reads {record}.{Records}";

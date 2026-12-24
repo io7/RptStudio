@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Irony.Parsing;
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -174,6 +175,23 @@ internal static class PrintParameters
                 }
             }
         }
+    }
+
+    /// <summary>Gives the formula engine each scalar answer as the report engine reads it: "0" for a Boolean is False, and
+    /// an empty text for a number is 0. Returns a warning for each answer that is not of the parameter's type. A date that
+    /// neither can read stops the formula that reads it.</summary>
+    internal static IReadOnlyList<string> Settle(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> ranges)
+    {
+        var warnings = new List<string>();
+        foreach (var field in report.Fields.OfType<ParameterField>().Where(f => !f.AllowMultipleValues && f.DataType != "DateTime" && !ranges.Contains(f.Name)))
+        {
+            var given = overrides.Parameters.GetValueOrDefault(field.Name);
+            if (given is not (string or bool or int or decimal)) continue;
+            var (values, said) = ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] }, new Dictionary<string, object?> { [field.Name] = given });
+            overrides.Parameters[field.Name] = values![RdlConverter.ParameterRdlName(field)];
+            warnings.AddRange(said);
+        }
+        return warnings;
     }
 
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,

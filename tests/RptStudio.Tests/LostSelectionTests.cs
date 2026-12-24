@@ -49,6 +49,8 @@ public sealed class LostSelectionTests
     {
         { "Not {@Large}", "10" },
         { "not({@Large}); // the small ones", "10" },
+        { "Not {?On}; // nothing", "" },
+        { "If {?Off} Then True; // nothing\n// more", "" },
         { "Not {@Small}", "200 30" },
         { "Not Not {@Large}", "200 30" },
         { "False", "" },
@@ -107,6 +109,8 @@ public sealed class LostSelectionTests
     [InlineData("{?On}", "10 200 30")]
     [InlineData("Not {?Off}", "10 200 30")]
     [InlineData("{@Large}", "200 30")]
+    [InlineData("// {@Large}", "10 200 30")]
+    [InlineData("\r\n  // nothing selected\r\n// yet;\r\n", "10 200 30")]
     [InlineData("{sales.amount} In 10 To 40", "10 30")]
     [InlineData("InStr({sales.city}, \"slo\") > 0", "10 30")]
     public async Task OtherSelectionsPrintAsBefore(string selection, string amounts)
@@ -126,7 +130,105 @@ public sealed class LostSelectionTests
         object data = new { rows = Sales, parameters = Answers };
         Assert.Equal("10 200 30", (await Print(doc, data)).Text);
         Assert.Equal(amounts, (await Print(doc, data, saved: true)).Text);
-        Assert.Equal(amounts.Replace("10", "").Trim(), (await Print(Select(doc, "{sales.amount} > 20"), data, saved: true)).Text);
+        Assert.Equal(amounts.Replace("10", "").Trim(), (await Print(Select(doc, "{sales.amount} > 20; // the large ones"), data, saved: true)).Text);
+    }
+
+    [Fact]
+    public async Task ACommentInPlaceOfEitherSelectionSelectsNothing()
+    {
+        object data = new { rows = Sales, parameters = Answers };
+        Assert.Equal("200 30", (await Print(Select(Select(Plain.Value, "// none", "Saved data selection"), "Not {@Small}"), data, saved: true)).Text);
+        Assert.Equal("200 30", (await Print(Select(Select(Plain.Value, "Not {@Small}", "Saved data selection"), "// none"), data, saved: true)).Text);
+    }
+
+    // The report engine reads an answer to a Boolean parameter as text too, and an empty one as False or 0. A formula
+    // in the selection reads the same value.
+    [Theory]
+    [InlineData("Not {?On}", "On", "0", "10 200 30")]
+    [InlineData("Not {?On}", "On", "1", "")]
+    [InlineData("Not {?On}", "On", 0, "10 200 30")]
+    [InlineData("Not {?On}", "On", " True ", "")]
+    [InlineData("Not {?On}", "On", "", "10 200 30")]
+    [InlineData("{?On}", "On", "1", "10 200 30")]
+    [InlineData("{?On}", "On", "0", "")]
+    [InlineData("Not ({sales.amount} > {?Limit})", "Limit", "", "")]
+    [InlineData("Not ({sales.amount} > {?Limit})", "Limit", "100", "10 30")]
+    // An answer of another type counts as an empty one, and a warning names it.
+    [InlineData("Not {?On}", "On", "yes", "10 200 30", true)]
+    [InlineData("Not ({sales.amount} > {?Limit})", "Limit", "many", "", true)]
+    public async Task ASelectionReadsTheAnswerAsThePrintDoes(string selection, string parameter, object answer, string amounts, bool warned = false)
+    {
+        var answers = new Dictionary<string, object>(Answers) { [parameter] = answer };
+        foreach (var doc in new[] { Select(Plain.Value, selection), Select(Script(Plain.Value, "Keep", "Boolean", selection), "{@Keep}") })
+        {
+            var (text, warnings) = await Print(doc, new { rows = Sales, parameters = answers });
+            Assert.Equal(amounts, text);
+            if (warned) Assert.Contains($"'{parameter}'", Assert.Single(warnings));
+            else Assert.Empty(warnings);
+        }
+    }
+
+    // In a report that converts nulls, IsNull of a column is False for every record.
+    [Theory]
+    [InlineData("IsNull({sales.amount})", "30", "")]
+    [InlineData("Not IsNull({sales.amount})", "10 200", "10 200 0")]
+    [InlineData("IsNull({sales.amount}) Or {sales.amount} = 10", "10 30", "10")]
+    [InlineData("If IsNull({sales.amount}) Then False Else True", "10 200", "10 200 0")]
+    public async Task ANullIsSelectedAsTheReportReadsIt(string selection, string kept, string converted)
+    {
+        object[] rows = [Sales[0], Sales[1], new Dictionary<string, object?> { ["sales.city"] = "Oslo", ["sales.amount"] = null }];
+        var doc = Select(Plain.Value, selection);
+        Assert.Equal(kept.Replace("30", "").Trim(), (await Print(doc, new { rows, parameters = Answers })).Text);
+        doc = Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())));
+        Assert.Equal(converted, (await Print(doc, new { rows, parameters = Answers })).Text);
+    }
+
+    // The parser keeps an SQL expression as a formula, which the report engine calculates. The formula engine has no value for it.
+    [Theory]
+    [InlineData("Left({%Code}, 2) = \"AB\"", false)]
+    [InlineData("InStr({%Code}, {@Part}) > 0", false)]
+    [InlineData("Not {%Code}", true)]
+    public void AnSqlExpressionIsAFieldOfTheReportEngine(string selection, bool lost)
+    {
+        var report = new Majorsilence.Crystal.Model.ReportDefinition { Fields = [
+            new Majorsilence.Crystal.Model.Fields.DatabaseField { Name = "code", ColumnName = "code", TableName = "sales", DataType = "String" },
+            new Majorsilence.Crystal.Model.Fields.FormulaField { Name = "%Code", FormulaText = "{sales.code}", ResultType = "String" },
+            new Majorsilence.Crystal.Model.Fields.FormulaField { Name = "Part", FormulaText = "Left({%Code}, 1)", ResultType = "String" }] };
+        Assert.Equal(lost, ConvertedSelection.Lost(report, selection));
+    }
+
+    // These formulas run while the records are read, so only for the records that the selection keeps.
+    [Theory]
+    [InlineData("Sqr({sales.amount} * 10) = 10 Or Exp({sales.amount} - 30) = 1", "10 1 30 2")]
+    [InlineData("Sgn({sales.amount} - {?Limit}) = 1", "200 1")]
+    [InlineData("Not ({sales.city} = \"Oslo\")", "200 1")]
+    [InlineData("{sales.amount} < 100", "10 1 30 2")]
+    public async Task AFormulaOfTheReadPassRunsForTheSelectedRecords(string selection, string printed)
+    {
+        var doc = Script(Select(Plain.Value, selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        var (text, warnings) = await Print(doc, new { rows = Sales, parameters = Answers });
+        Assert.Equal(printed, text);
+        Assert.Empty(warnings);
+        if (selection.Contains('?'))
+        {
+            // An unanswered parameter lets every record through here too.
+            Assert.Equal("10 1 200 2 30 3", (await Print(doc, new { rows = Sales, parameters = Answers.Where(a => a.Key != "Limit").ToDictionary() })).Text);
+            return;
+        }
+        (text, warnings) = await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal(printed, text);
+        Assert.Empty(warnings);
+    }
+
+    // The main report prints a link to it. Its selection matters when someone opens it.
+    [Fact]
+    public async Task AnOnDemandSubreportStopsNothing()
+    {
+        var doc = Inside(Select(Plain.Value, "Not IsBig({?Limit})"));
+        doc = Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").FormatIndex!.Value), [new("OnDemand", "true")])));
+        var (text, _) = await Print(doc, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
+        Assert.Contains("Lines", text);
     }
 
     // The converter lets every record through while a parameter in the filter has no answer. The print names the parameter.

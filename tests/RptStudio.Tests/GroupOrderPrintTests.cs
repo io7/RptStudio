@@ -556,7 +556,7 @@ public sealed class GroupOrderPrintTests
     }
 
     // "Convert database NULL values to default" is the fifth byte of the report options.
-    private static byte[] ConvertNulls(byte[] report)
+    internal static byte[] ConvertNulls(byte[] report)
     {
         var payload = ParameterAuthoringTests.Payload(report);
         payload[TslvReader.ReadAll(payload).First(r => r.Tag == 352).StreamOffset + 12] = 96 ^ 1;

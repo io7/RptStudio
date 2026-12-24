@@ -44,7 +44,7 @@ internal static partial class PrintScripts
 
     internal static string? RecordSelection(ReportLayout layout)
     {
-        string? selection = layout.Selections.Record;
+        string? selection = Written(layout.Selections.Record);
         if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
         var match = NumericComparison().Match(selection);
         if (!match.Success) return selection;
@@ -52,6 +52,10 @@ internal static partial class PrintScripts
         return nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) is 1 or 2
             ? $"Not IsNull({{{field}}}) And ({selection})" : selection;
     }
+
+    // A selection of nothing but comments selects every record.
+    internal static string? Written(string? selection) =>
+        selection == null || ConvertedSelection.Operand(selection).Length == 0 ? null : selection;
 
     // The evaluator supplies both the print's clock and the owning document's saved clock.
     // A condition can reach either one through named formulas and custom functions.
@@ -106,10 +110,10 @@ internal static partial class PrintScripts
             PrintCrossTabFormats.BindFieldTables(definition, scope);
             definition.RecordSelectionFormula = RecordSelection(scope);
             definition.GroupSelectionFormula = scope.Selections.Group;
-            var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;
+            var savedFilter = Written(scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text);
             if (savedRows && !string.IsNullOrWhiteSpace(savedFilter))
                 definition.RecordSelectionFormula = string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)
-                    ? savedFilter : $"({definition.RecordSelectionFormula}) And ({savedFilter})";
+                    ? savedFilter : $"({ConvertedSelection.Operand(definition.RecordSelectionFormula)}) And ({ConvertedSelection.Operand(savedFilter)})";
             var fields = definition.Fields.OfType<FormulaField>().Where(f => scope.Formulas.ContainsKey(f.Name)).ToArray();
             var scripts = scope.Scripts.Where(s => s.Kind == "Formula field").ToLookup(s => s.Name, StringComparer.OrdinalIgnoreCase);
             foreach (var field in fields)
@@ -293,7 +297,11 @@ internal static partial class PrintScripts
         var pending = new Stack<string>(Roots(definition, scope, ""));
         while (pending.TryPop(out var name))
             if (scope.Formulas.TryGetValue(name, out var formula) && used.Add(name))
-                foreach (Match reference in FormulaReference().Matches(formula.Text)) pending.Push(reference.Groups[1].Value[1..]);
+                FormulaReferences.Rename(formula.Text, formula.Basic, reference =>
+                {
+                    if (reference.StartsWith('@')) pending.Push(reference[1..]);
+                    return null;
+                });
         return used;
     }
 

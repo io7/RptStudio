@@ -61,6 +61,7 @@ public sealed class NeighborTotalTests
     [InlineData("ToText(GroupNumber * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
     [InlineData("WhilePrintingRecords; if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
     [InlineData("if PreviousValue({ledger.id}) = 5 then formula = \"five\" & ToText(Sum({ledger.amount}), 0) else formula = \"no\"", "no no no five92 no no", "Basic")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum( // the {whole} (sum\n {ledger.amount}), 0)", "- 98 96 97 93 94")]
     // Words in a text or a comment are no totals, and an array has no records.
     [InlineData("if OnFirstRecord then \"Sum({ledger.id})\" else 'Sum(' & ToText(Previous({ledger.id}), 0) & \"){#Run}\" & ToText( Sum ( {ledger.amount} ), 0) // Sum(", "Sum({ledger.id}) Sum(6){#Run}92 Sum(4){#Run}92 Sum(5){#Run}92 Sum(1){#Run}92 Sum(2){#Run}92")]
     public async Task TheNeighborIsTheOneInThePrintedOrder(string formula, string printed, string syntax = "Crystal")
@@ -111,11 +112,42 @@ public sealed class NeighborTotalTests
         Assert.Empty(warnings);
     }
 
-    // The print pass still has no neighbor for a formula that another one calls, and the report engine no summary of
-    // the group before. The message names the formula.
+    // A formula can also name the one that reads the neighbor, and that one can have a place of its own.
     [Theory]
-    [InlineData("ToText({@Before} + 1, 0)", "@F: @Before: ")]
-    [InlineData("ToText({@Before} + Sum({ledger.amount}), 0)", "@F: @Before: ")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText({@Before} + 1, 0)", "- 7 5 6 2 3")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText({@Before} + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText({@Again} + Next({ledger.amount}), 0)", "- 86 34 10 21 ")]
+    [InlineData("ToText({@Place} * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
+    public async Task ACalledFormulaReadsThePrintedOrderToo(string formula, string printed)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Again", "Crystal", "Number", "{@Before}")));
+        doc = Formula(Open(doc.SetScript(new("", "Place", "Crystal", "Number", "GroupNumber"))), "Details", "F", "\"<F\" & (" + formula + ") & \">\"", 3000);
+        foreach (string? placed in new[] { null, "Before", "Place" })
+        {
+            var used = placed == null ? doc : Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(7000, 0, 3000, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
+            foreach (bool child in new[] { false, true })
+            {
+                var (text, warnings) = await Print(used, child);
+                // The last record has no next one, and the null ends the formula.
+                Assert.Equal(printed, Shown(text, "F"));
+                Assert.Empty(warnings);
+            }
+        }
+    }
+
+    // Its own total gives way to a formula that has the name already.
+    [Fact]
+    public async Task AFormulaWithTheNameOfATotalKeepsItsValue()
+    {
+        var doc = Formula(Grouped.Value, "Details", "RptStudioPrintedTotal1", "\"<R\" & {ledger.region} & \">\"", 0);
+        var (text, warnings) = await Print(Formula(doc, "Details", "F", "\"<F\" & ToText(GroupNumber + Sum({ledger.amount}), 0) & \">\"", 3000));
+        Assert.Equal("93 94 94 95 95 96", Shown(text, "F"));
+        Assert.Equal("East North North South South West", Shown(text, "R"));
+        Assert.Empty(warnings);
+    }
+
+    // The report engine has no summary of the group before. The message names the formula.
+    [Theory]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Total}), 0)", "@Total ")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + NthLargest(2, {ledger.amount}), 0)", "@F: ")]
     public async Task AValueThatIsNotKnownGivesAMessage(string formula, string name)

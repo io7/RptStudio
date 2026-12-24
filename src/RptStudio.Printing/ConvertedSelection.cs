@@ -30,10 +30,19 @@ internal static partial class ConvertedSelection
 
     // The constant True is left out as well, and keeps every record.
     private static bool LeftOut(ReportDefinition report, string selection) =>
-        Expression(selection) is var expression && !Filters(expression, report) && !expression.Equals("=True", StringComparison.OrdinalIgnoreCase);
+        Expression(report, selection) is var expression && !Filters(expression, report) && !expression.Equals("=True", StringComparison.OrdinalIgnoreCase);
 
-    private static string Expression(string formula, FormulaSyntax syntax = FormulaSyntax.Crystal) =>
-        FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", Syntax = syntax, FormulaText = QuotedText.Protect(formula, syntax == FormulaSyntax.Basic) }).Trim();
+    private static string Expression(ReportDefinition report, string formula, FormulaSyntax syntax = FormulaSyntax.Crystal)
+    {
+        bool basic = syntax == FormulaSyntax.Basic;
+        // In a report that converts nulls, the converter writes False for IsNull of a column. It does so only while it
+        // converts a report. A picture has no value to convert a null to.
+        if (report.ConvertDatabaseNulls)
+            formula = FormulaCalls.Replace(formula, basic, call => call.Name.Equals("IsNull", StringComparison.OrdinalIgnoreCase) &&
+                call.Arguments is [['{', not ('@' or '?' or '#' or '%'), .., '}'] column] && column.Contains('.') &&
+                !report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>().Any(i => i.FieldName.Equals(column[1..^1], StringComparison.OrdinalIgnoreCase)) ? "False" : null);
+        return FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", Syntax = syntax, FormulaText = QuotedText.Protect(formula, basic) }).Trim();
+    }
 
     /// <summary>Whether the converter makes a filter of a selection with this expression.</summary>
     private static bool Filters(string expression, ReportDefinition report) => expression.IndexOfAny(['=', '<', '>'], 1) > 0 ||
@@ -48,10 +57,10 @@ internal static partial class ConvertedSelection
     {
         if (report.RecordSelectionFormula is not { } selection || string.IsNullOrWhiteSpace(selection)) return;
         bool left = LeftOut(report, selection);
-        // The last operand of a selection is Boolean, so it can take the comparison. A comment can end the text.
-        if (left) report.RecordSelectionFormula = selection.TrimEnd().TrimEnd(';') + "\n = True";
+        // The last operand of a selection is Boolean, so it can take the comparison.
+        if (left) report.RecordSelectionFormula = Operand(selection) + " = True";
         if (!records) return;
-        string? problem = left && (Expression(selection) == Untranslated || LeftOut(report, report.RecordSelectionFormula!)) ? "" : Unknown(report, report.RecordSelectionFormula!, formulas: false);
+        string? problem = left && (Expression(report, selection) == Untranslated || LeftOut(report, report.RecordSelectionFormula!)) ? "" : Unknown(report, report.RecordSelectionFormula!, formulas: false);
         if (problem == null) return;
         // The print has a warning for this one.
         if (layout != null && PrintLateSelections.IsLate(layout, selection))
@@ -64,12 +73,15 @@ internal static partial class ConvertedSelection
         throw new ArgumentException($"RptStudio cannot apply this record selection{place}{reason}: {(written.Length > 300 ? written[..300] + "…" : written)}");
     }
 
+    /// <summary>A selection without the comments and semicolons that can end it, so that more can follow.</summary>
+    internal static string Operand(string selection) => FormulaCalls.WithoutComments(selection, false).Trim(';', ' ', '\t', '\r', '\n');
+
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
     private static string? Unknown(ReportDefinition report, string selection, bool formulas)
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
-        var expressions = new List<string> { Expression(selection) };
+        var expressions = new List<string> { Expression(report, selection) };
         var pending = new Queue<string>([selection]);
         while (pending.TryDequeue(out var text))
             foreach (string name in FormulaReference().Matches(text).Select(m => m.Groups[1].Value))
@@ -77,7 +89,7 @@ internal static partial class ConvertedSelection
                 {
                     read.Add(name, formula);
                     pending.Enqueue(formula.FormulaText);
-                    string expression = Expression(formula.FormulaText, formula.Syntax);
+                    string expression = Expression(report, formula.FormulaText, formula.Syntax);
                     if (formulas && expression == Untranslated && formula.FormulaText.Trim() is not ("" or "\"\"" or "''")) return $"RptStudio cannot read @{name} there.";
                     expressions.Add(expression);
                 }
@@ -109,7 +121,8 @@ internal static partial class ConvertedSelection
     [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]
     private static partial Regex OneField();
 
-    [GeneratedRegex("""\{@([^}]*)\}""")]
+    // The parser keeps an SQL expression as a formula named "%Code".
+    [GeneratedRegex("""\{@?((?<=@)[^}]*|%[^}]*)\}""")]
     private static partial Regex FormulaReference();
 
     // Skip texts, dates, numbers and the values of fields and parameters.

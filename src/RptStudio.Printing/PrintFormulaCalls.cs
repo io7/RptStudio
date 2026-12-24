@@ -26,9 +26,11 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             .Select(g => g.Key[1..]);
     }
 
-    // A placed formula explicitly assigned to the print pass can also be evaluated from another band.
+    // A placed formula explicitly assigned to the print pass can also be evaluated from another band, and so can one
+    // that reads a neighbor or GroupNumber: the report engine takes the neighbor from the order of the data.
     // Other placed formulas keep their existing read-time or ordered-value bindings.
-    internal static bool ExplicitPrintFormula(ReportFormula source) => source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase);
+    internal static bool ExplicitPrintFormula(ReportFormula source) =>
+        source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) || PrintedTotals.FollowsPrint(source);
 
     internal static string? ValueSource(ReportObject obj) => obj switch
     {
@@ -110,8 +112,8 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         if (check.Error != null) return $"{check.Error}";
         if (check.Identifiers.Any(id => id is "beforereadingrecords" or "whilereadingrecords"))
             return "a formula that a field calls at print time cannot use BeforeReadingRecords or WhileReadingRecords.";
-        if (check.Adjacent.Count != 0 || check.Groups.Count != 0)
-            return "print preview cannot give Previous, Next or GroupName values to a formula that a field calls.";
+        if (check.Groups.Count != 0)
+            return "print preview cannot give GroupName values to a formula that a field calls.";
         if (check.References.Any(r => r.After || r.Summary != null))
             return "print preview cannot give EvaluateAfter or summary values to a formula that a field calls.";
         return null;
@@ -124,7 +126,8 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         var closure = new List<FormulaEngine.Check>();
         foreach (var helper in Discover([own]))
         {
-            if (helper.Error != null) return own;
+            // A rule keeps its own evaluation when a formula that it calls reads a neighbor.
+            if (helper.Error != null || helper.Check.Adjacent.Count != 0) return own;
             closure.Add(helper.Check);
         }
         return closure.Count == 0 ? own : IncludeState(own, closure);
@@ -168,7 +171,7 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             var combined = IncludeState(own, closure.Select(h => h.Check)) with
             {
                 References = own.References.Concat(inputs).Where(r => !IsCall(r)).ToArray(),
-                // Only the print pass knows the neighbors, so the caller belongs to it and gets the message of UnsupportedCall.
+                // Only the print pass knows the neighbors, so the caller belongs to it and binds those of its callees.
                 Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray()
             };
             return new(combined, direct, closure.ToArray(), error);

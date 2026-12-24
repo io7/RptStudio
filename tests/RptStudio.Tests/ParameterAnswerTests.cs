@@ -56,6 +56,16 @@ public sealed class ParameterAnswerTests
         }
     }
 
+    // The test above cannot tell the two readings apart on a computer in UTC. There, only the kind of the time does.
+    [Theory]
+    [InlineData("2024-03-10T08:30:00Z")]
+    [InlineData("2024-03-10T08:30:00")]
+    public void ATimeWithZIsNoMoment(string answer)
+    {
+        var time = Assert.IsType<DateTime>(ParameterAnswer.Read("DateTime", answer));
+        Assert.Equal((new DateTime(2024, 3, 10, 8, 30, 0), DateTimeKind.Unspecified), (time, time.Kind));
+    }
+
     // A time with an offset is one moment. It prints in local time, as in the rows of the data.
     [Fact]
     public async Task ATimeWithAnOffsetIsLocalEverywhere()
@@ -99,10 +109,11 @@ public sealed class ParameterAnswerTests
     [Fact]
     public async Task ATextThatIsNoNumberIsNamed()
     {
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(Report("Currency", [("Currency", "{?P}")]), "abc", false));
-        Assert.Equal("Report formula '@F0' must return a number, and not 'abc'.", error.Message);
-        error = await Assert.ThrowsAsync<ArgumentException>(() => Print(Report("Currency", [("Currency", "{?P}")]), "abc", true));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(Report("Currency", [("Currency", "{?P}")]), "abc", true));
         Assert.Equal("The preview value for 'P' in 'Lines' must have type Float64.", error.Message);
-        Assert.Contains("'P'", Assert.Single((await Print(Report("Currency", [("String", "ToText({?P})")]), "abc", false)).Warnings));
+        // The main report prints it as an empty answer in every formula.
+        var (text, warnings) = await Print(Report("Currency", [("String", "ToText({?P})"), ("String", "\"\" & {?P}"), ("String", "WhileReadingRecords; ToText({?P})")]), "abc", false);
+        Assert.Equal("$0.00 $0.00 $0.00", text);
+        Assert.Contains("'P'", Assert.Single(warnings));
     }
 }

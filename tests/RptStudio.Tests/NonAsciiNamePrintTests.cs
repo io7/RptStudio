@@ -119,6 +119,15 @@ public sealed class NonAsciiNamePrintTests
         Assert.Equal("1.00 3.00 7.00", await Print(doc, "amount", "area"));
     }
 
+    // The text that spells a letter for the parser can be part of a name too.
+    [Fact]
+    public async Task ANameThatLooksSpelledKeepsItsValue()
+    {
+        var doc = Put(Formula(Sales("amount", "area"), "Beløp", "Number", "{sales.other} * 10"), "@Beløp");
+        doc = Put(Formula(doc, "Price~0041~", "Number", "{sales.other} * 100"), "@Price~0041~", 5000);
+        Assert.Equal("10.00 100.00 20.00 200.00 40.00 400.00", await Print(Formula(doc, "PriceA", "Number", "7"), "amount", "area"));
+    }
+
     [Fact]
     public async Task AParameterPrintsUnderItsName()
     {
