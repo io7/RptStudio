@@ -25,7 +25,7 @@ async function newReportFromSqlite() {
       label:table.name, table,
       description:table.columns.length === 1 ? '1 field' : table.columns.length+' fields'
     })), {
-      title:'Choose a table', placeHolder:schema.skipped
+      title:'Choose a table', ignoreFocusOut:true, placeHolder:schema.skipped
         ? 'Only supported tables are shown. The report saves field definitions only.'
         : 'The report saves the field definitions. Load rows in Print preview.'
     });
@@ -42,7 +42,7 @@ async function newReportFromSqlite() {
         for (const item of choices) item.picked = selectedFields.has(item);
       }
       fields = await vscode.window.showQuickPick(choices, {
-        title, canPickMany:true, placeHolder:'Choose up to 256 fields.' +
+        title, canPickMany:true, ignoreFocusOut:true, placeHolder:'Choose up to 256 fields.' +
           (skipped ? ' Hidden or unsupported columns omitted ('+skipped+').' : '')
       });
       if (!fields) return;

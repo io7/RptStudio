@@ -64,20 +64,21 @@ async function chooseServer() {
 }
 
 // The table, the column of values (the keys the report compares) and an optional column of labels.
+// ignoreFocusOut: see sql-server.js.
 async function chooseColumns(tables, source) {
   const table = await vscode.window.showQuickPick(tables, {
-    title:source+' · Choose a table', placeHolder:'Each distinct value becomes one row of the list.'
+    title:source+' · Choose a table', ignoreFocusOut:true, placeHolder:'Each distinct value becomes one row of the list.'
   });
   if (!table) return;
   const columns = table.table.columns.map(column => ({
     label:column.name, description:column.sqlType ? column.sqlType+' → '+column.type : column.type, column
   }));
   const value = await vscode.window.showQuickPick(columns, {
-    title:source+' · '+table.label+' · Values', placeHolder:'Choose the column of values: the keys that the report compares.'
+    title:source+' · '+table.label+' · Values', ignoreFocusOut:true, placeHolder:'Choose the column of values: the keys that the report compares.'
   });
   if (!value) return;
   const label = await vscode.window.showQuickPick([{label:'No labels', description:'Show the values only', column:null}, ...columns], {
-    title:source+' · '+table.label+' · Labels', placeHolder:'Choose the labels shown beside each value. The report saves values and labels, not the connection.'
+    title:source+' · '+table.label+' · Labels', ignoreFocusOut:true, placeHolder:'Choose the labels shown beside each value. The report saves values and labels, not the connection.'
   });
   if (!label) return;
   return {table:table.table, value:value.column, label:label.column};
