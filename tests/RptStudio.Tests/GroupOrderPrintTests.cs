@@ -291,35 +291,52 @@ public sealed class GroupOrderPrintTests
     }
 
     [Theory]
-    [InlineData(SectionType.GroupFooter, false)]
-    [InlineData(SectionType.GroupHeader, false)]
-    [InlineData(SectionType.GroupHeader, true)]
-    public async Task ATextNamesANumberThatKeepsItsOwnGroupAsAnOrdinaryGroup(SectionType section, bool alone)
+    [InlineData(SectionType.GroupFooter, false, "")]
+    [InlineData(SectionType.GroupHeader, false, "")]
+    [InlineData(SectionType.GroupHeader, true, "")]
+    [InlineData(SectionType.GroupHeader, true, " on {Print Date}")]
+    [InlineData(SectionType.Details, false, "")]
+    public async Task ATextNamesANumberThatKeepsItsOwnGroupAsAnOrdinaryGroup(SectionType section, bool alone, string after)
     {
         var ordinary = Report("ledger.id");
         var rows = Rows([("South", 1234, 10m), ("North", 5, 20m), ("North", 7, 30m)]);
         Assert.Equal(["Total for 5", "Total for 7", "Total for 1234"], await Texts(ordinary));
         Assert.Equal(["Total for Seven", "Total for 5", "Total for 1234"], await Texts(SetOrder(ordinary, "Specified", Named("Separate", Group("Seven", "Equal", "7")))));
 
-        async Task<string[]> Texts(byte[] file)
+        async Task<string[]> Texts(byte[] file) => (await PrintModel(file, rows, report =>
         {
-            var layout = ReportDocument.Open(file).Layout;
-            var report = RptParser.Parse(new MemoryStream(file)).Report!;
             var band = report.Sections.First(s => s.Type == section);
             // The converter writes a header with one text as a row of a table.
             if (alone) band.Objects.Clear();
-            band.Objects.Add(new TextObject { Name = "Total", Text = "Total for {Group #1 Name}", Bounds = new(alone || section == SectionType.GroupFooter ? 0 : 5000, 0, 4000, 240) });
-            var originals = new Dictionary<DataRow, JsonElement>();
-            var data = PrintData.Read(rows, report, originals);
-            var clock = PrintClock.Read();
-            var scripts = new Dictionary<ReportDefinition, HashSet<string>>();
-            var pending = PrintGroupOrders.Begin(report, layout, data, scripts);
-            PrintRecordFormulas.Apply(report, layout, data, originals, clock, scripts);
-            Assert.Empty(PrintGroupOrders.Finish(pending));
-            var printed = await ModelPrinter.RenderAsync(report, data, new HashSet<string>(), null, clock, layout);
-            return RunningTotalPrintTests.Lines(printed.Pdf).Select(l => l[(l.IndexOf(' ') + 1)..]).Where(l => l.Contains("Total for", StringComparison.Ordinal))
-                .Select(l => string.Join(' ', l[l.IndexOf("Total", StringComparison.Ordinal)..].Split(' ').Take(3))).ToArray();
-        }
+            band.Objects.Add(new TextObject { Name = "Total", Text = "Total for {Group #1 Name}" + after, Bounds = new(alone || section != SectionType.GroupHeader ? 0 : 5000, 0, 4000, 240) });
+        })).Where(l => l.Contains("Total for", StringComparison.Ordinal)).Select(l => string.Join(' ', l[l.IndexOf("Total", StringComparison.Ordinal)..].Split(' ').Take(3))).ToArray();
+    }
+
+    // Prints a report with an edit that RptStudio cannot write.
+    private static async Task<string[]> PrintModel(byte[] file, JsonElement rows, Action<ReportDefinition> edit)
+    {
+        var layout = ReportDocument.Open(file).Layout;
+        var report = RptParser.Parse(new MemoryStream(file)).Report!;
+        edit(report);
+        var originals = new Dictionary<DataRow, JsonElement>();
+        var data = PrintData.Read(rows, report, originals);
+        var clock = PrintClock.Read();
+        var scripts = new Dictionary<ReportDefinition, HashSet<string>>();
+        var pending = PrintGroupOrders.Begin(report, layout, data, scripts);
+        PrintRecordFormulas.Apply(report, layout, data, originals, clock, scripts);
+        Assert.Empty(PrintGroupOrders.Finish(pending));
+        var printed = await ModelPrinter.RenderAsync(report, data, new HashSet<string>(), null, clock, layout);
+        return RunningTotalPrintTests.Lines(printed.Pdf).Select(l => l[(l.IndexOf(' ') + 1)..]).ToArray();
+    }
+
+    [Fact]
+    public async Task ATopNInsideNamedGroupsRanksEachOfThem()
+    {
+        var report = SetOrder(ReportDocument.Open(Report()).InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount")), "Specified", Named("Separate", Group("North", "Equal", "South")));
+        // The named group North has the region South. The best id of the region North is another one.
+        var rows = Rows([("South", 1, 10m), ("South", 2, 20m), ("North", 3, 5m)]);
+        var lines = await PrintModel(report, rows, model => model.Groups[1].TopN = new() { Count = 1, TableName = "ledger", FieldName = "amount" });
+        Assert.Equal(["North", "2", "2.00", "20.00", "20.00", "North", "3", "3.00", "5.00", "5.00"], lines);
     }
 
     [Fact]
@@ -406,14 +423,27 @@ public sealed class GroupOrderPrintTests
     }
 
     [Fact]
-    public async Task AnInnerGroupInOriginalOrderStaysInItsNamedGroup()
+    public async Task OriginalOrderBesideNamedGroupsPrintsAscending()
     {
         var doc = ReportDocument.Open(Report());
-        var report = SetOrder(doc.InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount")), "Formula", new() { Formula = "crOriginalOrder" }, 1);
-        report = SetOrder(report, "Specified", Named("Separate", Group("North", "Equal", "South")));
+        var report = SetOrder(doc.InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount")), "Specified", Named("Separate", Group("North", "Equal", "South")));
         // The named group North has the region South. The region North has one record between its two.
-        var lines = await Lines(report, Rows([("South", 5, 10m), ("North", 7, 20m), ("South", 5, 30m)]));
-        Assert.Equal(["North", "5", "5.00", "5.00", "40.00", "40.00", "North", "7", "7.00", "20.00", "20.00"], lines);
+        var rows = Rows([("South", 5, 10m), ("North", 7, 20m), ("South", 5, 30m)]);
+        string[] expected = ["North", "5", "5.00", "5.00", "40.00", "40.00", "North", "7", "7.00", "20.00", "20.00"];
+        Assert.Equal(expected, await Lines(report, rows));
+        Assert.Equal(expected, await Lines(SetOrder(report, "Formula", new() { Formula = "crOriginalOrder" }, 1), rows,
+            "Group 2 ({ledger.id}) prints in ascending order: RptStudio cannot print the original order in a report with named groups."));
+    }
+
+    // The table has a column with the name of the group's formula, as the rows of a database have.
+    [Fact]
+    public async Task AFormulaWithTheNameOfAColumnKeepsItsOwnValues()
+    {
+        var doc = ReportDocument.Open(Script(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer), new("amount", TableColumnType.Decimal)]), "amount", "{ledger.amount}"));
+        var report = Script(doc.InsertGroup(new("", "@amount", "Ascending", "ledger.amount")), "amount", "If {ledger.amount} > 100 Then 1 Else 2");
+        report = SetOrder(report, "Specified", Named("Separate", Group("High", "Equal", "1")));
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { new { id = 1, amount = 5m }, new { id = 2, amount = 7m }, new { id = 3, amount = 150m } } });
+        Assert.Equal(["High", "150.00", "2", "12.00"], await Lines(report, rows));
     }
 
     [Fact]
@@ -619,26 +649,6 @@ public sealed class GroupOrderPrintTests
             return pdf.GetPages().SelectMany(p => p.Paths.Select(d => d.GetBoundingRectangle()).OfType<UglyToad.PdfPig.Core.PdfRectangle>())
                 .Where(r => r.Height > 20 && r.Height < 100).Select(r => FormattableString.Invariant($"{r.Left:0.0} {r.Bottom:0.0} {r.Width:0.0} {r.Height:0.0}")).ToArray();
         }
-    }
-
-    // A parameter that the subreport has in common with the main report has one value.
-    [Fact]
-    public async Task NamedGroupsInASubreportReadTheParameterOfTheMainReport()
-    {
-        var child = Script(WithKey(ReportDocument.CreateFromTable("ledger",
-            [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)])), "Band", "{ledger.amount}");
-        child = SetOrder(ReportDocument.Open(child).InsertGroup(new("", "@Band", "Ascending", "ledger.amount")), "Specified",
-            Named("Together", Group("Big", "Equal", "2"), Group("Small", "Equal", "1")));
-        child = Script(child, "Band", "If {ledger.amount} > {?Key} Then 2 Else 1");
-        var parent = ReportDocument.Open(WithKey(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer)])));
-        int header = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
-        var report = parent.InsertControl(new("", header, "Subreport", "Sub", new(0, 0, 9000, 300)) { Report = child, ReportName = "Sub.rpt" });
-        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
-        {
-            ["rows"] = Array.Empty<object>(), ["parameters"] = new { Key = 35 },
-            ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows(Records.Where(r => r.Region != null)).GetProperty("rows") }
-        });
-        Assert.Equal(["Big", "160.00", "Small", "60.00"], await Lines(report, rows));
     }
 
     [Fact]

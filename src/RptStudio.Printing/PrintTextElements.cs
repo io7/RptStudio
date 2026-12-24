@@ -130,11 +130,6 @@ internal sealed class PrintTextElements
         return styles;
     }
 
-    /// <summary>The value that the converter gives a text without formatted runs, with a caption for each group.</summary>
-    internal static string PlainText(TextObject text, ReportDefinition report, Func<GroupDefinition, string> caption) =>
-        FieldValue(null, text.Text, KnownFields(null, report), report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", caption(g))).ToDictionary(StringComparer.OrdinalIgnoreCase),
-            report.ReportComments, report.ReportTitle, ParameterNames(null, report), null, null);
-
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
     // culture (RdlCulture), so the whole rewrite runs in the invariant one.
     internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl) =>
@@ -264,7 +259,7 @@ internal sealed class PrintTextElements
     private static extern Func<string, string?> EmbeddedFormats(RdlConverter? _, TextObject text, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ResolveTextWithFieldRefs")]
     private static extern string FieldValue(RdlConverter? _, string text, Dictionary<string, string> fields, Dictionary<string, string> groups,
-        string comments, string title, Dictionary<string, string> parameters, Func<string, string?>? format, Func<string, string>? html);
+        string comments, string title, Dictionary<string, string> parameters, Func<string, string?> format, Func<string, string> html);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlValue")]
     private static extern string HtmlValue(RdlConverter? _, string expression);
 }

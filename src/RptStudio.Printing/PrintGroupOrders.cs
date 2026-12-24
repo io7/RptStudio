@@ -145,7 +145,7 @@ internal static partial class PrintGroupOrders
         };
     }
 
-    private static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => new()
+    internal static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => new()
     {
         Level = group.Level, TableName = table, FieldName = field, SortOrder = order, Condition = condition ?? group.Condition,
         RepeatGroupHeader = group.RepeatGroupHeader, KeepTogether = group.KeepTogether, TopN = group.TopN
@@ -158,13 +158,8 @@ internal static partial class PrintGroupOrders
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var pending = new List<Pending>();
-        var placements = new Dictionary<ReportDefinition, List<Placement>>();
-        Place(report, new(data.Parameters.ToDictionary(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), placements);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
         {
-            // The names are computed with the values of the main report.
-            bool Known(string parameter) => data.Parameters.TryGetValue(parameter, out var known) &&
-                placements[definition].All(p => !p.Linked.Contains(parameter) && Equals(p.Values.GetValueOrDefault(parameter), known));
             // A group without records does not print, so it needs no name.
             if (!scope.Tables.Any(t => t.Rows.Count > 0)) continue;
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
@@ -185,7 +180,7 @@ internal static partial class PrintGroupOrders
                 // A subreport gets its parameter values, and the formulas that read while it gets its records, when it prints.
                 var whileReading = reading?.GetValueOrDefault(scope.Layout)?.Columns.Values;
                 if (ReadTimeFormulas.ReadsPerChildInvocation(report, definition) && PrintGroupSelection.Dependencies(new(names), scope.Layout.Formulas, scope.Layout.Functions)
-                    .SelectMany(c => c.References).Any(r => r.Name.StartsWith('?') && !Known(r.Name[1..]) || whileReading?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true))
+                    .SelectMany(c => c.References).Any(r => r.Name.StartsWith('?') || whileReading?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true))
                 {
                     pending.Add(new(definition, scope.Layout, scope.Tables, i, group, "", "", null, 0, false, false,
                         "its named groups need a value that the main report gives the subreport."));
@@ -211,6 +206,12 @@ internal static partial class PrintGroupOrders
                     return helper;
                 }
             }
+            // The converter numbers the groups in the order of the records only where every group breaks on its value.
+            if (!pending.Any(p => p.Report == definition && p.Problem == null)) continue;
+            for (int i = 0; i < definition.Groups.Count; i++)
+                if (definition.Groups[i] is { SortOrder: GroupSortOrder.OriginalOrder } group)
+                    pending.Add(new(definition, scope.Layout, scope.Tables, i, group, "", "", null, 0, false, false,
+                        "RptStudio cannot print the original order in a report with named groups."));
         }
         return pending;
     }
@@ -239,12 +240,15 @@ internal static partial class PrintGroupOrders
             // A text that no group takes is its own name, so the name also separates and sorts those groups.
             string? value = item.Value != null ? Column(item.Value) : item.Separate ? name : null;
             // The value prints as the field itself does. The formula engine gives a whole number a decimal.
-            string field = Qualified(item.Original);
-            if (item.Value != null && field.StartsWith('@')) field = Column(item.Report.Fields.OfType<FormulaField>().First(f => ("@" + f.Name.TrimStart('@')).Equals(field, StringComparison.OrdinalIgnoreCase)).Name) ?? field;
+            string? field = Qualified(item.Original);
+            // A formula can have the name of a column. Only the column that holds its own values is its source.
+            if (item.Value != null && field.StartsWith('@'))
+                field = Column(item.Report.Fields.OfType<FormulaField>().First(f => ("@" + f.Name.TrimStart('@')).Equals(field, StringComparison.OrdinalIgnoreCase)).Name) is { } computed &&
+                    !computed.StartsWith('@') ? computed : null;
             foreach (var table in item.Value == null ? [] : item.Tables)
             {
                 if (table.Columns[value!] is not { } own) continue;
-                var source = PrintData.FindColumn(table, field);
+                var source = field == null ? null : PrintData.FindColumn(table, field);
                 if (source?.DataType != own.DataType) source = null;
                 foreach (DataRow row in table.Rows)
                     if (row.IsNull(own)) continue;
@@ -343,18 +347,6 @@ internal static partial class PrintGroupOrders
         if (groups.Length == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
-        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => RdlConverter.SubreportRdlName("", o.Name))
-            .SelectMany(n => new[] { n, n + "_NoRows" }).ToHashSet(StringComparer.Ordinal);
-        // A band that is written as a table row has no names of objects. Its texts are found by the value that the converter gives them.
-        var values = document.Descendants(ns + "Textbox").Elements(ns + "Value").ToLookup(v => v.Value, StringComparer.Ordinal);
-        var written = new HashSet<XElement>();
-        foreach (var text in report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Where(o => o.Text.Contains("{Group #", StringComparison.OrdinalIgnoreCase)))
-        {
-            string value = PrintTextElements.PlainText(text, report, g => PrintGroupNames.Caption(null, g)), captioned = PrintTextElements.PlainText(text, report, Caption);
-            // A text with only the name takes the format of its box below.
-            if (value == captioned || groups.Any(g => value == $"=Fields!{g.Group.FieldName}.Value")) continue;
-            foreach (var box in values[value].Where(written.Add).ToArray()) box.Value = captioned;
-        }
         foreach (var (group, index, named) in groups)
         {
             string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value", value = $"Fields!{named.Value}.Value";
@@ -383,8 +375,6 @@ internal static partial class PrintGroupOrders
                     new XElement(ns + "FilterValues", new XElement(ns + "FilterValue", "=" + named.Count.ToString(CultureInfo.InvariantCulture)))));
             }
             if (named.Own == null) continue;
-            foreach (var text in document.Descendants(ns + "Textbox").Where(b => texts.Contains((string?)b.Attribute("Name") ?? "")).Elements(ns + "Value"))
-                if (text.Value != "=" + name && !written.Contains(text)) text.Value = text.Value.Replace(name, Caption(group), StringComparison.Ordinal);
             string own = PrintGroupNames.Caption(null, named.Own);
             // A number or a date that keeps its own group prints in the format of the placed group name, like an ordinary group.
             foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == "=" + name))
