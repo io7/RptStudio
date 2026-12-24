@@ -50,7 +50,7 @@ internal sealed class ReportDefinitionPart
         if (control.Reference?.StartsWith('@') == true)
             return Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 0 &&
                 f.Name.Equals(control.Reference[1..], StringComparison.OrdinalIgnoreCase))?.ResultCode;
-        return ReportFields.ClockField(control.SpecialFieldSlot, control.Reference)?.Type ??
+        return ReportFields.SpecialFunction(control.SpecialFieldSlot, control.Reference)?.Type ??
             ReportFields.GridType(control.GridField) ?? DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type ??
             ReportFields.LinkSources.FirstOrDefault(f => f.Source.Equals(control.Reference, StringComparison.OrdinalIgnoreCase))?.Type;
     }

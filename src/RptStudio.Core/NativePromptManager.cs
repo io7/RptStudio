@@ -269,7 +269,7 @@ internal sealed class NativePromptManager
         "<Value xsi:type=\"DiscreteValue\" id=\"0\"><IsNull>false</IsNull><Description/>" +
         XmlSpans.Element("Value", DefaultText(d.Type, d.DefaultValue)) + "</Value>";
 
-    // A link parameter has no default values element, a hidden group, no limits and a nullable value.
+    // A link parameter has no default values element, a hidden group and no limits.
     private static string ParameterMeta(ParameterDefinition d, string id, string group, bool link = false) =>
         "<MetaObject xsi:type=\"CRMetaObject\" id=\"0\">" + XmlSpans.Element("ID", id) + XmlSpans.Element("Desc", d.Name) +
         "<Type>Parameter</Type><Properties>" +
@@ -284,7 +284,7 @@ internal sealed class NativePromptManager
 
     private static string GroupMeta(ParameterDefinition d, string group, bool withList, bool link = false)
     {
-        var values = PromptValues(d, link ? "true" : "false");
+        var values = PromptValues(d, link && NativeParameterRecord.LinkIsNullable(d.Type) ? "true" : "false");
         var prompt = new StringBuilder("<Prompt xsi:type=\"Prompt\" id=\"0\">");
         foreach (string field in PromptFields)
         {

@@ -84,10 +84,10 @@ internal static class EngineClient
             { Id = grid.Id, FormatIndex = grid.FormatIndex, Data = json, Measure = measure })).ConfigureAwait(false));
     }
 
-    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json)
+    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json, string? reportPath = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
-        return Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
+        return Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json, File = reportPath })).ConfigureAwait(false));
     }
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
@@ -101,9 +101,9 @@ internal static class EngineClient
         Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges,
-        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, CancellationToken token)
+        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, string? reportPath, CancellationToken token)
     {
-        var request = PrintRequest.ForReport(data, ranges, sqlitePath, useSavedRows, sqlServer);
+        var request = PrintRequest.ForReport(data, ranges, sqlitePath, useSavedRows, sqlServer, reportPath);
         return Deserialize<PrintSnapshot>(await RunAsync(report, request.Command, request.Payload, token).ConfigureAwait(false));
     }
 

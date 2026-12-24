@@ -75,11 +75,11 @@ public sealed partial class ReportDocument
         return part.Controls[index].Id;
     }
 
-    public FormulaPreview PreviewRow(string scope, string data)
+    public FormulaPreview PreviewRow(string scope, string data, string? reportPath = null)
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
-        var layout = PlacedReportClocks.Project(FindLayout(scope));
-        return FormulaEngine.Preview(layout, data, SavedAnswers(layout));
+        var layout = FindLayout(scope);
+        return FormulaEngine.Preview(layout, data, SavedAnswers(layout), reportPath);
     }
 
     private Dictionary<string, JsonElement>? SavedAnswers(ReportLayout layout)
@@ -121,12 +121,14 @@ public sealed partial class ReportDocument
         byte[] bytes = file.ToArray();
         using var design = new MemoryStream();
         ReportDefinitionPart part;
+        SummaryInformation? summary;
         try
         {
             using var input = new MemoryStream(bytes, writable: false);
             using var source = RootStorage.Open(input);
             if (LegacyArchive.Read(source) is { } legacy)
                 return new(bytes, null, new ReportLayout(0, []) { LegacyArchive = legacy });
+            summary = SummaryInformation.Read(source);
             using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
             int total = 0, count = 0, schemaBudget = ContentsCodec.MaxPayloadSize, pictureBudget = 32 * 1024 * 1024;
             part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget, ref pictureBudget, readDefinitions);
@@ -140,7 +142,7 @@ public sealed partial class ReportDocument
         if (!parsed.Success || parsed.Report is null || parsed.Report.Sections.Count == 0)
             throw new InvalidDataException("No supported report sections could be read.");
         DefaultPageMargins.Apply(parsed);
-        return new(bytes, part, ReportLayout.From(parsed.Report, part, readDefinitions));
+        return new(bytes, part, ReportLayout.From(parsed.Report, part, readDefinitions) with { Summary = summary });
     }
 
     public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) => PreviewCrossTab(id, data, (int?)measure);
@@ -237,6 +239,9 @@ public sealed partial class ReportDocument
         if (special == "Record Number" && band != "Details" &&
             !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
             throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
+        // Only these sections belong to one group. The number of a page's or the report's group has no example.
+        if (special == "Group Number" && !(band.StartsWith("Group ", StringComparison.Ordinal) || band == "Details" && layout.Groups.Count > 0))
+            throw new ArgumentException("Place Group Number in a group header, a group footer or the Details section of a grouped report.");
         return WriteContents(part, section.Insert(part, request));
     }
 

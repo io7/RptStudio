@@ -74,8 +74,10 @@ public sealed class SavedRowsTests
         using var data = JsonDocument.Parse(result.RefreshedData!);
         var input = data.RootElement;
         Assert.Equal("2026-02-10", input.GetProperty("reportDate").GetString());
-        Assert.Equal(["reportDate", "reportTime", "parameters", "subreportParameters", "subreports", "rows"],
+        Assert.Equal(["reportDate", "reportTime", "parameters", "subreportParameters", "dataDate", "dataTime", "subreports", "rows"],
             input.EnumerateObject().Select(p => p.Name));
+        // The report does not say when Crystal read them.
+        Assert.Equal((JsonValueKind.Null, JsonValueKind.Null), (input.GetProperty("dataDate").ValueKind, input.GetProperty("dataTime").ValueKind));
         Assert.Empty(input.GetProperty("subreportParameters").GetProperty("/7").EnumerateObject());
         Assert.Equal("15:23:11", input.GetProperty("reportTime").GetString());
         Assert.Empty(input.GetProperty("parameters").EnumerateObject());

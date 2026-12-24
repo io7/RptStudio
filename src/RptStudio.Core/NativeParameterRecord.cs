@@ -344,10 +344,11 @@ internal sealed class NativeParameterRecord
     }
 
     /// <summary>
-    /// The definition SP40 adds to a subreport when a link creates its parameter: the name doubles as the prompt text,
-    /// the word after it marks the link, the value is nullable and the unused limits hold the type's extremes. Read from
-    /// SP40's <c>Pm-customer.customer_id</c> (Number, the Meridian customer statement) and <c>Pm-?U_Link</c> (String,
-    /// a report linked in SP40). Other types have no SP40 example.
+    /// The definition Crystal adds to a subreport when a link creates its parameter: the name doubles as the prompt text
+    /// and the word after it marks the link. A Number or String value is nullable and the unused limits hold the type's
+    /// extremes, read from SP40's <c>Pm-customer.customer_id</c> (Number, the Meridian customer statement) and
+    /// <c>Pm-?U_Link</c> (String, a report linked in SP40). A Boolean, Date or DateTime value has the form the Crystal
+    /// designer stores: not nullable, no limits or bounds, and a Boolean lists false and true. Currency and Time have no example.
     /// </summary>
     internal static NativeParameterRecord CreateLink(string name, string type, int id, string link)
     {
@@ -355,14 +356,21 @@ internal sealed class NativeParameterRecord
         {
             "Number" => ((double)float.MaxValue, (double)-float.MaxValue),
             "String" => (ParameterDefinition.MaxTextLength, 0d),
-            _ => throw new ArgumentException("A subreport link parameter takes a Number or String value.")
+            "Boolean" or "Date" or "DateTime" => (0d, 0d),
+            _ => throw new ArgumentException("A subreport link parameter takes a Number, String, Boolean, Date or DateTime value.")
         };
-        var definition = new ParameterDefinition { Name = name, Type = type, PromptText = name }.Normalize();
+        bool nullable = LinkIsNullable(type);
+        var definition = new ParameterDefinition { Name = name, Type = type, PromptText = name,
+            Values = type == "Boolean" ? [new("false"), new("true")] : [] }.Normalize();
         var context = Context.New(id, link);
-        var (parts, head) = Build(definition, context with { Fixed = [0, 1], Flags = [1, .. context.Flags.Skip(1)] });
+        var (parts, head) = Build(definition, context with { Fixed = [0, 1], Flags = [nullable ? 1 : 0, .. context.Flags.Skip(1)] });
         parts[Field.Limits] = [.. UInt16(0), .. Double(max), .. Double(min)];
-        return new(parts, head) { Type = type, Id = id, Link = link, Definition = definition, Nullable = true };
+        // An ordinary Date or DateTime parameter stores a zero day here.
+        parts[Field.Bounds] = Enumerable.Repeat((byte)0xff, 32).ToArray();
+        return new(parts, head) { Type = type, Id = id, Link = link, Definition = definition, Nullable = nullable };
     }
+
+    internal static bool LinkIsNullable(string type) => type is "Number" or "String";
 
     /// <summary>
     /// Rewrite the fields whose meaning differs between two definitions. Every other field keeps its stored bytes,

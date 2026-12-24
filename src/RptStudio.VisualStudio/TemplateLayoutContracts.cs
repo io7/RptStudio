@@ -356,6 +356,7 @@ internal sealed class TemplateLinkField
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public byte Type { get; set; }
     [DataMember] public byte ParameterType { get; set; }
+    [DataMember] public bool CreatesParameter { get; set; }
 }
 
 [DataContract]

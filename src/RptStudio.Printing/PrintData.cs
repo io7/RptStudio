@@ -56,6 +56,8 @@ internal static class PrintData
             {
                 case "reportDate":
                 case "reportTime": // Read once for the whole printed report.
+                case "dataDate":
+                case "dataTime":
                 case "parameters": // Applied after reading the native saved values.
                     break;
                 case "subreportParameters":

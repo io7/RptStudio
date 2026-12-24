@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -19,12 +20,13 @@ namespace RptStudio.Printing;
 // become a column. The same name gives it one.
 internal sealed class PrintSpecialFields : IDisposable
 {
-    private sealed record Alias(string Name, string Value, string Expression, bool CountsRecords);
+    private sealed record Alias(string Name, string Value, string Expression, bool CountsRecords, bool CountsGroups);
 
-    private const int LongestName = 17; // Modification Date
+    private const int LongestName = 24; // Record Selection Formula
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
+    private readonly List<(FormulaField Field, string Text)> constants = [];
     // The names of all reports in the print. One pass replaces the temporary names in every one.
     private readonly HashSet<string> used;
     private readonly RdlConverter converter = new();
@@ -44,7 +46,7 @@ internal sealed class PrintSpecialFields : IDisposable
             .Select(n => n.TrimStart('@', '#', '?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    internal static bool IsName(string source) => Expression(null, source, null, null) != null;
+    internal static bool IsName(string source) => Expression(null, source, null, null) != null || SpecialFieldFunction.FindAdded(source) != null;
 
     internal void Mark(ReportDefinition report, ReportLayout layout, DateTime printed)
     {
@@ -64,12 +66,26 @@ internal sealed class PrintSpecialFields : IDisposable
                     Replace(section, index, new FieldObject
                     {
                         Name = field.Name, Bounds = field.Bounds, Format = field.Format,
-                        FieldName = "@" + Add(report, source, IsDate(source) && field.Format.FormatString != null ? "Globals!ExecutionTime" : null),
+                        // A field whose stored declaration is damaged comes here with its name alone.
+                        FieldName = "@" + Add(report, source, Value(source, layout, printed, field.Format.FormatString, addedOnly: true) ??
+                            (IsDate(source) && field.Format.FormatString != null ? "Globals!ExecutionTime" : null)),
                         SuppressOverride = field.SuppressOverride, SuppressFormula = field.SuppressFormula
                     });
         }
 
-        bool Renamed(string source) => shared.Contains(source) || Moment(source, layout, printed, null) != null;
+        // The converter edits a formula's text before it reads it, also inside quoted text: "1. Sales" loses its period.
+        // So the text of a placed field takes the same way around it as a field in text.
+        foreach (var field in report.Fields.OfType<FormulaField>())
+            if (field.ResultType == "String" && layout.ConstantFormulas.TryGetValue(field.Name, out string? function))
+            {
+                constants.Add((field, field.FormulaText));
+                string value = NextValue(), text = ConstantText(function, layout);
+                aliases.Add(new(value, value, Literal(null, text), false, false));
+                // The converter writes Crystal's tab stops where it finds a tab in the formula.
+                field.FormulaText = "\"" + value + "\"" + (text.Contains('\t') ? " // Chr(9)" : "");
+            }
+
+        bool Renamed(string source) => shared.Contains(source) || Value(source, layout, printed, null) != null || IsGroupNumber(source);
         // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.
         foreach (var section in report.Sections)
             for (int i = 0; i < section.Objects.Count; i++)
@@ -83,19 +99,30 @@ internal sealed class PrintSpecialFields : IDisposable
                 {
                     if (!Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
-                    string? format = IsDate(source) ? EmbeddedFormats(null, text, report)(source) : null;
-                    return names[source] = "@" + Add(report, source, Moment(source, layout, printed, format) ??
+                    string? format = IsDate(source) ? StoredFormats(text, report)(source) : null;
+                    return names[source] = "@" + Add(report, source, Value(source, layout, printed, format) ??
                         (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(source, Fits()));
                 });
                 if (!ReferenceEquals(renamed, text)) Replace(section, i, renamed);
             }
     }
 
-    // The converter prints the engine's clock for the date of the print and of the last save. A placed
-    // field has its own evaluation (see PlacedReportClocks), and a field in text takes its value here.
-    // The data is read during the print, so its date and time stay the engine's.
-    internal static string? Moment(string source, ReportLayout layout, DateTime printed, string? format)
+    internal static bool IsGroupNumber(string source) => source.Equals("Group Number", StringComparison.OrdinalIgnoreCase);
+
+    // The converter prints the engine's clock for every date of the print, the data and the last save, and it
+    // does not know the values of the file. A placed field has its own evaluation (see PlacedSpecialFields),
+    // and a field in text takes its value here.
+    internal static string? Value(string source, ReportLayout layout, DateTime printed, string? format, bool addedOnly = false)
     {
+        if (SpecialFieldFunction.FindAdded(source) is { } added)
+            return (layout.SpecialValues?.Constant(added.Name) ?? (added.Name == "RecordSelection" ? ConstantText(added.Name, layout) : null)) switch
+            {
+                DateOnly day => At(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00", format ?? "d"),
+                TimeOnly time => At("2000-01-01 " + time.ToString("HH:mm:ss", CultureInfo.InvariantCulture), format ?? "T"),
+                string text => Literal(null, text),
+                _ => null
+            };
+        if (addedOnly) return null;
         string? moment = source.ToLowerInvariant() switch
         {
             "print date" or "print time" => printed.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
@@ -103,13 +130,32 @@ internal sealed class PrintSpecialFields : IDisposable
                 PrintDateAndTime.From(clock) is { Date: { } date, Time: { } time } => date + " " + time,
             _ => null
         };
-        return moment == null ? null : Formatted($"{RdlType}.At(\"{moment}\")", format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
+        return moment == null ? null : At(moment, format ?? (source.EndsWith("date", StringComparison.OrdinalIgnoreCase) ? "d" : "T"));
+
+        static string At(string moment, string format) => Formatted($"{RdlType}.At(\"{moment}\")", format);
     }
+
+    private static string ConstantText(string function, ReportLayout layout) =>
+        function == "RecordSelection" ? layout.Selections.Record ?? "" : layout.SpecialValues?.Constant(function) as string ?? "";
+
+    // The formats of the fields in a text. The converter reads a date's stored format only for a date that it knows.
+    internal static Func<string, string?> StoredFormats(TextObject text, ReportDefinition report)
+    {
+        var (known, added) = (EmbeddedFormats(null, text, report), EmbeddedFormats(null, text, addedDates));
+        return reference => SpecialFieldFunction.FindAdded(reference) == null ? known(reference) : added(reference);
+    }
+
+    private static readonly ReportDefinition addedDates = new()
+    {
+        // The converter reads no format for a time, only the date format beside it.
+        Fields = [.. SpecialFieldFunction.Added.Where(name => SpecialFieldFunction.FindAdded(name)!.Value.Type == 9)
+            .Select(name => new FormulaField { Name = name, ResultType = "Date" })]
+    };
 
     private static string Formatted(string value, string format) => $"Format({value}, \"{format.Replace("\"", "\"\"")}\")";
 
     private static bool IsDate(string source) => source.ToLowerInvariant() is
-        "print date" or "data date" or "modification date" or "print time" or "data time" or "modification time";
+        "print date" or "data date" or "modification date" or "print time" or "data time" or "modification time" or "file creation date";
 
     private void Replace(Section band, int index, ReportObject replacement)
     {
@@ -130,18 +176,22 @@ internal sealed class PrintSpecialFields : IDisposable
         }
     }
 
+    private string NextValue() => prefix + aliases.Count.ToString(CultureInfo.InvariantCulture) + "_";
+
     private string Add(ReportDefinition report, string source, string? expression, string? name = null)
     {
-        string value = prefix + aliases.Count.ToString(CultureInfo.InvariantCulture);
+        string value = NextValue();
         name ??= value;
-        expression ??= Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
+        // The number depends on the section that the converter puts the text in. Rewrite reads it there.
+        bool counted = IsGroupNumber(source);
+        expression ??= counted ? "" : Expression(null, source, report.ReportComments, report.ReportTitle)![1..];
         bool counts = expression.Contains("RowNumber(", StringComparison.Ordinal);
         // The converter keeps a formula that reads no data in its page band and moves one that counts
         // records into the table, as it does with the special fields themselves.
         var field = new FormulaField { Name = name, FormulaText = counts ? "Record Number" : "\"" + value + "\"" };
         report.Fields.Add(field);
         fields.Add((report, field));
-        aliases.Add(new(name, value, expression, counts));
+        aliases.Add(new(name, value, expression, counts, counted));
         return name;
     }
 
@@ -164,22 +214,25 @@ internal sealed class PrintSpecialFields : IDisposable
             foreach (var alias in aliases)
             {
                 if (!text.Value.Contains(alias.Name, StringComparison.Ordinal) && !text.Value.Contains(alias.Value, StringComparison.Ordinal)) continue;
-                string field = "Fields!" + alias.Name + ".Value", literal = "(\"" + alias.Value + "\")", unread = "{@" + alias.Name + "}";
+                string expression = alias.CountsGroups ? "CStr(" + PrintGroupNumbers.At(text.Parent!) + ")" : alias.Expression;
+                string field = "Fields!" + alias.Name + ".Value", literal = "\"" + alias.Value + "\"", unread = "{@" + alias.Name + "}";
+                if ((alias.CountsRecords || alias.CountsGroups) && text.Parent!.Ancestors(ns + "Textbox").FirstOrDefault()?.Attribute("Name") is { } box) counters.Add(box.Value + "_NoRows");
                 // The converter writes the text in some cells of a group footer as it stands, with the field's name in it.
                 if (text.Value.Contains(unread, StringComparison.Ordinal))
                 {
                     if (!text.Value.StartsWith('=')) text.Value = "=\"" + text.Value.Replace("\"", "\"\"") + "\"";
-                    text.Value = text.Value.Replace(unread, "\" & " + alias.Expression + " & \"", StringComparison.Ordinal);
+                    text.Value = text.Value.Replace(unread, "\" & " + expression + " & \"", StringComparison.Ordinal);
                 }
                 // Beside other text the converter guards a field against null. A special field always has a value.
+                // The parentheses of a call stay.
+                text.Value = Regex.Replace(text.Value, @"(?<!\w)\(" + literal + @"\)", literal);
                 foreach (string part in new[] { field, literal })
                     text.Value = text.Value.Replace($"IIf(IsNothing({part}), \"\", {part})", part, StringComparison.Ordinal);
                 if (!text.Value.Contains(field, StringComparison.Ordinal) && !text.Value.Contains(literal, StringComparison.Ordinal)) continue;
-                if (alias.CountsRecords && text.Parent!.Ancestors(ns + "Textbox").FirstOrDefault()?.Attribute("Name") is { } box) counters.Add(box.Value + "_NoRows");
-                text.Value = text.Value == "=" + field || text.Value == "=" + literal ? "=" + alias.Expression
-                    : text.Value.Replace(field, alias.Expression, StringComparison.Ordinal).Replace(literal, alias.Expression, StringComparison.Ordinal);
+                text.Value = text.Value == "=" + field || text.Value == "=" + literal ? "=" + expression
+                    : text.Value.Replace(field, expression, StringComparison.Ordinal).Replace(literal, expression, StringComparison.Ordinal);
             }
-        // The copy of a row for an empty result has no record to count. The converter leaves its number out.
+        // The copy of a row for an empty result has no record or group to count. The converter leaves its number out.
         foreach (var box in doc.Descendants(ns + "Textbox").Where(b => (string?)b.Attribute("Name") is { } name && counters.Contains(name)))
             box.SetElementValue(ns + "Value", "");
         return doc.ToString(SaveOptions.DisableFormatting);
@@ -189,8 +242,11 @@ internal sealed class PrintSpecialFields : IDisposable
     {
         foreach (var (band, index, original) in objects) band.Objects[index] = original;
         foreach (var (report, field) in fields) report.Fields.Remove(field);
+        foreach (var (field, text) in constants) field.FormulaText = text;
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "QuoteLiteral")]
+    private static extern string Literal(RdlConverter? _, string text);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SpecialFieldExpression")]
     private static extern string? Expression(RdlConverter? _, string source, string? comments, string? title);
     // The text itself, or its lines as texts of their own.

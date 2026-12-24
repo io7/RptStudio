@@ -37,17 +37,21 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     }
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
+    /// <param name="reportPath">The path of the file that the template came from, for the File Path and Name field.</param>
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
-        bool useSavedRows = false, bool applySavedSelection = false)
+        bool useSavedRows = false, bool applySavedSelection = false, string? reportPath = null)
     {
         PrintData.CheckInputSize(data);
-        return await RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection);
+        return await RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection, reportPath: reportPath);
     }
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,
-        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true)
+        TablePrintInput.PreparedDataSet? preparedDataSet = null, bool declaredColumns = false, bool mainReport = true,
+        DataClock? dataRead = null, string? reportPath = null)
     {
+        var started = DateTime.Now;
+        var read = useSavedRows ? default : sqlitePath != null ? DataClock.At(started) : dataRead ?? DataClock.Read(data, started);
         using var input = new MemoryStream(template, writable: false);
         ReportDocument.CheckFileSize(input.Length);
         // Opening the design checks the stored pictures against their limits. The parser loads them as they are.
@@ -56,7 +60,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
         // A subreport printed on its own keeps the page its storage gives it.
         if (mainReport) DefaultPageMargins.Apply(parsed);
-        var layout = PlacedReportClocks.ForPrinting(opened, parsed.Report);
+        var values = new SpecialFieldValues(read, opened.Summary, reportPath);
+        var layout = PlacedSpecialFields.ForPrinting(opened, parsed.Report, mainReport ? values : values.ForSubreport());
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
@@ -67,7 +72,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
-            : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures);
+            : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures, read);
         if (refreshed != null) data = refreshed.RootElement;
         using var dataSetPayload = preparedDataSet?.EncodeFor(parsed.Report);
         if (dataSetPayload != null) data = dataSetPayload.RootElement;
@@ -80,7 +85,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
         string guide = PrintData.Describe(parsed.Report);
-        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
+        // An on-demand subreport is given only this start, and must find the same moment for its rows.
+        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock, started);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var prompts = layout.Inputs?.Prompts;
         var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
@@ -104,7 +110,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
-        return result with { Warnings = [.. unlisted, .. result.Warnings, .. pictureWarnings, .. missing], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. unlisted, .. result.Warnings, .. pictureWarnings, .. missing, .. PlacedSpecialFields.Warnings(layout)], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 

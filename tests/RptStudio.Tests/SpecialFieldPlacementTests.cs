@@ -16,16 +16,17 @@ namespace RptStudio.Tests;
 [InvariantCulture]
 public sealed class SpecialFieldPlacementTests
 {
-    private static byte[] Sample(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
-    private static readonly string[] Added = ["Record Number", "Report Comments", "Total Page Count"];
+    internal static byte[] Sample(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
+    private static readonly string[] Added = ["Record Number", "Report Comments", "Total Page Count", "Data Date", "Data Time", "Group Number",
+        "Record Selection Formula", "File Path and Name", "File Author", "File Creation Date"];
 
-    private static IEnumerable<string> Specials(ReportLayout layout) =>
+    internal static IEnumerable<string> Specials(ReportLayout layout) =>
         layout.ReportFields.Where(f => f.Kind == "Special").Select(f => f.Source);
 
-    private static int Section(ReportLayout layout, string name) =>
+    internal static int Section(ReportLayout layout, string name) =>
         layout.Sections.Select((s, i) => (s.Name, Index: i)).First(s => s.Name == name).Index;
 
-    private static byte[] Place(byte[] report, string scope, string section, string source, ObjectBounds bounds, string? name = null)
+    internal static byte[] Place(byte[] report, string scope, string section, string source, ObjectBounds bounds, string? name = null)
     {
         var document = ReportDocument.Open(report);
         var layout = scope.Length == 0 ? document.Layout : document.Layout.Subreports.Single(s => s.Id == scope).Layout;
@@ -57,7 +58,7 @@ public sealed class SpecialFieldPlacementTests
     }
 
     // The placement's name, pool and two copies of the slot, checked against the declaration in that slot.
-    private static void AssertNativePlacement(byte[] report, string scope, string name, string source, byte code)
+    internal static void AssertNativePlacement(byte[] report, string scope, string name, string source, byte code)
     {
         var records = TslvReader.ReadAll(ContentsCodec.Decode(StreamBytes(report, scope)));
         var placed = Assert.Single(records, r => r.Tag == 159 && r.ParseChildren()[0].ReadMutf8String(16, out _) == name);
@@ -81,11 +82,6 @@ public sealed class SpecialFieldPlacementTests
         Assert.Contains("Record Number", child);
         Assert.DoesNotContain("Total Page Count", child);
         Assert.DoesNotContain("Report Comments", child);
-
-        // Crystal declares these too. RptStudio has no right value, or no stored name, for them yet.
-        foreach (var source in new[] { "Data Date", "Data Time", "Group Number", "Record Selection Formula",
-            "Group Selection Formula", "File Path and Name", "File Author", "File Creation Date" })
-            Assert.DoesNotContain(source, Specials(stored));
     }
 
     [Fact]
@@ -238,7 +234,7 @@ public sealed class SpecialFieldPlacementTests
     }
 
     // The report has one text object with two occurrences of customer.account_code. Name the special fields there instead.
-    private static byte[] TextWith(params string[] names)
+    internal static byte[] TextWith(params string[] names)
     {
         byte[] file = Sample("MixedTextFields.rpt");
         return ReplaceContents(file, "", contents =>

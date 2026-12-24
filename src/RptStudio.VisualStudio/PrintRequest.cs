@@ -22,11 +22,11 @@ internal sealed class PrintRequest
     internal byte[] Payload { get; }
 
     internal static PrintRequest ForReport(string data, Dictionary<string, PrintInterval[]> ranges,
-        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer)
+        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, string? reportPath = null)
     {
         byte[] json = Encoding.UTF8.GetBytes(data);
         if (json.Length > MaxDataBytes) throw new ArgumentException("Choose up to 8 MiB of preview data.");
-        if (sqlServer == null && sqlitePath == null && !useSavedRows && ranges.Count == 0)
+        if (sqlServer == null && sqlitePath == null && !useSavedRows && ranges.Count == 0 && reportPath == null)
             return new("print-report", json);
         using var request = new MemoryStream();
         Write(request, "{\"ranges\":");
@@ -42,6 +42,12 @@ internal sealed class PrintRequest
         {
             Write(request, ",\"path\":");
             Write(request, Serialize(sqlitePath));
+        }
+        if (reportPath != null)
+        {
+            // The File Path and Name field prints it.
+            Write(request, ",\"file\":");
+            Write(request, Serialize(reportPath));
         }
         Write(request, ",\"data\":");
         Write(request, json);

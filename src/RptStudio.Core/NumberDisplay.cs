@@ -222,6 +222,8 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         return formats.Length switch { 1 => formats[0], 2 => formats[type == 7 ? 0 : 1], _ => null };
     }
 
+    internal string? StoredPattern(ObjectFormat format) => Apply(format with { FormatString = format.FormatString ?? DefaultPattern }).FormatString;
+
     internal ObjectFormat Apply(ObjectFormat format)
     {
         if (SystemDecimals is not { } decimals || decimals == Decimals || format.FormatString == null) return format;

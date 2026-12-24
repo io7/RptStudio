@@ -43,7 +43,7 @@ internal static class PrintCommands
         var request = p.Request(EditorProtocol.ServerLimit);
         var template = p.Template();
         var sql = request.Change<SqlServerPrint>();
-        p.Json(await SqlServerReportSource.PrintAsync(template, sql.Selection, sql.Data, sql.Ranges));
+        p.Json(await SqlServerReportSource.PrintAsync(template, sql.Selection, sql.Data, sql.Ranges, sql.File));
     }
 
     internal static Task Report(EditorProtocol p) => Print(p, Source.Rows);
@@ -60,18 +60,23 @@ internal static class PrintCommands
         if (LegacyArchive.IsArchive(template)) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
         var data = request.Read<JsonElement>();
         JsonElement ranges = default;
-        string? sqlitePath = null;
+        string? sqlitePath = null, reportPath = null;
         if (source != Source.Rows)
         {
             bool sqlite = source == Source.Sqlite;
-            if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != (sqlite ? 3 : 2) ||
-                !data.TryGetProperty("ranges", out ranges) || !data.TryGetProperty("data", out var rows))
+            // The editor can name the report's own file beside the data.
+            JsonElement file = default;
+            bool named = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("file", out file);
+            if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != (sqlite ? 3 : 2) + (named ? 1 : 0) ||
+                !data.TryGetProperty("ranges", out ranges) || !data.TryGetProperty("data", out var rows) ||
+                named && file.ValueKind != JsonValueKind.String)
                 throw new InvalidDataException("Expected preview data and edited ranges.");
+            if (named) reportPath = file.GetString();
             if (sqlite)
                 sqlitePath = data.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
                     ? path.GetString()! : throw new InvalidDataException("Choose a local SQLite database.");
             data = rows;
         }
-        p.Json(await PrintedReport.RenderAsync(template, data, ranges, sqlitePath, useSavedRows: source == Source.Saved));
+        p.Json(await PrintedReport.RenderAsync(template, data, ranges, sqlitePath, useSavedRows: source == Source.Saved, reportPath: reportPath));
     }
 }
