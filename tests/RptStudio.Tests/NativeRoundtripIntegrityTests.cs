@@ -573,31 +573,29 @@ public sealed class NativeRoundtripIntegrityTests
             Name = "ChildCode", Type = "String", PromptText = "Child code", DefaultValue = "K7P2-R9T1"
         }));
 
-        // Find a replacement DefaultValue that leaves Subdocument 1/Contents byte-identical (same compressed PromptManager slot length).
-        static byte[] EditDefaultWithIdenticalContents(byte[] baseline, string scope, string paramName)
+        // Contents holds the compressed length of PromptManager, so only an edit that keeps that length leaves it as it is.
+        // The random IDs of a parameter move the length a little from run to run, and some runs had no value with the length
+        // of a given one. These candidates have only a few lengths, so two of the first ones always share one.
+        static byte[] WithDefault(byte[] file, string value)
         {
-            string contentsPath = scope.Length == 0 ? "Contents" : "Subdocument 1/Contents";
-            string promptPath = scope.Length == 0 ? "PromptManager" : "Subdocument 1/PromptManager";
-            byte[] baseContents = StreamBytes(baseline, contentsPath);
-            byte[] basePrompt = StreamBytes(baseline, promptPath);
-            var doc = ReportDocument.Open(baseline);
-            var layout = scope.Length == 0 ? doc.Layout : doc.Layout.Subreports[0].Layout;
-            var def = layout.ParameterDefinitions!.Single(p => p.Definition.Name == paramName).Definition;
-            for (int i = 0; i < 256; i++)
-            {
-                string candidate = $"K7P2-R{(char)('A' + (i / 10) % 26)}{(char)('A' + (i / 26) % 26)}{i % 10}";
-                if (candidate == def.DefaultValue) continue;
-                byte[] edited = doc.SetParameter(new(scope, "Edit", Name: paramName, Definition: def with { DefaultValue = candidate }));
-                if (baseContents.AsSpan().SequenceEqual(StreamBytes(edited, contentsPath)) &&
-                    !basePrompt.AsSpan().SequenceEqual(StreamBytes(edited, promptPath)))
-                    return edited;
-            }
-            throw new InvalidOperationException("Could not find a same-compressed-length PromptManager edit.");
+            var doc = ReportDocument.Open(file);
+            var definition = doc.Layout.Subreports[0].Layout.ParameterDefinitions!.Single(p => p.Definition.Name == "ChildCode").Definition;
+            return doc.SetParameter(new("/1", "Edit", Name: "ChildCode", Definition: definition with { DefaultValue = value }));
+        }
+        string[] pair = Enumerable.Range(0, 40).Select(i => $"K7P2-R{(char)('A' + i / 10)}A{i % 10}")
+            .GroupBy(value => StreamBytes(WithDefault(withParam, value), "Subdocument 1/PromptManager").Length).First(g => g.Count() > 1).Take(2).ToArray();
+        withParam = WithDefault(withParam, pair[0]);
+        byte[] EditPromptOnly(byte[] baseline)
+        {
+            byte[] edited = WithDefault(baseline, pair[1]);
+            Assert.Equal(StreamBytes(baseline, "Subdocument 1/Contents"), StreamBytes(edited, "Subdocument 1/Contents"));
+            Assert.NotEqual(StreamBytes(baseline, "Subdocument 1/PromptManager"), StreamBytes(edited, "Subdocument 1/PromptManager"));
+            return edited;
         }
 
         // Case 1: Existing saved child receives a PromptManager-only edit -> both child and parent clocks advance.
         byte[] saved1 = ReportDocument.Open(withParam).WithModificationClocks(blank, t1);
-        byte[] childPromptEdit = EditDefaultWithIdenticalContents(saved1, "/1", "ChildCode");
+        byte[] childPromptEdit = EditPromptOnly(saved1);
         byte[] saved2 = ReportDocument.Open(childPromptEdit).WithModificationClocks(saved1, t2);
         var expectedT2 = new SavedReportClock(DateOnly.FromDateTime(t2).DayNumber + 1_721_425, (int)t2.TimeOfDay.TotalSeconds);
         Assert.Equal(expectedT2, ModificationClock(saved2, "Contents"));
@@ -607,7 +605,7 @@ public sealed class NativeRoundtripIntegrityTests
         // Case 2: Newly created child tracked by NewSubreportClock receives a PromptManager-only edit -> clock advances to save time.
         var originDoc = ReportDocument.Open(withParam);
         var origin = originDoc.CaptureNewSubreportClock("/1", tCreate)!;
-        byte[] newChildPromptEdit = EditDefaultWithIdenticalContents(withParam, "/1", "ChildCode");
+        byte[] newChildPromptEdit = EditPromptOnly(withParam);
         byte[] savedNew = ReportDocument.Open(newChildPromptEdit).WithModificationClocks(blank, t2, [origin]);
         Assert.Equal(expectedT2, ModificationClock(savedNew, "Contents"));
         Assert.Equal(expectedT2, ModificationClock(savedNew, "Subdocument 1/Contents"));
