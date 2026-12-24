@@ -164,7 +164,8 @@ internal static class PrintParameters
                     if (ranges.ContainsKey(field.Name)) throw new ArgumentException($"Supply lower and upper bounds for '{field.Name}'.");
                     overrides.Parameters[field.Name] = v.ValueKind switch
                     {
-                        JsonValueKind.String => Typed(field, v.GetString()!),
+                        // A link of an on-demand subreport also carries its value as text, as the report engine writes it.
+                        JsonValueKind.String => ParameterAnswer.Read(field.DataType, v.GetString()!),
                         JsonValueKind.Number => v.GetDecimal(),
                         JsonValueKind.True => true,
                         JsonValueKind.False => false,
@@ -174,15 +175,6 @@ internal static class PrintParameters
             }
         }
     }
-
-    // A link of an on-demand subreport carries its value as the text that the report engine writes. The formula engine
-    // compares it as a number or a Boolean.
-    private static object Typed(ParameterField field, string text) =>
-        field.DataType == "Boolean" && bool.TryParse(text, out bool truth) ? truth
-            : field.DataType is not ("Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency") ? text
-            : int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int whole) ? whole
-            : decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number) ||
-                decimal.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out number) ? number : text;
 
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,
     // surrounding Boolean operators and predicates belonging to other fields keep their meaning.

@@ -199,6 +199,9 @@ internal static class PrintRecordFormulas
                         if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {
                             JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
                             JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+                            // A parameter can have a text as its answer where the formula gives a number.
+                            JsonValueKind.String when table.Columns[columns[field]]!.DataType == typeof(decimal) =>
+                                ParameterAnswer.Number(value.GetString()!) ?? throw new ArgumentException($"Report formula '{field}' must return a number, and not '{value.GetString()}'."),
                             JsonValueKind.String => value.GetString()!,
                             _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
                     }
