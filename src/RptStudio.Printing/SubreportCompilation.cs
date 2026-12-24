@@ -63,7 +63,7 @@ internal sealed partial class SubreportCompilation
         var placement = Placements.GetValueOrDefault(failure.Name);
         string subreport = placement == null ? failure.Name : placement.ReportName.Length > 0 ? placement.ReportName : placement.SubreportName;
         string? formula = placement?.Report?.Fields.OfType<FormulaField>()
-            .FirstOrDefault(f => failure.Field != null && RdlConverter.SubreportRdlName("", f.Name) == failure.Field)?.Name;
+            .FirstOrDefault(f => failure.Field != null && (PrintFieldNames.Own(placement.Report, "@" + f.Name) ?? RdlConverter.SubreportRdlName("", f.Name)) == failure.Field)?.Name;
         string what = formula != null ? $"its formula @{formula}" : failure.Field != null ? $"its field {failure.Field}"
             : failure.Expression != null ? $"the expression {Excerpt(failure.Expression)}" : "it";
         string reason = failure.Reason is { Length: > 0 } text ? " " + text : "";

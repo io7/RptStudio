@@ -49,11 +49,11 @@ internal static class SelectionProbe
     // Project the converted report's own filters, group keys and print order onto the input
     // row IDs. A row filtered out by the renderer has no position in the printed report.
     internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms,
-        IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false)
+        IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false, bool everyGroup = false)
     {
         int count = report.Groups.Count;
         var (_, values) = await ProbeAsync(rdl, ranked, parms, [], grouped: report, names: names,
-            detailSorts: includeSortsWithoutDetails ? report.SortFields : null);
+            detailSorts: includeSortsWithoutDetails ? report.SortFields : null, everyGroup: everyGroup);
         if (values == null || values.Count != count + 1 + names.Count)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
         var result = new GroupRow?[ranked.Rows.Count];
@@ -100,7 +100,7 @@ internal static class SelectionProbe
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
         string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups,
         ReportDefinition? grouped = null, IReadOnlyList<FormulaEngine.GroupField>? names = null,
-        IReadOnlyList<SortField>? detailSorts = null)
+        IReadOnlyList<SortField>? detailSorts = null, bool everyGroup = false)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -145,7 +145,8 @@ internal static class SelectionProbe
                     expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], grouped, table!)));
             if (count == 0) probeGroups = null;
             detailSorting = table?.Element(ns + "Details")?.Element(ns + "Sorting");
-            tableFilters = table?.Element(ns + "Filters");
+            // The table's filters are the top and bottom N that leave the other groups out.
+            tableFilters = everyGroup ? null : table?.Element(ns + "Filters");
             // A cross-tab can be the only report object. Its explicit record sorts still
             // determine the band's first and last records when no detail table is emitted.
             if (detailSorting == null && detailSorts is { Count: > 0 })
@@ -155,7 +156,7 @@ internal static class SelectionProbe
                 {
                     string sourceName = sort.TableName.Length == 0 ? sort.FieldName : sort.TableName + "." + sort.FieldName;
                     var field = fields.FirstOrDefault(f => string.Equals((string?)f.Element(ns + "DataField"), sourceName, StringComparison.OrdinalIgnoreCase));
-                    string name = (string?)field?.Attribute("Name") ?? RdlConverter.SubreportRdlName("", sort.FieldName.TrimStart('@'));
+                    string name = (string?)field?.Attribute("Name") ?? PrintFieldNames.Own(grouped, sourceName) ?? RdlConverter.SubreportRdlName("", sort.FieldName.TrimStart('@'));
                     return new XElement(ns + "SortBy", new XElement(ns + "SortExpression", $"=Fields!{name}.Value"),
                         sort.Direction == SortDirection.Descending ? new XElement(ns + "Direction", "Descending") : null);
                 }));

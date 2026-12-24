@@ -237,6 +237,45 @@ internal static partial class FormulaEvaluationTime
     [GeneratedRegex(@"(?im)\{[^{}\n]*\}|""[^""\n]*""|(?:'|(?:^|:)[ \t]*rem\b)(?:[^\n]*[ \t]_[ \t\r]*\n)*[^\n]*")]
     private static partial Regex BasicLiterals();
 
+    /// <summary>The first value that a selection reads before the print has it, directly or through the formulas and custom
+    /// functions that it uses, or null. An edit of any of those can bring one in, long after the selection was checked,
+    /// so the print asks this about the report as it is. A formula that is settled needs nothing that an earlier record
+    /// left in its global variables. The selection itself has true as the second argument.</summary>
+    internal static string? LateValue(ReportLayout layout, string selection, bool groups, Func<ReportFormula, bool, bool>? settled = null)
+    {
+        if (string.IsNullOrWhiteSpace(selection)) return null;
+        var allow = groups ? Allow.Variables | Allow.Summaries | Allow.Groups : Allow.Variables;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<(string? Name, ReportFormula Formula)> pending = [(null, new(selection))];
+        while (pending.Count > 0)
+        {
+            var checks = FormulaEngine.CheckFormulas(pending.Select(p => p.Formula).ToArray(), layout.Inputs?.Types, layout.Functions);
+            var next = new List<(string? Name, ReportFormula Formula)>();
+            for (int i = 0; i < checks.Length; i++)
+            {
+                var (name, formula) = pending[i];
+                if (Own(formula, checks[i], allow).Concat(PrintOnly(formula, checks[i], name == null)).FirstOrDefault() is { } value)
+                    return name == null ? value : $"{name}, which uses {value}";
+                foreach (string node in Next(checks[i], references: formula.FunctionName == null).Where(visited.Add))
+                    if (node[0] == '@' && layout.Formulas.TryGetValue(node[1..], out var field)) next.Add(($"{{{node}}}", field));
+                    else if (node[0] == '(' && layout.Functions.FirstOrDefault(f => f.Key.Equals(node[2..], StringComparison.OrdinalIgnoreCase)) is { Key: { } called, Value: var function })
+                        next.Add(($"the custom function {called}", function with { FunctionName = called }));
+            }
+            pending = next;
+        }
+        return null;
+
+        // Crystal can calculate these while it reads the records. RptStudio calculates them in the print, after the selection.
+        IEnumerable<string> PrintOnly(ReportFormula formula, FormulaEngine.Check check, bool root)
+        {
+            if (check.Identifiers.Contains("currentfieldvalue")) yield return "CurrentFieldValue";
+            // A formula field with this directive is calculated as the records are read. The selection itself is not.
+            if (groups || !root && check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) yield break;
+            if (check.Variables.FirstOrDefault(v => v.Scope == 1) is { } variable && settled?.Invoke(formula, root) != true) yield return $"the global variable {variable.Name}";
+            foreach (var adjacent in check.Adjacent) yield return $"the value of {{{adjacent.Name}}} in another record";
+        }
+    }
+
     /// <summary>Refuses a selection formula that reads a value its selection runs before. A value the
     /// stored formula already reads is left as it is, so an edit elsewhere in the formula, or a link
     /// that rewrites it, still saves.</summary>

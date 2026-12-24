@@ -172,7 +172,8 @@ internal static class PlacedFieldBindings
                 report.Fields.Add(database);
                 taken.Add(database.Name);
             }
-            if (first == null || Names.Equals(first.TableName, alias)) return null;
+            // PrintFieldNames tells two columns of one table apart. A bare name must then still mean the column of this table.
+            if (first == null || Names.Equals(first.TableName, alias) && Names.Equals(fields.First(f => Names.Equals(f.ColumnName, name)).TableName, alias)) return null;
             string expression = "{" + source + "}";
             // Only format inputs are registered after record formulas have been rewritten.
             // A selection needs its own binding even if a formula still reads the same column.

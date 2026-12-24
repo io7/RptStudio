@@ -85,6 +85,9 @@ internal sealed class FormulaInputs
         }
     }
 
+    // Null for a column that is not declared as a date or time. A Time column has "HH:mm:ss".
+    internal string? DateFormat(string column) => dateFormats.GetValueOrDefault(column);
+
     // A preview row can answer a parameter for itself, as {?name}. Check it as given, before
     // saved selections are added to it.
     internal void CheckRowAnswers(JsonElement row)
@@ -257,7 +260,7 @@ internal static class RecordFormulas
 
     // A standalone child grid has no parent row to supply a link value.
     // Check effective answers, including row overrides, before computing any totals.
-    private static void RequireSelectionAnswers(JsonElement values, Dictionary<string, NativeParameterPrompt> prompts)
+    internal static void RequireSelectionAnswers(JsonElement values, Dictionary<string, NativeParameterPrompt> prompts)
     {
         if (prompts.Count == 0) return;
         var supplied = new Dictionary<string, JsonValueKind>(StringComparer.OrdinalIgnoreCase);

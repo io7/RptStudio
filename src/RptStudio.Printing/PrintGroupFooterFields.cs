@@ -60,7 +60,7 @@ internal static class PrintGroupFooterFields
             field.Bounds.Width > placement.Bounds.Width ||
             field.Format.HAlign is not (HorizontalAlignment.Default or HorizontalAlignment.Right)) return rdl;
 
-        string name = DataSetName(field.FieldName);
+        string name = PrintFieldNames.Own(report, field.FieldName) ?? DataSetName(field.FieldName);
         string? expected = field.SummaryFunction == AggregateFunction.Sum ? $"=Sum(Fields!{name}.Value)" :
             field.SummaryFunction == null && field.FieldName.StartsWith('@') ? $"=Fields!{name}.Value" : null;
         if (expected == null) return rdl;
@@ -110,7 +110,7 @@ internal static class PrintGroupFooterFields
             if (section.Type != SectionType.GroupFooter || section.GroupLevel < 0 || section.GroupLevel >= report.Groups.Count) continue;
             foreach (var field in section.Objects.OfType<FieldObject>())
             {
-                string name = DataSetName(field.FieldName);
+                string name = PrintFieldNames.Own(report, field.FieldName) ?? DataSetName(field.FieldName);
                 var controls = band.Objects.Where(o => o.Kind == "Field" && o.Name == field.Name && o.Bounds == field.Bounds).Take(2).ToArray();
                 if (field.SummaryFunction == null && controls is [{ BindingType: "String" }])
                 {

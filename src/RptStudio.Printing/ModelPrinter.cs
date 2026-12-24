@@ -167,6 +167,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             PrintRunningTotalNames.Bind(child, childNames);
             totalNames[child] = childNames;
         }
+        PrintFieldNames.Choose(printModel, report);
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var statistics = new PrintGroupStatistics.Scope())
@@ -180,11 +181,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         PrintScripts.BindBooleanSelection(definition);
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
-                        specials.Mark(definition, scope.Layout, printClock.Moment, formats);
+                        specials.Mark(definition, scope.Layout, printClock.Moment);
                         divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
-                (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+                (mainRdl, subreportRdls) = PrintFieldNames.ConvertReport(printModel, () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
                 if (divisions.Active) recordErrors = formats;
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
                 fields.Rewrite(ref mainRdl, subreportRdls);

@@ -31,7 +31,7 @@ internal static class PrintGroupNames
             // alone instead of the converter's 1899 base date and the time.
             if (timeOfDay && TimeOnly(report, group))
             {
-                var caption = Caption(null, group);
+                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
                 // Cut the date and the space after it: Format(start, "d") & " <rest>.
                 const string date = ", \"d\") & \" ";
                 int end = caption.IndexOf(date, StringComparison.Ordinal);
@@ -42,12 +42,12 @@ internal static class PrintGroupNames
             // field uses the machine fallback (M/d/yyyy) on the same print.
             else if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
             {
-                var caption = "=" + Caption(null, group);
+                var caption = "=" + PrintFieldNames.Convert(report, () => Caption(null, group));
                 captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
             }
             else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
             {
-                var caption = "=" + Caption(null, group);
+                var caption = "=" + PrintFieldNames.Convert(report, () => Caption(null, group));
                 captions[caption] = caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
             }
         }

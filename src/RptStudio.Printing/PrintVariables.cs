@@ -437,9 +437,9 @@ internal sealed partial class PrintVariables
     private void RemoveConvertedPrintClocks(XDocument doc, IEnumerable<Formula> formulas)
     {
         var names = formulas.Where(f => (f.Condition == null || f.EmbeddedValue) && f.Tab == null)
-            .SelectMany(f => f.Helpers.Select(h => (h.Name, h.Source, h.Check, f.Scope.Layout)).Append((f.Name, f.Source, f.Check, f.Scope.Layout)))
-            .Where(f => UsesPrintClock(f.Check, f.Source, f.Layout))
-            .Select(f => FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{@" + f.Name + "}" }))
+            .SelectMany(f => f.Helpers.Select(h => (h.Name, h.Source, h.Check, f.Scope.Layout)).Append((f.Name, f.Source, f.Check, f.Scope.Layout))
+                .Where(h => UsesPrintClock(h.Check, h.Source, h.Layout))
+                .Select(h => FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(f.Scope.Definition, "{@" + h.Name + "}") })))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (names.Count == 0) return;
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -569,7 +569,7 @@ internal sealed partial class PrintVariables
                         field.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (!independent && placements.Length != 1)
                     throw new NotSupportedException($"@{name}: cannot identify its separate print placements in this report.");
-                var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
+                var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(formula.Scope.Definition, "{" + source + "}") });
                 // In page bands the converter can inline the calculated dataset field into the textbox.
                 // Match both the placed object's name and its calculated expression.
                 var computed = fields.FirstOrDefault(f => value.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value",
@@ -1045,9 +1045,10 @@ internal sealed partial class PrintVariables
         // The converter keeps only one field per sanitized name. Check the owner of
         // each RDL reference, including dependencies used by another calculated field.
         static string Key(string field) => RdlConverter.SubreportRdlName("", field);
-        var formulas = scope.Definition.Fields.OfType<FormulaField>().ToLookup(f => Key(f.Name), StringComparer.OrdinalIgnoreCase);
+        string FormulaKey(string formula) => PrintFieldNames.Own(scope.Definition, "@" + formula) ?? Key(formula);
+        var formulas = scope.Definition.Fields.OfType<FormulaField>().ToLookup(f => FormulaKey(f.Name), StringComparer.OrdinalIgnoreCase);
         var totals = scope.Definition.Fields.OfType<RunningTotalField>().Select(t => Key(t.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string rdlFieldName = Key(formulaName);
+        string rdlFieldName = FormulaKey(formulaName);
         var definition = formulas[rdlFieldName]
             .FirstOrDefault(f => f.Name.Equals(formulaName, StringComparison.OrdinalIgnoreCase));
         var rdlValue = fields.FirstOrDefault(f => rdlFieldName.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))
@@ -1106,7 +1107,7 @@ internal sealed partial class PrintVariables
                 throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
             if (isRoot || !precomputedRecord)
             {
-                string key = Key(currentName);
+                string key = FormulaKey(currentName);
                 if (formulas[key].Skip(1).Any())
                     throw new NotSupportedException($"The calculated field @{currentName} is ambiguous in this report.");
                 if (totals.Contains(key) || scope.Definition.ConvertDatabaseNulls && fields.Any(f =>

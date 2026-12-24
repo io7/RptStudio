@@ -131,6 +131,10 @@ When you supply preview rows, the editor warns if a subreport requests data you 
 
 The editor also warns if the rows have no column for a field that chooses the lines or makes a total. Such a field is in a selection formula, a group, a subreport link, a cross-tab, a chart, a summary or a running total. Without the column, an invoice can print with no lines and no total. Add the column to the rows, with `null` where a row has no value. A field that the report only prints stays blank without a warning.
 
+A selection chooses the records or groups before the report prints. If a formula that it uses reads a value that comes later, such as a running total, a summary, a shared variable or `PageNumber`, the print can have the wrong records. The print preview then names the formula and the value.
+
+Two columns or formulas whose names differ only in spaces or special characters, such as `Net-Amount` and `Net_Amount`, each print their own value. Two such parameters stop the print, and the message names them. A field that is placed twice in one row of Details has its own font, color and number format in each place.
+
 The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives support inspection and byte-preserving Save As.
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
@@ -327,7 +331,7 @@ If a grouping or number format formula reads a prompt such as `{?Area}`, put `"p
 
 In Visual Studio and VS Code, you can also supply the tables for the selected report under `tables`. Use the aliases and link columns shown in **Report tables and links**. Each input table and each join must fit within 5,000 rows. Both the input and the joined rows must fit within 1 MiB of JSON. For the browser editor, supply flat rows.
 
-The grid applies supported record selection formulas before it calculates totals. When you preview a subreport grid on its own, supply the child’s rows or tables directly. If its filter needs a link from the parent, put the value in `parameters`, for example `"parameters": {"Pm-customer.customer_id": 417}`. The grid asks for a missing key before it calculates totals.
+The grid applies supported record selection formulas and then the group selection before it calculates totals, as the print does. If the group selection uses `GroupNumber` or `GroupName`, the preview says that it cannot apply it, and **Print preview** has the result. A top or bottom N does not change a cross-tab. When you preview a subreport grid on its own, supply the child’s rows or tables directly. If its filter needs a link from the parent, put the value in `parameters`, for example `"parameters": {"Pm-customer.customer_id": 417}`. The grid asks for a missing key before it calculates totals.
 
 For a cross-tab grouped by day, supply dates as `YYYY-MM-DD`. The grid and printed report sort date fields in calendar order. By default, the labels use the computer’s short date format. Text fields still sort as text.
 

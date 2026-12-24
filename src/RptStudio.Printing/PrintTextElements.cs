@@ -133,7 +133,7 @@ internal sealed class PrintTextElements
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
     // culture (RdlCulture), so the whole rewrite runs in the invariant one.
     internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl) =>
-        RdlCulture.Convert(() => RewriteRdl(report, layout, printed, rdl));
+        PrintFieldNames.Convert(report, () => RewriteRdl(report, layout, printed, rdl));
 
     private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl)
     {
@@ -186,7 +186,7 @@ internal sealed class PrintTextElements
                     Add(element.Column == null ? span : "Fields!" + element.Column + ".Value", span);
                     if (run.IsField)
                     {
-                        string reference = run.Text[1..^1];
+                        string reference = PrintFieldNames.Reference(report, run.Text[1..^1]);
                         if (element.PrintedName != null) element.ValueFormat = format(reference);
                         if (!fields.ContainsKey(reference) && PlacedFieldBindings.PhysicalField(report, reference) is { } saved &&
                             fields.TryGetValue(saved.TableName + "." + saved.ColumnName, out var column))
@@ -195,7 +195,7 @@ internal sealed class PrintTextElements
                         // display and HTML escaping for the actual field or parameter value.
                         // A bare name is the special field, also when a parameter or a column shares it.
                         bool special = PrintSpecialFields.IsName(reference);
-                        string field = FieldValue(null, run.Text + "</span>", special ? [] : fields, groups, report.ReportComments, report.ReportTitle,
+                        string field = FieldValue(null, "{" + reference + "}</span>", special ? [] : fields, groups, report.ReportComments, report.ReportTitle,
                             special ? [] : parameters, format, e => HtmlValue(null, e));
                         if ((PrintSpecialFields.IsGroupNumber(reference) ? PrintGroupNumbers.At(value) :
                             PrintSpecialFields.Value(reference, layout, printed, format(reference))) is { } known) field = $"={HtmlValue(null, known)} & \"</span>\"";

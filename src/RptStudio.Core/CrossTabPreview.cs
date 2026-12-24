@@ -81,6 +81,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         IEnumerable<JsonElement> inputRows = data.EnumerateArray();
         if (layout != null && !string.IsNullOrWhiteSpace(layout.Selections.Record))
             inputRows = RecordFormulas.Filter(inputRows, layout, printClock, promptValues: parameters).ToArray();
+        if (layout != null) inputRows = GroupSelectionPreview.Filter(inputRows.ToArray(), layout, printClock, parameters);
 
         // A subtotal goes where the grand total goes on its axis: after its groups, or before them.
         var placement = measures.Length > 1 ? grid.PreviewArrangement() : default;
