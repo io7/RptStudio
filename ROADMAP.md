@@ -146,7 +146,7 @@ A font lists pairs of letters that stand closer together, such as `To`. In the a
 
 The lines are corrected after the text is measured and broken, so text wraps and fields grow as before. A field of one line that no longer fits is cut at its side. A line of wrapped text is not cut and can end up to a few points outside its box.
 
-Some text prints as before because we have no SP40 reference: other fonts, justified text, and pairs with other signs in Arial and Times New Roman. So does a field with combining marks, with right-to-left text, or with a sign that Arial or Times New Roman lacks. Italic text follows the rule without a reference. Text with several styles prints without pairs. The result in Tahoma itself still needs a print on a machine that has the font. [Letter pair tests](tests/RptStudio.Tests/LetterPairPrintTests.cs) cover the spaces, aligned lines, decorations, borders and the cut.
+Some text prints as before because we have no SP40 reference: other fonts, justified text, and pairs with other signs in Arial and Times New Roman. So does a field with combining marks, with right-to-left or East Asian text, or with a sign that its font lacks. Italic text follows the rule without a reference. Text with several styles prints without pairs. The result in Tahoma itself still needs a print on a machine that has the font. [Letter pair tests](tests/RptStudio.Tests/LetterPairPrintTests.cs) cover the spaces, aligned lines, decorations, borders and the cut.
 
 ## How to verify a parity claim
 

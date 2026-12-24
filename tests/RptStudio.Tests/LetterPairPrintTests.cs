@@ -115,22 +115,34 @@ public sealed class LetterPairPrintTests
             .Select(path => path.GetBoundingRectangle()!.Value).Select(r => (r.Left, r.Right, r.Bottom, r.Top)).ToArray();
     }
 
-    // The writer cuts a line that is too long for its field. It measures the line with its pairs together.
-    [Fact]
-    public async Task ALineThatOnlyFitsWithItsPairsTogetherIsCutAtTheField()
+    // The writer cuts a line that is too long for its field, with its underline. It measures the line with
+    // its pairs together.
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    [InlineData("3")]
+    public async Task ALineThatOnlyFitsWithItsPairsTogetherIsCutAtTheField(string alignment)
     {
         const string text = "To To To To To";
-        PropertyEdit[] oneLine = [new("CanGrow", "false")];
+        PropertyEdit[] oneLine = [new("CanGrow", "false"), new("Underline", "true")];
         var letters = await Letters("Tahoma", text);
-        double wide = letters[^1].EndBaseLine.X - letters[0].StartBaseLine.X;
-        using var roomy = await Print("Tahoma", text, "1", oneLine, (int)(wide * 20) + 40, 240);
-        using var tight = await Print("Tahoma", text, "1", oneLine, (int)(wide * 20) - 40, 240);
+        int wide = (int)((letters[^1].EndBaseLine.X - letters[0].StartBaseLine.X) * 20);
+        using var roomy = await Print("Tahoma", text, alignment, oneLine, wide + 40, 240);
+        using var tight = await Print("Tahoma", text, alignment, oneLine, wide - 40, 240);
         Assert.Equal(text, string.Concat(tight.GetPage(1).Letters.Select(letter => letter.Value)));
-        Assert.Equal(Clips(roomy) + 1, Clips(tight));
+        Assert.Empty(Cuts(roomy));
+        var cut = Assert.Single(Cuts(tight));
+        Assert.InRange(cut.Width - (wide - 40) / 20d, -0.1, 0.1);
+        var underline = Assert.Single(tight.GetPage(1).Paths, path => path.IsStroked).GetBoundingRectangle()!.Value;
+        Assert.InRange(underline.Left, cut.X - 0.02, cut.X + 3);
+        Assert.InRange(underline.Right, cut.X + cut.Width - 3, cut.X + cut.Width + 0.02);
         var operators = tight.GetPage(1).Operations.Select(o => o.Operator).ToArray();
         Assert.Equal(operators.Count(o => o == "q"), operators.Count(o => o == "Q"));
 
-        static int Clips(PdfDocument pdf) => pdf.GetPage(1).Operations.Count(o => o.Operator == "W");
+        // The rectangles that the text is cut to, without the page's own.
+        static (double X, double Width)[] Cuts(PdfDocument pdf) => pdf.GetPage(1).Operations
+            .OfType<UglyToad.PdfPig.Graphics.Operations.PathConstruction.AppendRectangle>()
+            .Where(o => o.Height < 100).Select(o => ((double)o.LowerLeftX, (double)o.Width)).ToArray();
     }
 
     private static async Task<IReadOnlyList<Letter>> Letters(string font, string text, string alignment = "1")

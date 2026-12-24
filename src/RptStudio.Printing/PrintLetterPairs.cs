@@ -45,8 +45,7 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
         var key = (style.FontFamily, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
         if (!fonts.TryGetValue(key, out var font)) fonts.Add(key, font = DrawnFont(key.FontFamily, key.Item2, key.Item3));
         // A sign that the font lacks comes from another font, with other glyph numbers.
-        if (font != null && text.Text.Any(c => !char.IsControl(c) && font.GetGlyphId(c) == 0)) font = null;
-        if (!never && font == null) return;
+        if (font == null || text.Text.Any(c => !char.IsControl(c) && font.GetGlyphId(c) == 0)) return;
         string drawn = content.ToString(start, content.Length - start);
         if (!drawn.Contains("] TJ\n", StringComparison.Ordinal)) return;
 
@@ -56,13 +55,15 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
         float room = text.W - style.PaddingLeft - style.PaddingRight;
         // The writer cuts a field of one line at its sides, but it measured the line before the correction. A line
         // of a wrapped text stays whole: the cut would take a part of its last letter.
-        bool cut = level && room > 0 && font != null && NoWrap(text) && ClipSides(text);
-        float wider = 0;
+        bool cut = level && room > 0 && NoWrap(text) && ClipSides(text);
+        float left = text.X + style.PaddingLeft, wider = 0;
+        bool trimmed = false;
         string corrected = Marks().Replace(drawn, mark =>
         {
             if (mark.Groups["runs"].Success)
             {
                 wider = 0;
+                trimmed = false;
                 float width = 0;
                 var run = Run.Signs;
                 string runs = Pairs().Replace(mark.Groups["runs"].Value, line =>
@@ -76,8 +77,10 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
                 if (wider == 0) return mark.Value;
                 float baseline = Number(mark.Groups["y"]);
                 string moved = $"BT\n{Text(Number(mark.Groups["x"]) - before * wider)} {mark.Groups["y"].Value} Td\n{runs}ET\n";
-                if (!cut || width <= room || width - wider > room) return moved;
-                string sides = $"{Text(text.X + style.PaddingLeft)} {Text(baseline - style.FontSize)} {Text(room)} {Text(3 * style.FontSize)}";
+                // If the writer has cut this line itself, a second cut at the same sides changes nothing.
+                if (!cut || width <= room) return moved;
+                trimmed = true;
+                string sides = $"{Text(left)} {Text(baseline - style.FontSize)} {Text(room)} {Text(3 * style.FontSize)}";
                 return $"q\n{sides} re W n\n{moved}Q\n";
             }
             // The first stroke after a line is its decoration, which the writer ends at the edge of the field.
@@ -86,6 +89,7 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
             float start = Number(mark.Groups["from"]) - before * wider, end = Number(mark.Groups["to"]) + (1 - before) * wider;
             wider = 0;
             if (text.W > 0) end = Math.Min(end, text.X + text.W);
+            if (trimmed) (start, end) = (Math.Max(start, left), Math.Min(end, left + room));
             return $"{Text(start)} {mark.Groups["height"].Value} m {Text(end)} {mark.Groups["height2"].Value} l S\n";
         });
         if (corrected == drawn) return;
@@ -96,7 +100,7 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
     }
 
     // Leaves out the moves that SP40 doesn't make. Adds up the width that the line gains by it, and its new width, in em.
-    private static string Loosen(string array, TrueTypeFont? font, bool never, ref Run run, out float wider, out float width)
+    private static string Loosen(string array, TrueTypeFont font, bool never, ref Run run, out float wider, out float width)
     {
         wider = width = 0;
         var result = new StringBuilder(array.Length);
@@ -112,7 +116,7 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
             for (int i = 0; i < part.Length; i += 4)
             {
                 var glyph = ushort.Parse(part.AsSpan(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                var next = font == null ? run : RunOf(font, glyph, run);
+                var next = RunOf(font, glyph, run);
                 if (move != null)
                 {
                     float em = float.Parse(move, CultureInfo.InvariantCulture) / 1000;
@@ -124,7 +128,7 @@ internal sealed partial class PrintLetterPairs(PdfCanvas canvas)
                     }
                     move = null;
                 }
-                if (font != null) width += (float)font.GetAdvanceWidth(glyph) / font.UnitsPerEm;
+                width += (float)font.GetAdvanceWidth(glyph) / font.UnitsPerEm;
                 run = next;
                 result.Append(part, i, 4);
             }
