@@ -203,8 +203,9 @@ internal sealed partial class PrintVariables
         return plan;
     }
 
-    // A formula also joins the print pass for a neighbor that another one reads or beside a separated total, and can have
-    // an input that this pass does not know. It then leaves again with a message, and the others keep their values.
+    // A formula also joins the print pass for a neighbor that another one reads or beside a separated total. It can bring
+    // an input that this pass does not know, or another formula with one. The formula that fails then leaves with a
+    // message, together with those that need it, and the others keep their values.
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
@@ -223,6 +224,8 @@ internal sealed partial class PrintVariables
     private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null &&
         (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
+
+    private static string NoNeighbor(Formula formula, string reason) => $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
 
     private static (string Stem, string Name, string? Property) Key(Formula formula) => (formula.Scope.Stem, formula.Name, formula.Condition?.Property);
 
@@ -328,7 +331,11 @@ internal sealed partial class PrintVariables
             var blocked = participants.Where(f => f.CallError != null).ToList();
             foreach (var formula in blocked) warnings.Add("Print variables: " + formula.CallError);
             for (int i = 0; i < blocked.Count; i++)
-                blocked.AddRange(participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray());
+                foreach (var other in participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray())
+                {
+                    blocked.Add(other);
+                    if (JoinsForNeighbor(other)) warnings.Add("Print variables: " + NoNeighbor(other, $"It needs @{blocked[i].Name}."));
+                }
             participants.ExceptWith(blocked);
             if (participants.Count == 0) return null;
             var pageDependent = PageDependentLayoutRules(candidates, users);
@@ -349,11 +356,13 @@ internal sealed partial class PrintVariables
         }
         catch (NotSupportedException ex)
         {
-            if (plan.marking is { } failed && JoinsForNeighbor(failed))
-                refused.Add(Key(failed), ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
-            // Another formula can be here only for the order or a variable of one that joined.
-            else foreach (var formula in candidates.Where(JoinsForNeighbor))
-                refused.TryAdd(Key(formula), $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {ex.Message}");
+            // Without a formula that joined for a neighbor, one that fails stops this pass, and the report engine prints the values.
+            var joined = candidates.Where(JoinsForNeighbor).ToArray();
+            if (plan.marking is { } failed)
+            {
+                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
+            }
+            else foreach (var formula in joined) refused.TryAdd(Key(formula), NoNeighbor(formula, ex.Message));
             warnings.Add("Print variables: " + ex.Message);
             return null;
         }

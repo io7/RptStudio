@@ -218,14 +218,34 @@ public sealed class LostSelectionTests
         Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
     }
 
-    // The print of a subreport leaves out what HasValue turns off.
-    [Fact]
-    public async Task TheReadPassAppliesTheSamePartAsASubreport()
+    // The print of a subreport leaves out what HasValue turns off, also when the main report has a parameter with that name.
+    [Theory]
+    [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} > 20")]
+    [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} % 100 > 20 Or {sales.amount} = 200")]
+    public async Task TheReadPassAppliesTheSamePartAsASubreport(string selection)
     {
-        const string Selection = "If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} > 20";
-        var doc = Script(Select(Parameter(Plain.Value, new() { Name = "Least", Type = "Number", Optional = true }), Selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        var doc = Script(Select(Parameter(Plain.Value, new() { Name = "Least", Type = "Number", Optional = true }), selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
-        Assert.Equal("200 1 30 2", (await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+        var rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } };
+        Assert.Equal("200 1 30 2", (await Print(Inside(doc), new { rows, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+        var main = Parameter(Inside(doc), new() { Name = "Least", Type = "Number" });
+        Assert.Equal("200 1 30 2", (await Print(main, new { rows, parameters = new { Least = 100 }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+    }
+
+    // A link without a value selects no record, so its report footer counts none.
+    [Fact]
+    public async Task TheReadPassCountsNothingForALinkWithoutAValue()
+    {
+        var child = Select(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), "{sales.city} = {?Town} And Sgn({sales.amount} - 5) = 1");
+        child = Script(Script(child, "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"), "Total", "String", "WhilePrintingRecords; NumberVar n; \"n\" & ToText(n, 0)");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        int footer = child.Layout.Sections.ToList().FindIndex(x => x.Name.StartsWith("Report Footer", StringComparison.OrdinalIgnoreCase));
+        child = Open(child.InsertControl(new("", footer, "Field", "Total", new(0, 0, 2000, 240)) { Binding = "@Total", BindingKind = "Formula" }));
+        var doc = Inside(child, "lead", TableColumnType.Text);
+        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Town", "lead.id", "Add")]));
+        var (text, _) = await Print(doc, new { rows = new[] { "Oslo", null, "Bergen" }.Select(c => new Dictionary<string, object?> { ["lead.id"] = c }),
+            subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal("10 1 30 2 n2 n0 200 1 n1", text);
     }
 
     // These formulas run while the records are read, so only for the records that the selection keeps.

@@ -132,7 +132,8 @@ internal static partial class PrintedTotals
     private static readonly HashSet<string> Summaries = new(StringComparer.OrdinalIgnoreCase)
     {
         "Sum", "Count", "DistinctCount", "Average", "Avg", "Maximum", "Max", "Minimum", "Min", "StdDev", "PopulationStdDev", "Variance", "PopulationVariance",
-        "Median", "Mode", "NthLargest", "NthSmallest", "NthMostFrequent", "PthPercentile", "Correlation", "Covariance", "WeightedAverage"
+        "Median", "Mode", "NthLargest", "NthSmallest", "NthMostFrequent", "PthPercentile", "Correlation", "Covariance", "WeightedAverage",
+        "PercentOfSum", "PercentOfAverage", "PercentOfCount", "PercentOfMaximum", "PercentOfMinimum", "PercentOfDistinctCount"
     };
 
     private static readonly ConditionalWeakTable<ReportLayout, HashSet<string>> followers = [];

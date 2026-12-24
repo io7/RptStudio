@@ -486,7 +486,7 @@ internal static class FormulaReferences
     private static bool IsRem(string text, int at)
     {
         if (at + 3 > text.Length || !text.AsSpan(at, 3).Equals("rem", StringComparison.OrdinalIgnoreCase)) return false;
-        if (at + 3 < text.Length && !char.IsWhiteSpace(text[at + 3])) return false;
+        if (at + 3 < text.Length && (char.IsAsciiLetterOrDigit(text[at + 3]) || text[at + 3] == '_')) return false;
         // It starts a statement: at the start of a line or after a colon.
         for (int k = at - 1; k >= 0 && text[k] is not ('\n' or ':'); k--)
             if (!char.IsWhiteSpace(text[k])) return false;

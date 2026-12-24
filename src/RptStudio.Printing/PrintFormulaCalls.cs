@@ -58,13 +58,15 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             {
                 if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
                     placed.Contains("@" + name) && !ExplicitPrintFormula(layout, name) ||
-                    formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
-                    formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
+                    Says(formula, "whilereadingrecords") || Says(formula, "beforereadingrecords")) continue;
                 if (FormulaDependencies.MayUsePrintState(formula.Text)) return true;
                 pending.Enqueue(formula.Text);
             }
         return false;
     }
+
+    private static bool Says(ReportFormula formula, string word) => formula.Text.Contains(word, StringComparison.OrdinalIgnoreCase) &&
+        FormulaCalls.Words(formula.Text, formula.Basic).Contains(word, StringComparison.OrdinalIgnoreCase);
 
     private bool ReadColumn(string name) => PrintedTotals.Is(layout, name) || columns?.ContainsKey("@" + name) == true;
 

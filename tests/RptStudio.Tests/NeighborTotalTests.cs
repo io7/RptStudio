@@ -167,10 +167,10 @@ public sealed class NeighborTotalTests
         doc = Open(doc.SetScript(new("", "Double", "Crystal", "Number", "{@Row} * 2")));
         foreach (string placed in new[] { "Row", "Double" })
             doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(9000, 0, 300, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
-        doc = Formula(doc, "Details", "Near", "\"<N\" & (if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0)) & \">\"", 6000);
+        doc = Formula(doc, "Details", "Near", "\"<N\" & (if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)) & \">\"", 6000);
         var (text, warnings) = await Print(Formula(doc, "Details", "F", "EvaluateAfter({@Double}); if {ledger.id} = 1 then \"-\" else ToText({@Before}, 0)", 3000));
-        Assert.Equal("- 6 4 5 1 2", Shown(text, "N"));
-        Assert.StartsWith("Print variables: @F: ", Assert.Single(warnings));
+        Assert.Equal("- 98 96 97 93 94", Shown(text, "N"));
+        Assert.Collection(warnings, w => Assert.StartsWith("Print variables: @Double: ", w), w => Assert.StartsWith("Print variables: @F: ", w));
     }
 
     // In Basic, Next closes a loop. A formula with one still has its own value, that of the formula engine.
