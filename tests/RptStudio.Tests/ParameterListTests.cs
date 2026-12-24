@@ -284,6 +284,24 @@ public sealed class ParameterListTests : IDisposable
         Assert.Equal("x", SqlServerReportSource.ValueCell("nvarchar", "x"));
     }
 
+    // A report reads a date as the text of FOR JSON, 2026-10-05T00:00:00 for a datetime2 at midnight. A text parameter gets
+    // the same text from FOR JSON. tools/New-SqlServerFixture.ps1 and test/sql-server-worker.cjs compare both on a server.
+    [Theory]
+    [InlineData("date")]
+    [InlineData("datetime2")]
+    [InlineData("time")]
+    [InlineData("datetimeoffset")]
+    public void ATextParameterOffersTheTextThatTheReportReads(string sqlType)
+    {
+        SqlServerObject table = new(5, "dbo", "shift", false, [new("at]", "Text", sqlType), new("name", "Text", "nvarchar")], 0);
+        const string written = "JSON_VALUE((SELECT t.[at]]] AS [v] FOR JSON PATH, WITHOUT_ARRAY_WRAPPER), '$.v')";
+        string text = SqlServerReportSource.ValuesQuery([table], table, "at]", null, text: true);
+        Assert.Contains($"SELECT TOP (20001) {written} AS [v]", text);
+        Assert.Contains(sqlType == "datetimeoffset" ? "GROUP BY t.[at]]], CONVERT(nvarchar(34), t.[at]]])" : "GROUP BY t.[at]]]", text);
+        Assert.DoesNotContain("JSON", SqlServerReportSource.ValuesQuery([table], table, "at]", null));
+        Assert.Equal(SqlServerReportSource.ValuesQuery([table], table, "name", null), SqlServerReportSource.ValuesQuery([table], table, "name", null, text: true));
+    }
+
     [Fact]
     public void ACollationThatIgnoresCaseOrSpacesKeepsEveryKeyAndLabel()
     {

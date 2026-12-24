@@ -49,6 +49,12 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         new("PopulationStandardDeviation", "Population standard deviation", true) { Operation = 8 }
     ];
 
+    /// <summary>The name of a running total that calculates with this field as a number, such as a sum of it.</summary>
+    internal static string? NumberTotalOf(ReportDefinitionPart part, string field) =>
+        NativeRunningTotals.Read(part).FirstOrDefault(total => All.Any(f => f.NumericOnly && f.Operation == total.Operation &&
+            (total.Summarized.Equals(field, StringComparison.OrdinalIgnoreCase) ||
+             f.Argument is "Weight" or "SecondField" && total.Secondary.Equals(field, StringComparison.OrdinalIgnoreCase))))?.Name;
+
     internal static RunningTotalOptions? For(ReportDefinitionPart part, IReadOnlyList<NativeRunningTotal> totals,
         IReadOnlyList<LayoutRunningTotal> described)
     {

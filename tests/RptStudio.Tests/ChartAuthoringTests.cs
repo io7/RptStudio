@@ -47,6 +47,35 @@ public sealed class ChartAuthoringTests
         Assert.NotEmpty(parsed.Palette);
     }
 
+    // Without a chosen category the chart groups on a text, a date, or else a whole number, and never sums a year when
+    // there is an amount. The report lists its fields by name.
+    [Theory]
+    [InlineData("Year:Integer Amount:Number", "Year", "Amount")]
+    [InlineData("Amount:Number Year:Integer", "Year", "Amount")]
+    [InlineData("Year:Integer Region:Text Amount:Decimal", "Region", "Amount")]
+    [InlineData("AccountId:Integer Region:Text Revenue:Decimal", "Region", "Revenue")]
+    [InlineData("AccountId:Integer Revenue:Number", "AccountId", "Revenue")]
+    [InlineData("Actual:Number Planned:Number Year:Integer", "Year", "Actual")]
+    [InlineData("Planned:Number Actual:Number", "Planned", "Actual")]
+    [InlineData("Year:Integer Week:Integer", "Year", "Week")]
+    public void ANewChartFindsItsOwnFields(string columns, string category, string value)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", columns.Split(' ').Select(c => c.Split(':'))
+            .Select(c => new TableColumn(c[0], Enum.Parse<TableColumnType>(c[1]))).ToArray()));
+        doc = ReportDocument.Open(doc.InsertControl(Chart(doc, "Bar") with { Chart = null }));
+        var data = Placed(doc).Chart!.Data!;
+        Assert.Equal(["Sales." + category], data.Categories.Select(c => c.Name));
+        Assert.Equal(["Sales." + value], data.Values.Select(v => v.Field.Name));
+    }
+
+    [Fact]
+    public void AChartNeedsTwoFields()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [new("Amount", TableColumnType.Number)]));
+        Assert.Equal("A chart needs a field to group on and a number field in this report.",
+            Assert.Throws<ArgumentException>(() => doc.InsertControl(Chart(doc, "Bar") with { Chart = null })).Message);
+    }
+
     internal static FormatTarget Expert(ReportDocument doc) => new("", Placed(doc).FormatIndex!.Value) { ChartExpert = true };
 
     internal static ReportDocument Edit(ReportDocument doc, params (string Key, string Value)[] edits) =>
