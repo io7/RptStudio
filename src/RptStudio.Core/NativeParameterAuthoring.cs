@@ -454,8 +454,10 @@ internal static class FormulaReferences
             }
             if (!basic && c == '/' && i + 1 < text.Length && text[i + 1] == '/' || basic && (c == '\'' || IsRem(text, i)))
             {
-                int j = text.IndexOfAny(['\r', '\n'], i);
-                if (j < 0) j = text.Length;
+                int j = LineEnd(text, i);
+                // In Basic, a space and an underscore at the end of a line continue it, also in a comment.
+                while (basic && j < text.Length && text.AsSpan(i, j - i).TrimEnd(" \t") is [.., ' ' or '\t', '_'])
+                    j = LineEnd(text, text.AsSpan(j).StartsWith("\r\n") ? j + 2 : j + 1);
                 skipped?.Invoke(i, j - i);
                 result.Append(text, i, j - i);
                 i = j;
@@ -478,6 +480,8 @@ internal static class FormulaReferences
     /// <summary>True when the formula text refers to the field outside string literals and comments.</summary>
     internal static bool Mentions(string text, bool basic, string reference) =>
         text.Contains("{" + reference + "}", StringComparison.OrdinalIgnoreCase) && Rename(text, basic, reference, "\u0001") != text;
+
+    private static int LineEnd(string text, int from) => text.IndexOfAny(['\r', '\n'], from) is >= 0 and var at ? at : text.Length;
 
     private static bool IsRem(string text, int at)
     {

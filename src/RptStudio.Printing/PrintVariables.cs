@@ -203,8 +203,8 @@ internal sealed partial class PrintVariables
         return plan;
     }
 
-    // A formula also joins the print pass for a neighbor that another one reads, and can have an input that this pass
-    // does not know. It then leaves again with a message, and the others keep their values.
+    // A formula also joins the print pass for a neighbor that another one reads or beside a separated total, and can have
+    // an input that this pass does not know. It then leaves again with a message, and the others keep their values.
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
@@ -221,7 +221,8 @@ internal sealed partial class PrintVariables
     }
 
     private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null &&
-        formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name));
+        (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
+         formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
     private static (string Stem, string Name, string? Property) Key(Formula formula) => (formula.Scope.Stem, formula.Name, formula.Condition?.Property);
 
@@ -313,9 +314,11 @@ internal sealed partial class PrintVariables
                     if (!active.Add(variable)) continue;
                     foreach (var related in users[variable]) pending.Enqueue(related);
                 }
+                plan.marking = formula;
                 foreach (string name in formula.Dependencies)
                 {
                     var matches = byName[(formula.Scope, name.ToUpperInvariant())].ToArray();
+                    if (matches.Length != 1 && formula.CallError != null) continue;
                     if (matches.Length != 1) throw new NotSupportedException($"@{formula.Name}: EvaluateAfter needs a placed formula named @{name} in this report.");
                     pending.Enqueue(matches[0]);
                 }
@@ -341,11 +344,12 @@ internal sealed partial class PrintVariables
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
             }
+            plan.marking = null;
             plan.BindPrerequisites();
         }
         catch (NotSupportedException ex)
         {
-            foreach (var formula in plan.marking is { } failed && JoinsForNeighbor(failed) ? [failed] : candidates.Where(JoinsForNeighbor))
+            foreach (var formula in (plan.marking is { } failed ? [failed] : candidates).Where(JoinsForNeighbor))
                 refused.TryAdd(Key(formula), ex.Message.StartsWith('@') ? ex.Message : $"@{formula.Name}: {ex.Message}");
             warnings.Add("Print variables: " + ex.Message);
             return null;

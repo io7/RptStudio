@@ -200,6 +200,14 @@ public sealed class LostSelectionTests
         if (!selection.Contains('@')) Assert.Equal(lost, ConvertedSelection.Lost(ReadTimeOrder.From(report, selection, new HashSet<string>(), new Dictionary<string, ReportFormula>())!, selection));
     }
 
+    // Only a comment names the formula, which the report engine cannot read in a selection.
+    [Fact]
+    public async Task ACommentInTheSelectionOfASubreportNamesNoFormula()
+    {
+        var child = Select(Script(Plain.Value, "Old", "Number", "GroupNumber"), "{sales.amount} > {?Limit} // formerly {@Old}");
+        Assert.Equal("200", (await Print(Inside(child), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+    }
+
     // An optional parameter without a value is an answer too.
     [Fact]
     public async Task TheReadPassAppliesASelectionWithAnOptionalParameter()

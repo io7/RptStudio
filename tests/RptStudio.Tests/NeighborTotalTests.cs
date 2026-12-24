@@ -61,6 +61,7 @@ public sealed class NeighborTotalTests
     [InlineData("ToText(GroupNumber * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
     [InlineData("WhilePrintingRecords; if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
     [InlineData("if PreviousValue({ledger.id}) = 5 then formula = \"five\" & ToText(Sum({ledger.amount}), 0) else formula = \"no\"", "no no no five92 no no", "Basic")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous(({ledger.id})) + Sum(({ledger.amount})), 0)", "- 98 96 97 93 94")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum( // the {whole} (sum\n {ledger.amount}), 0)", "- 98 96 97 93 94")]
     // Words in a text or a comment are no totals, and an array has no records.
     [InlineData("if OnFirstRecord then \"Sum({ledger.id})\" else 'Sum(' & ToText(Previous({ledger.id}), 0) & \"){#Run}\" & ToText( Sum ( {ledger.amount} ), 0) // Sum(", "Sum({ledger.id}) Sum(6){#Run}92 Sum(4){#Run}92 Sum(5){#Run}92 Sum(1){#Run}92 Sum(2){#Run}92")]
@@ -141,6 +142,9 @@ public sealed class NeighborTotalTests
     [InlineData("ToText({@Place} + {@Row}, 0)", "RecordNumber")]
     [InlineData("if {ledger.id} = 1 then \"-\" else ToText({@Before} + {@Row}, 0)", "RecordNumber")]
     [InlineData("if {@Change} > 0 then \"up\" else \"no\"", "{ledger.id} * 10")]
+    // Its own neighbor beside a total, and an order after a formula without a place.
+    [InlineData("if OnFirstRecord or {ledger.id} = 1 then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}) + {@Row}, 0)", "RecordNumber")]
+    [InlineData("EvaluateAfter({@Twice}); if {ledger.id} = 1 then \"-\" else ToText({@Before}, 0)", "RecordNumber")]
     public async Task OnlyTheFormulaWithAnUnknownInputLosesItsPlace(string formula, string input)
     {
         var doc = Open(Open(Grouped.Value.SetScript(new("", "Place", "Crystal", "Number", "GroupNumber"))).SetScript(new("", "Row", "Crystal", "Number", input)));
@@ -153,6 +157,18 @@ public sealed class NeighborTotalTests
         Assert.Equal("1 2 3 4 5 6", Shown(printed, "C"));
         Assert.Equal("- 6 4 5 1 2", Shown(printed, "N"));
         Assert.Contains("@F: ", Assert.Single(warnings));
+    }
+
+    // In Basic, Next closes a loop. A formula with one still has its own value, that of the formula engine.
+    [Fact]
+    public async Task ABasicLoopReadsNoNeighbor()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Loop", "Basic", "Number", "Dim i As Number\nDim t As Number\nFor i = 1 To 3\n t = t + {@Twice}\nNext i\nformula = t")));
+        foreach (string placed in new[] { "Twice", "Loop" })
+            doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(9000, 0, 300, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
+        var (text, warnings) = await Print(Formula(doc, "Details", "F", "WhilePrintingRecords; NumberVar n; n := n + {@Loop}; \"<F\" & ToText(n, 0) & \">\"", 3000));
+        Assert.Equal("36 60 90 96 108 126", Shown(text, "F"));
+        Assert.Empty(warnings);
     }
 
     // A Suppress formula that reads GroupNumber through another formula works where the print pass can hide the object.
@@ -195,6 +211,22 @@ public sealed class NeighborTotalTests
             Assert.Equal(printed, string.Join(" ", Regex.Matches(text, @"SEQLEFT ([0-9]+)[.,]00 SEQMIDDLE \1[.,]00 SEQEND").Select(m => m.Groups[1].Value)));
             Assert.Empty(warnings);
         }
+    }
+
+    // The text shows the value of the report engine, which has no GroupNumber, and the message says so.
+    [Fact]
+    public async Task AFormulaInATextObjectThatCannotRunIsNamed()
+    {
+        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt")));
+        var embedded = doc.Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        doc = Open(Open(doc.SetScript(new("", "Line", "Crystal", "Number", "{customer.customer_id} * 10"))).SetScript(new("", "Change", "Crystal", "Number", "GroupNumber + {@Line}")));
+        doc = Open(Open(doc.SetScript(new("", embedded.Name, "Crystal", "Number", "{@Change} + 1") { Ordinal = embedded.Ordinal })).InsertGroup(new("", "customer.account_code", "Ascending")));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Line", new(9000, 0, 1500, 240)) { Binding = "@Line", BindingKind = "Formula" }));
+        var (_, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["customer.customer_id"] = 1, ["customer.account_code"] = "A" } }, subreports = new Dictionary<string, object[]> { ["/1"] = [] }
+        }));
+        Assert.Contains("@SelectedSequence: @Change refers to @Line", Assert.Single(warnings));
     }
 
     // Its own total gives way to a formula that has the name already, and that one stays a formula as any other.

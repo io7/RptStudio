@@ -22,6 +22,7 @@ internal sealed class ReadTimeFormulas
     private enum Phase { Before, Reading, Printing }
     private readonly List<Field> fields;
     private readonly HashSet<Field> early;
+    private readonly bool main;
     private readonly ReportDefinition definition;
     private readonly ReportLayout source;
     private readonly string? orderRdl;
@@ -40,12 +41,13 @@ internal sealed class ReadTimeFormulas
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
         current != null && Columns.ContainsKey(current) && check.Identifiers.Contains("currentfieldvalue");
 
-    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges)
+    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool main)
     {
         definition = report;
         source = layout;
         this.fields = fields;
         this.early = early;
+        this.main = main;
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
         string? filter = PrintScripts.RecordSelection(layout);
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
@@ -110,7 +112,7 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges);
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, definition == report);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(tables);
@@ -174,8 +176,10 @@ internal sealed class ReadTimeFormulas
     {
         if (selection == null || rows.Length == 0) return rows;
         var parameters = Parameters(definition, [selection], supplied, ranges);
-        // An unanswered parameter lets every record through. An optional one has no value for the formula, as in the print.
-        if (parameters.Any(p => p.Value == null && source.Inputs?.Prompts.GetValueOrDefault(p.Key[1..])?.Optional != true)) return rows;
+        // An unanswered parameter lets every record through. In the main report, an optional one has no value for the
+        // formula, as in the print. The report engine selects the records of a subreport with a parameter.
+        bool Optional(string name) => main && source.Inputs?.Prompts.GetValueOrDefault(name[1..])?.Optional == true;
+        if (parameters.Any(p => p.Value == null && !Optional(p.Key))) return rows;
         var events = new List<FormulaEngine.PrintEvent>();
         ScheduleEvents(rows, names, source.Inputs, [selection], [], parameters, [], events);
         try

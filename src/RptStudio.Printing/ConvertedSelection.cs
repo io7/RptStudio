@@ -82,13 +82,14 @@ internal static partial class ConvertedSelection
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
         var expressions = new List<string> { Expression(report, selection) };
-        var pending = new Queue<string>([selection]);
-        while (pending.TryDequeue(out var text))
-            foreach (string name in FormulaReference().Matches(text).Select(m => m.Groups[1].Value))
+        var pending = new Queue<(string Text, bool Basic)>([(selection, false)]);
+        while (pending.TryDequeue(out var next))
+            // The parser keeps an SQL expression as a formula named "%Code".
+            foreach (string name in FormulaCalls.Fields(next.Text, next.Basic).Where(f => f is ['@' or '%', ..]).Select(f => f.TrimStart('@')))
                 if (!read.ContainsKey(name) && report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(name, StringComparison.OrdinalIgnoreCase)) is { } formula)
                 {
                     read.Add(name, formula);
-                    pending.Enqueue(formula.FormulaText);
+                    pending.Enqueue((formula.FormulaText, formula.Syntax == FormulaSyntax.Basic));
                     string expression = Expression(report, formula.FormulaText, formula.Syntax);
                     if (formulas && expression == Untranslated && formula.FormulaText.Trim() is not ("" or "\"\"" or "''")) return $"RptStudio cannot read @{name} there.";
                     expressions.Add(expression);
@@ -120,10 +121,6 @@ internal static partial class ConvertedSelection
 
     [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]
     private static partial Regex OneField();
-
-    // The parser keeps an SQL expression as a formula named "%Code".
-    [GeneratedRegex("""\{@?((?<=@)[^}]*|%[^}]*)\}""")]
-    private static partial Regex FormulaReference();
 
     // Skip texts, dates, numbers and the values of fields and parameters.
     [GeneratedRegex(""""

@@ -133,11 +133,12 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         return closure.Count == 0 ? own : IncludeState(own, closure);
     }
 
-    // The value of a formula in a text object. One that calls a formula with a neighbor needs the print pass, or its message.
+    // The value of a formula in a text object. One that calls a formula with a neighbor or GroupNumber needs the print
+    // pass, or its message.
     internal FormulaEngine.Check ForValue(FormulaEngine.Check own)
     {
         var closure = Discover([own]).ToArray();
-        return closure.All(h => h.Check.Adjacent.Count == 0) ? ForFormatting(own)
+        return !closure.Any(h => PrintedTotals.FollowPrint(layout).Contains(h.Name)) ? ForFormatting(own)
             : IncludeState(own, closure.Select(h => h.Check)) with { Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray() };
     }
 

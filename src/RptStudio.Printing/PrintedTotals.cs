@@ -49,6 +49,9 @@ internal static partial class PrintedTotals
         // The second one finds other calls with a field in them too.
         if (!layout.Formulas.Values.Any(FollowsPrint) || !layout.Formulas.Values.Any(f => f.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(f.Text)))
             return layout;
+        // The formula engine finds no summary in Sum(({field})).
+        if (layout.Formulas.Values.Any(f => BracketedField().IsMatch(f.Text)))
+            layout = layout with { Formulas = layout.Formulas.ToDictionary(f => f.Key, f => f.Value with { Text = Unbracketed(f.Value) }, StringComparer.OrdinalIgnoreCase) };
         var names = layout.Formulas.Keys.ToArray();
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
@@ -112,7 +115,22 @@ internal static partial class PrintedTotals
 
     /// <summary>Whether a formula reads a value that follows the printed order.</summary>
     internal static bool FollowsPrint(ReportFormula formula) =>
-        PrintedOrder().IsMatch(formula.Text) && PrintedOrder().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
+        PrintedOrder().IsMatch(formula.Text) && PrintedOrder().Matches(FormulaCalls.Words(formula.Text, formula.Basic))
+            // In Basic, the word alone closes a loop. The function is NextValue.
+            .Any(word => !formula.Basic || !word.ValueSpan.Equals("Next", StringComparison.OrdinalIgnoreCase));
+
+    // Sum(({field}), 1) as Sum({field}, 1).
+    private static string Unbracketed(ReportFormula formula)
+    {
+        string text = formula.Text;
+        while (true)
+        {
+            string next = FormulaCalls.Replace(text, formula.Basic, call => call.Arguments.Any(a => a.StartsWith('(') && FormulaCalls.Field(a) != null)
+                ? $"{call.Name}({string.Join(", ", call.Arguments.Select(a => FormulaCalls.Field(a) != null ? FormulaCalls.Unwrapped(a) : a))})" : null);
+            if (next == text) return text;
+            text = next;
+        }
+    }
 
     private static readonly ConditionalWeakTable<ReportLayout, HashSet<string>> followers = [];
 
@@ -144,6 +162,9 @@ internal static partial class PrintedTotals
 
     [GeneratedRegex(@"\b(?:Previous(?:Value|IsNull)?|Next(?:Value|IsNull)?|GroupNumber)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PrintedOrder();
+
+    [GeneratedRegex(@"\(\s*\{[^{}]*\}\s*\)", RegexOptions.CultureInvariant)]
+    private static partial Regex BracketedField();
 
     // A summary has a field as its first or second argument. A comment or a bracket can stand before it.
     [GeneratedRegex(@"\([^{}]*\{", RegexOptions.CultureInvariant)]
