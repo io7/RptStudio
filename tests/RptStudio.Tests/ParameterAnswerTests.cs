@@ -120,6 +120,50 @@ public sealed class ParameterAnswerTests
         Assert.Equal(bound, Report(type).Layout.Inputs!.Bind(row.RootElement).GetRawText());
     }
 
+    // A formula with WhileReadingRecords, which reads the same formulas or none of them, changes no other use of the answer.
+    [Theory]
+    [InlineData("Select", "{@Day} >= {?From}", "200 30")]
+    [InlineData("Select", "{@InPeriod}", "200 30")]
+    [InlineData("Select", "Not {@InPeriod}", "10")]
+    [InlineData("Select", "{@Year} = \"2024\"", "10 200 30")]
+    [InlineData("Select", "{@Days} > 5", "30")]
+    [InlineData("String", "\"since \" & {?From}", "10 since 3/10/2024 200 since 3/10/2024 30 since 3/10/2024")]
+    [InlineData("String", "ToText({?From}, \"dd.MM\") & \".\" & {@Year}", "10 10.03.2024 200 10.03.2024 30 10.03.2024")]
+    [InlineData("String", "\"d\" & {@Days}", "10 d-9 200 d2 30 d22")]
+    [InlineData("Currency", "CCur({@Days})", "10 -Rs9 200 Rs2 30 Rs22")]
+    [InlineData("String", "{@Label}", "10 $12.50 200 $12.50 30 $12.50")]
+    [InlineData("String", "{@Early}", "10 $12.50 200 $12.50 30 $12.50")]
+    [InlineData("Suppress", "{@InPeriod}", "10")]
+    public async Task AReadTimeFormulaChangesNoAnswer(string use, string formula, string printed)
+    {
+        object[] rows = new[] { (10, 3, 1), (200, 3, 12), (30, 4, 1) }.Select(r => new Dictionary<string, object> { ["sales.amount"] = r.Item1, ["sales.month"] = r.Item2, ["sales.day"] = r.Item3 }).ToArray();
+        var answers = new { From = "2024-03-10", Price = 12.5 };
+        foreach (string? score in new[] { null, "ToText({sales.amount}, 0)", "ToText({@InPeriod}) & {@Year} & ToText({@Days}, 0) & Right({@Label}, 2) & Right({@Early}, 2)" })
+        {
+            // A formula of the print pass cannot call one with BeforeReadingRecords. It says so.
+            if (score == null && formula.Contains("Early")) continue;
+            var doc = Open(ReportDocument.CreateFromTable("sales", [new("amount", TableColumnType.Number), new("month", TableColumnType.Number), new("day", TableColumnType.Number)]));
+            doc = Parameter(Parameter(doc, new() { Name = "From", Type = "Date" }), new() { Name = "Price", Type = "Currency" });
+            foreach (var (name, type, text) in new[] { ("Day", "Date", "Date(2024, {sales.month}, {sales.day})"), ("InPeriod", "Boolean", "{@Day} >= {?From}"), ("Year", "String", "ToText({?From}, \"yyyy\")"),
+                ("Days", "Number", "{@Day} - {?From}"), ("Label", "String", "ToText({?Price})"), ("Early", "String", "BeforeReadingRecords; {@Label}") })
+                doc = Open(doc.SetScript(new("", name, "Crystal", type, text)));
+            doc = Place(doc, "Details", "Amount", "sales.amount", null, 0);
+            if (score != null) doc = Place(Open(doc.SetScript(new("", "Score", "Crystal", "String", "WhileReadingRecords; \"<\" & " + score + " & \">\""))), "Details", "ScoreField", "@Score", "Formula", 7000);
+            if (use == "Select") doc = Select(doc, formula);
+            else if (use == "Suppress") doc = Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Amount").FormatIndex!.Value), [new("Suppress", Syntax: "Crystal", Formula: formula)])));
+            else doc = Place(Open(doc.SetScript(new("", "Shown", "Crystal", use, formula))), "Details", "ShownField", "@Shown", "Formula", 3000);
+            var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+            main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+            foreach (var (report, data) in new (ReportDocument, object)[] { (doc, new { rows, parameters = answers }),
+                (main, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = rows }, subreportParameters = new { Lines = answers } }) })
+            {
+                var (text, warnings) = await PrintAsync(report.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+                Assert.Equal((score, printed), (score, System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(text, "<[^>]*>", ""), @"\s+", " ").Replace(".00", "").Trim()));
+                Assert.Empty(warnings);
+            }
+        }
+    }
+
     [Fact]
     public async Task ATextThatIsNoNumberIsNamed()
     {

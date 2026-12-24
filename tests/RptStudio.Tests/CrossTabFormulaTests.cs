@@ -317,6 +317,22 @@ public sealed class CrossTabFormulaTests
         }
     }
 
+    // A formula with WhileReadingRecords reads the bucket too, so the cross-tab groups by the column of the read pass. That takes
+    // a field that a row leaves out for a null.
+    [Fact]
+    public async Task ACrossTabKeepsTheColumnOfTheReadPassInTheMainReport()
+    {
+        var doc = ReportDocument.Open(WithBucket(new() { Name = "Area", Type = "String" }, """If IsNull({invoice.due_date}) Then "Unknown" Else "Dated" """));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Seen", "Crystal", "String", "WhileReadingRecords; {@AgingBucket}")));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = doc.InsertControl(new("", details, "Field", "SeenField", new(0, 0, 1900, 240)) { Binding = "@Seen", BindingKind = "Formula" });
+        var rows = new object[] { new { due_date = "2025-09-16", name = "East", amount_gross = 4, invoice_id = 1 }, new { name = "East", amount_gross = 3, invoice_id = 2 } };
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows, parameters = new { Area = "East" } }));
+        var text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
+        Assert.Contains("Dated 4.00 4.00", text);
+        Assert.Contains("Unknown 3.00 3.00", text);
+    }
+
     [Fact]
     public void FilteringAnInvoiceDoesNotAssignItsBucketToTheNextRecord()
     {

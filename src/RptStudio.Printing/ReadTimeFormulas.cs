@@ -41,15 +41,16 @@ internal sealed class ReadTimeFormulas
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
         current != null && Columns.ContainsKey(current) && check.Identifiers.Contains("currentfieldvalue");
 
-    // Record formulas are calculated before a subreport with a parameter opens, and its columns are empty until then. A formula
-    // that needs only its own record has the same value from its own text. The others stay columns.
-    internal ReportLayout ForRecords(ReportLayout layout, bool subreport)
+    // Record formulas and format conditions are calculated before a subreport with a parameter opens, and its columns are empty
+    // until then. A formula that needs only its own record has the same value from its own text. The others stay columns.
+    internal static ReportLayout ForRecords(ReportDefinition root, ReportDefinition report, ReportLayout layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
     {
+        if (!ReadsPerChildInvocation(root, report) || reading?.GetValueOrDefault(layout) is not { } plan) return layout;
         var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
         var waiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // A formula comes after those that it reads.
-        foreach (var field in fields)
-            if (field.Check.Variables.Any(v => v.Scope != 2) || field.Check.References.Any(r => r.Name.StartsWith('?') ? subreport : waiting.Contains(r.Name)))
+        foreach (var field in plan.fields)
+            if (field.Check.Variables.Any(v => v.Scope != 2) || field.Check.References.Any(r => r.After || r.Name.StartsWith('?') || waiting.Contains(r.Name)))
                 waiting.Add("@" + field.Name);
             else formulas[field.Name] = field.Source;
         return layout with { Formulas = formulas };
@@ -332,9 +333,15 @@ internal sealed class ReadTimeFormulas
         var readIds = Enumerable.Range(0, order.Count).Where(i => !early.Contains(order[i])).ToArray();
         var reads = order.Select(f => f.Check.References.Select(r => r.Name).Where(n => !n.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()).ToArray();
         var answerRefs = order.Select(f => f.Check.References.Where(r => !r.After && r.Name.StartsWith('@')).Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()).ToArray();
+        Dictionary<string, object?> Bound(Dictionary<string, object?> raw)
+        {
+            var input = JsonSerializer.SerializeToElement(raw);
+            return (inputs?.Bind(input) ?? input).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+        }
+        var answers = beforeIds.Length == 0 ? parameters : Bound(parameters);
         foreach (int id in beforeIds)
         {
-            AddEvent(id, parameters);
+            AddEvent(id, answers);
             initialResults.Add(order[id].Name, last[order[id].Name]);
         }
         var inputColumns = reads.SelectMany(names => names).Where(n => !n.StartsWith('?')).Distinct(StringComparer.OrdinalIgnoreCase)
@@ -352,8 +359,7 @@ internal sealed class ReadTimeFormulas
         {
             var raw = new Dictionary<string, object?>(parameters, StringComparer.OrdinalIgnoreCase);
             foreach (var (name, column) in inputColumns) raw[name] = column == null || row.IsNull(column) ? null : row[column];
-            var input = JsonSerializer.SerializeToElement(raw);
-            var bound = (inputs?.Bind(input) ?? input).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+            var bound = Bound(raw);
             foreach (int id in readIds) AddEvent(id, bound);
         }
         void AddEvent(int id, Dictionary<string, object?> bound)
@@ -392,7 +398,7 @@ internal sealed class ReadTimeFormulas
             if (field.Source.ResultKind != 0) referenceTypes[column] = field.Source.ResultKind;
             Columns.Add("@" + field.Name, column);
         }
-        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes, source.Inputs?.Modification) };
+        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes, source.Inputs?.Modification, source.Inputs?.Prompts) };
     }
 
     private void BindResults(DataRow[] rows, string[] sourceNames, Dictionary<DataRow, JsonElement>? originals,

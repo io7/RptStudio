@@ -27,7 +27,7 @@ internal static class PrintRecordFormulas
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, reading?.GetValueOrDefault(scope.Layout)?.ForRecords(scope.Layout, definition != report) ?? scope.Layout, scope.Tables, originals, printClock, Reserve,
+            Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
                 scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText);
         return errors;
 

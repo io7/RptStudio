@@ -634,7 +634,8 @@ internal static class PrintConditionalFormats
         long remaining = PrintData.AvailableCells(data);
         var lines = PrintTextLines.For(report);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
+            Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout),
+                ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading).Formulas);
         plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
 
@@ -647,7 +648,8 @@ internal static class PrintConditionalFormats
 
     private static void Bind(ReportDefinition report, ReportLayout layout, PrintTextLines lines, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        PrintClock printClock, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading)
+        PrintClock printClock, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading,
+        IReadOnlyDictionary<string, ReportFormula> recordFormulas)
     {
         var childReading = mainReport ? null : reading;
         PrintFormulaCalls? formulaCalls = null;
@@ -878,7 +880,7 @@ internal static class PrintConditionalFormats
         {
             var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
             var values = layout.Inputs?.Bind(raw) ?? raw;
-            return FormulaEngine.EvaluateRows([values], layout.Formulas, conditions, printClock, false,
+            return FormulaEngine.EvaluateRows([values], recordFormulas, conditions, printClock, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         }
         if (!tables.Any(t => t.Rows.Count > 0))
@@ -1094,7 +1096,7 @@ internal static class PrintConditionalFormats
                     return layout.Inputs?.Bind(raw) ?? raw;
                 }).ToArray();
 
-                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, printClock, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                var evaluated = FormulaEngine.EvaluateRows(inputs, recordFormulas, rules, printClock, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];
