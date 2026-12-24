@@ -26,6 +26,8 @@ internal sealed class PrintFieldNames
     // The reference to a field ("sales.Net_Amount", "@Total $" or a bare column name), and the same with its print name.
     private readonly Dictionary<string, string> references = new(Names);
     private readonly HashSet<string> qualified = new(Names);
+    // A chart can name a column as its captions do: "sales Net_Amount".
+    private readonly Dictionary<string, string> captions = new(Names);
     private bool inForce;
 
     /// <summary>Chooses the names for a report and its subreports. A report that the print works on beside its copy
@@ -73,7 +75,9 @@ internal sealed class PrintFieldNames
         if (renamed.Count == 0) return;
 
         var tables = report.DataSources.SelectMany(s => s.Tables).ToArray();
-        var formulaNames = formulas.Select(f => "@" + f.Name.TrimStart('@')).ToHashSet(Names);
+        // A column can have the name by which formulas mean another field: "@Rate", "?Limit" or "#Total".
+        var others = report.Fields.Select(f => f switch { FormulaField => "@", ParameterField => "?", RunningTotalField => "#", _ => "" } + f.Name.TrimStart('@', '?', '#'))
+            .Where(name => name is ['@' or '?' or '#', ..]).ToHashSet(Names);
         var print = renamed.ToDictionary(r => r.Field, r => r.Name);
         foreach (var column in columns)
         {
@@ -86,7 +90,10 @@ internal sealed class PrintFieldNames
         }
         // The converter gives a bare name to the first column that has it.
         foreach (var column in columns.DistinctBy(c => c.ColumnName, Names))
-            if (print.TryGetValue(column, out var name) && !formulaNames.Contains(column.ColumnName)) references.TryAdd(column.ColumnName, name);
+            if (print.TryGetValue(column, out var name) && !others.Contains(column.ColumnName)) references.TryAdd(column.ColumnName, name);
+        foreach (var column in columns.Where(c => c.TableName.Length > 0).DistinctBy(c => c.TableName + " " + c.ColumnName, Names))
+            if (print.TryGetValue(column, out var name) && !columns.Any(c => Names.Equals(c.ColumnName, column.TableName + " " + column.ColumnName)))
+                captions.Add(column.TableName + " " + column.ColumnName, name);
 
         void Add(ReportField field, string? reference)
         {
@@ -106,6 +113,10 @@ internal sealed class PrintFieldNames
     internal static string? Own(ReportDefinition? report, string source) =>
         report != null && Chosen.TryGetValue(report, out var names) && names.Find(source) is { } print
             ? print[0] == '@' ? print[1..] : print[(print.LastIndexOf('.') + 1)..] : null;
+
+    /// <summary>The name in the RDL of a field that a chart or a group names.</summary>
+    internal static string OfChart(ReportDefinition report, string source) =>
+        Own(report, source) ?? (Chosen.TryGetValue(report, out var names) ? names.captions.GetValueOrDefault(source) : null) ?? Key(source.TrimStart('@'));
 
     /// <summary>The reference that the converter must get in place of one of the report's own.</summary>
     internal static string Reference(ReportDefinition report, string source) =>
@@ -176,6 +187,7 @@ internal sealed class PrintFieldNames
         }
         void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : FormulaReferences.Rename(old, basic, Find), set);
         void Name(string old, Action<string> set) => Set(old, Find(old) ?? old, set);
+        void Charted(string old, Action<string> set) => Set(old, Find(old) ?? captions.GetValueOrDefault(old, old), set);
         void Sort(string table, string old, Action<string> set) =>
             Set(old, old.Length > 0 && table.Length > 0 && old[0] != '@' && Find(table + "." + old) is { } print ? print[(print.LastIndexOf('.') + 1)..] : Find(old) ?? old, set);
 
@@ -240,8 +252,8 @@ internal sealed class PrintFieldNames
                         for (int c = 0; c < grid.Cells.Count; c++) { int at = c; Name(grid.Cells[c].FieldName, v => grid.Cells[at] = grid.Cells[at] with { FieldName = v }); }
                         break;
                     case ChartObject chart:
-                        for (int f = 0; f < chart.CategoryFields.Count; f++) { int at = f; Name(chart.CategoryFields[f], v => chart.CategoryFields[at] = v); }
-                        Name(chart.SeriesField, v => SetSeries(chart, v));
+                        for (int f = 0; f < chart.CategoryFields.Count; f++) { int at = f; Charted(chart.CategoryFields[f], v => chart.CategoryFields[at] = v); }
+                        Charted(chart.SeriesField, v => SetSeries(chart, v));
                         break;
                     case SubreportObject sub:
                         Text(sub.OnDemandCaptionFormula, v => SetCaption(sub, v));

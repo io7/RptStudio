@@ -105,7 +105,7 @@ internal static partial class PrintMissingColumns
                 if (group.TopN is { FieldName.Length: > 0 } ranking) Field(Qualified(ranking.TableName, ranking.FieldName), true);
             }
             foreach (var sort in report.SortFields) Field(Qualified(sort.TableName, sort.FieldName), false);
-            // The print model names a chart's formula without its mark, like a column. The layout keeps the mark.
+            // The parser names a chart's formula without its mark, like a column. The layout always has the mark.
             var charted = layout.Sections.SelectMany(s => s.Objects)
                 .SelectMany(o => (o.Chart?.FormulaInputs ?? []).Select(f => (Chart: o.Name, Formula: f[1..]))).ToLookup(f => f.Chart, f => f.Formula);
             foreach (var item in Printed(report))

@@ -50,8 +50,10 @@ public sealed class PrintFieldNameTests
         "running total" => Place(Open(report).InsertRunningTotal(new("", "Run", two, "Sum")), "#Run", 6000, "R"),
         "running total condition" => Place(Open(report).InsertRunningTotal(new("", "Run", "sales.other", "Sum", Evaluate: new() { Formula = $"{{{two}}} > 15", Syntax = "Crystal" })), "#Run", 6000, "R"),
         "suppress" => Format(report, "One", new("Suppress", Syntax: "Crystal", Formula: $"{{{two}}} > 15")),
+        "own value" => Format(Format(report, "Two", new("Suppress", Syntax: "Crystal", Formula: "CurrentFieldValue In [20, 60]")), "Two", new("DecimalPlaces", Syntax: "Crystal", Formula: "If CurrentFieldValue > 15 Then 2 Else 0")),
         "decimals" => Format(report, "One", new("DecimalPlaces", Syntax: "Crystal", Formula: $"If {{{two}}} > 15 Then 0 Else 3")),
         "turned" => Format(Place(report, two, 6000, "Three"), "Three", new("Rotation", "90")),
+        "chart of it" => Open(report).InsertControl(new("", Section(report, "Report header"), "Chart", "Ch", new(0, 0, 5760, 2880)) { Chart = new("Bar", "sales.city", [new NewChartValue(two)]) }),
         "chart" => Open(report).InsertControl(new("", Section(report, "Report header"), "Chart", "Ch", new(0, 0, 5760, 2880)) { Chart = new("Bar", "sales.city", [new NewChartValue("sales.other")]) }),
         _ => throw new ArgumentException(use)
     };
@@ -63,7 +65,9 @@ public sealed class PrintFieldNameTests
         var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows, subreports = subreports.ToDictionary(name => name, _ => rows) }));
         Assert.Empty(printed.Warnings);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
-        return Regex.Replace(string.Join(" ", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p))), @"\s+", " ").Trim();
+        string text = Regex.Replace(string.Join(" ", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p))), @"\s+", " ").Trim();
+        // The titles of a chart have the name of its field, in more than one line when it is long.
+        return Regex.Replace(text, "Sum of " + string.Join(" ?", second.Select(c => Regex.Escape(c.ToString()))), "Sum of it");
     }
 
     private static byte[] Columns(string one, string two)
@@ -72,7 +76,7 @@ public sealed class PrintFieldNameTests
         return Place(Place(report, "sales." + one, 1000, "One"), "sales." + two, 3000, "Two");
     }
 
-    private static readonly string[] AllUses = ["values", "sums", "header", "group", "formula", "print-time formula", "record selection", "running total", "running total condition", "suppress", "decimals", "turned", "chart"];
+    private static readonly string[] AllUses = ["values", "sums", "header", "group", "formula", "print-time formula", "record selection", "running total", "running total condition", "suppress", "own value", "decimals", "turned", "chart", "chart of it"];
     public static TheoryData<string> Uses => [.. AllUses];
 
     [Theory]
@@ -144,6 +148,7 @@ public sealed class PrintFieldNameTests
     [InlineData("running total")]
     [InlineData("running total condition")]
     [InlineData("suppress")]
+    [InlineData("own value")]
     [InlineData("decimals")]
     [InlineData("turned")]
     [InlineData("chart")]
@@ -212,6 +217,48 @@ public sealed class PrintFieldNameTests
             Assert.Contains("<GroupExpression>=Fields!Net_Amount_2.Value</GroupExpression>", rdl);
         }
         Assert.Equal("Net_Amount", groups[0].FieldName);
+    }
+
+    // A chart from Crystal can name its column with the table before it, and a formula like a column.
+    [Theory]
+    [InlineData("sales Net_Amount", "@Total $", "Net_Amount_2", "Total___2")]
+    [InlineData("Net_Amount", "@Rate", "Net_Amount_2", "Rate")]
+    [InlineData("Net-Amount", "Rate", "Net_Amount", "Rate_2")]
+    public void AChartReadsItsOwnFields(string category, string series, string expectedCategory, string expectedSeries)
+    {
+        DatabaseField Column(string name) => new() { Name = name, ColumnName = name, TableName = "sales", DataType = "Float64" };
+        var chart = new ChartObject { Name = "Ch", Bounds = new(0, 0, 5760, 2880), CategoryFields = [category], SeriesField = series, SeriesFunction = AggregateFunction.Sum };
+        var report = new ReportDefinition
+        {
+            Fields =
+            {
+                Column("Net-Amount"), Column("Net_Amount"), Column("Rate"), new FormulaField { Name = "Total %", FormulaText = "1", ResultType = "Float64" },
+                new FormulaField { Name = "Total $", FormulaText = "2", ResultType = "Float64" }, new FormulaField { Name = "Rate", FormulaText = "{sales.Rate} * 2", ResultType = "Float64" }
+            },
+            Sections = { new Section { Type = SectionType.ReportHeader, HeightTwips = 3000, Objects = { chart } } }
+        };
+        PrintFieldNames.Choose(report);
+        string rdl = PrintFieldNames.ConvertReport(report, () => new RdlConverter { OmitConnections = true }.Convert(report));
+        Assert.Contains($"=Sum(Fields!{expectedSeries}.Value)", rdl);
+        Assert.Contains($"=Fields!{expectedCategory}.Value", rdl);
+        Assert.Equal((expectedCategory, expectedSeries), (PrintFieldNames.OfChart(report, category), PrintFieldNames.OfChart(report, series)));
+        Assert.Equal((category, series), (chart.CategoryFields[0], chart.SeriesField));
+    }
+
+    // A column can start with the mark of a parameter or a running total. A formula that reads "?Limit" means the parameter.
+    [Fact]
+    public void AColumnNeverTakesTheReferenceToAParameter()
+    {
+        var report = new ReportDefinition
+        {
+            Fields =
+            {
+                new DatabaseField { Name = "?Limit", ColumnName = "?Limit", TableName = "sales", DataType = "Float64" }, new DatabaseField { Name = "#Run", ColumnName = "#Run", TableName = "sales", DataType = "Float64" },
+                new ParameterField { Name = "Limit", DataType = "Float64" }, new RunningTotalField { Name = "Run", SummarizedFieldName = "?Limit" }
+            }
+        };
+        PrintFieldNames.Choose(report);
+        Assert.Equal("{?Limit} + {#Run} + {sales._Limit_2} + {sales._Run_2}", PrintFieldNames.Text(report, "{?Limit} + {#Run} + {sales.?Limit} + {sales.#Run}"));
     }
 
     // Every place in a report where the converter reads a field. Afterwards the report has its own names again.

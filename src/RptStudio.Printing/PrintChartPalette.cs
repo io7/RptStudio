@@ -61,7 +61,7 @@ internal static class PrintChartPalette
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
 
-        string Name(string field) => PrintFieldNames.Own(report, field) ?? RdlConverter.SubreportRdlName("", field);
+        string Name(string field) => PrintFieldNames.OfChart(report, field);
     }
 
     // A field beside the plot gives a report header a table of its own.
@@ -128,7 +128,7 @@ internal static class PrintChartPalette
             Source(set, rows, Stored(set, category)) is not { } key ||
             Source(set, rows, Stored(set, amount)) is not { } value) return false;
 
-        var group = report.Groups.FirstOrDefault(g => (PrintFieldNames.Own(report, g.FieldName) ?? RdlConverter.SubreportRdlName("", g.FieldName)) == category);
+        var group = report.Groups.FirstOrDefault(g => PrintFieldNames.OfChart(report, g.FieldName) == category);
         var condition = chart.CategoryConditions is [var own] && own != GroupCondition.EachValue
             ? own : group?.Condition ?? GroupCondition.EachValue;
         if (group != null && (group.SortOrderFormula != null ||

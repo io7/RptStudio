@@ -29,6 +29,8 @@ internal static class PrintConditionalFormats
             .CreateDelegate<Func<ReportObject, ReportDefinition?, string?>>();
     private static readonly System.Text.RegularExpressions.Regex BareFormatValue =
         new(@"(""(?:[^""]|"""")*"")|(?<!First\()Fields!(RptStudioFormatValue\d+)\.Value", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex CurrentFieldValue =
+        new(@"\bCurrentFieldValue\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private static readonly string[] DataRegions = ["Table", "List", "Matrix", "Chart", "Tablix", "CustomReportItem"];
 
     // An item outside every data region reads a field from the report's only dataset. A
@@ -70,7 +72,10 @@ internal static class PrintConditionalFormats
     internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report)
     {
         string? source = obj.SuppressFormula;
-        if (source != null) obj.SuppressFormula = PrintFieldNames.Text(report, source);
+        // The converter puts the field's name in for CurrentFieldValue. A field with a print name of its own needs that one.
+        string? own = source != null && obj is FieldObject { SummaryFunction: null } field && PrintFieldNames.Own(report, field.FieldName) != null
+            ? CurrentFieldValue.Replace(source, _ => "{" + field.FieldName + "}") : source;
+        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, own);
         try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)); }
         finally { obj.SuppressFormula = source; }
     }

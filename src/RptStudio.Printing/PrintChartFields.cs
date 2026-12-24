@@ -21,9 +21,9 @@ internal static class PrintChartFields
                 var sources = site.Chart!;
                 var matches = objects.OfType<ChartObject>().Where(chart => chart.Name == site.Name && chart.Bounds == site.Bounds).Take(2).ToArray();
                 if (matches is not [var chart]) continue;
-                // The converter takes bare calculated dataset field names on a chart axis.
+                // A formula keeps its mark, which the converter drops: PrintFieldNames tells it from a column by that.
                 var categories = sources.CategoryFields.Any(f => f.StartsWith('@'))
-                    ? sources.CategoryFields.Select(field => field.StartsWith('@') ? field[1..] : field[(field.IndexOf('.') + 1)..]).ToList()
+                    ? sources.CategoryFields.Select(field => field.StartsWith('@') ? field : field[(field.IndexOf('.') + 1)..]).ToList()
                     : chart.CategoryFields;
                 // A saved report group takes precedence over a field name the
                 // reader happened to recognize in the chart's axis captions.
@@ -40,7 +40,7 @@ internal static class PrintChartFields
                     Name = chart.Name, Bounds = chart.Bounds, Format = chart.Format, SuppressOverride = chart.SuppressOverride,
                     SuppressFormula = chart.SuppressFormula, Title = wide ? sources.Title : chart.Title, Kind = chart.Kind, Stacking = chart.Stacking,
                     CategoryFields = categories, CategoryConditions = chart.CategoryConditions,
-                    SeriesField = sources.FormulaSeries?[1..] ?? chart.SeriesField, SeriesFunction = chart.SeriesFunction,
+                    SeriesField = sources.FormulaSeries ?? chart.SeriesField, SeriesFunction = chart.SeriesFunction,
                     CategoryAxisTitle = wide ? sources.CategoryAxis : chart.CategoryAxisTitle,
                     ValueAxisTitle = wide ? sources.ValueAxis : chart.ValueAxisTitle,
                     ShowLegend = appearance?.ShowLegend ?? chart.ShowLegend,
