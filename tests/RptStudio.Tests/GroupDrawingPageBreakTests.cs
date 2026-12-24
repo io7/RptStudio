@@ -906,6 +906,43 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Theory]
+    [InlineData("8", null)]
+    [InlineData("6", "crBottomAligned")]
+    [InlineData("6", "WhilePrintingRecords; NumberVar seen; seen := seen + 1; crBottomAligned")]
+    public async Task AlignedTextsInAGrowingFooterStayInTheirObjectsAndTheDrawingsEnd(string value, string? formula)
+    {
+        // The footer grows by its long text. A text beside it does not grow, so its lower edge is the
+        // one of its own object and not the one of the row. The drawings end where they do without
+        // an alignment (AFooterInWhichEveryCellPrintsAndOneCanGrowEndsTheDrawings).
+        byte[] bytes = FullFooter("FullFooterCounter", growingText: 3);
+        PropertyEdit alignment = formula == null ? new("VerticalAlignment", value) : new("VerticalAlignment", value, formula, "Crystal");
+        // A small font leaves room for the line to move. The long text keeps its font, and with it the height of the footer.
+        Format("FootText4", new PropertyEdit("FontSize", "6"));
+        Format("FootText5", new PropertyEdit("FontSize", "6"), alignment);
+        // A formula that runs while records are printed needs an object of a fixed size.
+        if (formula?.StartsWith("WhilePrintingRecords", StringComparison.Ordinal) != true) Format("FootText3", alignment);
+        var printed = await PrintedReport.RenderAsync(bytes, PvCountRows());
+        Assert.True(printed.Warnings.Count == 0, string.Join("\n", printed.Warnings));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
+        Assert.Equal(["1.00", "2.00"], Counters(page));
+        double[] Baselines(string text) => page.GetWords().Where(w => w.Text == text).Select(w => w.Letters[0].StartBaseLine.Y).Order().ToArray();
+        double[] aligned = Baselines("Foot5"), beside = Baselines("Foot4");
+        Assert.Equal(2, aligned.Length);
+        Assert.Equal(2, beside.Length);
+        // A line of 6 points in an object of 12 points moves down by about 5 points, and the footer grows by 68.
+        for (int i = 0; i < 2; i++) Assert.InRange(beside[i] - aligned[i], 4, 6.5);
+
+        void Format(string name, params PropertyEdit[] edits)
+        {
+            var doc = ReportDocument.Open(bytes);
+            var target = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+            bytes = doc.SetObjectFormat(new(new FormatTarget("", target.FormatIndex!.Value), edits));
+        }
+    }
+
+    [Theory]
     [InlineData(240)]
     [InlineData(200)]
     public async Task AnEmptyFooterCellWithAPrintTimeColourKeepsThePrintTimeValues(int height)
