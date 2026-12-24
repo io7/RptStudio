@@ -70,7 +70,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
         Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations,
-        PrintReportFooterBreaks footers, DateTime printed)
+        PrintReportFooterBreaks footers, DateTime printed, List<string> warnings)
     {
         var footerReports = report.Sections.Where(s => s.Type == SectionType.PageFooter).SelectMany(s => s.Objects)
             .OfType<SubreportObject>().Select(s => s.Report).OfType<ReportDefinition>().ToHashSet();
@@ -80,7 +80,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             rdl = PrintGroupOrders.Rewrite(definition, rdl);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated, formats);
-            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
+            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated, warnings);
+            updated = PrintTopN.Rewrite(definition, updated);
             updated = PrintGroupNames.DateCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
@@ -194,7 +195,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 fields.Rewrite(ref mainRdl, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }
-            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);
+            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment, warnings);
             mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.
@@ -250,14 +251,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
-                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
                         totals, warnings);
                     continue;
                 }
                 subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
-                    availableCells: availableCells);
+                    availableCells: availableCells, warnings: warnings);
                 if (totals != null)
                     subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
             }
@@ -296,7 +297,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
             rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections,
-                availableCells: availableCells);
+                availableCells: availableCells, warnings: warnings);
             if (runningTotals != null)
             {
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);

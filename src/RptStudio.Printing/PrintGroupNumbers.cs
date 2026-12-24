@@ -1,9 +1,14 @@
+using System.Globalization;
 using System.Xml.Linq;
+using Majorsilence.Reporting.Rdl;
 
 namespace RptStudio.Printing;
 
 internal static class PrintGroupNumbers
 {
+    private const string RdlType = "RptStudio.Printing.PrintGroupNumbers";
+    static PrintGroupNumbers() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintGroupNumbers));
+
     internal const string Input = "\u0001groupnumber";
 
     internal static string At(XElement cell)
@@ -29,5 +34,13 @@ internal static class PrintGroupNumbers
     internal static string Key(XElement grouping) => string.Join(" & ",
         grouping.Element(grouping.Name.Namespace + "GroupExpressions")!.Elements(grouping.Name.Namespace + "GroupExpression").Select(e => Key(e.Value.TrimStart('='))));
 
-    internal static string Key(string key) => $"IIf(IsNothing({key}), \"-1:\", CStr(Len(CStr({key}))) & \":\" & CStr({key}))";
+    internal static string Key(string key) => $"{RdlType}.{nameof(Counted)}({key})";
+
+    /// <summary>The value of a group as a text that no other value has. The table groups 2.0 and 2.00 as one number.</summary>
+    public static string Counted(object? value)
+    {
+        if (value is null or DBNull) return "-1:";
+        string text = Convert.ToString(value is decimal number ? number / 1.0000000000000000000000000000m : value, CultureInfo.InvariantCulture) ?? "";
+        return FormattableString.Invariant($"{text.Length}:{text}");
+    }
 }

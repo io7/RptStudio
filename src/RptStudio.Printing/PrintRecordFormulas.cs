@@ -28,7 +28,8 @@ internal static class PrintRecordFormulas
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
-                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout));
+                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
+                ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null);
         return errors;
 
         void Reserve(long cells)
@@ -41,7 +42,7 @@ internal static class PrintRecordFormulas
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText,
-        bool opens, ReadTimeFormulas? reading)
+        bool opens, ReadTimeFormulas? reading, IReadOnlyDictionary<string, string>? readColumns)
     {
         var scripts = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         var helpers = report.Fields.OfType<FormulaField>().Where(f => (scripts.Contains(f.Name) || names.Divided.Contains(f.Name)) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
@@ -72,8 +73,12 @@ internal static class PrintRecordFormulas
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: names.Compared);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
+        // In a subreport with a parameter, the column of a formula that is calculated while the records are read is empty
+        // until the subreport prints.
+        bool IsRead(string field) => readColumns?.ContainsKey(field) == true;
+        if (grids.SelectMany(Fields).Any(IsRead)) ReadFrom(readColumns!);
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@') && !IsRead(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
                 layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f) &&
@@ -98,6 +103,9 @@ internal static class PrintRecordFormulas
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .Concat(PrintScripts.InText(report, layout).Where(f => f.Total).Select(f => f.Name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The summary that ranks a group reads every record too. Its helper has the values of a formula of the report.
+        var ranking = PrintTopN.Helpers(report);
+        selectedFields.UnionWith(ranking.Keys);
         HashSet<string>? formulaAggregates = null;
         var errorColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long rowCount = tables.Sum(t => (long)t.Rows.Count);
@@ -164,7 +172,7 @@ internal static class PrintRecordFormulas
                 {
                     // The same formula may appear in Details or just a header. Carry the
                     // diagnostic with the record until its actual placement has been paginated.
-                    string message = $"{field} on row {index + 1}: {answer.Error}";
+                    string message = $"{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
                     if (UsedForEverySelectedRow(field))
                     {
                         // Group keys, sorts and summaries read every selected record before formatting.
@@ -250,14 +258,19 @@ internal static class PrintRecordFormulas
             if (field == selectionField && !fallbackFlags.ContainsKey(field))
                 report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{" + field + "}", $"({{{columns[field]}}} = True)", StringComparison.Ordinal);
         }
-        foreach (var grid in grids)
+        ReadFrom(columns);
+
+        void ReadFrom(IReadOnlyDictionary<string, string> source)
         {
-            for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Column(grid.RowGroupFields[i]);
-            for (int i = 0; i < grid.ColumnGroupFields.Count; i++) grid.ColumnGroupFields[i] = Column(grid.ColumnGroupFields[i]);
-            for (int i = 0; i < grid.Cells.Count; i++)
-                if (columns.TryGetValue(grid.Cells[i].FieldName, out var name)) grid.Cells[i] = grid.Cells[i] with { FieldName = name };
+            string Column(string field) => source.GetValueOrDefault(field, field);
+            foreach (var grid in grids)
+            {
+                for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Column(grid.RowGroupFields[i]);
+                for (int i = 0; i < grid.ColumnGroupFields.Count; i++) grid.ColumnGroupFields[i] = Column(grid.ColumnGroupFields[i]);
+                for (int i = 0; i < grid.Cells.Count; i++)
+                    if (source.TryGetValue(grid.Cells[i].FieldName, out var name)) grid.Cells[i] = grid.Cells[i] with { FieldName = name };
+            }
         }
-        string Column(string field) => columns.GetValueOrDefault(field, field);
 
         string AddColumn(string type, object defaultValue, bool counted = true)
         {

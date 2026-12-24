@@ -17,12 +17,14 @@ internal static class GroupSelectionPreview
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < groups.Count; i++) GroupSelection.Name(levels, "", groups[i].Field, i);
         if (rows.Count == 0 || groups.Count == 0 || GroupSelection.Read(layout.Selections.Group, levels) is not { } selection) return rows;
+        var input = rows;
+        parameters = parameters?.ToDictionary(p => p.Key, p => Typed(p.Key, p.Value));
+        rows = rows.Select(row => row.ValueKind == JsonValueKind.Object && row.EnumerateObject().Any(f => IsAnswer(f.Name, layout) && f.Value.ValueKind == JsonValueKind.String)
+            ? JsonSerializer.SerializeToElement(row.EnumerateObject().DistinctBy(f => f.Name).ToDictionary(f => f.Name, f => IsAnswer(f.Name, layout) ? Typed(f.Name, f.Value) : f.Value)) : row).ToArray();
         if (GroupSelection.Dependencies(selection.Predicate, layout.Formulas, layout.Functions).Any(c => c.Groups.Count > 0 || c.Identifiers.Contains("groupnumber")))
             throw Unavailable("it uses the number or the name of a group");
 
         var used = groups.Take(selection.TargetLevel + 1).ToArray();
-        if (used.FirstOrDefault(g => g.Field.StartsWith('@') && g.Original) is { Field: { } original })
-            throw Unavailable($"the group on {original} follows the order of the records");
         // The records of a named group are chosen by its conditions, not by the value of the field.
         if (used.Where((_, i) => i < layout.Groups.Count && layout.Groups[i].OrderDetails?.Conditions != null).Select(g => g.Field).FirstOrDefault() is { } named)
             throw Unavailable($"the group on {named} is in specified order");
@@ -35,14 +37,40 @@ internal static class GroupSelectionPreview
         foreach (string formula in formulas)
             RequireAnswers(own.Where((_, index) => !rows[index].TryGetProperty(formula, out JsonElement _)), layout, parameters, [new("{" + formula + "}")]);
 
+        // The records make other groups in original order, also of a group inside one. A formula that does not give ascending or
+        // descending can mean that.
+        bool runsPossible = used.Any(g => g.Original), original = false;
+        for (int i = 0; i < used.Length && i < layout.Groups.Count; i++)
+        {
+            if (layout.Groups[i].OrderDetails is { Formula: { } text } order)
+            {
+                var formula = new ReportFormula(text, order.Syntax == "Basic");
+                RequireAnswers(own, layout, parameters, [formula]);
+                if (!Sorts(formula, own[0])) throw Unavailable($"a formula sets the order of the group on {used[i].Field}");
+            }
+            else if (used[i].Original && !original && layout.Groups[i].Order is "Formula" or "Unknown") throw Unavailable($"RptStudio cannot read the order of the group on {used[i].Field}");
+            else original |= layout.Groups[i].Order == "OriginalOrder";
+            used[i] = used[i] with { Original = runsPossible && original };
+        }
+
         var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout);
         var columns = used.Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
         if (Array.IndexOf(columns, null) is >= 0 and var missing) throw Unavailable($"the rows have no value for the group on {used[missing].Field}");
+        // A group in original order, and one inside it, starts again when its value changes, so one value can have two groups.
+        var runs = new Dictionary<(int Level, string Outer), (string Value, int Number)>();
         var keys = table.Rows.Cast<DataRow>().Select(row =>
         {
             var names = new string[columns.Length];
             for (int level = 0; level < names.Length; level++)
-                names[level] = (level == 0 ? "" : names[level - 1] + "\u001f") + GroupSelection.FormatKeyPart(row[columns[level]!], used[level].Condition);
+            {
+                string outer = level == 0 ? "" : names[level - 1] + "\u001f", value = GroupSelection.FormatKeyPart(row[columns[level]!] is var cell and not DBNull ? cell : GroupSelection.Empty(used[level].Field, layout.Inputs?.Nulls), used[level].Condition);
+                if (used[level].Original)
+                {
+                    if (!runs.TryGetValue((level, outer), out var run) || run.Value != value) runs[(level, outer)] = run = (value, run.Number + 1);
+                    value += FormattableString.Invariant($"\u001e{run.Number}");
+                }
+                names[level] = outer + value;
+            }
             return names;
         }).ToArray();
 
@@ -53,7 +81,23 @@ internal static class GroupSelectionPreview
             Answers = parameters?.Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)p.Value)).ToArray() ?? [],
             RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)p.Value))
         }, keys);
-        return kept == null ? rows : rows.Where((_, index) => kept.Contains(index)).ToArray();
+        return kept == null ? input : input.Where((_, index) => kept.Contains(index)).ToArray();
+
+        bool Sorts(ReportFormula formula, JsonProperty[] first)
+        {
+            var answers = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = value;
+            foreach (var answer in first) answers.TryAdd(answer.Name, answer.Value);
+            var record = JsonSerializer.SerializeToElement(answers);
+            var result = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(record) ?? record], layout.Formulas, [new("order", formula)], clock, false,
+                parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];
+            return result is { Error: null, Value.ValueKind: JsonValueKind.Number } && result.Value.GetDouble() is 0 or 1;
+        }
+
+        // The print reads "1" as the answer to a prompt for a number.
+        JsonElement Typed(string name, JsonElement value) => value.ValueKind == JsonValueKind.String &&
+            layout.Inputs?.Prompts.GetValueOrDefault(name.TrimStart('?')) is { Multiple: false, Range: false, FormulaType: 1 or 2 } &&
+            double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? JsonSerializer.SerializeToElement(number) : value;
 
         static ArgumentException Unavailable(string reason) =>
             new($"The preview cannot apply the group selection: {reason}. Print the report to see this cross-tab.");

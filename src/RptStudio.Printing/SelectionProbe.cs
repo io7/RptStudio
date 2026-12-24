@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Peter Gill. See PRINTING-LICENSES.txt.
 using System.Collections;
 using System.Data;
+using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -24,52 +25,49 @@ namespace RptStudio.Printing;
 internal static class SelectionProbe
 {
     /// <summary>
-    /// The data with its top or bottom N ranks (<see cref="TableJoiner.AddTopNRanks"/>) and
+    /// The data with its top or bottom N ranks (<see cref="PrintTopN.AddRanksAsync"/>), or
     /// its runs of groups in original order (<see cref="TableJoiner.AddGroupRuns"/>), counted
     /// over the rows <paramref name="rdl"/>'s record selection keeps. Unchanged for a report
-    /// with neither.
+    /// with neither, and for data that has its runs already.
     /// </summary>
-    public static async Task<DataTable> RankAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms)
+    public static async Task<DataTable> RankAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string>? warnings = null)
     {
-        if (!report.Groups.Any(g => g.TopN is not null || RdlConverter.GroupsByRun(report, g))) return data;
+        if (report.Groups.Any(g => g.TopN is not null))
+            return data.Rows.Count == 0 ? data : await PrintTopN.AddRanksAsync(report, rdl, data, parms, warnings ?? []);
+        if (!report.Groups.Any(g => RdlConverter.GroupsByRun(report, g)) || HasRuns(report, data)) return data;
         // Crystal numbers the runs on a formula's value on each record; the engine evaluates
         // the formula, so the probe reads it back for every group on one.
-        var formulaGroups = report.Groups.Any(g => RdlConverter.GroupsByRun(report, g))
-            ? report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList()
-            : [];
+        var formulaGroups = report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList();
         var (selected, formulaValues) = await SelectedRowsAsync(rdl, data, parms, formulaGroups);
-        return TableJoiner.AddGroupRuns(report, AddRanks(report, data, selected), selected, formulaValues);
+        var numbered = TableJoiner.AddGroupRuns(report, ConvertedKeys(report, data), selected, formulaValues);
+        if (!report.ConvertDatabaseNulls) return numbered;
+        if (!HasRuns(report, numbered)) return data;
+        // Only the runs count a null as converted. The page and the formulas do that themselves.
+        var result = data.Copy();
+        foreach (var run in numbered.Columns.Cast<DataColumn>().Where(c => !data.Columns.Contains(c.ColumnName)))
+        {
+            var column = result.Columns.Add(run.ColumnName, run.DataType);
+            for (int row = 0; row < result.Rows.Count; row++) result.Rows[row][column] = numbered.Rows[row][run];
+        }
+        return result;
     }
 
-    // Two groups in a specified order can have one name. Their ranks and values tell them apart for a top N inside them.
-    private static DataTable AddRanks(ReportDefinition report, DataTable data, ISet<int>? selected)
+    // A null that the report converts is in one run with the zero or the empty text beside it.
+    private static DataTable ConvertedKeys(ReportDefinition report, DataTable data)
     {
-        var named = report.Groups.Select((g, i) => (Index: i, Group: g, Named: PrintGroupOrders.For(g))).Where(g => g.Named != null).ToArray();
-        if (named.Length == 0 || !report.Groups.Any(g => g.TopN is not null)) return TableJoiner.AddTopNRanks(report, data, selected);
-        var keyed = data.Copy();
-        var added = new List<string>();
-        try
+        if (!report.ConvertDatabaseNulls) return data;
+        var converted = data.Copy();
+        foreach (var column in report.Groups.Where(g => !g.FieldName.StartsWith('@')).Select(g => PrintData.FindColumn(converted, PrintGroupOrders.Qualified(g))).OfType<DataColumn>())
         {
-            foreach (var (index, group, order) in named)
-            {
-                if (data.Columns[order!.Rank] is not { } rank || data.Columns[order.Value ?? group.FieldName] is not { } value) continue;
-                string key = $"RptStudioGroup{index + 1}Key";
-                while (keyed.Columns.Contains(key)) key += "_";
-                keyed.Columns.Add(key, typeof(string));
-                added.Add(key);
-                for (int r = 0; r < data.Rows.Count; r++)
-                    keyed.Rows[r][key] = data.Rows[r][rank] + "\u001e" + GroupSelection.FormatKeyPart(data.Rows[r][value], order.Condition);
-                report.Groups[index] = PrintGroupOrders.Copy(group, "", key, group.SortOrder);
-            }
-            var ranked = TableJoiner.AddTopNRanks(report, keyed, selected);
-            foreach (string key in added) ranked.Columns.Remove(key);
-            return ranked;
+            if (column.DataType == typeof(DateTime) || column.DataType == typeof(byte[])) continue;
+            object value = column.DataType == typeof(string) ? "" : Convert.ChangeType(0, column.DataType, CultureInfo.InvariantCulture);
+            foreach (DataRow row in converted.Rows)
+                if (row.IsNull(column)) row[column] = value;
         }
-        finally
-        {
-            foreach (var (index, group, _) in named) report.Groups[index] = group;
-        }
+        return converted;
     }
+
+    internal static bool HasRuns(ReportDefinition report, DataTable data) => report.Groups.Any(g => data.Columns.Contains(RdlConverter.GroupRunField(g.Level)));
 
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
         (await SelectedRowsAsync(rdl, data, parms, [])).Selected;

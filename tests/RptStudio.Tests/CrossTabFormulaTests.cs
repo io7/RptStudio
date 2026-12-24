@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
@@ -125,6 +126,43 @@ public sealed class CrossTabFormulaTests
             Assert.Contains(expected, text);
             Assert.Contains("Other", text);
         }
+    }
+
+    // A row can give the value of a formula itself, whenever the formula is calculated.
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; ")]
+    public async Task ACrossTabTakesTheValueOfAFormulaFromTheRow(string time)
+    {
+        byte[] report = WithBucket(new() { Name = "Area", Type = "String" }, time + """If {region.name} = "East" Then "Local" Else "Other" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows[0]!["@AgingBucket"] = "Historic";
+        var input = JsonSerializer.SerializeToElement(new { rows });
+        Assert.Contains("Historic", PrintedReport.ReadPage((await PrintedReport.RenderAsync(report, input)).Pdf, 1).Text);
+    }
+
+    // The records of a linked subreport get the value of a formula that is calculated while they are read when the link is known.
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; ")]
+    public async Task AGridInALinkedSubreportGroupsOnAFormulaWithTheLinkedValue(string time)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "String" }, time + """If {region.name} = {?Area} Then "Local" Else "Other" """);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" }));
+        byte[] report = parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Area", "area.name", "Add"));
+        using var source = JsonDocument.Parse(Invoices);
+        var input = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { "East", "West" }.Select(area => new Dictionary<string, string> { ["area.name"] = area }), ["reportDate"] = "2024-03-01",
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = source.RootElement.GetProperty("rows") }
+        });
+        var pdf = await PrintedReport.RenderAsync(report, input);
+        Assert.Empty(pdf.Warnings);
+        var text = Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " ");
+        Assert.Contains("Local -2.25 0.00 -2.25", text);
+        Assert.Contains("Local 0.00 1,234.50 1,234.50", text);
     }
 
     [Fact]

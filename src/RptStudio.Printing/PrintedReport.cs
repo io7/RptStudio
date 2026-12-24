@@ -62,6 +62,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (mainReport) DefaultPageMargins.Apply(parsed);
         var values = new SpecialFieldValues(read, opened.Summary, reportPath);
         var layout = PlacedSpecialFields.ForPrinting(opened, parsed.Report, mainReport ? values : values.ForSubreport());
+        PrintTopN.Restore(parsed.Report, layout);
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
@@ -78,7 +79,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (dataSetPayload != null) data = dataSetPayload.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout, parsed.Report);
-        bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report) || PrintGroupOrders.HasNamedGroups(layout);
+        bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report) || PrintGroupOrders.HasNamedGroups(layout) || PrintTopN.RanksByFormula(layout);
         bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
@@ -103,6 +104,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         string[] late = [.. PrintLateSelections.Warnings(parsed.Report, layout, useSavedRows || applySavedSelection)];
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();
         var namedGroups = PrintGroupOrders.Begin(parsed.Report, layout, overrides, scripts, reading);
+        PrintTopN.Compute(parsed.Report, layout, overrides, scripts, reading);
         var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText, reading) : [];
         orderWarnings = [.. orderWarnings, .. PrintGroupOrders.Finish(namedGroups)];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);

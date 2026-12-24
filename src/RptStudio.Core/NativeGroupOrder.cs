@@ -29,6 +29,8 @@ public sealed record LayoutGroup(string Id, string Field, string Order, bool Can
     // How the group's field can be compared, for a group that can also get a specified order.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? NamedGroupOperators { get; init; }
+    // The stored top or bottom N, for the print.
+    internal GroupRanking? Ranking { get; init; }
 }
 
 internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
@@ -38,6 +40,8 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         // The place of a report group's own condition in the records, -1 for the axis of a chart or grid.
         internal int Record { get; init; } = -1;
         internal string OthersName { get; init; } = "";
+        // The N of a top or bottom N, 0 on an ordinary group, and what it does with the other groups.
+        internal (int Count, bool Discard, string OthersName) Rank { get; init; }
         internal GroupOrderDetails? Named { get; init; }
         // The whole record is as RptStudio knows it, so its formula reference is certain.
         internal bool Known { get; init; }
@@ -79,6 +83,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         var labels = Labels(report);
         var conditions = new List<Condition>();
         var sorts = new List<RecordSort>();
+        var summarySorts = new List<GroupRanking.Sort>();
         var unqualifiedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool unidentifiedSort = false;
         for (int i = 0; i < part.Records.Count; i++)
@@ -113,7 +118,11 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                     continue;
                 }
                 int kind = r.Data[cursor], order = r.Data[cursor + 3];
-                if (kind == 2) continue; // A summary sort ranks a group by a measure.
+                if (kind == GroupRanking.SummarySort)
+                {
+                    summarySorts.Add(new(field, r.ReadInt16BE(cursor + 1) & 0xffff, order));
+                    continue;
+                }
                 // These spellings can name the group but lack the verified native binding.
                 // Preserve a braced reference or an ambiguous unqualified database column.
                 bool braced = field.StartsWith('{') && field.EndsWith('}');
@@ -126,6 +135,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         }
 
         var byLevel = conditions.ToLookup(c => c.Level);
+        var summaries = part.Records.Where(r => r.Tag == 127).ToArray();
         var byField = sorts.GroupBy(s => s.Field, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
         string Field(GroupDefinition g) => g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName;
@@ -174,6 +184,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 CanAddSummary = canPlace, Level = group.Level, SharesLabel = labels[group.Level].Shared,
                 PrintedInterval = interval == null && group.Condition != GroupCondition.EachValue ? group.Condition.ToString() : null,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null,
+                Ranking = c is { Rank: { Count: > 0 } rank } ? GroupRanking.Read(rank.Count, rank.Discard, rank.OthersName, group.Level, summarySorts, summaries) : null,
                 OrderDetails = details, CanSetOrder = record != null, NamedGroupOperators = record == null ? null : Kind(part, record.Field) switch
                 {
                     null => null,
@@ -196,8 +207,9 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         cursor += 6;
         if (ReadString(r, ref cursor) is not { } others || cursor + 4 > r.Data.Length) return null;
         int n = r.ReadInt16BE(cursor); // Top/bottom N, zero on an ordinary group
+        bool discard = r.ReadInt16BE(cursor + 2) != 0;
         cursor += 4;
-        if (ReadString(r, ref cursor) == null || ReadString(r, ref cursor) == null) return null;
+        if (ReadString(r, ref cursor) is not { } gathered || ReadString(r, ref cursor) == null) return null;
         cursor += 3;
         string? marker = ReadString(r, ref cursor);
         const string prefix = "@Group #", suffix = " Order";
@@ -210,7 +222,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         int order = r.Data[direction] == r.Data[direction + 1] ? r.Data[direction] : -1;
         bool ordinary = r.Schema == 0x700 && n == 0;
         return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateType)
-            { OthersName = others, Known = known != null, SortFormulaSlot = known == null ? SortFormulaSlot(r) : known.SortFormulaSlot };
+            { OthersName = others, Rank = (n, discard, gathered), Known = known != null, SortFormulaSlot = known == null ? SortFormulaSlot(r) : known.SortFormulaSlot };
     }
 
     /// <summary>How a value of the group's field is written in a condition. Null for a date, a time or a Boolean:

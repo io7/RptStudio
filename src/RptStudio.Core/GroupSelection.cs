@@ -22,11 +22,18 @@ internal sealed class GroupSelection
 
     private sealed record AggregateSpec(string Key, string Function, string ValueField, int GroupLevel);
 
+    // A summary without a group counts every record that the record selection keeps.
+    private const int WholeReport = -1;
+    // The formula engine's result kind of a time. Its column has a date too.
+    private const int Time = 5;
+
     private readonly string formula;
     private readonly List<AggregateSpec> aggregates = [];
 
     /// <summary>The groups at this level are kept or left out: the innermost that the formula names, unless the caller chooses.</summary>
     internal int TargetLevel { get; set; }
+
+    internal bool HasSummaries => aggregates.Count > 0;
 
     /// <summary>The fields that the formula's summaries count.</summary>
     internal IEnumerable<string> ValueFields => aggregates.Select(a => a.ValueField);
@@ -40,7 +47,7 @@ internal sealed class GroupSelection
         Predicate = new(AggregateCall.Replace(formula, match =>
         {
             string? group = match.Groups[3].Success ? match.Groups[3].Value.Trim() : null;
-            int level = group != null && TryResolveGroupLevel(group, levels, out int resolved) ? resolved : 0;
+            int level = group == null ? WholeReport : TryResolveGroupLevel(group, levels, out int resolved) ? resolved : 0;
             TargetLevel = Math.Max(TargetLevel, level);
             string key = "__rptstudio_gagg_" + aggregates.Count.ToString(CultureInfo.InvariantCulture);
             aggregates.Add(new(key, match.Groups[1].Value, match.Groups[2].Value.Trim(), level));
@@ -76,6 +83,8 @@ internal sealed class GroupSelection
         internal ReportLayout? Layout { get; init; }
         internal string RecordSelection { get; init; } = "";
         internal long? AvailableCells { get; init; }
+        /// <summary>The keys of every record that the summaries count, where some of them have no printed group.</summary>
+        internal IReadOnlyList<string[]?>? Counted { get; init; }
         /// <summary>The numbers and names of a record's groups in the printed order, where the formula reads them.</summary>
         internal Func<int, IEnumerable<KeyValuePair<string, object?>>>? Groups { get; init; }
     }
@@ -88,15 +97,22 @@ internal sealed class GroupSelection
         var functions = layout?.Functions;
         var printClock = input.Clock;
         var levelPartitions = Enumerable.Range(0, TargetLevel + 1).Select(_ => new Dictionary<string, List<int>>(StringComparer.Ordinal)).ToArray();
-        for (int r = 0; r < keys.Count; r++)
-            for (int level = 0; keys[r] is { } own && level <= TargetLevel; level++)
+        var counted = input.Counted ?? keys;
+        for (int r = 0; r < counted.Count; r++)
+            for (int level = 0; counted[r] is { } own && level <= TargetLevel; level++)
             {
                 if (!levelPartitions[level].TryGetValue(own[level], out var list)) levelPartitions[level].Add(own[level], list = []);
                 list.Add(r);
             }
 
-        var targetPartitions = levelPartitions[TargetLevel];
+        var targetPartitions = Enumerable.Range(0, keys.Count).Where(r => keys[r] != null).GroupBy(r => keys[r]![TargetLevel], StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
         if (targetPartitions.Count == 0) return [];
+        int[] report = Enumerable.Range(0, counted.Count).Where(r => counted[r] != null).ToArray();
+        IReadOnlyList<int> Members(int level, int record) => level == WholeReport ? report : levelPartitions[level][counted[record]![level]];
+        // A time in the data has a date too. A formula can have its answers in a column of its own.
+        var times = (layout?.Inputs?.Types ?? new Dictionary<string, int>()).Where(t => t.Value == Time).Select(t =>
+            t.Key.StartsWith('@') && definitions.GetValueOrDefault(t.Key[1..])?.Text is ['{', .. var stored, '}'] ? stored : t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         Dictionary<string, object?> ReadRow(int index)
         {
@@ -108,7 +124,7 @@ internal sealed class GroupSelection
                 if (col.DataType == typeof(byte[])) continue;
                 object? cell = row[col];
                 if (cell is byte[] || (cell is string text && text.Length > 8192)) continue;
-                object? val = NormalizeValue(cell);
+                object? val = NormalizeValue(cell is DateTime moment && times.Contains(col.ColumnName) ? TimeOnly.FromDateTime(moment) : cell);
                 values[col.ColumnName] = val;
                 int dot = col.ColumnName.LastIndexOf('.');
                 if (dot >= 0 && dot + 1 < col.ColumnName.Length)
@@ -195,8 +211,7 @@ internal sealed class GroupSelection
             foreach (var check in Dependencies(field, definitions, functions))
             {
                 if (check.Error != null) throw new NotSupportedException($"Group selection: {name}: {check.Error}");
-                if (check.Variables.Count > 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
-                    check.Identifiers.Contains("whileprintingrecords") || check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#')))
+                if (!HasRecordValue(check))
                     throw new NotSupportedException($"Group selection needs {name} to be a formula calculated for each record before printing.");
                 CollectOmitted(check);
             }
@@ -206,15 +221,16 @@ internal sealed class GroupSelection
             calculated.Add(name, new object?[data.Rows.Count]);
             inputs.Add(new(name, new("{" + name + "}")));
         }
-        if (inputs.Count > 0)
+        // Only the records that a summary counts: a formula can fail on another record.
+        foreach (var level in inputs.GroupBy(i => aggregates.Where(a => a.ValueField.Equals(i.Id, StringComparison.OrdinalIgnoreCase)).Min(a => a.GroupLevel)))
         {
-            var records = targetPartitions.Values.SelectMany(rows => rows);
-            foreach (var (index, answers) in Evaluate(records, index => BindRow(ReadRow(index)), inputs))
+            var records = targetPartitions.Values.Select(rows => Members(level.Key, rows[0])).Distinct().SelectMany(rows => rows);
+            foreach (var (index, answers) in Evaluate(records, index => BindRow(ReadRow(index)), level.ToList()))
                 foreach (var (name, answer) in answers)
                 {
                     if (answer.Error != null)
                         throw new ArgumentException($"Group selection: {name} on row {index + 1}: {answer.Error}");
-                    calculated[name][index] = answer.Value.ValueKind switch
+                    calculated[name][index] = answer.Iso != null && TemporalDisplay.TryParseTemporal(answer.Iso, out var date) ? date : answer.Value.ValueKind switch
                     {
                         JsonValueKind.Number => answer.Value.GetDouble(),
                         JsonValueKind.True or JsonValueKind.False => answer.Value.GetBoolean(),
@@ -229,19 +245,25 @@ internal sealed class GroupSelection
         omitted.Clear();
         if (layout?.Inputs?.Nulls != null)
             foreach (var check in Dependencies(Predicate, definitions, functions)) CollectOmitted(check);
+        var totals = new Dictionary<(string Key, string Group), object?>();
         JsonElement PredicateRow(int firstRowIndex)
         {
             var values = ReadRow(firstRowIndex);
             foreach (var agg in aggregates)
             {
-                string aggKey = keys[firstRowIndex]![agg.GroupLevel];
-                var aggRows = levelPartitions[agg.GroupLevel][aggKey];
+                string aggKey = agg.GroupLevel == WholeReport ? "" : counted[firstRowIndex]![agg.GroupLevel];
+                if (totals.TryGetValue((agg.Key, aggKey), out object? known))
+                {
+                    values[agg.Key] = known;
+                    continue;
+                }
+                var aggRows = Members(agg.GroupLevel, firstRowIndex);
                 var computed = calculated.GetValueOrDefault(agg.ValueField);
                 var column = computed == null ? FindColumn(data, agg.ValueField) : null;
                 if (computed == null && column == null && agg.ValueField.Length != 0 &&
                     layout?.Inputs?.Nulls?.Fields.ContainsKey(agg.ValueField.ToLowerInvariant()) != true)
                     throw new NotSupportedException($"Group selection cannot resolve the database field {agg.ValueField}.");
-                values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed);
+                totals[(agg.Key, aggKey)] = values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed, layout?.Inputs);
             }
 
             if (input.Groups != null)
@@ -265,6 +287,11 @@ internal sealed class GroupSelection
         return keptPartitions.Count == targetPartitions.Count ? null
             : targetPartitions.Where(p => keptPartitions.Contains(p.Key)).SelectMany(p => p.Value).ToHashSet();
     }
+
+    /// <summary>Whether a formula has a value for each record before the report prints.</summary>
+    internal static bool HasRecordValue(FormulaEngine.Check check) => check.Error == null && check.Variables.Count == 0 &&
+        !FormulaDependencies.UsesRecord(check) && !FormulaDependencies.UsesPage(check) && !check.Identifiers.Contains("whileprintingrecords") &&
+        !check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
 
     internal static IEnumerable<FormulaEngine.Check> Dependencies(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
         IReadOnlyDictionary<string, ReportFormula>? functions)
@@ -343,6 +370,7 @@ internal sealed class GroupSelection
         }
         // 2.0 and 2.00 are one number.
         if (value is decimal number) return number.ToString("G29", CultureInfo.InvariantCulture);
+        if (value is TimeOnly time) return time.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
 
@@ -370,15 +398,28 @@ internal sealed class GroupSelection
         decimal d => (double)d,
         DateTime dt => new { date = dt.TimeOfDay == TimeSpan.Zero ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) },
         DateOnly d => new { date = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+        TimeOnly t => new { date = t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) },
         _ => value
     };
 
-    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated)
+    /// <summary>What a database null of a field prints and counts as: null, unless the report converts such nulls. A date stays empty.</summary>
+    internal static object? Empty(string field, FormulaNulls? nulls) => nulls?.ConvertDatabase != true ? null
+        : nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) switch { 1 or 2 => 0d, 3 => false, 7 => "", _ => null };
+
+    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, IReadOnlyList<int> rows, object?[]? calculated, FormulaInputs? inputs)
     {
         string fn = aggregate.Function.ToLowerInvariant();
         if (aggregate.ValueField.Length == 0) return fn == "count" ? rows.Count : null;
+        // The engine's result kind of the field or formula: 1 number, 2 currency.
+        int kind = inputs?.Types.GetValueOrDefault(aggregate.ValueField) ?? 0;
+        object? empty = calculated != null ? null : Empty(aggregate.ValueField, inputs?.Nulls);
         // An omitted declared column contributes the same values as a column of database nulls.
-        object? Value(int index) => calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column];
+        object? Value(int index) => (calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column]) switch
+        {
+            null or DBNull => empty,
+            DateTime moment when kind == Time => TimeOnly.FromDateTime(moment),
+            var value => value
+        };
         if (fn == "count")
         {
             int count = 0;
@@ -395,6 +436,23 @@ internal sealed class GroupSelection
                 if (v is not null and not DBNull) distinct.Add(FormatKeyPart(v, GroupCondition.EachValue));
             }
             return distinct.Count;
+        }
+
+        // The highest or lowest text or date, compared as the print engine does. It prints with the invariant culture.
+        if (kind is not (1 or 2) && fn is ("minimum" or "min" or "maximum" or "max") && rows.Select(Value).FirstOrDefault(v => v != null) is string or DateTime or TimeOnly or bool)
+        {
+            object? extreme = null;
+            foreach (object? v in rows.Select(Value))
+                if (v != null && (extreme == null || (fn.StartsWith("max", StringComparison.Ordinal) ? Compare(v, extreme) > 0 : Compare(v, extreme) < 0))) extreme = v;
+            return NormalizeValue(extreme);
+
+            static int Compare(object a, object b) => (a, b) switch
+            {
+                (DateTime x, DateTime y) => x.CompareTo(y),
+                (TimeOnly x, TimeOnly y) => x.CompareTo(y),
+                (bool x, bool y) => x.CompareTo(y),
+                _ => string.Compare(Convert.ToString(a, CultureInfo.InvariantCulture), Convert.ToString(b, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture, CompareOptions.None)
+            };
         }
 
         var numbers = new List<double>();
