@@ -181,7 +181,7 @@ internal static class PrintRecordFormulas
                         // A text object shows more than this formula, so a hidden field beside it carries the message.
                         foreach (var (section, _, bounds) in inText[field].DistinctBy(p => p.Section))
                         {
-                            var marker = new FieldObject { Name = column, FieldName = column, Bounds = PrintDivisions.MarkerBounds(report, section, bounds), SuppressOverride = true };
+                            var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
                             section.Objects.Add(marker);
                             errors.Add(marker, $"Fields!{column}.Value");
                         }

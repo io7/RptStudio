@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -14,7 +15,7 @@ internal sealed partial class PrintDivisions : IDisposable
 {
     internal const string Message = ": Division by zero.";
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
-    private readonly List<(Section Section, FieldObject Marker)> markers = [];
+    private readonly List<(Section Section, FieldObject Marker, ReportObject? Owner)> markers = [];
 
     internal bool Active => markers.Count > 0;
 
@@ -47,9 +48,12 @@ internal sealed partial class PrintDivisions : IDisposable
             string marker = Add(sites.Key, "String", $"If {condition} Then \"@{sites.Key.Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
             foreach (var (section, _, bounds) in sites.DistinctBy(s => s.Section))
             {
-                var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = MarkerBounds(report, section, bounds), SuppressOverride = true };
+                var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
+                // The box of the formula, or of another object that prints when the formula is hidden.
+                var shown = section.Objects.Where(o => o is FieldObject or TextObject && o.SuppressOverride != true && !markers.Any(m => m.Marker == o)).ToArray();
+                var owner = shown.FirstOrDefault(o => o.Bounds == bounds) ?? shown.FirstOrDefault();
                 section.Objects.Add(site);
-                markers.Add((section, site));
+                markers.Add((section, site, owner));
                 (formats ??= new()).MarkRecordErrorValue(site);
             }
         }
@@ -100,20 +104,59 @@ internal sealed partial class PrintDivisions : IDisposable
         }
     }
 
-    // The converter makes a column of each field in Details, and the group bands follow those columns while no two share a
-    // place. So a hidden field there comes after the last one: past everything that prints, or just before the next band's fields.
-    internal static ObjectBounds MarkerBounds(ReportDefinition report, Section section, ObjectBounds site)
+    // The converter lays a band out from everything in it, so a field that looks for a zero would move the others. Once its
+    // expression is known it leaves the report, and the box of the formula holds it until the formats are written.
+    internal (string Main, Dictionary<string, string> Subreports) Convert(Func<(string Main, Dictionary<string, string> Subreports)> convert, PrintConditionalFormats.Plan? formats)
     {
-        int left = site.Left;
-        if (section.Type == SectionType.Details)
+        var converted = convert();
+        var held = markers.Where(m => m.Owner != null).ToArray();
+        if (held.Length == 0) return converted;
+        var found = Boxes(converted, held.Select(m => m.Marker.Format.ForeColor!));
+        held = held.Where(m => found[m.Marker.Format.ForeColor!].Any()).ToArray();
+        foreach (var (section, marker, owner) in held)
         {
-            var fields = section.Objects.OfType<FieldObject>().ToArray();
-            int last = fields.Where(f => f.Bounds.Width > 1).Select(f => f.Bounds.Left).DefaultIfEmpty(-1).Max();
-            var next = report.Sections.SkipWhile(s => s != section).Skip(1).FirstOrDefault(s => s.Type == SectionType.Details && s.Objects.OfType<FieldObject>().Any());
-            int before = next == null ? 0 : next.Objects.OfType<FieldObject>().Concat(fields.Where(f => f.Bounds.Width == 1)).Min(f => f.Bounds.Left) - 1;
-            left = before > last ? before : report.Sections.SelectMany(s => s.Objects).Max(o => o.Bounds.Left + o.Bounds.Width);
+            section.Objects.Remove(marker);
+            formats!.Target(owner!);
         }
-        return new(left, site.Top, 1, 1);
+        var result = convert();
+        var owners = Boxes(result, held.Select(m => m.Owner!.Format.ForeColor!));
+        if (held.Any(m => found[m.Marker.Format.ForeColor!].Any(b => !owners[m.Owner!.Format.ForeColor!].Any(o => o.Report == b.Report))))
+        {
+            // The converter shows no box for one of the formulas.
+            foreach (var (section, marker, _) in held) section.Objects.Add(marker);
+            return convert();
+        }
+        int next = 0;
+        foreach (var (_, marker, owner) in held)
+            foreach (var report in owners[owner!.Format.ForeColor!].GroupBy(o => o.Report))
+            {
+                // A band without records can have a copy of its boxes.
+                var values = found[marker.Format.ForeColor!].Where(b => b.Report == report.Key).ToArray();
+                foreach (var (box, index) in report.Select((o, n) => (o.Box, n)))
+                    if (values.Length > 0)
+                    {
+                        var copy = new XElement(values[Math.Min(index, values.Length - 1)].Box);
+                        copy.SetAttributeValue("Name", marker.Name + "_" + (++next).ToString(CultureInfo.InvariantCulture));
+                        box.Add(new XElement(box.Name.Namespace + Held, copy));
+                    }
+            }
+        var changed = owners.SelectMany(o => o).Where(o => o.Box.Document != null).DistinctBy(o => o.Report).ToDictionary(o => o.Report, o => o.Box.Document!.ToString(SaveOptions.DisableFormatting));
+        return (changed.GetValueOrDefault("", result.Main), result.Subreports.ToDictionary(p => p.Key, p => changed.GetValueOrDefault(p.Key, p.Value), StringComparer.Ordinal));
+    }
+
+    internal const string Held = "RptStudioDivision";
+
+    // The text boxes with one of these colors, which are marks here, and the report of each. The main report has no name.
+    private static ILookup<string, (string Report, XElement Box)> Boxes((string Main, Dictionary<string, string> Subreports) converted, IEnumerable<string> marks)
+    {
+        var sought = marks.Distinct(StringComparer.Ordinal).ToArray();
+        return (from rdl in converted.Subreports.Prepend(KeyValuePair.Create("", converted.Main))
+            where sought.Any(mark => rdl.Value.Contains(mark, StringComparison.Ordinal))
+            from box in XDocument.Parse(rdl.Value, LoadOptions.PreserveWhitespace).Descendants().Where(e => e.Name.LocalName == "Textbox")
+            from color in box.Elements(box.Name.Namespace + "Style").Elements(box.Name.Namespace + "Color")
+            from mark in sought
+            where color.Value.Contains(mark, StringComparison.Ordinal)
+            select (Mark: mark, Report: rdl.Key, Box: box)).ToLookup(b => b.Mark, b => (b.Report, b.Box));
     }
 
     // The formulas that visible text objects show.
@@ -132,7 +175,7 @@ internal sealed partial class PrintDivisions : IDisposable
 
     public void Dispose()
     {
-        foreach (var (section, marker) in markers) section.Objects.Remove(marker);
+        foreach (var (section, marker, _) in markers) section.Objects.Remove(marker);
         foreach (var (report, field) in fields) report.Fields.Remove(field);
     }
 }

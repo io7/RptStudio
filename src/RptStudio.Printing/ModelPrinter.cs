@@ -192,7 +192,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
-                (mainRdl, subreportRdls) = PrintFieldNames.ConvertReport(printModel, () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+                (mainRdl, subreportRdls) = divisions.Convert(() => PrintFieldNames.ConvertReport(printModel,
+                    () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true)), formats);
                 if (divisions.Active) recordErrors = formats;
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
                 fields.Rewrite(ref mainRdl, subreportRdls);
