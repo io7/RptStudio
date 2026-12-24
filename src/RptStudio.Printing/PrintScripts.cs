@@ -93,6 +93,9 @@ internal static partial class PrintScripts
         internal HashSet<string> Compared { get; } = new(StringComparer.OrdinalIgnoreCase);
         // The formula engine finds a division by zero in these. The report engine still prints their value.
         internal HashSet<string> Divided { get; } = new(StringComparer.OrdinalIgnoreCase);
+        // The names that the helper formula of the record selection got. A formula of the report can have a similar one.
+        internal string? ComparedSelection { get; set; }
+        internal string? LostSelection { get; set; }
     }
 
     internal static Dictionary<ReportDefinition, RecordFormulaNames> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
@@ -249,14 +252,20 @@ internal static partial class PrintScripts
                             // on-demand subreport waits until someone opens it.
                             definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains))))
                     {
-                        string name = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains) ? "RptStudioRecordSelection"
+                        bool typed = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
+                        string name = typed ? "RptStudioRecordSelection"
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
                         definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
                         string helper = "{@" + name + "}";
                         definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
-                        if (ReportEngineFormulas.CanRestore(name)) interpret.Compared.Add(name);
+                        if (!typed)
+                        {
+                            interpret.Compared.Add(name);
+                            if (lost) interpret.LostSelection = name;
+                            else interpret.ComparedSelection = name;
+                        }
                     }
                     else
                     {

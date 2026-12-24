@@ -103,16 +103,122 @@ public sealed class LostSelectionTests
     }
 
     // These print every record, and a selection that the report engine applies keeps doing so.
+    public static TheoryData<string, string> Applied => new()
+    {
+        { "True", "10 200 30" },
+        { "Not False", "10 200 30" },
+        { "{?On}", "10 200 30" },
+        { "Not {?Off}", "10 200 30" },
+        { "{@Large}", "200 30" },
+        { "// {@Large}", "10 200 30" },
+        { "\r\n  // nothing selected\r\n// yet;\r\n", "10 200 30" },
+        { "{sales.amount} In 10 To 40", "10 30" },
+        { "InStr({sales.city}, \"slo\") > 0", "10 30" },
+    };
+
+    // The formula engine calculates these for their text, currency or date.
+    public static TheoryData<string, string> Calculated => new()
+    {
+        { "{@Town} = \"oslo\"", "10 30" },
+        { "{@Town} <> \"oslo\"", "200" },
+        { "Not ({@Town} <> \"oslo\")", "10 30" },
+        { "{@Price} > CCur(20)", "200 30" },
+        { "{@Day} > Date(2024, 1, 15)", "200 30" },
+        { "{@Read}", "200 30" },
+        { "Not {@Read}", "10" },
+        { "Sgn({@Read2} - {@Least}) = 1", "200 30" },
+    };
+
+    // The read pass takes the formulas that its own formulas read into columns. In a subreport with a parameter these are
+    // empty until it prints.
+    private static ReportDocument Shared(bool parameters, string? score)
+    {
+        var doc = Plain.Value;
+        if (!parameters)
+        {
+            doc = Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+            doc = Script(Script(Script(doc, "Large", "Boolean", "{sales.amount} > 20"), "Oslo", "Boolean", "{sales.city} = \"Oslo\""), "Small", "Boolean", "Not {@Large}");
+            doc = Place(doc, "Details", "Amount", "sales.amount", null, 1000);
+        }
+        foreach (var (name, type, text) in new[] { ("Town", "String", "{sales.city}"), ("Price", "Currency", "CCur({sales.amount})"), ("Day", "Date", "Date(2024, 1, 1) + {sales.amount}"),
+            ("Read", "Boolean", "WhileReadingRecords; {sales.amount} > 20"), ("Read2", "Number", "WhileReadingRecords; {sales.amount} * 1"), ("Least", "Number", "BeforeReadingRecords; 20") })
+            doc = Script(doc, name, type, text);
+        return score == null ? doc : Place(Script(doc, "Score", "String", "WhileReadingRecords; \"<\" & (" + score + ") & \">\""), "Details", "ScoreField", "@Score", "Formula", 5000);
+    }
+
+    private const string Score = "ToText({@Large}) & ToText({@Oslo}) & ToText({@Small}) & Left({@Town}, 1) & ToText({@Price}, 0) & ToText({@Day}, \"dd\") & ToText({@Read}) & ToText({@Read2} - {@Least}, 0)";
+
+    private static async Task<(string Main, string Sub)> PrintBoth(ReportDocument doc, bool parameters)
+    {
+        static string Without(string text) => System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(text, "<[^>]*>", ""), " +", " ").Trim();
+        var rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } };
+        var main = await Print(doc, parameters ? new { rows = Sales, parameters = Answers } : new { rows = Sales });
+        var sub = await Print(Inside(doc), parameters ? new { rows, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } } : new { rows, subreports = new { Lines = Sales } });
+        Assert.Empty(main.Warnings.Concat(sub.Warnings));
+        return (Without(main.Text), Without(sub.Text));
+    }
+
     [Theory]
-    [InlineData("True", "10 200 30")]
-    [InlineData("Not False", "10 200 30")]
-    [InlineData("{?On}", "10 200 30")]
-    [InlineData("Not {?Off}", "10 200 30")]
-    [InlineData("{@Large}", "200 30")]
-    [InlineData("// {@Large}", "10 200 30")]
-    [InlineData("\r\n  // nothing selected\r\n// yet;\r\n", "10 200 30")]
-    [InlineData("{sales.amount} In 10 To 40", "10 30")]
-    [InlineData("InStr({sales.city}, \"slo\") > 0", "10 30")]
+    [MemberData(nameof(Lost))]
+    [MemberData(nameof(Applied))]
+    [MemberData(nameof(Calculated))]
+    public async Task ASelectionCanShareItsFormulasWithTheReadPass(string selection, string amounts)
+    {
+        foreach (bool parameters in selection.Contains('?') ? new[] { true } : [false, true])
+            foreach (string? score in parameters ? new[] { null, Score, Score + " & ToText({?Limit}, 0)" } : [null, Score])
+                Assert.Equal((score, (amounts, amounts)), (score, await PrintBoth(Select(Shared(parameters, score), selection), parameters)));
+    }
+
+    // What the report prints beside the amounts, from the same formulas.
+    [Theory]
+    [InlineData("Currency", "{@Price} * 2", "10 Rs20 200 Rs400 30 Rs60")]
+    [InlineData("String", "\"p\" & {@Price}", "10 p$10 200 p$200 30 p$30")]
+    [InlineData("String", "If {@Town} <> \"OSLO\" Then \"far\" Else \"near\"", "10 near 200 far 30 near")]
+    [InlineData("String", "ToText({@Day}, \"dd.MM\")", "10 11.01 200 19.07 30 31.01")]
+    [InlineData("Currency", "CCur({@Read2} + {@Least})", "10 Rs30 200 Rs220 30 Rs50")]
+    public async Task AFormulaCanShareItsFormulasWithTheReadPass(string type, string text, string printed)
+    {
+        foreach (bool parameters in new[] { false, true })
+            foreach (string? score in new[] { null, Score })
+            {
+                var doc = Place(Script(Shared(parameters, score), "Shown", type, text), "Details", "ShownField", "@Shown", "Formula", 3000);
+                Assert.Equal((score, (printed, printed)), (score, await PrintBoth(doc, parameters)));
+            }
+    }
+
+    [Fact]
+    [InvariantCulture]
+    public async Task AGroupCanShareItsFormulaWithTheReadPass()
+    {
+        foreach (string? score in new[] { null, Score + " & ToText({@Tens}, 0)" })
+        {
+            var doc = Script(Shared(false, null), "Tens", "Number", "{sales.amount} / 10");
+            foreach (var (name, answer) in Answers) doc = Parameter(doc, new() { Name = name, Type = answer is bool ? "Boolean" : "Number" });
+            if (score != null) doc = Place(Script(doc, "Score", "String", "WhileReadingRecords; \"<\" & (" + score + ") & \">\""), "Details", "ScoreField", "@Score", "Formula", 5000);
+            var (main, sub) = await PrintBoth(Open(doc.InsertGroup(new("", "@Tens", "Ascending"))), true);
+            Assert.Equal("1.0 10 3.0 30 20.0 200", main);
+            Assert.Equal(main, sub);
+        }
+    }
+
+    // A counter is known only when the records are read. The print keeps the records that it selects.
+    [Theory]
+    [InlineData("{@Count} < 3", "10 200")]
+    [InlineData("Not {@Few}", "30")]
+    [InlineData("If {@Few} Then True Else False", "10 200")]
+    [InlineData("CCur({@Count}) < CCur(3)", "10 200")]
+    public async Task ASelectionCanReadACounter(string selection, string amounts)
+    {
+        foreach (bool parameters in new[] { false, true })
+            foreach (string? score in new[] { null, Score })
+            {
+                var doc = Script(Script(Shared(parameters, score), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"), "Few", "Boolean", "{@Count} < 3");
+                Assert.Equal((score, (amounts, amounts)), (score, await PrintBoth(Select(doc, selection), parameters)));
+            }
+    }
+
+    [Theory]
+    [MemberData(nameof(Applied))]
     public async Task OtherSelectionsPrintAsBefore(string selection, string amounts)
     {
         var (text, warnings) = await Print(Select(Plain.Value, selection), new { rows = Sales, parameters = Answers });
@@ -309,6 +415,41 @@ public sealed class LostSelectionTests
             subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
         Assert.Equal(amounts, text);
         Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("{sales.city} = {?Town}", "10 Rs10 30 Rs30 200 Rs200 10 Rs10 30 Rs30")]
+    [InlineData("{sales.city} = {?Town} And {@Large}", "30 Rs30 200 Rs200 30 Rs30")]
+    [InlineData("{sales.city} = {?Town} And Not {@Small}", "30 Rs30 200 Rs200 30 Rs30")]
+    [InlineData("{sales.city} = {?Town} And {@Price} > CCur(20)", "30 Rs30 200 Rs200 30 Rs30")]
+    public async Task ALinkedSubreportCanShareItsFormulasWithTheReadPass(string selection, string printed)
+    {
+        foreach (string? score in new[] { null, Score })
+        {
+            var child = Place(Select(Parameter(Shared(false, score), new() { Name = "Town", Type = "String" }), selection), "Details", "PriceField", "@Price", "Formula", 3000);
+            var doc = Inside(child, "lead", TableColumnType.Text);
+            doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Town", "lead.id", "Add")]));
+            var (text, warnings) = await Print(doc, new { rows = new[] { "Oslo", "Bergen", "Oslo" }.Select(c => new Dictionary<string, object> { ["lead.id"] = c }), subreports = new { Lines = Sales } });
+            Assert.Equal(printed, System.Text.RegularExpressions.Regex.Replace(text, " *<[^>]*>", ""));
+            Assert.Empty(warnings);
+        }
+    }
+
+    // The print adds a formula of its own for some selections. One of the report can have a similar name.
+    [Theory]
+    [InlineData("RptStudioLostSelection")]
+    [InlineData("RptStudioLostSelectionOld")]
+    [InlineData("RptStudioComparedSelection")]
+    [InlineData("RptStudioComparedSelectionOld")]
+    public async Task AFormulaWithTheNameOfAHelperIsNoSelection(string name)
+    {
+        var doc = Place(Script(Plain.Value, name, "Boolean", "{sales.city} > \"m\" And {?Off}"), "Details", "Named", "@" + name, "Formula", 4000);
+        foreach (var (selection, printed) in new[] { ("{sales.amount} > 20", "200 False 30 False"), ("Not {@Small}", "200 False 30 False"), ("{sales.city} <> \"oslo\"", "200 False") })
+        {
+            var (text, warnings) = await Print(Select(doc, selection), new { rows = Sales, parameters = Answers.Where(a => a.Key != "Off").ToDictionary() });
+            Assert.Equal((selection, printed), (selection, text));
+            Assert.Contains("'Off'", Assert.Single(warnings));
+        }
     }
 
     // The message has the text of the selection, so that the report's author can find it.
