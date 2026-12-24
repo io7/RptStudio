@@ -39,7 +39,7 @@ internal static class PrintGroupSelection
             }
             try
             {
-                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Layout.Selections.Group)]);
+                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
