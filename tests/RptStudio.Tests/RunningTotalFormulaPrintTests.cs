@@ -124,20 +124,27 @@ public sealed class RunningTotalFormulaPrintTests
         Assert.Equal(Subreport["North"].Concat(Subreport["South"]).Concat(Subreport["West"]), lines);
     }
 
-    [Fact]
-    public async Task AnInstanceWhoseRecordsTheSubreportLeavesOutKeepsTheOtherInstancesTotals()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnInstanceWhoseRecordsTheSubreportLeavesOutKeepsTheOtherInstancesTotals(bool failing)
     {
         // The child leaves out South. A blank South instance and its blank section are found
         // before the subreport's definition is written; North and West still start over.
+        // Or the report leaves South out, and the total of its child cannot be calculated.
+        const string NotSouth = "{ledger.region} <> \"South\"";
         var child = ReportDocument.Open(Table()).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Region", Type = "String" }));
-        child = ReportDocument.Open(child).InsertRunningTotal(new("", "AccountSum", "ledger.amount", "Sum", Reset: new(Field: "ledger.account")));
+        child = ReportDocument.Open(child).SetScript(new("", "Each", "Crystal", "Number", "If {ledger.region} = \"South\" Then 1 / 0 Else If IsNull({ledger.amount}) Then 0 Else {ledger.amount}"));
+        child = ReportDocument.Open(child).InsertRunningTotal(new("", "AccountSum", failing ? "@Each" : "ledger.amount", "Sum", Reset: new(Field: "ledger.account")));
         var selection = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Kind == "Record selection");
-        child = ReportDocument.Open(child).SetScript(new("", selection.Name, "Crystal", "Boolean", "{ledger.region} <> \"South\"") { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        child = ReportDocument.Open(child).SetScript(new("", selection.Name, "Crystal", "Boolean", failing ? "" : NotSouth) { Ordinal = selection.Ordinal, Kind = selection.Kind });
         child = Label(child, "", "Details", "SUB");
         child = Place(child, "", "Details", "SubId", "ledger.id", 700, 600);
         child = Place(child, "", "Details", "SubSum", "#AccountSum", 1400, kind: "Running total");
         var main = ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"));
         var doc = ReportDocument.Open(main);
+        selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        if (failing) doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", NotSouth) { Ordinal = selection.Ordinal, Kind = selection.Kind }));
         int footer = Section(doc.Layout, "Group footer 0");
         main = doc.InsertControl(new("", footer, "Subreport", "ByRegion", new(0, 0, 6000, 300)) { Report = child, ReportName = "Accounts.rpt" });
         doc = ReportDocument.Open(main);

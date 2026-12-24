@@ -103,6 +103,7 @@ internal static partial class PrintMissingColumns
             {
                 Field(Qualified(group.TableName, group.FieldName), true);
                 if (group.TopN is { FieldName.Length: > 0 } ranking) Field(Qualified(ranking.TableName, ranking.FieldName), true);
+                if (group.TopN is { } weighted && PrintTopN.Weight(weighted) is { Length: > 0 } weight) Field(weight, true);
             }
             foreach (var sort in report.SortFields) Field(Qualified(sort.TableName, sort.FieldName), false);
             // The parser names a chart's formula without its mark, like a column. PrintChartFields puts the mark back,

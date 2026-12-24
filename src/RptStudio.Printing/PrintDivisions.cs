@@ -34,6 +34,8 @@ internal sealed partial class PrintDivisions : IDisposable
         var names = formulas.Keys.ToArray();
         var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
+        // The print pass has the value of these when it evaluates the formula that reads them.
+        var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         int next = 0;
@@ -62,7 +64,7 @@ internal sealed partial class PrintDivisions : IDisposable
         bool PrintsAfterLayout(FormulaEngine.Check[] read, bool inFooter) =>
             read.Any(c => c.Identifiers.Any(id => id is "pagenofm" or "totalpagecount")) ||
             main && read.Any(FormulaDependencies.UsesPage) && (inFooter || read.Any(c => c.Identifiers.Contains("whileprintingrecords") || c.Calls.Any(layout.Functions.ContainsKey))) ||
-            read.Any(c => FormulaDependencies.UsesRecord(c) || c.Variables.Count > 0) && !read.Any(c => c.References.Any(r => r.Summary != null || r.Name.StartsWith('#')));
+            read.Any(c => FormulaDependencies.UsesRecord(c) || c.Variables.Count > 0) && !read.Except(separated).Any(c => c.References.Any(r => r.Summary != null || r.Name.StartsWith('#')));
 
         IEnumerable<FormulaEngine.Check> Closure(string name)
         {

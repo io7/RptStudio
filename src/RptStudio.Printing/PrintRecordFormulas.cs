@@ -19,17 +19,29 @@ internal static class PrintRecordFormulas
         report.Sections.SelectMany(s => s.Objects).Any(o => o is CrossTabObject grid && Fields(grid).Any()
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
+    /// <summary>Adds the values of the formulas that a cross-tab or a top N of a subreport reads, for which a parameter has its value only
+    /// when the subreport opens: the first table has the supplied records, the second has the same ones for this place.</summary>
+    internal delegate DataTable Opening(DataTable source, DataTable opened, IReadOnlyDictionary<string, object?> answers);
+
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null,
-        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null, Dictionary<ReportDefinition, Opening>? openings = null)
     {
         long remaining = PrintData.AvailableCells(data);
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
-                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout));
+                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
+                ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null, Unanswered(definition),
+                openings == null ? null : open => openings.Add(definition, open));
         return errors;
+
+        // The parameters of a subreport that a link or the data gives a value of its own, or that have no answer in the main report.
+        HashSet<string> Unanswered(ReportDefinition definition) => definition == report ? [] : definition.Fields.OfType<ParameterField>().Select(p => p.Name.TrimStart('?'))
+            .Except(report.Fields.OfType<ParameterField>().Select(p => p.Name.TrimStart('?')), StringComparer.OrdinalIgnoreCase)
+            .Concat(PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys.Concat(s.ParameterValueOverrides.Keys)))
+            .Select(name => "?" + name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         void Reserve(long cells)
         {
@@ -41,7 +53,7 @@ internal static class PrintRecordFormulas
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText,
-        bool opens, ReadTimeFormulas? reading)
+        bool opens, ReadTimeFormulas? reading, IReadOnlyDictionary<string, string>? readColumns, HashSet<string> unanswered, Action<Opening>? opening)
     {
         var scripts = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         var helpers = report.Fields.OfType<FormulaField>().Where(f => (scripts.Contains(f.Name) || names.Divided.Contains(f.Name)) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
@@ -69,11 +81,17 @@ internal static class PrintRecordFormulas
         // The saved clock and selection text still print in a heading when selection removes every row.
         if (scripts.Count > 0)
         {
-            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: names.Compared);
+            // A record can bring its own answer to a parameter, and the selection reads that one.
+            var compared = names.Compared.Where(name => "@" + name != selectionField).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: compared);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
+        // In a subreport with a parameter, the column of a formula that is calculated while the records are read is empty
+        // until the subreport prints.
+        bool IsRead(string field) => readColumns?.ContainsKey(field) == true;
+        if (grids.SelectMany(Fields).Any(IsRead)) ReadFrom(readColumns!);
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@') && !IsRead(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
                 layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f) &&
@@ -98,6 +116,9 @@ internal static class PrintRecordFormulas
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .Concat(PrintScripts.InText(report, layout).Where(f => f.Total).Select(f => f.Name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The summary that ranks a group reads every record too. Its helper has the values of a formula of the report.
+        var ranking = PrintTopN.Helpers(report);
+        selectedFields.UnionWith(ranking.Keys);
         HashSet<string>? formulaAggregates = null;
         var errorColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long rowCount = tables.Sum(t => (long)t.Rows.Count);
@@ -109,8 +130,13 @@ internal static class PrintRecordFormulas
         }
         // A crosstab key shares the design grid's strict inputs and column lookup. Its
         // internal sort formula can read the same field, so project the two input sets separately.
+        var late = gridKeys.Concat(ranking.Keys).Where(Waits).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var recordFields = fields.Where(f => !gridKeys.Contains(f)).Concat(divided).ToArray();
         var databaseInputs = DatabaseInputs(layout, recordFields);
+        if (late.Count > 0) opening!(Open);
+        bool Waits(string field) => opening != null && layout.Formulas.TryGetValue(field[1..], out var formula) &&
+            (reading?.WaitsForOpening(formula, layout) == true || unanswered.Count > 0 && PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions)
+                .Any(check => check.References.Any(r => unanswered.Contains(r.Name))));
         bool UsedForEverySelectedRow(string field)
         {
             if (selectedFields.Contains(field)) return true;
@@ -119,18 +145,6 @@ internal static class PrintRecordFormulas
         }
         foreach (var (table, sources) in sourceColumns)
         {
-            // Pair results with the row that supplied the inputs, including sparse overrides.
-            JsonElement Inputs(DataRow row, (string Field, string? Alias)[] inputs)
-            {
-                var supplied = originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sources;
-                var values = supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
-                // A missing declared database field is SQL NULL. An omitted @formula override must
-                // still be evaluated, and qualified and unique short column names denote the same input.
-                foreach (var (field, alias) in inputs)
-                    if (!values.ContainsKey(field)) values.Add(field, alias == null ? null : values.GetValueOrDefault(alias));
-                foreach (var parameter in parameters) values.TryAdd("?" + parameter.Key.TrimStart('?'), parameter.Value);
-                return JsonSerializer.SerializeToElement(values);
-            }
             void OnFieldError(int index, string field, FormulaEngine.Answer answer)
             {
                 if (!answer.NativeError && divided.Contains(field)) return;
@@ -139,7 +153,7 @@ internal static class PrintRecordFormulas
                 {
                     string diagnostic = $"Record selection on row {index + 1}: {answer.Error}";
                     // The report engine printed a selection that is here for its comparisons only, and can still take what this one does not.
-                    bool compared = selectionField.StartsWith("@" + ReportEngineFormulas.ComparedSelection, StringComparison.Ordinal);
+                    bool compared = selectionField == "@" + names.ComparedSelection;
                     if (!linkedSelection && (answer.NativeError || !compared)) throw new ArgumentException(diagnostic);
                     if (answer.NativeError)
                     {
@@ -164,7 +178,7 @@ internal static class PrintRecordFormulas
                 {
                     // The same formula may appear in Details or just a header. Carry the
                     // diagnostic with the record until its actual placement has been paginated.
-                    string message = $"{field} on row {index + 1}: {answer.Error}";
+                    string message = $"{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
                     if (UsedForEverySelectedRow(field))
                     {
                         // Group keys, sorts and summaries read every selected record before formatting.
@@ -198,22 +212,63 @@ internal static class PrintRecordFormulas
             {
                 if (requested.Count == 0) return;
                 var rows = table.Rows.Cast<DataRow>();
-                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, inputs)), layout, requested, printClock, OnFieldError);
-                foreach (var (row, record) in rows.Zip(values))
-                    foreach (string field in requested.Where(columns.ContainsKey))
-                    {
-                        var value = record.GetProperty(field);
-                        if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {
-                            // The name of a group shows every decimal of its value. The report engine gives a comparison 2, not 2.0.
-                            JsonValueKind.Number when value.TryGetDecimal(out var number) =>
-                                names.Compared.Contains(field[1..]) && number == decimal.Truncate(number) ? decimal.Truncate(number) : number,
-                            JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
-                            JsonValueKind.String => value.GetString()!,
-                            _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
-                    }
+                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, row, sources, inputs, [], parameters)), layout, requested, printClock, OnFieldError);
+                foreach (var (row, record) in rows.Zip(values)) Store(row, record, requested);
             }
-            Project(gridKeys.ToArray(), []);
-            Project(recordFields, databaseInputs);
+            Project(gridKeys.Except(late, StringComparer.OrdinalIgnoreCase).ToArray(), []);
+            Project(recordFields.Except(late, StringComparer.OrdinalIgnoreCase).ToArray(), databaseInputs);
+        }
+
+        // Pair results with the row that supplied the inputs, including sparse overrides.
+        JsonElement Inputs(DataRow row, DataRow origin, IEnumerable<string> sources, (string Field, string? Alias)[] inputs, IEnumerable<string> read,
+            IReadOnlyDictionary<string, object?> answers)
+        {
+            var supplied = originals.TryGetValue(origin, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sources;
+            var values = supplied.Union(read, StringComparer.OrdinalIgnoreCase).ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
+            // A missing declared database field is SQL NULL. An omitted @formula override must
+            // still be evaluated, and qualified and unique short column names denote the same input.
+            foreach (var (field, alias) in inputs)
+                if (!values.ContainsKey(field)) values.Add(field, alias == null ? null : values.GetValueOrDefault(alias));
+            foreach (var parameter in answers) values.TryAdd("?" + parameter.Key.TrimStart('?'), parameter.Value);
+            return JsonSerializer.SerializeToElement(values);
+        }
+
+        void Store(DataRow row, JsonElement record, IEnumerable<string> requested)
+        {
+            foreach (string field in requested.Where(columns.ContainsKey))
+            {
+                var value = record.GetProperty(field);
+                if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {
+                    // The name of a group shows every decimal of its value. The report engine gives a comparison 2, not 2.0.
+                    JsonValueKind.Number when value.TryGetDecimal(out var number) =>
+                        names.Compared.Contains(field[1..]) && number == decimal.Truncate(number) ? decimal.Truncate(number) : number,
+                    JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+                    JsonValueKind.String => value.GetString()!,
+                    _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
+            }
+        }
+
+        DataTable Open(DataTable source, DataTable opened, IReadOnlyDictionary<string, object?> answers)
+        {
+            var table = ReferenceEquals(source, opened) ? source.Copy() : opened;
+            // The records can be a copy with more column names. The read pass has filled its columns for this place.
+            var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
+            var sources = sourceColumns.GetValueOrDefault(origin) ?? source.Columns.Cast<DataColumn>().Select(c => c.ColumnName).Except(columns.Values).ToArray();
+            var read = readColumns?.Values ?? [];
+            Project(gridKeys.Where(late.Contains).ToArray(), []);
+            Project(ranking.Keys.Where(late.Contains).ToArray(), databaseInputs);
+            return table;
+
+            void Project(string[] requested, (string Field, string? Alias)[] inputs)
+            {
+                if (requested.Length == 0) return;
+                var values = RecordFormulas.Project(table.Rows.Cast<DataRow>().Select((row, i) => Inputs(row, origin.Rows[i], sources, inputs, read, answers)), layout, requested, printClock, (index, field, answer) =>
+                {
+                    // Only a record that this place selects reports it.
+                    if (!table.Rows[index].HasErrors) table.Rows[index].RowError = $"{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
+                });
+                foreach (var (row, record) in table.Rows.Cast<DataRow>().Zip(values)) Store(row, record, requested);
+            }
         }
 
         string? recordColumn = null;
@@ -250,14 +305,19 @@ internal static class PrintRecordFormulas
             if (field == selectionField && !fallbackFlags.ContainsKey(field))
                 report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{" + field + "}", $"({{{columns[field]}}} = True)", StringComparison.Ordinal);
         }
-        foreach (var grid in grids)
+        ReadFrom(columns);
+
+        void ReadFrom(IReadOnlyDictionary<string, string> source)
         {
-            for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Column(grid.RowGroupFields[i]);
-            for (int i = 0; i < grid.ColumnGroupFields.Count; i++) grid.ColumnGroupFields[i] = Column(grid.ColumnGroupFields[i]);
-            for (int i = 0; i < grid.Cells.Count; i++)
-                if (columns.TryGetValue(grid.Cells[i].FieldName, out var name)) grid.Cells[i] = grid.Cells[i] with { FieldName = name };
+            string Column(string field) => source.GetValueOrDefault(field, field);
+            foreach (var grid in grids)
+            {
+                for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Column(grid.RowGroupFields[i]);
+                for (int i = 0; i < grid.ColumnGroupFields.Count; i++) grid.ColumnGroupFields[i] = Column(grid.ColumnGroupFields[i]);
+                for (int i = 0; i < grid.Cells.Count; i++)
+                    if (source.TryGetValue(grid.Cells[i].FieldName, out var name)) grid.Cells[i] = grid.Cells[i] with { FieldName = name };
+            }
         }
-        string Column(string field) => columns.GetValueOrDefault(field, field);
 
         string AddColumn(string type, object defaultValue, bool counted = true)
         {

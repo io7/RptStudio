@@ -26,9 +26,11 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             .Select(g => g.Key[1..]);
     }
 
-    // A placed formula explicitly assigned to the print pass can also be evaluated from another band.
+    // A placed formula explicitly assigned to the print pass can also be evaluated from another band, and so can one
+    // that reads a neighbor or GroupNumber: the report engine takes the neighbor from the order of the data.
     // Other placed formulas keep their existing read-time or ordered-value bindings.
-    internal static bool ExplicitPrintFormula(ReportFormula source) => source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase);
+    private static bool ExplicitPrintFormula(ReportLayout layout, string name) =>
+        layout.Formulas[name].Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) || PrintedTotals.FollowPrint(layout).Contains(name);
 
     internal static string? ValueSource(ReportObject obj) => obj switch
     {
@@ -55,19 +57,21 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             foreach (var (name, formula) in layout.Formulas)
             {
                 if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
-                    placed.Contains("@" + name) && !ExplicitPrintFormula(formula) ||
-                    formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
-                    formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
+                    placed.Contains("@" + name) && !ExplicitPrintFormula(layout, name) ||
+                    Says(formula, "whilereadingrecords") || Says(formula, "beforereadingrecords")) continue;
                 if (FormulaDependencies.MayUsePrintState(formula.Text)) return true;
                 pending.Enqueue(formula.Text);
             }
         return false;
     }
 
-    private bool ReadColumn(string name) => columns?.ContainsKey("@" + name) == true;
+    private static bool Says(ReportFormula formula, string word) => formula.Text.Contains(word, StringComparison.OrdinalIgnoreCase) &&
+        FormulaCalls.Words(formula.Text, formula.Basic).Contains(word, StringComparison.OrdinalIgnoreCase);
 
-    internal bool CanCall(string name) => layout.Formulas.TryGetValue(name, out var formula) &&
-        (!placed.Contains("@" + name) || ExplicitPrintFormula(formula)) && !ReadColumn(name) &&
+    private bool ReadColumn(string name) => PrintedTotals.Is(layout, name) || columns?.ContainsKey("@" + name) == true;
+
+    internal bool CanCall(string name) => layout.Formulas.ContainsKey(name) &&
+        (!placed.Contains("@" + name) || ExplicitPrintFormula(layout, name)) && !ReadColumn(name) &&
         tabs?.Any(t => t.Field.TrimStart('@').Equals(name, StringComparison.OrdinalIgnoreCase)) != true;
 
     // Check each name once per traversal, in batches of equal depth. Stop enumerating
@@ -110,8 +114,8 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         if (check.Error != null) return $"{check.Error}";
         if (check.Identifiers.Any(id => id is "beforereadingrecords" or "whilereadingrecords"))
             return "a formula that a field calls at print time cannot use BeforeReadingRecords or WhileReadingRecords.";
-        if (check.Adjacent.Count != 0 || check.Groups.Count != 0)
-            return "print preview cannot give Previous, Next or GroupName values to a formula that a field calls.";
+        if (check.Groups.Count != 0)
+            return "print preview cannot give GroupName values to a formula that a field calls.";
         if (check.References.Any(r => r.After || r.Summary != null))
             return "print preview cannot give EvaluateAfter or summary values to a formula that a field calls.";
         return null;
@@ -124,10 +128,26 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         var closure = new List<FormulaEngine.Check>();
         foreach (var helper in Discover([own]))
         {
-            if (helper.Error != null) return own;
+            // A rule keeps its own evaluation when a formula that it calls reads a neighbor.
+            if (helper.Error != null || helper.Check.Adjacent.Count != 0) return own;
             closure.Add(helper.Check);
         }
         return closure.Count == 0 ? own : IncludeState(own, closure);
+    }
+
+    // The value of a formula in a text object. One that calls a formula with a neighbor or GroupNumber needs the print
+    // pass, or its message.
+    internal FormulaEngine.Check ForValue(FormulaEngine.Check own)
+    {
+        var closure = Discover([own]).ToArray();
+        if (!closure.Any(h => PrintedTotals.FollowPrint(layout).Contains(h.Name))) return ForFormatting(own);
+        var combined = IncludeState(own, closure.Select(h => h.Check));
+        return combined with
+        {
+            Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray(),
+            // A called formula of the read pass gives a message. It does not move this one there.
+            Identifiers = combined.Identifiers.Where(id => id is not ("whilereadingrecords" or "beforereadingrecords") || own.Identifiers.Contains(id)).ToArray()
+        };
     }
 
     private static FormulaEngine.Check IncludeState(FormulaEngine.Check own, IEnumerable<FormulaEngine.Check> closure) =>
@@ -167,7 +187,9 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             var inputs = closure.SelectMany(h => h.Check.References.Where(r => !r.After));
             var combined = IncludeState(own, closure.Select(h => h.Check)) with
             {
-                References = own.References.Concat(inputs).Where(r => !IsCall(r)).ToArray()
+                References = own.References.Concat(inputs).Where(r => !IsCall(r)).ToArray(),
+                // Only the print pass knows the neighbors, so the caller belongs to it and binds those of its callees.
+                Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray()
             };
             return new(combined, direct, closure.ToArray(), error);
 

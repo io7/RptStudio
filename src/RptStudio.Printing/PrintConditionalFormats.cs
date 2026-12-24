@@ -76,7 +76,7 @@ internal static class PrintConditionalFormats
         string? own = source != null && obj is FieldObject { SummaryFunction: null } field && PrintFieldNames.Own(report, field.FieldName) != null
             ? CurrentFieldValue.Replace(source, _ => "{" + field.FieldName + "}") : source;
         if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, own);
-        try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)); }
+        try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)) is { } written ? QuotedText.Restore(written) : null; }
         finally { obj.SuppressFormula = source; }
     }
     private static string FontPoints(ObjectFormat font, double points) =>
@@ -667,8 +667,8 @@ internal static class PrintConditionalFormats
     {
         var childReading = mainReport ? null : reading;
         PrintFormulaCalls? formulaCalls = null;
-        FormulaEngine.Check IncludingCalls(FormulaEngine.Check check) =>
-            (formulaCalls ??= new(layout, PrintFormulaCalls.PlacedSources(report), reading?.Columns)).ForFormatting(check);
+        PrintFormulaCalls Calls() => formulaCalls ??= new(layout, PrintFormulaCalls.PlacedSources(report), reading?.Columns);
+        FormulaEngine.Check IncludingCalls(FormulaEngine.Check check) => Calls().ForFormatting(check);
 
         var rules = new List<FormulaEngine.Rule>();
         var placedRules = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
@@ -695,7 +695,7 @@ internal static class PrintConditionalFormats
         var printedValues = new Dictionary<string, FormulaEngine.Check>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < namedFields.Length; i++)
         {
-            var check = IncludingCalls(namedChecks[i]);
+            var check = Calls().ForValue(namedChecks[i]);
             if (check.Error != null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
                 check.References.Any(r => r.Summary != null) || !mainReport && FormulaDependencies.UsesPage(check)) continue;
             if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check))

@@ -87,6 +87,25 @@ internal sealed partial class PrintRunningTotals
     internal static PrintRunningTotals? Plan(ReportDefinition report, ReportLayout? layout, IReadOnlyDictionary<string, string>? aliases = null)
     {
         if (layout is not { RunningTotalDefinitions.Count: > 0 }) return null;
+        var (totals, skipped) = Resolve(report, layout, aliases);
+        if (totals.Count == 0 && skipped.Count == 0) return null;
+        var plan = new PrintRunningTotals(report, layout, totals, skipped, report.CaseInsensitiveStrings);
+        plan.SetFormats(report);
+        return plan;
+    }
+
+    /// <summary>The type of each running total's value, numbered as the formula engine numbers its results. A total
+    /// that this pass cannot compute has none.</summary>
+    internal static Dictionary<string, int> ResultKinds(ReportDefinition report, ReportLayout layout) =>
+        Resolve(report, layout, null).Totals.ToDictionary(t => t.Native.Name, t => t.Result switch
+        {
+            ValueKind.Int or ValueKind.Number => 1, ValueKind.Currency => 2, ValueKind.Boolean => 3, ValueKind.Date => 4,
+            ValueKind.Time => 5, ValueKind.DateTime => 6, _ => 7
+        }, StringComparer.OrdinalIgnoreCase);
+
+    private static (List<Total> Totals, List<(string, string, string)> Skipped) Resolve(ReportDefinition report, ReportLayout layout,
+        IReadOnlyDictionary<string, string>? aliases)
+    {
         var declared = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var totals = new List<Total>();
         var skipped = new List<(string, string, string)>();
@@ -135,10 +154,7 @@ internal sealed partial class PrintRunningTotals
                 EvaluateKind = native.Evaluate.Kind == 1 ? FieldKind(report, layout, native.Evaluate.Field!, null) : null
             });
         }
-        if (totals.Count == 0 && skipped.Count == 0) return null;
-        var plan = new PrintRunningTotals(report, layout, totals, skipped, report.CaseInsensitiveStrings);
-        plan.SetFormats(report);
-        return plan;
+        return (totals, skipped);
 
         static string Untyped(string name) => "{" + name + "}, whose type it cannot tell";
     }
@@ -1064,7 +1080,9 @@ internal sealed partial class PrintRunningTotals
                 // probe still has no detail events and uses the totals before the first record.
                 cellExpr = cellExpr
                     .Replace("RowNumber(Nothing)", $"IIf(Fields!{rowIdField}.Value = 0, 1, Fields!{rowIdField}.Value)", StringComparison.Ordinal)
-                    .Replace("CountRows(\"DataSet1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                    .Replace("CountRows(\"DataSet1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                    // The records that a top or bottom N leaves.
+                    .Replace("CountRows(\"Table1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
             }
             var style = new XElement(ns + "Style");
             if (item.Format != null && !string.Equals(item.Format.Value.Trim(), "html", StringComparison.OrdinalIgnoreCase))

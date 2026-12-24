@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -125,6 +127,282 @@ public sealed class CrossTabFormulaTests
             Assert.Contains(expected, text);
             Assert.Contains("Other", text);
         }
+    }
+
+    // A row can give the value of a formula itself, whenever the formula is calculated.
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; ")]
+    public async Task ACrossTabTakesTheValueOfAFormulaFromTheRow(string time)
+    {
+        byte[] report = WithBucket(new() { Name = "Area", Type = "String" }, time + """If {region.name} = "East" Then "Local" Else "Other" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows[0]!["@AgingBucket"] = "Historic";
+        var input = JsonSerializer.SerializeToElement(new { rows });
+        Assert.Contains("Historic", PrintedReport.ReadPage((await PrintedReport.RenderAsync(report, input)).Pdf, 1).Text);
+    }
+
+    // The records of a linked subreport get the value of a formula that is calculated while they are read when the link is known.
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; ")]
+    public async Task AGridInALinkedSubreportGroupsOnAFormulaWithTheLinkedValue(string time)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "String" }, time + """If {region.name} = {?Area} Then "Local" Else "Other" """);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" }));
+        byte[] report = parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Area", "area.name", "Add"));
+        using var source = JsonDocument.Parse(Invoices);
+        var input = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { "East", "West" }.Select(area => new Dictionary<string, string> { ["area.name"] = area }), ["reportDate"] = "2024-03-01",
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = source.RootElement.GetProperty("rows") }
+        });
+        var pdf = await PrintedReport.RenderAsync(report, input);
+        Assert.Empty(pdf.Warnings);
+        var text = Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " ");
+        Assert.Contains("Local -2.25 0.00 -2.25", text);
+        Assert.Contains("Local 0.00 1,234.50 1,234.50", text);
+    }
+
+    // Main has no answer for this parameter: the data gives it to the subreport alone.
+    [Theory]
+    [InlineData("""If {region.name} = {?Area} Then "Local" Else "Other" """, "String", "East")]
+    [InlineData("""If {invoice.invoice_id} = {?Area} Then "Local" Else "Other" """, "Number", "1")]
+    public async Task AGridInASubreportReadsTheAnswerOfTheSubreport(string formula, string type, string answer)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = type }, formula);
+        string text = await PrintInParent(child, JsonNode.Parse(Invoices)!["rows"]!.AsArray(), answer, linked: false, own: true);
+        Assert.Contains("Local -2.25 0.00 -2.25", text);
+        Assert.Contains("Other 0.00 1,234.50 1,234.50", text);
+    }
+
+    [Fact]
+    public async Task AGridInALinkedSubreportComparesANumber()
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "Number" }, """If {invoice.invoice_id} = {?Area} Then "Local" Else "Other" """);
+        string text = await PrintInParent(child, JsonNode.Parse(Invoices)!["rows"]!.AsArray(), "2", linked: true);
+        Assert.Contains("Local 0.00 1,234.50 1,234.50", text);
+        Assert.Contains("Other -2.25 0.00 -2.25", text);
+    }
+
+    [Fact]
+    public async Task AGridInALinkedSubreportTakesTheValueOfAFormulaFromTheRow()
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "String" }, """If {region.name} = {?Area} Then "Local" Else "Other" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows[1]!["@AgingBucket"] = "Historic";
+        string text = await PrintInParent(child, rows, "East", linked: true);
+        Assert.Contains("Historic 0.00 1,234.50 1,234.50", text);
+        Assert.Contains("Local -2.25 0.00 -2.25", text);
+    }
+
+    // Lets the second of two places show the stored subreport of the first.
+    internal static byte[] ShareSubreport(byte[] report)
+    {
+        report = NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            var places = records.Where(r => r.Tag == 163).ToArray();
+            var links = records.Where(r => r.Tag == 262).ToArray();
+            // The number of the stored subreport follows the header of the object.
+            int Number(TslvRecord place) => place.StreamOffset + 8 + 8 + place.ParseChildren()[0].Data.Length;
+            Assert.Equal(2, places.Length);
+            payload.AsSpan(Number(places[0]), 4).CopyTo(payload.AsSpan(Number(places[1])));
+            // The number of the parameter starts each link.
+            if (links.Length == 2) payload.AsSpan(links[0].StreamOffset + 8, 2).CopyTo(payload.AsSpan(links[1].StreamOffset + 8));
+            return ContentsCodec.Encode(payload, stored);
+        });
+        Assert.Single(ReportDocument.Open(report).Layout.Subreports);
+        return report;
+    }
+
+    // Both places show one stored subreport, each with its own link. They share its rows, or each has rows of its own.
+    [Theory]
+    [InlineData("String", "East", "West", "{region.name} = {?Area}", @"Local -2\.25 0\.00 -2\.25.*Local 0\.00 1,234\.50 1,234\.50")]
+    [InlineData("Date", "2025-10-01", "2020-01-01", "Date({invoice.due_date}) > {?Area}", @"Local -2\.25 0\.00 -2\.25.*Local -2\.25 1,234\.50 1,232\.25")]
+    [InlineData("Date", "2025-10-01", "2020-01-01", "Date({invoice.due_date}) > {?Area}", @"Local -2\.25 0\.00 -2\.25.*Local -2\.25 1,234\.50 1,232\.25", true)]
+    public async Task EachPlaceOfOneSubreportGroupsItsGridByItsOwnLink(string type, string first, string second, string condition, string expected, bool own = false)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = type }, $"""If {condition} Then "Local" Else "Other" """);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("first", TableColumnType.Text), new("second", TableColumnType.Text)]));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        foreach (var (field, top) in new[] { ("first", 0), ("second", 3000) })
+        {
+            if (type == "Date") parent = ReportDocument.Open(parent.SetScript(new("", "Day " + field, "Crystal", "Date", "CDate({area." + field + "})")));
+            parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", field, new(0, top, 11000, 300)) { Report = child, ReportName = "Sub.rpt" }));
+            parent = ReportDocument.Open(parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == field).Id, "Area", type == "Date" ? "@Day " + field : "area." + field, "Add")));
+        }
+        byte[] report = ShareSubreport(parent.SaveDesign(new()));
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, string> { ["area.first"] = first, ["area.second"] = second } }, ["reportDate"] = "2024-03-01",
+            ["subreports"] = (own ? new[] { "first", "second" } : ["Sub.rpt"]).ToDictionary(key => key, _ => JsonNode.Parse(Invoices)!["rows"]!)
+        }));
+        Assert.Empty(pdf.Warnings);
+        string text = Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " ");
+        Assert.Matches(expected, text);
+    }
+
+    // The formula of the read pass takes the names of the prompts away. The answer of the main report still counts.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGridInASubreportReadsTheRangeOfTheMainReport(bool readPass)
+    {
+        var range = new ParameterDefinition { Name = "Area", Type = "String", ValueKind = "Range" };
+        byte[] child = WithBucket(range, (readPass ? "WhileReadingRecords; " : "") + """If {region.name} In {?Area} Then "Local" Else "Other" """);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        parent = ReportDocument.Open(parent.SetParameter(new("", "Create", Definition: range)));
+        byte[] report = parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, string> { ["area.name"] = "x" } }, ["reportDate"] = "2024-03-01",
+            ["parameters"] = new { Area = new { lower = "Alpha", upper = "Gamma" } },
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = JsonNode.Parse(Invoices)!["rows"]! }
+        }));
+        string text = Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " ");
+        Assert.Contains("Local -2.25 0.00 -2.25", text);
+        Assert.Contains("Other 0.00 1,234.50 1,234.50", text);
+    }
+
+    // Nobody can answer the list of the subreport: the main report has no parameter with its name.
+    [Theory]
+    [InlineData("If {region.name} In {?Areas} Then \"Local\" Else \"Other\"", "Other -2.25 1,234.50 1,232.25")]
+    [InlineData("\"Areas \" & Join({?Areas}, \", \")", "Areas -2.25 1,234.50 1,232.25")]
+    public async Task ARequiredListWithoutAnAnswerDoesNotStopTheSubreport(string formula, string expected)
+    {
+        byte[] child = WithBucket(new() { Name = "Areas", Type = "String", AllowMultipleValues = true }, formula);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        parent = ReportDocument.Open(parent.SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Regions", Type = "String", AllowMultipleValues = true })));
+        byte[] report = parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, string> { ["area.name"] = "x" } }, ["reportDate"] = "2024-03-01",
+            ["parameters"] = new { Regions = new[] { "East" } },
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = JsonNode.Parse(Invoices)!["rows"]! }
+        }));
+        Assert.Contains(expected, Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " "));
+    }
+
+    // The subreport has a parameter of its own, which has no answer.
+    [Theory]
+    [InlineData("String")]
+    [InlineData("Number")]
+    public async Task AGridInASubreportSeesThatAnOptionalParameterHasNoValue(string type)
+    {
+        string field = type == "String" ? "{region.name}" : "{invoice.invoice_id}";
+        byte[] child = WithBucket(new() { Name = "Area", Type = type, Optional = true }, $$"""If Not HasValue({?Area}) Or {{field}} = {?Area} Then "Selected" Else "Other" """);
+        string text = await PrintInParent(child, JsonNode.Parse(Invoices)!["rows"]!.AsArray(), "", linked: false, own: true);
+        Assert.Contains("Selected -2.25 1,234.50 1,232.25", text);
+        Assert.DoesNotContain("Other", text);
+    }
+
+    // {@Rate} fails for an invoice without units. The first formula asks for it only when there are some.
+    [Fact]
+    public async Task AGridInALinkedSubreportCalculatesOnlyTheFormulasThatItReads()
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "Number" }, "\"\"");
+        child = ReportDocument.Open(child).SetScript(new("", "Rate", "Crystal", "Number", "{invoice.amount_gross} / ({invoice.invoice_id} - 1)"));
+        var bucket = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Name == "AgingBucket");
+        child = ReportDocument.Open(child).SetScript(new("", bucket.Name, "Crystal", "String",
+            """If {invoice.invoice_id} = 1 Then "Adjustment" Else If {@Rate} > {?Area} Then "High" Else "Low" """) { Ordinal = bucket.Ordinal });
+        string text = await PrintInParent(child, JsonNode.Parse(Invoices)!["rows"]!.AsArray(), "10", linked: true);
+        Assert.Contains("Adjustment -2.25 0.00 -2.25", text);
+        Assert.Contains("High 0.00 1,234.50 1,234.50", text);
+    }
+
+    [Theory]
+    [InlineData("Historic", "Historic -2.25 0.00 -2.25")]
+    [InlineData(null, "Total 1 -2.25 0.00 -2.25")]
+    public async Task AGridInALinkedSubreportTakesTheValueOfADateFormulaFromTheRow(string? value, string expected)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "Date" }, """If Date({invoice.due_date}) > {?Area} Then "Later" Else "Earlier" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows[0]!["@AgingBucket"] = value;
+        string text = await PrintInParent(child, rows, "2025-10-01", linked: true);
+        Assert.Contains(expected, text);
+        Assert.DoesNotContain("Later", text);
+        Assert.Contains("Earlier 0.00 1,234.50 1,234.50", text);
+    }
+
+    // The formula fails for both invoices. The data has a value for the first, and says that the second has none.
+    [Fact]
+    public async Task AGridInALinkedSubreportDoesNotCalculateWhatTheRowsSupply()
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "Number" }, """If 1 / ({invoice.invoice_id} - {invoice.invoice_id}) > {?Area} Then "High" Else "Low" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows[0]!["@AgingBucket"] = "Historic";
+        rows[1]!["@AgingBucket"] = null;
+        string text = await PrintInParent(child, rows, "10", linked: true);
+        Assert.Contains("Historic -2.25 0.00 -2.25", text);
+        Assert.DoesNotContain("High", text);
+        Assert.DoesNotContain("Low", text);
+    }
+
+    [Fact]
+    public async Task AGridInALinkedSubreportComparesADateAndReadsAFormulaOfTheReadPass()
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "Date" }, "\"\"");
+        child = ReportDocument.Open(child).SetScript(new("", "Seen", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"));
+        var bucket = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Name == "AgingBucket");
+        child = ReportDocument.Open(child).SetScript(new("", bucket.Name, "Crystal", "String",
+            """If Date({invoice.due_date}) > {?Area} Then "Later" & ToText({@Seen}, 0) Else "Earlier" & ToText({@Seen}, 0) """) { Ordinal = bucket.Ordinal });
+        string text = await PrintInParent(child, JsonNode.Parse(Invoices)!["rows"]!.AsArray(), "2025-10-01", linked: true);
+        Assert.Contains("Later1 -2.25 0.00 -2.25", text);
+        Assert.Contains("Earlier2 0.00 1,234.50 1,234.50", text);
+    }
+
+    // The first invoice has no units left. The selection leaves it out before a group needs its value.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARecordThatTheSelectionLeavesOutNeedsNoGroupInASubreport(bool linked)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "String" }, "{?Area}");
+        child = ReportDocument.Open(child).SetScript(new("", "Units", "Crystal", "Number", "{invoice.invoice_id} - 1"));
+        var bucket = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Name == "AgingBucket");
+        child = ReportDocument.Open(child).SetScript(new("", bucket.Name, "Crystal", "String",
+            """If {region.name} = {?Area} Then (If {invoice.amount_gross} / {@Units} > 40 Then "High" Else "Low") Else "Other" """) { Ordinal = bucket.Ordinal });
+        var selection = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        child = ReportDocument.Open(child).SetScript(new("", selection.Name, "Crystal", "Boolean", "{@Units} > 0") { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows.Add(JsonNode.Parse("""{ "invoice.invoice_id": 3, "invoice.due_date": "2025-11-01", "region.name": "East", "invoice.amount_gross": 100 }"""));
+        string text = await PrintInParent(child, rows, "East", linked);
+        Assert.Contains("High", text);
+        Assert.Contains("Other", text);
+        Assert.DoesNotContain("-2.25", text);
+        // An invoice that the selection keeps still stops the print.
+        rows[0]!["invoice.invoice_id"] = 3;
+        rows[0]!["region.name"] = "East";
+        var printed = ReportDocument.Open(child).SetScript(new("", "Units", "Crystal", "Number", "{invoice.invoice_id} - 3") { Ordinal = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Name == "Units").Ordinal });
+        printed = ReportDocument.Open(printed).SetScript(new("", selection.Name, "Crystal", "Boolean", "{@Units} >= 0") { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => PrintInParent(printed, rows, "East", linked));
+        Assert.Contains("Division by zero", error.Message);
+    }
+
+    private static async Task<string> PrintInParent(byte[] child, JsonArray rows, string area, bool linked, bool own = false)
+    {
+        bool number = int.TryParse(area, out int id);
+        bool date = DateOnly.TryParse(area, out _);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", number ? TableColumnType.Number : TableColumnType.Text)]));
+        if (date) parent = ReportDocument.Open(parent.SetScript(new("", "Day", "Crystal", "Date", "CDate({area.name})")));
+        if (!linked && !own) parent = ReportDocument.Open(parent.SetParameter(new("", "Create", Definition: new() { Name = "Area", Type = "String" })));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] report = parent.InsertControl(new("", details, "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        parent = ReportDocument.Open(report);
+        if (linked) report = parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Area", date ? "@Day" : "area.name", "Add"));
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, object> { ["area.name"] = number ? id : area } }, ["reportDate"] = "2024-03-01",
+            ["parameters"] = linked || own ? new Dictionary<string, string>() : new() { ["Area"] = area },
+            ["subreportParameters"] = own && area.Length > 0 ? new Dictionary<string, object> { ["Sub.rpt"] = new { Area = area } } : [],
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = rows }
+        }));
+        Assert.Empty(pdf.Warnings);
+        return Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " ");
     }
 
     [Fact]
@@ -335,6 +613,22 @@ public sealed class CrossTabFormulaTests
             var text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
             Assert.All(expected, row => Assert.Contains(string.Join(" ", row), text));
         }
+    }
+
+    // A formula with WhileReadingRecords reads the bucket too, so the cross-tab groups by the column of the read pass. That takes
+    // a field that a row leaves out for a null.
+    [Fact]
+    public async Task ACrossTabKeepsTheColumnOfTheReadPassInTheMainReport()
+    {
+        var doc = ReportDocument.Open(WithBucket(new() { Name = "Area", Type = "String" }, """If IsNull({invoice.due_date}) Then "Unknown" Else "Dated" """));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Seen", "Crystal", "String", "WhileReadingRecords; {@AgingBucket}")));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = doc.InsertControl(new("", details, "Field", "SeenField", new(0, 0, 1900, 240)) { Binding = "@Seen", BindingKind = "Formula" });
+        var rows = new object[] { new { due_date = "2025-09-16", name = "East", amount_gross = 4, invoice_id = 1 }, new { name = "East", amount_gross = 3, invoice_id = 2 } };
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows, parameters = new { Area = "East" } }));
+        var text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
+        Assert.Contains("Dated 4.00 4.00", text);
+        Assert.Contains("Unknown 3.00 3.00", text);
     }
 
     [Fact]

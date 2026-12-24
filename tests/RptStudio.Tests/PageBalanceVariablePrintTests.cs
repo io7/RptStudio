@@ -397,7 +397,6 @@ public sealed class PageBalanceVariablePrintTests
     [InlineData("Shared NumberVar s; s := s + 1; s", "needs a formula calculated before printing.")]
     [InlineData("RecordNumber * {Items.Amount}", "needs a formula calculated before printing.")]
     [InlineData("PageNumber * {Items.Amount}", "needs a formula calculated before printing.")]
-    [InlineData("Previous({Items.Amount})", "needs a formula calculated before printing.")]
     [InlineData("WhileReadingRecords; {Items.Amount}", "needs a formula calculated before printing.")]
     [InlineData("1 + )", "")]
     public async Task UnsupportedCalculatedFormulaKindsEmitPreciseDiagnostics(string targetText, string expectedSubstring)
@@ -418,6 +417,21 @@ public sealed class PageBalanceVariablePrintTests
             Assert.Contains(expectedSubstring, warning, StringComparison.Ordinal);
         else
             Assert.Contains("@Target:", warning, StringComparison.Ordinal);
+    }
+
+    // The print pass knows the record before, also for the formula that adds it up. The first record has none, and the null ends the formula.
+    [Fact]
+    public async Task ASubtotalAddsTheAmountOfTheRecordBefore()
+    {
+        var (report, layout) = MakeSyntheticBindingReport((r, f) =>
+        {
+            AddPlacedFormula(r, f, SectionType.Details, "Target", "Previous({Items.Amount})", 900);
+            AddSubtotal(r, f, "{@Target}");
+        });
+        var result = await RenderSyntheticAsync(report, layout, rowCount: 3);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Contains("SUB=23.75", string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)));
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
@@ -25,7 +26,11 @@ internal sealed class ReadTimeFormulas
     private readonly ReportDefinition definition;
     private readonly ReportLayout source;
     private readonly bool perInvocation;
+    private readonly IReadOnlySet<DataTable> tables;
+    private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
+    // A record selection that the report engine cannot apply.
+    private readonly Field? selection;
     private readonly ReportDefinition? orderModel;
     private readonly Dictionary<string, Type> types = new(StringComparer.OrdinalIgnoreCase);
     internal IReadOnlyList<FormulaEngine.PrintScript> Scripts { get; }
@@ -58,15 +63,24 @@ internal sealed class ReadTimeFormulas
         return layout with { Formulas = formulas };
     }
 
-    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation)
+    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation,
+        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse)
     {
         this.perInvocation = perInvocation;
+        this.tables = tables;
+        this.sparse = sparse;
         definition = report;
         source = layout;
         this.fields = fields;
         this.early = early;
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
-        orderModel = ReadTimeOrder.From(report, PrintScripts.RecordSelection(layout) is { } filter ? ReportEngineFormulas.Write(filter, layout.Inputs) : null, ranges, layout.Functions);
+        string? filter = PrintScripts.RecordSelection(layout);
+        orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
+        if (orderModel?.RecordSelectionFormula is { } written && ConvertedSelection.Lost(orderModel, written))
+        {
+            selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
+            orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
+        }
         if (orderModel == null) return;
         PrintFieldNames.Choose(orderModel);
         orderRdl = PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel));
@@ -101,32 +115,36 @@ internal sealed class ReadTimeFormulas
         var prepared = new Dictionary<ReportDefinition, ReportLayout>();
         var plans = new Dictionary<ReportLayout, ReadTimeFormulas>(ReferenceEqualityComparer.Instance);
         long available = PrintData.AvailableCells(data);
-        var updated = await Prepare(report, layout);
+        var updated = await Prepare([report], layout);
         return (updated, plans);
 
-        async Task<ReportLayout> Prepare(ReportDefinition definition, ReportLayout scope)
+        // The places of one stored subreport share its layout. Each has a definition and can have rows of its own.
+        async Task<ReportLayout> Prepare(ReportDefinition[] placements, ReportLayout scope)
         {
+            var definition = placements[0];
             if (prepared.TryGetValue(definition, out var prior)) return prior;
             if (linkedRecords.Count == 0 && !Present(scope)) return scope;
             var children = new List<LayoutSubreport>();
             foreach (var child in scope.Subreports)
             {
-                var placement = definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().FirstOrDefault(p =>
-                    !p.OnDemand && p.Report != null && child.Id.Split('/')[^1] == p.SubdocumentIndex.ToString(CultureInfo.InvariantCulture));
-                var nested = placement?.Report == null ? child.Layout : await Prepare(placement.Report, child.Layout);
+                var places = placements.SelectMany(d => d.Sections).SelectMany(s => s.Objects).OfType<SubreportObject>().Where(p =>
+                    !p.OnDemand && p.Report != null && child.Id.Split('/')[^1] == p.SubdocumentIndex.ToString(CultureInfo.InvariantCulture))
+                    .Select(p => p.Report!).Distinct().ToArray();
+                var nested = places.Length == 0 ? child.Layout : await Prepare(places, child.Layout);
                 children.Add(ReferenceEquals(nested, child.Layout) ? child : child with { Layout = nested });
             }
             if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) scope = scope with { Subreports = children };
-            var tables = scopes[definition].Tables;
-            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linkedRecords.GetValueOrDefault(definition));
+            var tables = placements.Length == 1 ? scopes[definition].Tables : placements.SelectMany(p => scopes[p].Tables).ToHashSet();
+            var linked = placements.SelectMany(p => linkedRecords.GetValueOrDefault(p) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linked.Count == 0 ? null : linked);
             if (schedule is { } active)
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition));
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
-                scope = plan.DefineColumns(tables, definition == report);
+                scope = plan.DefineColumns(placements, tables, definition == report);
                 foreach (var table in tables)
                 {
                     foreach (var (name, type) in plan.types) table.Columns.Add(name, type);
@@ -140,7 +158,7 @@ internal sealed class ReadTimeFormulas
                 }
                 plans.Add(scope, plan);
             }
-            prepared.Add(definition, scope);
+            foreach (var place in placements) prepared.Add(place, scope);
             return scope;
         }
     }
@@ -148,7 +166,10 @@ internal sealed class ReadTimeFormulas
     private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
 
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, PrintClock clock, int instance)
+    // The layout from before the read pass, with the prompts.
+    internal ReportLayout Source => source;
+
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
@@ -156,13 +177,21 @@ internal sealed class ReadTimeFormulas
             return input;
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, clock);
+        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
+        // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
+        var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
+        foreach (var field in fields)
+            if (table.Columns["@" + field.Name] is { } given)
+                for (int i = 0; i < table.Rows.Count; i++)
+                    if (!table.Rows[i].IsNull(given) || origin != null && (!sparse.TryGetValue(origin.Rows[i], out var row) ||
+                        row.EnumerateObject().Any(p => p.Name.Equals(given.ColumnName, StringComparison.OrdinalIgnoreCase))))
+                        table.Rows[i][Columns[given.ColumnName]] = table.Rows[i][given];
         if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
         return table;
     }
 
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
-        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock)
+        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null)
     {
         var parameters = Parameters(definition, fields, supplied, ranges);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
@@ -174,12 +203,41 @@ internal sealed class ReadTimeFormulas
             var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
+        // The converted subreport selects its own records: the links and prompts of this placement have their values there.
+        if (selection == null || printedRdl == null) rows = Selected(rows, names, supplied, ranges, clock);
+        else
+        {
+            var answers = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            foreach (var parameter in definition.Fields.OfType<ParameterField>()) answers[RdlConverter.ParameterRdlName(parameter)] = ranges.Contains(parameter.Name) ? null : supplied.GetValueOrDefault(parameter.Name);
+            if (await SelectionProbe.SelectedIndicesAsync(printedRdl, table, answers) is { } kept)
+                rows = rows.Where(row => kept.Contains(table.Rows.IndexOf(row))).ToArray();
+        }
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var events = new List<FormulaEngine.PrintEvent>();
         ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
         var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
         return events;
+    }
+
+    private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
+    {
+        if (selection == null || rows.Length == 0) return rows;
+        var parameters = Parameters(definition, [selection], supplied, ranges);
+        // An unanswered parameter lets every record through. An optional one has no value for the formula, as in the print.
+        bool Optional(string name) => source.Inputs?.Prompts.GetValueOrDefault(name[1..])?.Optional == true;
+        if (parameters.Any(p => p.Value == null && !Optional(p.Key))) return rows;
+        var events = new List<FormulaEngine.PrintEvent>();
+        ScheduleEvents(rows, names, source.Inputs, [selection], [], parameters, [], events);
+        try
+        {
+            var keep = FormulaEngine.EvaluatePrintEvents([new(selection.Name, selection.Source, 0)], [source], events, clock);
+            return rows.Where((_, i) => keep[i].ValueKind == JsonValueKind.True).ToArray();
+        }
+        catch (ArgumentException e) when (e.Message.StartsWith("@" + selection.Name, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Record selection" + e.Message[(selection.Name.Length + 1)..], e);
+        }
     }
 
     private static (List<Field> Fields, HashSet<Field> Early)? Order(ReportDefinition report, ReportLayout layout, bool hasRows, IReadOnlySet<string>? linkedRecords)
@@ -190,7 +248,7 @@ internal sealed class ReadTimeFormulas
         var byName = formulas.Select((f, i) => new Field(f.Key, f.Value, checks[i])).ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var objects = report.Sections.SelectMany(s => s.Objects).ToArray();
         var roots = objects.OfType<FieldObject>().Select(o => o.FieldName).Concat(PrintScripts.InText(report, layout).Select(f => f.Name))
-            .Concat(report.Groups.Select(g => g.FieldName)).Concat(report.SortFields.Select(s => s.FieldName))
+            .Concat(report.Groups.SelectMany(g => new[] { g.FieldName, g.TopN?.FieldName ?? "" })).Concat(report.SortFields.Select(s => s.FieldName))
             .Concat(objects.OfType<CrossTabObject>().SelectMany(g => g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))))
             .Concat(objects.OfType<ChartObject>().SelectMany(c => c.CategoryFields.Append(c.SeriesField)))
             .Concat(report.Fields.OfType<RunningTotalField>().Select(f => f.SummarizedFieldName))
@@ -340,9 +398,9 @@ internal sealed class ReadTimeFormulas
         }
     }
 
-    private ReportLayout DefineColumns(IReadOnlySet<DataTable> tables, bool main)
+    private ReportLayout DefineColumns(ReportDefinition[] placements, IReadOnlySet<DataTable> tables, bool main)
     {
-        var nativeFields = definition.Fields.OfType<FormulaField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var nativeFields = placements.SelectMany(p => p.Fields).OfType<FormulaField>().ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var rewritten = new Dictionary<string, ReportFormula>(source.Formulas, StringComparer.OrdinalIgnoreCase);
         var referenceTypes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (source.Inputs != null)
@@ -352,16 +410,15 @@ internal sealed class ReadTimeFormulas
         int suffix = 0;
         foreach (var field in fields)
         {
-            var native = nativeFields[field.Name];
+            var native = nativeFields[field.Name].First();
             string column;
             do { column = "RptStudioReadValue" + (++suffix).ToString(CultureInfo.InvariantCulture); } while (!usedNames.Add(column));
             string type = native.ResultType ?? "String";
             Type columnType = type switch { "DateTime" => typeof(DateTime), "Boolean" => typeof(bool),
                 "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal" => typeof(decimal), _ => typeof(string) };
             types.Add(column, columnType);
-            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
-            native.FormulaText = "{" + column + "}";
-            native.Syntax = FormulaSyntax.Crystal;
+            foreach (var placement in placements) placement.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
+            foreach (var copy in nativeFields[field.Name]) (copy.FormulaText, copy.Syntax) = ("{" + column + "}", FormulaSyntax.Crystal);
             rewritten[field.Name] = new(native.FormulaText) { ResultKind = field.Source.ResultKind };
             if (field.Source.ResultKind != 0) referenceTypes[column] = field.Source.ResultKind;
             Columns.Add("@" + field.Name, column);

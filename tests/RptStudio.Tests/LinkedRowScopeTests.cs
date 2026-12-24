@@ -326,6 +326,57 @@ public sealed class LinkedRowScopeTests
         }
     }
 
+    // Both placements print one design from one table, each with the selection that its own answers leave.
+    [Fact]
+    public async Task TheReadPassCountsTheRecordsOfItsOwnPlacement()
+    {
+        var doc = ReportDocument.Open(Read("LinkedSubreport.rpt"));
+        string scope = Assert.Single(doc.Layout.Subreports).Id;
+        foreach (string name in new[] { "From", "Above" })
+            doc = ReportDocument.Open(doc.SetParameter(new(scope, "Create", Definition: new ParameterDefinition { Name = name, Type = "Number", Optional = true })));
+        var selection = Assert.Single(doc.Layout.Subreports).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        const string Id = "{CReport_Models_Customer.CustomerID}";
+        doc = ReportDocument.Open(doc.SetScript(new(scope, selection.Name, "Crystal", "Boolean", "{CReport_Models_Customer.CustomerCity} = {?Child key} And (If HasValue({?From}) Then " + Id +
+            " >= {?From} Else If HasValue({?Above}) Then Sgn(" + Id + " - {?Above}) = 1 Else " + Id + " > 11)") { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        doc = ReportDocument.Open(doc.SetScript(new(scope, "Counted", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; \"<\" & ToText(n, 0) & \">\"")));
+        int details = Assert.Single(doc.Layout.Subreports).Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new(scope, details, "Field", "Counted", new(0, 0, 900, 240)) { Binding = "@Counted", BindingKind = "Formula" }));
+        var data = JsonNode.Parse(Read("LinkedSubreport.json"))!;
+        data["rows"]!.AsArray().RemoveAt(1);
+        foreach (var row in data["subreports"]!["OrderLines"]!.AsArray().Select(r => r!.AsObject()).ToArray())
+            foreach (var (name, value) in row.ToArray()) { row.Remove(name); row["CReport_Models_Customer." + name] = value; }
+        data["subreportParameters"] = new JsonObject { ["ByCity"] = new JsonObject { ["From"] = 5 } };
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+        string text = string.Join("\n", Pages(result));
+        Assert.DoesNotContain("LineOne", text);
+        Assert.Matches(@"<1>\s+12\s+LineTwo", text);
+        Assert.Matches(@"<1>\s+13\s+LineAlt", text);
+    }
+
+    // Without a parameter, the records are read once. Both places show the design, and each can have its own rows.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BothPlacesOfASubreportWithoutParametersPrintItsReadPass(bool own)
+    {
+        byte[] child = ReportDocument.CreateFromTable("line", [new("id", TableColumnType.Integer)]);
+        child = ReportDocument.Open(child).SetScript(new("", "Counted", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; \"<\" & ToText({line.id}, 0) & \":\" & ToText(n, 0) & \">\""));
+        var edited = ReportDocument.Open(child);
+        child = edited.InsertControl(new("", edited.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Counted", new(0, 0, 2000, 240)) { Binding = "@Counted", BindingKind = "Formula" });
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Integer)]));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        foreach (var (name, top) in new[] { ("First", 0), ("Second", 600) })
+            parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", name, new(0, top, 9000, 300)) { Report = child, ReportName = "Sub.rpt" }));
+        byte[] report = CrossTabFormulaTests.ShareSubreport(parent.SaveDesign(new()));
+        var rows = new[] { new Dictionary<string, int> { ["line.id"] = 71 }, new Dictionary<string, int> { ["line.id"] = 72 } };
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, int> { ["main.id"] = 1 } },
+            ["subreports"] = own ? new Dictionary<string, object> { ["First"] = rows, ["Second"] = rows } : new() { ["Sub.rpt"] = rows }
+        }));
+        Assert.Matches(@"<71:1>\s*<72:2>\s*<71:1>\s*<72:2>", string.Join("\n", Pages(pdf)));
+    }
+
     [Fact]
     public async Task AnOnDemandChildCannotShowEveryLineWhenItsParentKeyIsNull()
     {

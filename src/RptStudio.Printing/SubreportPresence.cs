@@ -58,10 +58,18 @@ internal static class SubreportPresence
         using var sentinel = new DataTable();
         sentinel.Columns.Add("Row", typeof(int));
         sentinel.Rows.Add(1);
+        // This also counts the records of children that do not print, so a problem here stops nothing. A child with one is not
+        // blank: the print opens it, if its parent record prints, and reports the problem.
+        bool failed = false;
+        var problems = new HashSet<int>();
+        var instances = selection == null ? null : selection with { Warnings = null, RecordError = _ => failed = true, RunningTotals = null };
         report.SubreportDataRetrieval += (_, args) =>
         {
             args.Report.DataSets?[RdlConverter.RowSentinelDataSetName]?.SetData(sentinel).GetAwaiter().GetResult();
-            var selected = selection == null ? childRows : selection.RowsAsync(args.Report, 0).GetAwaiter().GetResult();
+            failed = false;
+            var selected = instances == null ? childRows : instances.RowsAsync(args.Report, 0).GetAwaiter().GetResult();
+            if (failed && args.Report.UserReportParameters.Cast<UserReportParameter>().FirstOrDefault(p => p.Name == row) is { } parentRow)
+                problems.Add(Convert.ToInt32(parentRow.GetValueAsync().GetAwaiter().GetResult(), CultureInfo.InvariantCulture));
             args.Report.DataSets!["DataSet1"].SetData(selected).GetAwaiter().GetResult();
         };
         await report.RunGetData(parameters ?? new Hashtable());
@@ -75,6 +83,7 @@ internal static class SubreportPresence
                     && (uint)index < result.Length && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int records))
                     result[index] = records > 0;
             }
+        foreach (int problem in problems.Where(p => (uint)p < result.Length)) result[problem] = true;
         return result;
     }
 }

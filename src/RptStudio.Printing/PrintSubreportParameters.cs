@@ -192,7 +192,7 @@ internal static class PrintSubreportParameters
             if (sub.Links.ContainsKey(field.Name)) throw new ArgumentException($"'{field.Name}' in '{sub.SubreportName}' already takes its value from a parent link.");
             if (field.AllowMultipleValues) throw new ArgumentException($"'{field.Name}' in '{sub.SubreportName}' accepts multiple values. Preview supports one scalar value.");
             object value = property.Value.ValueKind switch {
-                JsonValueKind.String => property.Value.GetString()!,
+                JsonValueKind.String => ParameterAnswer.Read(field.DataType, property.Value.GetString()!),
                 JsonValueKind.Number when property.Value.TryGetDecimal(out var number) => number,
                 JsonValueKind.True => true,
                 JsonValueKind.False => false,

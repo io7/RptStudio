@@ -24,7 +24,7 @@ Each saved file is checked for the position, font and caption of both labels. Ea
 
 The examples use fictional data. Paths for reports and data start at [tests/fixtures](../tests/fixtures). Native means a later editable RPT file. Record the writer version separately if known. The desktop hosts are Visual Studio and VS Code. App rows use the .NET printing API. Unless a row says otherwise, the output is a PDF and the test supplies no prompts. A native file with no writer version listed has an unverified writer version. Treat the matching SP40 export as missing unless the row identifies archived pages.
 
-**Tested** means the linked check covers the stated operation. **Missing** means the feature or reference is absent. **Open** means the operation needs verification. Each result applies only to the named example. A test of the engine leaves the installed editor check open. The table describes version 0.3.277. The Visual Studio tests run on Visual Studio 2026, the VS Code tests on VS Code 1.149.0 for Windows and Linux.
+**Tested** means the linked check covers the stated operation. **Missing** means the feature or reference is absent. **Open** means the operation needs verification. Each result applies only to the named example. A test of the engine leaves the installed editor check open. The table describes version 0.3.278. The Visual Studio tests run on Visual Studio 2026, the VS Code tests on VS Code 1.149.0 for Windows and Linux.
 
 | Report and task | File, input and host | Read | Edit | Create | Expected result or gap |
 |---|---|---|---|---|---|
@@ -87,7 +87,7 @@ For each page, record words, positions, font differences and graphics. Record mi
 
 ### Baseline for 0.3.263, with later results
 
-Each result names its version. Results for 0.3.277 are given where a print of that version was scored. The other sets were not scored again.
+Each result names its version. Results for 0.3.278 are given where a print of that version was scored. The other sets were not scored again.
 
 The comparison on 21 December 2026 used the source tree at `dd4eeb23` and archived SP40 pages. The historical results use the fixed clock from the previous build of that tree. The further pairs use a fresh render. Both use substitute fonts on Linux. The visible score accounts for clipping. The strict score retains the original text and shape measurements.
 
@@ -98,7 +98,7 @@ The comparison on 21 December 2026 used the source tree at `dd4eeb23` and archiv
 | Child reports | 40/40 | 40/40 | 40/40 |
 | Further pairs | 398/510 | 1,538/1,744 | 398/510 |
 
-On 0.3.277, the historical set has the same strict result: 577/615 reports and 1,011/1,082 pages. The comparison covers 2,954 prints, of which 682 come from archived SP40 inputs.
+On 0.3.278, the historical set has the same strict result: 577/615 reports and 1,011/1,082 pages. The comparison covers 2,954 prints, of which 682 come from archived SP40 inputs.
 
 On 0.3.263, all 510 pairs agreed on page count and words per page. The 112 differences involved 64 child headings, 36 layouts without explicit margins, four currency positions and eight charts. Repeat the comparison with Tahoma before attributing a difference to font metrics. Since 0.3.269 the 36 layouts without explicit margins print with SP40's 18 pt margins and match 1:1. In the eight charts, on 0.3.268, bars, grid lines and color keys lie within about one SP40 chart pixel (0.75 pt, the largest difference is 0.78 pt). SP40's own two prints of that chart differ by one pixel.
 

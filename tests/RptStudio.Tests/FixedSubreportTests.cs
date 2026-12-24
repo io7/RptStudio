@@ -79,10 +79,18 @@ public sealed class FixedSubreportTests
     [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0", null)]
     // The answer of the first parameter leaves the list out.
     [InlineData("If HasValue({?Least}) Then Sum({Crew.Units}, {Crew.Low}) > {?Least} Else \"ADA\" In {?Names}", null)]
-    public async Task AGroupSelectionThatFailsInASubreportStopsThePrint(string selection, string? message)
+    // The list is in a formula that the selection reads, beside a formula of the read pass.
+    [InlineData("{@Keep}", null, "If HasValue({?Least}) Then {?Least} > 0 Else \"ADA\" In {?Names}")]
+    [InlineData("{@Keep}", "Supply 'Names'", "If HasValue({?Least}) Then \"ADA\" In {?Names} Else {?Least} > 0")]
+    public async Task AGroupSelectionThatFailsInASubreportStopsThePrint(string selection, string? message, string? keep = null)
     {
         var child = CrewReport.Parameter(CrewReport.New, new() { Name = "Names", Type = "String", AllowMultipleValues = true });
         child = CrewReport.Parameter(child, new() { Name = "Least", Type = "Number", Optional = true });
+        if (keep != null)
+        {
+            child = CrewReport.Open(child.SetScript(new("", "Keep", "Crystal", "Boolean", keep)));
+            child = CrewReport.Formula(child, "Number", "WhileReadingRecords; NumberVar n; n := n + 1");
+        }
         child = CrewReport.Select(CrewReport.Open(child.InsertGroup(new("", "Crew.Low", "Ascending", "Crew.Units"))), selection, "Group selection");
         var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, 400))
             { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
@@ -93,22 +101,42 @@ public sealed class FixedSubreportTests
         else Assert.Matches(@"9\.00[\s\S]*18\.00[\s\S]*36\.00", PrintedReport.ReadPage((await PrintedReport.RenderAsync(doc.SaveDesign(new()), data)).Pdf, 1).Text);
     }
 
-    // The headers fill the box, so no group prints. The selection has none to read, and the box still prints.
+    // Nobody answers the optional list or the range of the subreport, so a formula of the read pass has no value for it.
+    [Theory]
+    [InlineData(true, false, "If Not HasValue({?Names}) Or \"ADA\" In {?Names} Then \"all\" Else \"some\"", "all")]
+    [InlineData(false, true, "WhileReadingRecords; If \"ADA\" In {?Names} Then \"some\" Else \"none\"", "none")]
+    public async Task AFormulaReadsAnOptionalListWithoutAnAnswerAsNoValue(bool list, bool range, string formula, string expected)
+    {
+        var child = CrewReport.Parameter(CrewReport.New, new() { Name = "Names", Type = "String", AllowMultipleValues = list, ValueKind = range ? "Range" : "Discrete", Optional = true });
+        child = CrewReport.Formula(child, "String", formula);
+        var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, 400))
+            { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
+        var rows = CrewReport.Rows();
+        var data = JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers });
+        string text = PrintedReport.ReadPage((await PrintedReport.RenderAsync(doc.SaveDesign(new()), data)).Pdf, 1).Text;
+        Assert.Equal(6, System.Text.RegularExpressions.Regex.Matches(text, expected).Count);
+    }
+
+    // The headers fill the box, so no group prints. A selection or a top N has none to read, and the box still prints.
     // The parameters of the subreport include a list, which the report engine does not hold.
     [Theory]
-    [InlineData("false")]
-    [InlineData("true")]
-    public async Task ABoxThatItsHeadersFillPrintsWithASelectionOnAFormulaGroup(string grows)
+    [InlineData("selection", "false")]
+    [InlineData("selection", "true")]
+    [InlineData("top N", "false")]
+    public async Task ABoxThatItsHeadersFillPrintsWithoutItsGroups(string choice, string grows)
     {
         var child = CrewReport.Open(CrewReport.New.SetScript(new("", "Band", "Crystal", "Number", "{Crew.Low} * 2")));
         child = CrewReport.Open(child.InsertGroup(new("", "@Band", "Ascending", "Crew.Units")));
-        child = CrewReport.Formula(CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection"), "Number", "Sum({Crew.Units})", section: "Report header");
+        if (choice == "selection") child = CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection");
+        else child = CrewReport.Open(TopNPrintTests.Rank(child.SaveDesign(new()), 1, field: "Crew.Units"));
+        child = CrewReport.Formula(child, "Number", "Sum({Crew.Units})", section: "Report header");
         int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
         var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, height))
             { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
         doc = CrewReport.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Crews").FormatIndex!.Value), [new("CanGrow", grows)])));
         var rows = CrewReport.Rows();
         var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers }));
+        Assert.Equal([], print.Warnings);
         Assert.Contains("63.00", PrintedReport.ReadPage(print.Pdf, 1).Text, StringComparison.Ordinal);
     }
 

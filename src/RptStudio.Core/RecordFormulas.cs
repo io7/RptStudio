@@ -117,6 +117,9 @@ internal sealed class FormulaInputs
                 prompt.CheckSingleShape(value);
             else if (value.ValueKind == JsonValueKind.Number && Types.GetValueOrDefault(field.Name) == 2)
                 value = JsonSerializer.SerializeToElement(new { currency = value });
+            else if (value.ValueKind == JsonValueKind.String && field.Name.StartsWith('?') && Types.GetValueOrDefault(field.Name) is 1 or 2 &&
+                ParameterAnswer.Number(value.GetString()!) is { } number)
+                value = Types[field.Name] == 2 ? JsonSerializer.SerializeToElement(new { currency = number }) : JsonSerializer.SerializeToElement(number);
             else if (dateFormats.TryGetValue(field.Name, out var format) && value.ValueKind == JsonValueKind.String)
             {
                 if (!value.TryGetDateTime(out var date))

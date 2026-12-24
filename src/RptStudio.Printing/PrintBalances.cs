@@ -47,8 +47,8 @@ internal static class PrintBalances
                 var field = fields[i];
                 var placed = objects.OfType<FieldObject>().Where(o => o.FieldName.TrimStart('@').Equals(field.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (placed.Length == 0) continue;
-                var expression = RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
-                    FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType }));
+                var expression = QuotedText.Restore(RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
+                    FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType })));
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
                 displays.Add(token, (field.Name, expression));

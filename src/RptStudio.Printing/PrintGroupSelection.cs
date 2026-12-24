@@ -20,30 +20,45 @@ internal static class PrintGroupSelection
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
-        PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null)
+        PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
+        PrintRecordFormulas.Opening? Opening = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
+            // The layout has no prompts after a read pass.
+            var asked = Reading?.Source ?? Layout;
+            var prompts = asked?.Inputs?.Prompts;
+            var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var unanswered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var fields = Definition.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
             foreach (UserReportParameter parameter in instance.UserReportParameters)
             {
                 if (!fields.TryGetValue(parameter.Name, out var field)) continue;
                 var value = await parameter.GetValueAsync().ConfigureAwait(false);
                 // The report engine has no value for a list or a range. The answer of the main report stays.
-                if (value == null && Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range)) continue;
+                if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
+                {
+                    bool answered = Supplied.GetValueOrDefault(field.Name) != null;
+                    if (!answered) unanswered.Add(field.Name);
+                    // The read pass takes no value for these. A required list gets an empty one there.
+                    bool required = !answered && prompt is { Multiple: true, Range: false, Optional: false };
+                    if (!required) kept.Add(field.Name);
+                    if (!required || Reading == null) continue;
+                }
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
             try
             {
-                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
-                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
+                if (asked != null && unanswered.Count > 0) RequireLists(asked);
+                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
+                if (Opening != null) rows = Opening(Source, rows, native);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :
-                    await RunningTotals.FillAsync(Definition, Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
             }
             catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
             {
@@ -51,12 +66,23 @@ internal static class PrintGroupSelection
                 RecordError(error.Message);
                 return Source.Clone();
             }
+
+            void RequireLists(ReportLayout asked)
+            {
+                // A branch that the answers rule out asks for nothing. An optional list has no value.
+                var formulas = asked.Formulas.ToDictionary(f => f.Key, f => f.Value.Basic ? f.Value : f.Value with { Text =
+                    PrintParameters.FoldOptional(f.Value.Text, fields.Values.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase), name => native.GetValueOrDefault(name) != null) },
+                    StringComparer.OrdinalIgnoreCase);
+                NativeParameterPrompt.RequireAnswers(asked with { Formulas = formulas },
+                    native.Keys.Except(unanswered, StringComparer.OrdinalIgnoreCase).Concat(prompts!.Values.Where(p => p.Optional).Select(p => p.Name)).Select(name => "?" + name),
+                    [new(Definition.GroupSelectionFormula ?? "")]);
+            }
         }
     }
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
-        Action<string>? recordError = null, long? availableCells = null)
+        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null)
     {
         if (data.HasErrors)
         {
@@ -70,7 +96,7 @@ internal static class PrintGroupSelection
             }
         }
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
-        var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
+        var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings, cut);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
@@ -110,19 +136,24 @@ internal static class PrintGroupSelection
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
-        // group on a formula, which has no column of its own here.
-        SelectionProbe.GroupRow?[]? groupNumbers = null;
+        // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
+        SelectionProbe.GroupRow?[]? groupNumbers = null, everyGroup = null;
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
-        // A fixed subreport that its headers fill has no groups left in its RDL (see PrintFixedSubreports).
-        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@')) && rdl.Contains("<TableGroup", StringComparison.Ordinal);
+        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@') || RdlConverter.GroupsByRun(report, g));
         if (groupInputs != null || calculated)
         {
             if (hasUnboundLinkParam)
                 throw new NotSupportedException("Group selection needs the subreport's bound record-selection parameters.");
-            var ranked = await SelectionProbe.RankAsync(report, rdl, data, parms);
             // A top or bottom N ranks the groups that this selection keeps, so without the numbers it waits.
-            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
+            var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
+            // Two groups with one value stay two when the selection leaves out the group between them.
+            if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
+            string unranked = PrintTopN.WithoutFilters(report, rdl);
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
+            // A specified order can leave records without a printed group. The summaries of the groups above and of the report count them.
+            if (groupInputs != null && selection.HasSummaries && Array.IndexOf(groupNumbers, null) >= 0)
+                everyGroup = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, [], everyGroup: true);
         }
         else if (!hasUnboundLinkParam)
             selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
@@ -146,7 +177,8 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    string part = GroupSelection.FormatKeyPart(data.Rows[r][groupColumns[lvl]!], PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
+                    object? cell = data.Rows[r][groupColumns[lvl]!] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
+                    string part = GroupSelection.FormatKeyPart(cell, PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
                     // Another value can have the text of a named group's name.
                     if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;
                     prefix = lvl == 0 ? part : prefix + "\u001f" + part;
@@ -160,6 +192,7 @@ internal static class PrintGroupSelection
         var kept = selection.Keep(new(data, definitions)
         {
             Clock = printClock, Layout = layout, RecordSelection = report.RecordSelectionFormula ?? "", AvailableCells = availableCells,
+            Counted = everyGroup?.Select(row => row?.Levels.Select(n => n.ToString(CultureInfo.InvariantCulture)).ToArray()).ToArray(),
             PrimaryTable = tables.Count == 1 ? string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias : null,
             Parameters = report.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             Answers = [.. parms?.Cast<DictionaryEntry>().Where(p => p.Key is string).Select(p => KeyValuePair.Create((string)p.Key, p.Value)) ?? [], .. rawParameters ?? new Dictionary<string, object?>()],

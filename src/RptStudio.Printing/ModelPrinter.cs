@@ -15,7 +15,7 @@ namespace RptStudio.Printing;
 // field placements while retaining its pagination, selection, ranking and subreport behavior.
 internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames,
     PrintConditionalFormats.Plan? originalFormats, PrintClock printClock, ReportLayout? layout,
-    IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
+    IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, IReadOnlyDictionary<ReportDefinition, PrintRecordFormulas.Opening>? openings)
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
@@ -28,8 +28,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
     // A print owns its compilation and diagnostics. No report state crosses print requests.
     internal static Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides,
         IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null,
-        ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null) =>
-        new ModelPrinter(report, overrides, rangeNames, formats, printClock ?? PrintClock.Read(), layout, reading).RenderAsync();
+        ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null,
+        IReadOnlyDictionary<ReportDefinition, PrintRecordFormulas.Opening>? openings = null) =>
+        new ModelPrinter(report, overrides, rangeNames, formats, printClock ?? PrintClock.Read(), layout, reading, openings).RenderAsync();
 
     private void RecordError(string message) => childError ??= message;
 
@@ -70,7 +71,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
         Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations,
-        PrintReportFooterBreaks footers, DateTime printed)
+        PrintReportFooterBreaks footers, DateTime printed, List<string> warnings)
     {
         var footerReports = report.Sections.Where(s => s.Type == SectionType.PageFooter).SelectMany(s => s.Objects)
             .OfType<SubreportObject>().Select(s => s.Report).OfType<ReportDefinition>().ToHashSet();
@@ -80,7 +81,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             rdl = PrintGroupOrders.Rewrite(definition, rdl);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated, formats);
-            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
+            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated, warnings);
+            updated = PrintTopN.Rewrite(definition, updated);
             updated = PrintGroupNames.DateCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
@@ -180,7 +182,12 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
                     {
-                        PrintScripts.BindBooleanSelection(definition);
+                        var placements = compilation.Placements.Values.Where(p => p.Report == definition).ToArray();
+                        // An on-demand subreport selects its records when someone opens it.
+                        if (placements.Length == 0 || placements.Any(p => !p.OnDemand))
+                            ConvertedSelection.Bind(definition, scope.Layout, scope.Tables.Any(t => t.Rows.Count > 0),
+                                scope.Layout.Scripts.Any(s => s.Kind == "Saved data selection" && s.Text.Length > 0) ? null : scope.Layout.Selections.Record,
+                                placements.FirstOrDefault()?.SubreportName);
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
@@ -194,7 +201,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 fields.Rewrite(ref mainRdl, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }
-            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);
+            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment, warnings);
             mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.
@@ -205,8 +212,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
         mainRdl = PrintSubreportParameters.SkipMissingParentLinks(numericDetailLinks, mainRdl);
+        // A fixed box can cut the groups away. The rows are still prepared with the whole subreport.
+        var wholeRdls = new Dictionary<string, string>(StringComparer.Ordinal);
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
-            definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges);
+            definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges, wholeRdls);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var keptChildren = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))
@@ -232,6 +241,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             {
                 var child = placement.Report!;
                 subreportRdls[stem] = PrintSubreportParameters.RequireParentKeys(placement, subreportRdls[stem]);
+                string? cut = null;
+                string childRdl = subreportRdls[stem];
+                if (wholeRdls.TryGetValue(stem, out var whole))
+                    (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
                 var supplied = placement.ParameterValueOverrides;
                 var childValues = overrides.Parameters;
                 System.Collections.IDictionary? staticValues = null;
@@ -247,17 +260,18 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
+                var opening = openings?.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
-                if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
-                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
+                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
-                        totals, warnings);
+                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
+                        totals, warnings, cut, opening);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
-                    availableCells: availableCells);
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
+                    availableCells: availableCells, warnings: warnings, cut: cut);
                 if (totals != null)
                     subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
             }
@@ -296,7 +310,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
             rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections,
-                availableCells: availableCells);
+                availableCells: availableCells, warnings: warnings);
             if (runningTotals != null)
             {
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);

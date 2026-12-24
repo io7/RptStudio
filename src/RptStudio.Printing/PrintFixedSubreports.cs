@@ -13,7 +13,7 @@ internal static class PrintFixedSubreports
 {
     internal static string Apply(ReportDefinition report, ReportLayout? layout, string rdl,
         Dictionary<string, string> children, Func<ReportDefinition, ReportLayout?> scopeFor,
-        PrintSubreportEdges? edges = null)
+        PrintSubreportEdges? edges = null, Dictionary<string, string>? whole = null)
     {
         if (layout == null || children.Count == 0) return rdl;
         XDocument? parent = null;
@@ -52,7 +52,10 @@ internal static class PrintFixedSubreports
                 }
             }
             else if (page.CutAt is int top)
+            {
                 children[stem] = KeepOpeningHeaders(content, top);
+                whole?.Add(stem, content);
+            }
             else if (placement.Links.Count == 0)
                 children[stem] = ClipRows(child, childLayout, content, page.Remaining);
         }

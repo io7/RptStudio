@@ -146,6 +146,13 @@ internal sealed partial class SubreportCompilation
         return new(name, null, null, null);
     }
 
+    /// <summary>Why the engine cannot compile a report without subreports, or null when it can.</summary>
+    internal static string? Problem(string rdl)
+    {
+        using var report = Parse(rdl, "").GetAwaiter().GetResult();
+        return report.ErrorMaxSeverity > CompiledSeverity ? Describe("", rdl, report.ErrorItems).Reason ?? "The print engine cannot compile it." : null;
+    }
+
     private static string Excerpt(string expression) => expression.Length <= 120 ? expression : expression[..117] + "...";
 
     private static Task<Report> Parse(string rdl, string folder) =>

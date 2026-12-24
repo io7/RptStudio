@@ -375,6 +375,23 @@ public sealed class GroupedVisibleRecordTests
     }
 
     [Fact]
+    public async Task ATopNLeavesOutGroupsThatAreKeptTogether()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = Label(ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending", "customer.credit_limit"))), "Group header 0", "GroupHead");
+        int account = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetAccount").FormatIndex!.Value;
+        var report = TopNPrintTests.Rank(SetPaging(doc.SetObjectFormat(new(new("", account), [new("CanGrow", "true")])), 0, 0, 0), 1, field: "customer.credit_limit");
+        var rows = Enumerable.Range(0, 5).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = "Line" + (char)('A' + i), ["customer.account_code"] = "x",
+            ["customer.tier"] = i < 3 ? "TierA" : "TierB", ["customer.credit_limit"] = i < 3 ? 10 : 90
+        });
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal("GroupHead LineD LineE", PageWords(result.Pdf, "GroupHead|Line[A-Z]"));
+    }
+
+    [Fact]
     public async Task OuterFooterCanContinueWithoutReopeningItsLastInnerGroup()
     {
         var doc = ReportDocument.Open(TitledGroup().InsertGroup(new("", "customer.account_code", "Ascending")));

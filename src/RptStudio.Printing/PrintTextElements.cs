@@ -186,7 +186,7 @@ internal sealed class PrintTextElements
 
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
     // culture (RdlCulture), so the whole rewrite runs in the invariant one.
-    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl)
+    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl, List<string>? warnings = null)
     {
         // Convert puts a copy in the place of a text that names a renamed field.
         var stored = report.Sections.SelectMany(s => s.Objects).ToArray();
@@ -194,11 +194,11 @@ internal sealed class PrintTextElements
         {
             var copies = new Dictionary<object, ReportObject>(ReferenceEqualityComparer.Instance);
             foreach (var (now, before) in report.Sections.SelectMany(s => s.Objects).Zip(stored)) copies.TryAdd(now, before);
-            return RewriteRdl(report, layout, printed, rdl, copies);
+            return RewriteRdl(report, layout, printed, rdl, copies, warnings);
         });
     }
 
-    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl, Dictionary<object, ReportObject> stored)
+    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl, Dictionary<object, ReportObject> stored, List<string>? warnings)
     {
         if (layout == null || !scopes.TryGetValue(layout, out var names)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -221,6 +221,7 @@ internal sealed class PrintTextElements
         var copies = written[true].ToLookup(b => ((string)b.Attribute("Name")!)[..^NoRows.Length]);
         var placed = report.Sections.SelectMany(s => s.Objects).Where(o => o is TextObject or FieldObject)
             .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
+        Dictionary<string, string?>? calculated = null;
         foreach (var (name, styled) in names)
         {
             if (textObjects[name].ToArray() is not [var source]) continue;
@@ -305,7 +306,21 @@ internal sealed class PrintTextElements
                 Add(Quote("</div>"));
             }
             if (expression.Count == 0) return;
-            value.Value = "=" + string.Join(" & ", expression);
+            string printedText = "=" + string.Join(" & ", expression);
+            // The converter writes a formula out in the page header and the page footer, which have no fields.
+            if (box.Ancestors().Any(e => e.Name.LocalName is "PageHeader" or "PageFooter"))
+            {
+                printedText = PrintPageFooterRecords.WithoutFields(printedText, calculated ??= PrintPageFooterRecords.CalculatedFields(doc.Root)) ?? printedText;
+                // The style that a formula sets is in the records.
+                foreach (var element in elements.Where(e => e.Column != null))
+                {
+                    printedText = Regex.Replace(printedText, $@"Fields!{element.Column}(_Stored\w*)?\.Value", "First($0, \"DataSet1\")", RegexOptions.CultureInvariant);
+                    if (element.Element.FontRules.SelectMany(r => GroupSelection.Dependencies(r.Expression, layout.Formulas, layout.Functions))
+                        .Any(c => FormulaDependencies.UsesRecord(c) || c.References.Any(r => r.Name is not ['?' or '@', ..])))
+                        warnings?.Add($"{source.Name} {element.Element.Text}: a page header or footer without a field has no record, so the format is that of the first record.");
+                }
+            }
+            value.Value = printedText;
             // The converter omits Style for a text box with only run-level formatting.
             var style = box.Element(ns + "Style");
             if (style == null) box.Add(style = new XElement(ns + "Style"));

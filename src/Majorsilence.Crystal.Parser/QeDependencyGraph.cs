@@ -1,5 +1,6 @@
 // Based on the pinned Majorsilence.Crystal parser. Copyright (c) 2026 Peter Gill, MIT.
 // A field's second name is read rather than skipped, so ADO.NET reports keep their column types.
+// Names are read as UTF-8, so a column such as "beløp" gets the table that formulas name it with.
 using System.Buffers.Binary;
 using System.Text;
 
@@ -213,15 +214,19 @@ public static class QeDependencyGraphReader
         return v;
     }
 
-    // A big-endian length that counts the null terminator, then the bytes. A zero length is
-    // an absent string.
+    private static readonly UTF8Encoding Utf8 = new(false, throwOnInvalidBytes: true);
+
+    // A big-endian length that counts the null terminator, then the bytes, in UTF-8 as in the
+    // Contents stream. A zero length is an absent string.
     private static string? ReadString(byte[] d, ref int p)
     {
         if (p + 4 > d.Length) return null;
         int n = BinaryPrimitives.ReadInt32BigEndian(d.AsSpan(p));
         if (n < 0 || n > 65536 || p + 4 + n > d.Length) return null;
         p += 4;
-        string s = n <= 1 ? string.Empty : Encoding.Latin1.GetString(d, p, n - 1);
+        string s;
+        try { s = n <= 1 ? string.Empty : Utf8.GetString(d, p, n - 1); }
+        catch (DecoderFallbackException) { s = Encoding.Latin1.GetString(d, p, n - 1); }
         p += n;
         return s;
     }
