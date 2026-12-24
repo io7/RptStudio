@@ -689,6 +689,8 @@ public sealed class GroupOrderPrintTests
     [InlineData("Average({ledger.amount}) <= 0.70", false, 0.70, 0.70, 0.70)]
     [InlineData("Average({ledger.amount}) = 7.89 And Average({@Copy}) = 7.89", false, 7.89, 7.89, 7.89)]
     [InlineData("Average({ledger.amount}) = 10 / 3", false, 3.0, 3.0, 4.0)]
+    [InlineData("Sum({@Third}) = 1", false, 1.0, 1.0, 1.0)]
+    [InlineData("Sum({@Third}) = 0", false, -1.0, -1.0, -1.0, 3.0)]
     [InlineData("Maximum({@Third}, {ledger.region}) = {ledger.amount} / 3", false, 0.10, 0.20, 1.0)]
     public async Task ASelectionCountsAmountsExactly(string selection, bool nulls, params double?[] amounts)
     {

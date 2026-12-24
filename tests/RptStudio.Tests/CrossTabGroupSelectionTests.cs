@@ -206,6 +206,16 @@ public sealed class CrossTabGroupSelectionTests
     }
 
     [Fact]
+    public void ThePreviewDoesNotGuessAnOrderThatItCannotRead()
+    {
+        byte[] report = GroupOrderPrintTests.Direct(Report("Sum({sales.amount}, {sales.city}) >= 80"), 1, 9);
+        Assert.NotEmpty(Preview(report, Data()));
+        report = Open(report).SetScript(new("", "Choice", "Crystal", "Number", "If {?Least} = 100 Then crAscendingOrder Else crOriginalOrder"));
+        report = GroupOrderPrintTests.SetOrder(GroupOrderPrintTests.Direct(report, 0, 2), "Formula", new() { Formula = "{@Choice}" });
+        Assert.Contains("cannot read the order of the group on sales.city", Assert.Throws<ArgumentException>(() => Preview(report, Data())).Message);
+    }
+
+    [Fact]
     public void ThePreviewTakesATextForAPromptOfANumber() =>
         Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(Report("Sum({sales.amount}, {sales.city}) > {?Least}"), Data().Replace("\"Least\":100", "\"Least\":\"100\"")));
 

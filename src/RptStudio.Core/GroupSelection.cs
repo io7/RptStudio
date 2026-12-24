@@ -462,8 +462,9 @@ internal sealed class GroupSelection
             if (v is null or DBNull) continue;
             string? text = v is IConvertible ? Convert.ToString(v, CultureInfo.InvariantCulture) : null;
             bool number = double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double d);
-            // A formula answers with a double. One that is a decimal amount adds up as that amount.
-            if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal exact) && (v is decimal || Nearest(exact) == d)) numbers.Add(exact);
+            // A formula answers with a double. One that is a decimal amount adds up as that amount, but 1 / 3 is none: three of them are 1.
+            if (v is double or float) text = d.ToString("G15", CultureInfo.InvariantCulture);
+            if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal exact) && (v is not (double or float) || Nearest(exact) == d)) numbers.Add(exact);
             else if (number) numbers.Add(d);
         }
         if (numbers.Count == 0) return fn == "sum" ? 0d : null;

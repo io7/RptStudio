@@ -42,9 +42,8 @@ internal sealed record GroupRanking(int Count, bool Discard, string OthersName, 
                 continue;
             }
             if ((high << 8 | low) != level + 1) continue;
-            // A formula and a column can have one name: "@amount" is not "ledger.amount".
-            string name = summary.Summarized.Name, plain = Regex.Escape(name.TrimStart('@'));
-            return Regex.IsMatch(sort.Caption, $@"(?<![\w.@]){(name.StartsWith('@') ? "@?" : "")}{plain}(?!\.?\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            // Crystal writes "Sum of @amount" for a formula, which is not "Sum of ledger.amount".
+            return Regex.IsMatch(sort.Caption, $@"(?<![\w.@]){Regex.Escape(summary.Summarized.Name)}(?!\.?\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? new(count, discard, othersName, sort.Direction == 0, Origin.Definition, summary) : new(count, discard, othersName, sort.Direction == 0, Origin.Unclear);
         }
         return new(count, discard, othersName, false, source);

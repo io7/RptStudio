@@ -320,10 +320,11 @@ public sealed class TopNPrintTests
         Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: caption), null,
             "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them."));
 
-    // The formula has the name of the column, or of its table.
+    // The formula has the name of the column, of its table or of the summary.
     [Theory]
     [InlineData("amount")]
     [InlineData("ledger")]
+    [InlineData("Sum")]
     public async Task ASortWithTheNameOfTheColumnDoesNotRankByTheFormula(string name)
     {
         byte[] report = Script(Report(false), name, "-{ledger.amount}");
