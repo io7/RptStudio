@@ -122,10 +122,11 @@ internal static partial class PrintScripts
         _ => null };
 
     // The converter edits a formula before it reads it, also inside a quoted text. It drops the period after a number, the
-    // words End If, and a line that starts as a Basic comment. A text in two parts has none of these.
+    // words End If, and a line that starts as a Basic comment, and reads no formula with CurrentFieldValue. A text in two
+    // parts has none of these.
     private static string Quote(string text) => EditedText().Replace("\"" + text.Replace("\"", "\"\"") + "\"", "\" & \"");
 
-    [GeneratedRegex(@"(?<=\d)(?=\.(?![\d\w]))|(?<=\bend)(?=\s+(?:if|select)\b)|(?<=\bformula)(?=\s*=)|(?<=\n)(?=\s*')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<=\d)(?=\.(?![\d\w]))|(?<=\bend)(?=\s+(?:if|select)\b)|(?<=\bformula)(?=\s*=)|(?<=\bcurrent)(?=fieldvalue\b)|(?<=\n)(?=\s*')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EditedText();
 
     internal static bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) ||

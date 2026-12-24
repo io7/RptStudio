@@ -108,7 +108,8 @@ internal static class PrintGroupSelection
         // group on a formula, which has no column of its own here.
         SelectionProbe.GroupRow?[]? groupNumbers = null;
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
-        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@'));
+        // A fixed subreport that its headers fill has no groups left in its RDL (see PrintFixedSubreports).
+        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@')) && rdl.Contains("<TableGroup>", StringComparison.Ordinal);
         if (groupInputs != null || calculated)
         {
             if (hasUnboundLinkParam)

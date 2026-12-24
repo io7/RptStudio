@@ -38,9 +38,6 @@ internal static class PrintRecordFormulas
         }
     }
 
-    // The formula engine gives 2 as 2.0, and a group name shows every decimal of its value.
-    internal static decimal Plain(decimal value) => value == decimal.Truncate(value) ? decimal.Truncate(value) : value;
-
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText,
@@ -182,7 +179,7 @@ internal static class PrintRecordFormulas
                         // A text object shows more than this formula, so a hidden field beside it carries the message.
                         foreach (var (section, _, bounds) in inText[field].DistinctBy(p => p.Section))
                         {
-                            var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
+                            var marker = new FieldObject { Name = column, FieldName = column, Bounds = PrintDivisions.MarkerBounds(report, section, bounds), SuppressOverride = true };
                             section.Objects.Add(marker);
                             errors.Add(marker, $"Fields!{column}.Value");
                         }
@@ -207,7 +204,9 @@ internal static class PrintRecordFormulas
                     {
                         var value = record.GetProperty(field);
                         if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {
-                            JsonValueKind.Number when value.TryGetDecimal(out var number) => Plain(number),
+                            // The name of a group shows every decimal of its value. The report engine gives a comparison 2, not 2.0.
+                            JsonValueKind.Number when value.TryGetDecimal(out var number) =>
+                                names.Compared.Contains(field[1..]) && number == decimal.Truncate(number) ? decimal.Truncate(number) : number,
                             JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                             JsonValueKind.String => value.GetString()!,
                             _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };

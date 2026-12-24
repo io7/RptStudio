@@ -72,6 +72,22 @@ public sealed class FixedSubreportTests
             .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
     }
 
+    // The headers fill the box, so no group prints. The selection has none to read, and the box still prints.
+    [Fact]
+    public async Task ABoxThatItsHeadersFillPrintsWithASelectionOnAFormulaGroup()
+    {
+        var child = CrewReport.Open(CrewReport.New.SetScript(new("", "Band", "Crystal", "Number", "{Crew.Low} * 2")));
+        child = CrewReport.Open(child.InsertGroup(new("", "@Band", "Ascending", "Crew.Units")));
+        child = CrewReport.Formula(CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection"), "Number", "Sum({Crew.Units})", section: "Report header");
+        int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
+        var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, height))
+            { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
+        doc = CrewReport.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Crews").FormatIndex!.Value), [new("CanGrow", "false")])));
+        var rows = CrewReport.Rows();
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers }));
+        Assert.Contains("63.00", PrintedReport.ReadPage(print.Pdf, 1).Text, StringComparison.Ordinal);
+    }
+
     // The 600-twip blank header fills these fixed boxes. SP40 R-014/sap/rs-details-before.pdf
     // and rs-footer-before.pdf show only the parent, even with three child rows. R-005/fixtures/
     // page-sub/RtSub3-placed-sap.pdf likewise has no child totals. Check zero rows separately.

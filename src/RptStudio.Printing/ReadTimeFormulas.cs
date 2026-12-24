@@ -384,7 +384,7 @@ internal sealed class ReadTimeFormulas
                 string column = Columns["@" + field.Name];
                 var answer = results[initialResults.TryGetValue(field.Name, out int initial) ? initial : next++];
                 object? value = answer.ValueKind switch {
-                    JsonValueKind.Null => null, JsonValueKind.Number => PrintRecordFormulas.Plain(answer.GetDecimal()),
+                    JsonValueKind.Null => null, JsonValueKind.Number => answer.GetDecimal(),
                     JsonValueKind.True or JsonValueKind.False => answer.GetBoolean(), JsonValueKind.String => answer.GetString(),
                     JsonValueKind.Object when answer.TryGetProperty("iso", out var iso) => iso.GetDateTime(),
                     _ => throw new ArgumentException($"@{field.Name} must return a scalar value.") };
