@@ -180,7 +180,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
                     {
-                        PrintScripts.BindBooleanSelection(definition);
+                        ConvertedSelection.Bind(definition, scope.Layout, scope.Tables.Any(t => t.Rows.Count > 0),
+                            scope.Layout.Scripts.Any(s => s.Kind == "Saved data selection" && s.Text.Length > 0) ? null : scope.Layout.Selections.Record,
+                            compilation.Placements.Values.FirstOrDefault(p => p.Report == definition)?.SubreportName);
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);

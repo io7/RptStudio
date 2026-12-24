@@ -14,6 +14,8 @@ internal static partial class ReportEngineFormulas
 {
     // A record selection that only its comparisons, divisions or text positions send to the formula engine.
     internal const string ComparedSelection = "RptStudioComparedSelection";
+    // One that the report engine cannot apply (ConvertedSelection).
+    internal const string LostSelection = "RptStudioLostSelection";
     // One that the report engine applies. The formula engine looks for a division by zero in it.
     internal const string DividedSelection = "RptStudioDividedSelection";
 
@@ -35,12 +37,23 @@ internal static partial class ReportEngineFormulas
                 continue;
             }
             names.Remove(field.Name);
+            // The report engine cannot apply it, so it lets every record through without a filter.
+            if (field.Name.StartsWith(LostSelection, StringComparison.Ordinal))
+            {
+                report.Fields.Remove(field);
+                report.RecordSelectionFormula = null;
+                continue;
+            }
             field.FormulaText = field.Syntax == FormulaSyntax.Basic ? WriteBasic(field.FormulaText, layout.Inputs) : Write(field.FormulaText, layout.Inputs);
             if (!field.Name.StartsWith(ComparedSelection, StringComparison.Ordinal)) continue;
             report.Fields.Remove(field);
-            report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{@" + field.Name + "}", "(" + field.FormulaText + ")", StringComparison.Ordinal);
+            // A comment can end the text.
+            report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{@" + field.Name + "}", "(" + field.FormulaText + "\n)", StringComparison.Ordinal);
         }
     }
+
+    // Whether RestoreUnanswered looks at this helper formula.
+    internal static bool CanRestore(string helper) => helper.StartsWith(ComparedSelection, StringComparison.Ordinal) || helper.StartsWith(LostSelection, StringComparison.Ordinal);
 
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
