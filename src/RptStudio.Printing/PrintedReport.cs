@@ -79,7 +79,6 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
         string guide = PrintData.Describe(parsed.Report);
-        string[] late = [.. PrintLateSelections.Warnings(parsed.Report, layout, useSavedRows || applySavedSelection)];
         var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var prompts = layout.Inputs?.Prompts;
@@ -92,6 +91,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
+        // A formula that was calculated while the records were read is a column by now.
+        string[] late = [.. PrintLateSelections.Warnings(parsed.Report, layout, useSavedRows || applySavedSelection)];
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();
         var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText) : [];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);

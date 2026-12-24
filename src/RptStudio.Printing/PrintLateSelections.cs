@@ -1,4 +1,6 @@
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
@@ -18,10 +20,10 @@ internal static class PrintLateSelections
         {
             if (!visited.Add(scope)) yield break;
             const string Records = " RptStudio selects the records before it knows that value, so this print can have the wrong records.";
-            if (FormulaEvaluationTime.LateValue(scope, scope.Selections.Record, groups: false) is { } record)
+            if (FormulaEvaluationTime.LateValue(scope, scope.Selections.Record, groups: false, Settled) is { } record)
                 yield return $"{owner}The record selection reads {record}.{Records}";
             if (savedSelection && scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text is { } saved &&
-                FormulaEvaluationTime.LateValue(scope, saved, groups: false) is { } filter)
+                FormulaEvaluationTime.LateValue(scope, saved, groups: false, Settled) is { } filter)
                 yield return $"{owner}The saved data selection reads {filter}.{Records}";
             if (FormulaEvaluationTime.LateValue(scope, scope.Selections.Group, groups: true) is { } group)
                 yield return $"{owner}The group selection reads {group}. RptStudio selects the groups before it knows that value, so this print can have the wrong groups.";
@@ -35,4 +37,9 @@ internal static class PrintLateSelections
             }
         }
     }
+
+    // A formula can use a global variable for its own steps only: "NumberVar x := {t.a} * 2; x". The converter then
+    // makes one expression of it, which the selection reads. It has an empty text for a formula that it cannot follow.
+    private static bool Settled(ReportFormula formula) => FormulaTranspiler.ToRdlExpression(new FormulaField
+        { Name = "", FormulaText = formula.Text, Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal }) != "=\"\"";
 }

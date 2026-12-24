@@ -80,10 +80,10 @@ internal static class PrintGroupSelection
         for (int i = 0; i < report.Groups.Count; i++)
         {
             var g = report.Groups[i];
-            string field = g.FieldName.TrimStart('@');
-            string qualified = string.IsNullOrEmpty(g.TableName) ? field : g.TableName + "." + field;
-            groupColumns[i] = PrintData.FindColumn(data, qualified) ?? PrintData.FindColumn(data, field);
-            GroupSelection.Name(groupLevelByField, qualified, field, i);
+            GroupSelection.Name(groupLevelByField, g.TableName, g.FieldName, i);
+            // The rows can have a column with the name of the formula. It is another field.
+            if (!g.FieldName.StartsWith('@'))
+                groupColumns[i] = (g.TableName.Length == 0 ? null : PrintData.FindColumn(data, g.TableName + "." + g.FieldName)) ?? PrintData.FindColumn(data, g.FieldName);
         }
         if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField) is not { } selection) return data;
 
@@ -92,16 +92,17 @@ internal static class PrintGroupSelection
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
-        // group on a formula, which has a column here only where RptStudio calculated it before the print.
+        // group on a formula, which has no column of its own here.
         SelectionProbe.GroupRow?[]? groupNumbers = null;
         var groupInputs = GroupInputs(selection.Predicate, definitions, functions);
-        string? calculated = Enumerable.Range(0, selection.TargetLevel + 1).Where(i => groupColumns[i] == null).Select(i => report.Groups[i].FieldName).FirstOrDefault(f => f.StartsWith('@'));
-        if (groupInputs != null || calculated != null)
+        bool calculated = report.Groups.Take(selection.TargetLevel + 1).Any(g => g.FieldName.StartsWith('@'));
+        if (groupInputs != null || calculated)
         {
             if (hasUnboundLinkParam)
                 throw new NotSupportedException("Group selection needs the subreport's bound record-selection parameters.");
             var ranked = await SelectionProbe.RankAsync(report, rdl, data, parms);
-            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs?.Names ?? []);
+            // A top or bottom N ranks the groups that this selection keeps, so without the numbers it waits.
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
         }
         else if (!hasUnboundLinkParam)

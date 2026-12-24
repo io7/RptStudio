@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
 
 namespace RptStudio.Core;
 
@@ -15,34 +16,39 @@ internal static class GroupSelectionPreview
     {
         var groups = layout.GroupLevels;
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < groups.Count; i++)
-        {
-            string field = groups[i].Field.TrimStart('@');
-            GroupSelection.Name(levels, field, field, i);
-        }
+        for (int i = 0; i < groups.Count; i++) GroupSelection.Name(levels, "", groups[i].Field, i);
         if (rows.Count == 0 || groups.Count == 0 || GroupSelection.Read(layout.Selections.Group, levels) is not { } selection) return rows;
         if (GroupSelection.Dependencies(selection.Predicate, layout.Formulas, layout.Functions).Any(c => c.Groups.Count > 0 || c.Identifiers.Contains("groupnumber")))
             throw Unavailable("it uses the number or the name of a group");
 
-        // A group can be on a formula, which each record has its own value of.
-        var formulas = groups.Take(selection.TargetLevel + 1).Select(g => g.Field).Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters));
-        var columns = groups.Take(selection.TargetLevel + 1).Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
-        if (Array.IndexOf(columns, null) is >= 0 and var missing) throw Unavailable($"the rows have no value for the group on {groups[missing].Field}");
+        var used = groups.Take(selection.TargetLevel + 1).ToArray();
+        if (used.FirstOrDefault(g => g.Field.StartsWith('@') && g.Original && g.Condition == GroupCondition.EachValue) is { Field: { } original })
+            throw Unavailable($"the group on {original} follows the order of the records");
+
+        var own = rows.Select(row => row.ValueKind != JsonValueKind.Object ? throw new ArgumentException("Every preview row must be a JSON object.")
+            : row.EnumerateObject().Where(field => field.Name.StartsWith('?')).ToArray()).ToArray();
+        // A group can be on a formula, which each record has its own value of. The rows can have that value already.
+        var formulas = used.Select(g => g.Field).Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var read = selection.ValueFields.Where(f => f.StartsWith('@')).Concat(formulas.Where(f => !rows.All(row => row.TryGetProperty(f, out _))));
+        RequireAnswers(own, layout, parameters, [selection.Predicate, .. read.Select(f => new ReportFormula("{" + f + "}"))]);
+
+        var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout.Inputs);
+        var columns = used.Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
+        if (Array.IndexOf(columns, null) is >= 0 and var missing) throw Unavailable($"the rows have no value for the group on {used[missing].Field}");
         var keys = table.Rows.Cast<DataRow>().Select(row =>
         {
-            var own = new string[columns.Length];
-            for (int level = 0; level < own.Length; level++)
-                own[level] = (level == 0 ? "" : own[level - 1] + "\u001f") + GroupSelection.FormatKeyPart(row[columns[level]!], groups[level].Condition);
-            return own;
+            var names = new string[columns.Length];
+            for (int level = 0; level < names.Length; level++)
+                names[level] = (level == 0 ? "" : names[level - 1] + "\u001f") + GroupSelection.FormatKeyPart(row[columns[level]!], used[level].Condition);
+            return names;
         }).ToArray();
 
         var tables = layout.DatabaseFields.Where(f => f.Contains('.')).Select(f => f[..f.IndexOf('.')]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var kept = selection.Keep(new(table, layout.Formulas)
         {
             Clock = clock, Layout = layout, PrimaryTable = tables is [var only] ? only : null, Parameters = layout.Parameters.Select(p => p.Name).ToArray(),
-            // An answer on the row itself comes first.
-            Answers = parameters?.Where(p => !table.Columns.Contains(p.Key)).Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)p.Value)).ToArray() ?? []
+            Answers = parameters?.Select(p => KeyValuePair.Create(p.Key.TrimStart('?'), (object?)p.Value)).ToArray() ?? [],
+            RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)p.Value))
         }, keys);
         return kept == null ? rows : rows.Where((_, index) => kept.Contains(index)).ToArray();
 
@@ -50,32 +56,53 @@ internal static class GroupSelectionPreview
             new($"The preview cannot apply the group selection: {reason}. Print the report to see this cross-tab.");
     }
 
-    private static DataTable Table(IEnumerable<JsonElement> rows)
+    // The print stops at a prompt without an answer, so the preview does too.
+    private static void RequireAnswers(JsonProperty[][] own, ReportLayout layout, IReadOnlyDictionary<string, JsonElement>? parameters, ReportFormula[] formulas)
+    {
+        if (layout.Inputs is not { Prompts.Count: > 0 } inputs) return;
+        var prompts = formulas.SelectMany(f => GroupSelection.Dependencies(f, layout.Formulas, layout.Functions)).SelectMany(c => c.References)
+            .Where(r => r.Name.StartsWith('?')).Select(r => inputs.Prompts.GetValueOrDefault(r.Name[1..])).OfType<NativeParameterPrompt>().Distinct()
+            .ToDictionary(p => "?" + p.Name, StringComparer.OrdinalIgnoreCase);
+        if (prompts.Count == 0) return;
+        foreach (var answers in own.DistinctBy(row => string.Join('\n', row.Select(a => a.Name + (a.Value.ValueKind == JsonValueKind.Null)))))
+        {
+            var all = new Dictionary<string, JsonElement>(parameters ?? new Dictionary<string, JsonElement>(), StringComparer.OrdinalIgnoreCase);
+            foreach (var answer in answers) all[answer.Name] = answer.Value;
+            RecordFormulas.RequireSelectionAnswers(JsonSerializer.SerializeToElement(all), prompts);
+        }
+    }
+
+    // The same values as the print has: exact numbers, and a date for a column that is declared as one.
+    private static DataTable Table(IEnumerable<JsonElement> rows, FormulaInputs? inputs)
     {
         var table = new DataTable();
         foreach (var row in rows)
         {
-            if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             var cells = table.NewRow();
-            foreach (var field in row.EnumerateObject())
+            foreach (var field in row.EnumerateObject().Where(f => !f.Name.StartsWith('?')))
             {
                 var column = table.Columns[field.Name] ?? table.Columns.Add(field.Name, typeof(object));
-                cells[column] = Value(field.Value) ?? DBNull.Value;
+                cells[column] = Value(field.Value, inputs?.DateFormat(field.Name)) ?? DBNull.Value;
             }
             table.Rows.Add(cells);
         }
         return table;
     }
 
-    private static object? Value(JsonElement value) => value.ValueKind switch
+    // The day that the print gives a time without a date.
+    private static readonly DateTime TimeOnlyDay = new(1899, 12, 30);
+
+    private static object? Value(JsonElement value, string? date) => value.ValueKind switch
     {
-        JsonValueKind.Number => value.GetDouble(),
-        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number => value.TryGetDecimal(out var exact) ? exact : value.GetDouble(),
+        JsonValueKind.String when date == "HH:mm:ss" => TimeOnly.TryParse(value.GetString(), CultureInfo.InvariantCulture, out var time) ? TimeOnlyDay + time.ToTimeSpan()
+            : value.TryGetDateTime(out var moment) ? TimeOnlyDay + moment.TimeOfDay : value.GetString(),
+        JsonValueKind.String => date != null && value.TryGetDateTime(out var day) ? day : value.GetString(),
         JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
         JsonValueKind.Null => null,
-        JsonValueKind.Object when value.TryGetProperty("date", out var date) && date.ValueKind == JsonValueKind.String &&
-            DateTime.TryParse(date.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out var moment) => moment,
-        JsonValueKind.Object when value.TryGetProperty("currency", out var amount) && amount.ValueKind == JsonValueKind.Number => amount.GetDouble(),
+        JsonValueKind.Object when value.TryGetProperty("date", out var stored) && stored.ValueKind == JsonValueKind.String &&
+            DateTime.TryParse(stored.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out var parsed) => parsed,
+        JsonValueKind.Object when value.TryGetProperty("currency", out var amount) && amount.ValueKind == JsonValueKind.Number => Value(amount, null),
         _ => value.GetRawText()
     };
 }

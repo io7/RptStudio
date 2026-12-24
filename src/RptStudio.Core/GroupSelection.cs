@@ -28,6 +28,9 @@ internal sealed class GroupSelection
     /// <summary>The groups at this level are kept or left out: the innermost that the formula names, unless the caller chooses.</summary>
     internal int TargetLevel { get; set; }
 
+    /// <summary>The fields that the formula's summaries count.</summary>
+    internal IEnumerable<string> ValueFields => aggregates.Select(a => a.ValueField);
+
     /// <summary>The formula with its summaries replaced by inputs that the rule supplies.</summary>
     internal ReportFormula Predicate { get; }
 
@@ -49,10 +52,12 @@ internal sealed class GroupSelection
     internal static GroupSelection? Read(string? formula, Dictionary<string, int> levels) =>
         formula?.Trim() is { Length: > 0 } text && !text.Equals("true", StringComparison.OrdinalIgnoreCase) ? new(text, levels) : null;
 
-    /// <summary>Adds the names by which a formula can mean the group at a level.</summary>
-    internal static void Name(Dictionary<string, int> levels, string qualified, string field, int level)
+    /// <summary>Adds the names by which a formula can mean the group at a level. The field of a group on a formula starts with "@".</summary>
+    internal static void Name(Dictionary<string, int> levels, string table, string field, int level)
     {
-        levels.TryAdd(qualified, level);
+        if (field.StartsWith('@')) levels.TryAdd(field, level);
+        field = field.TrimStart('@');
+        levels.TryAdd(table.Length == 0 ? field : table + "." + field, level);
         levels.TryAdd(field, level);
         int dot = field.LastIndexOf('.');
         if (dot >= 0 && dot + 1 < field.Length) levels.TryAdd(field[(dot + 1)..], level);
@@ -66,6 +71,8 @@ internal sealed class GroupSelection
         internal IReadOnlyList<string> Parameters { get; init; } = [];
         /// <summary>The answers of the prompts by name, without the question mark. A later one replaces an earlier one.</summary>
         internal IReadOnlyList<KeyValuePair<string, object?>> Answers { get; init; } = [];
+        /// <summary>The answers that a record has itself. They replace the general ones.</summary>
+        internal Func<int, IEnumerable<KeyValuePair<string, object?>>>? RowAnswers { get; init; }
         internal ReportLayout? Layout { get; init; }
         internal string RecordSelection { get; init; } = "";
         internal long? AvailableCells { get; init; }
@@ -111,6 +118,7 @@ internal sealed class GroupSelection
             }
 
             foreach (var (name, value) in input.Answers) values["?" + name] = NormalizeValue(value);
+            foreach (var (name, value) in input.RowAnswers?.Invoke(index) ?? []) values["?" + name] = NormalizeValue(value);
             return values;
         }
 
@@ -301,7 +309,7 @@ internal sealed class GroupSelection
     private static bool TryResolveGroupLevel(string field, Dictionary<string, int> byField, out int level)
     {
         string trimmed = field.TrimStart('@');
-        if (byField.TryGetValue(trimmed, out level)) return true;
+        if (byField.TryGetValue(field, out level) || byField.TryGetValue(trimmed, out level)) return true;
         int dot = trimmed.LastIndexOf('.');
         if (dot >= 0 && dot + 1 < trimmed.Length && byField.TryGetValue(trimmed[(dot + 1)..], out level))
             return true;

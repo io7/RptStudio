@@ -72,12 +72,20 @@ public sealed class LateSelectionTests
     [Theory]
     [InlineData("Record selection", "{sales.amount} + 1")]
     [InlineData("Record selection", "Local NumberVar x := {sales.amount}; x")]
+    // A global variable that the formula sets before it reads it, and an array that is filled while the records are read.
+    [InlineData("Record selection", "NumberVar x := {sales.amount}; x")]
+    [InlineData("Record selection", "NumberVar x; If {sales.amount} > 25 Then x := 30 Else x := 1; x")]
+    [InlineData("Record selection", "NumberVar Array a := [{sales.amount}, 1]; a[1]")]
     [InlineData("Record selection", "WhileReadingRecords; Global NumberVar g; g := g + {sales.amount}; g")]
     [InlineData("Record selection", "// {#Run} and Sum({sales.amount})\n{sales.amount}")]
     [InlineData("Group selection", "Local NumberVar x := {sales.amount}; x")]
     [InlineData("Group selection", "If GroupName({sales.city}) = \"A\" Then 30 Else 0")]
-    public async Task ThePrintSaysNothingAboutAValueThatTheSelectionHas(string kind, string text) =>
-        Assert.Empty((await Print(Script(Report(kind), "Amount", text))).Warnings);
+    public async Task ThePrintSaysNothingAboutAValueThatTheSelectionHas(string kind, string text)
+    {
+        var print = await Print(Script(Report(kind), "Amount", text));
+        Assert.Empty(print.Warnings);
+        if (text.Contains(" x := {") || text.Contains("Array") || text.Contains("Else x")) Assert.Equal(kind == "Record selection" ? "A 30.00" : "A 30.00 10.00", print.Text);
+    }
 
     [Fact]
     public async Task AWarningNamesTheSubreport()

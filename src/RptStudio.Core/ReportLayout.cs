@@ -196,8 +196,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
     internal sealed record SelectionText(string Record, string Group);
     internal SelectionText Selections { get; init; } = new("", "");
-    // The field and the date interval of each group, outermost first.
-    internal IReadOnlyList<(string Field, Majorsilence.Crystal.Model.GroupCondition Condition)> GroupLevels { get; init; } = [];
+    // The field and the date interval of each group, outermost first, and whether it follows the order of the records.
+    internal IReadOnlyList<(string Field, Majorsilence.Crystal.Model.GroupCondition Condition, bool Original)> GroupLevels { get; init; } = [];
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
@@ -582,7 +582,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             RunningTotalDefinitions = nativeTotals,
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),
-            GroupLevels = report.Groups.Select(g => (g.TableName.Length == 0 || g.FieldName.StartsWith('@') ? g.FieldName : g.TableName + "." + g.FieldName, g.Condition)).ToArray(),
+            GroupLevels = report.Groups.Select(g => (g.TableName.Length == 0 || g.FieldName.StartsWith('@') ? g.FieldName : g.TableName + "." + g.FieldName, g.Condition,
+                report.Groups.Any(o => o.Level <= g.Level && o.SortOrder == GroupSortOrder.OriginalOrder))).ToArray(),
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
                 NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
