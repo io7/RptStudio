@@ -59,11 +59,11 @@ public sealed class LateSelectionTests
         Assert.Contains($"The record selection reads {reads}. RptStudio selects the records before it knows that value, so this print can have the wrong records.", after.Warnings);
     }
 
-    // The converter leaves out a selection that compares nothing, so the print has every record.
+    // The converter cannot follow a variable that keeps its value from record to record, so the print has every record.
     [Theory]
     [InlineData("NumberVar g := {sales.amount}; g > 25", "30.00", false)]
     [InlineData("StringVar g := \"A\" + \"*\"; {sales.city} Like g", "30.00 10.00", false)]
-    [InlineData("Global BooleanVar g := {@Large}; g", "30.00 10.00 20.00", true)]
+    [InlineData("Global BooleanVar g := {@Large}; g", "30.00", false)]
     [InlineData("WhileReadingRecords; Global NumberVar g; g := g + 1; g <= 2", "30.00 10.00 20.00", true)]
     [InlineData("WhileReadingRecords; NumberVar g := {sales.amount}; g > 25", "30.00", false)]
     public async Task ASelectionWithAGlobalVariableIsNamedOnlyWhenItIsLost(string selection, string expected, bool lost)
@@ -108,14 +108,13 @@ public sealed class LateSelectionTests
         if (text.Contains(" x := {") || text.Contains("Array") || text.Contains("Else ")) Assert.Equal(kind == "Record selection" ? "A 30.00" : "A 30.00 10.00", print.Text);
     }
 
-    // The converter makes a filter of a Boolean column alone too, but not of a formula.
+    // The print compares a selection that is only a Boolean value with True, so it applies each of these.
     [Theory]
-    [InlineData("Global BooleanVar g := {sales.active}; g", false)]
-    [InlineData("Global BooleanVar g := {sales.active}; Not g", false)]
-    [InlineData("Global BooleanVar g := {@active}; g", true)]
-    [InlineData("Global BooleanVar g := {sales.city}; g", true)]
-    [InlineData("Global BooleanVar g := {supplier.active}; g", true)]
-    public void ABooleanColumnIsASelection(string selection, bool lost)
+    [InlineData("Global BooleanVar g := {sales.active}; g")]
+    [InlineData("Global BooleanVar g := {sales.active}; Not g")]
+    [InlineData("Global BooleanVar g := {@active}; g")]
+    [InlineData("Global BooleanVar g := {supplier.active}; g")]
+    public void ABooleanValueIsASelection(string selection)
     {
         byte[] file = Report("Record selection", "{sales.amount} > 25");
         var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;
@@ -123,7 +122,7 @@ public sealed class LateSelectionTests
             report.Fields.Add(new Majorsilence.Crystal.Model.Fields.DatabaseField { Name = table + ".active", TableName = table, ColumnName = "active", DataType = "Boolean" });
         var layout = Open(file).Layout;
         layout = layout with { Selections = layout.Selections with { Record = selection } };
-        Assert.Equal(lost, PrintLateSelections.Warnings(report, layout, savedSelection: false).Any());
+        Assert.Empty(PrintLateSelections.Warnings(report, layout, savedSelection: false));
     }
 
     // The print joins the two selections, and a variable in one of them then loses both.

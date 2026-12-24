@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Irony.Parsing;
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -164,7 +165,8 @@ internal static class PrintParameters
                     if (ranges.ContainsKey(field.Name)) throw new ArgumentException($"Supply lower and upper bounds for '{field.Name}'.");
                     overrides.Parameters[field.Name] = v.ValueKind switch
                     {
-                        JsonValueKind.String => Typed(field, v.GetString()!),
+                        // A link of an on-demand subreport also carries its value as text, as the report engine writes it.
+                        JsonValueKind.String => ParameterAnswer.Read(field.DataType, v.GetString()!),
                         JsonValueKind.Number => v.GetDecimal(),
                         JsonValueKind.True => true,
                         JsonValueKind.False => false,
@@ -175,14 +177,22 @@ internal static class PrintParameters
         }
     }
 
-    // A link of an on-demand subreport carries its value as the text that the report engine writes. The formula engine
-    // compares it as a number or a Boolean.
-    private static object Typed(ParameterField field, string text) =>
-        field.DataType == "Boolean" && bool.TryParse(text, out bool truth) ? truth
-            : field.DataType is not ("Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency") ? text
-            : int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int whole) ? whole
-            : decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number) ||
-                decimal.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out number) ? number : text;
+    /// <summary>Gives the formula engine each scalar answer as the report engine reads it: "0" for a Boolean is False, and
+    /// an empty text for a number is 0. Returns a warning for each answer that is not of the parameter's type. A date that
+    /// neither can read stops the formula that reads it.</summary>
+    internal static IReadOnlyList<string> Settle(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> ranges)
+    {
+        var warnings = new List<string>();
+        foreach (var field in report.Fields.OfType<ParameterField>().Where(f => !f.AllowMultipleValues && f.DataType != "DateTime" && !ranges.Contains(f.Name)))
+        {
+            var given = overrides.Parameters.GetValueOrDefault(field.Name);
+            if (given is not (string or bool or int or decimal)) continue;
+            var (values, said) = ParameterCoercion.Coerce(new ReportDefinition { Fields = [field] }, new Dictionary<string, object?> { [field.Name] = given });
+            overrides.Parameters[field.Name] = values![RdlConverter.ParameterRdlName(field)];
+            warnings.AddRange(said);
+        }
+        return warnings;
+    }
 
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,
     // surrounding Boolean operators and predicates belonging to other fields keep their meaning.

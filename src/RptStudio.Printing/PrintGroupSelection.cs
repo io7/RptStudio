@@ -35,7 +35,7 @@ internal static class PrintGroupSelection
                 native[field.Name] = value;
             }
             DataTable rows;
-            try { rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false); }
+            try { rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation, Rdl).ConfigureAwait(false); }
             catch (ArgumentException error) when (RecordError != null)
             {
                 // The report engine drops an error from here, and the subreport with it.

@@ -23,8 +23,8 @@ internal static partial class PrintLateSelections
             const string Records = " RptStudio selects the records before it knows that value, so this print can have the wrong records.";
             string? saved = savedSelection ? scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text : null;
             // The print joins the two in brackets, where the converter follows no variable.
-            bool joined = !string.IsNullOrWhiteSpace(saved) && !string.IsNullOrWhiteSpace(scope.Selections.Record);
-            bool Read(ReportFormula formula, bool selection) => !(selection && joined) && Settled(formula, selection ? definition : null);
+            bool joined = PrintScripts.Written(saved) != null && PrintScripts.Written(scope.Selections.Record) != null;
+            bool Read(ReportFormula formula, bool selection) => !(selection && joined) && Settled(formula);
             if (FormulaEvaluationTime.LateValue(scope, scope.Selections.Record, groups: false, Read) is { } record)
                 yield return $"{owner}The record selection reads {record}.{Records}";
             if (saved != null && FormulaEvaluationTime.LateValue(scope, saved, groups: false, Read) is { } filter)
@@ -42,27 +42,22 @@ internal static partial class PrintLateSelections
         }
     }
 
+    /// <summary>Whether a record selection reads a value that the print has later, which Warnings tells about.</summary>
+    internal static bool IsLate(ReportLayout layout, string selection) => FormulaEvaluationTime.LateValue(layout, selection, groups: false, (formula, _) => Settled(formula)) != null;
+
     // A formula can use a global variable for its own steps only: "NumberVar x := {t.a} * 2; x". The converter then
     // makes one expression of it, which the selection reads. It has an empty text for a formula that it cannot follow.
     // A string that only one path sets gets an empty text on the other, where Crystal has the text of an earlier record.
     // The converter gives up on a number there, so a string is tried as one.
-    private static bool Settled(ReportFormula formula, ReportDefinition? selected)
+    private static bool Settled(ReportFormula formula)
     {
         string expression = FormulaTranspiler.ToRdlExpression(new FormulaField
         {
             Name = "", Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal,
-            FormulaText = formula.Basic ? BasicString().Replace(formula.Text, "As Number") : CrystalString().Replace(formula.Text, "NumberVar")
+            FormulaText = QuotedText.Protect(formula.Basic ? BasicString().Replace(formula.Text, "As Number") : CrystalString().Replace(formula.Text, "NumberVar"), formula.Basic)
         });
-        // The converter makes a filter only of a selection that has one of these, or is a Boolean column.
-        return expression != "=\"\"" && (selected == null || expression.IndexOfAny(['=', '<', '>'], 1) > 0 ||
-            new[] { "Like", " And ", " Or " }.Any(word => expression.Contains(word, StringComparison.OrdinalIgnoreCase)) ||
-            // Of two tables with such a column it knows only one.
-            OneField().Match(expression) is { Success: true } column && selected.Fields.OfType<DatabaseField>().Where(f =>
-                RdlConverter.SubreportRdlName("", f.ColumnName).Equals(column.Groups[1].Value, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is [{ DataType: "Boolean" }]);
+        return expression != "=\"\"";
     }
-
-    [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]
-    private static partial Regex OneField();
 
     // "As" can end a line that "_" continues.
     [GeneratedRegex(@"(?i)\bAs\s+(?:_\s+)?String\b")]

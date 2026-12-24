@@ -454,8 +454,10 @@ internal static class FormulaReferences
             }
             if (!basic && c == '/' && i + 1 < text.Length && text[i + 1] == '/' || basic && (c == '\'' || IsRem(text, i)))
             {
-                int j = text.IndexOfAny(['\r', '\n'], i);
-                if (j < 0) j = text.Length;
+                int j = LineEnd(text, i);
+                // In Basic, a space and an underscore at the end of a line continue it, also in a comment.
+                while (basic && j < text.Length && text.AsSpan(i, j - i).TrimEnd(" \t") is [.., ' ' or '\t', '_'])
+                    j = LineEnd(text, text.AsSpan(j).StartsWith("\r\n") ? j + 2 : j + 1);
                 skipped?.Invoke(i, j - i);
                 result.Append(text, i, j - i);
                 i = j;
@@ -479,12 +481,15 @@ internal static class FormulaReferences
     internal static bool Mentions(string text, bool basic, string reference) =>
         text.Contains("{" + reference + "}", StringComparison.OrdinalIgnoreCase) && Rename(text, basic, reference, "\u0001") != text;
 
+    private static int LineEnd(string text, int from) => text.IndexOfAny(['\r', '\n'], from) is >= 0 and var at ? at : text.Length;
+
     private static bool IsRem(string text, int at)
     {
         if (at + 3 > text.Length || !text.AsSpan(at, 3).Equals("rem", StringComparison.OrdinalIgnoreCase)) return false;
-        if (at + 3 < text.Length && !char.IsWhiteSpace(text[at + 3])) return false;
-        for (int k = at - 1; k >= 0 && text[k] != '\n'; k--)
-            if (!char.IsWhiteSpace(text[k]) && text[k] != ':') return false;
+        if (at + 3 < text.Length && (char.IsAsciiLetterOrDigit(text[at + 3]) || text[at + 3] == '_')) return false;
+        // It starts a statement: at the start of a line or after a colon.
+        for (int k = at - 1; k >= 0 && text[k] is not ('\n' or ':'); k--)
+            if (!char.IsWhiteSpace(text[k])) return false;
         return true;
     }
 

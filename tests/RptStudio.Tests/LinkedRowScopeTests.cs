@@ -326,6 +326,33 @@ public sealed class LinkedRowScopeTests
         }
     }
 
+    // Both placements print one design from one table, each with the selection that its own answers leave.
+    [Fact]
+    public async Task TheReadPassCountsTheRecordsOfItsOwnPlacement()
+    {
+        var doc = ReportDocument.Open(Read("LinkedSubreport.rpt"));
+        string scope = Assert.Single(doc.Layout.Subreports).Id;
+        foreach (string name in new[] { "From", "Above" })
+            doc = ReportDocument.Open(doc.SetParameter(new(scope, "Create", Definition: new ParameterDefinition { Name = name, Type = "Number", Optional = true })));
+        var selection = Assert.Single(doc.Layout.Subreports).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        const string Id = "{CReport_Models_Customer.CustomerID}";
+        doc = ReportDocument.Open(doc.SetScript(new(scope, selection.Name, "Crystal", "Boolean", "{CReport_Models_Customer.CustomerCity} = {?Child key} And (If HasValue({?From}) Then " + Id +
+            " >= {?From} Else If HasValue({?Above}) Then Sgn(" + Id + " - {?Above}) = 1 Else " + Id + " > 11)") { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        doc = ReportDocument.Open(doc.SetScript(new(scope, "Counted", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; \"<\" & ToText(n, 0) & \">\"")));
+        int details = Assert.Single(doc.Layout.Subreports).Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new(scope, details, "Field", "Counted", new(0, 0, 900, 240)) { Binding = "@Counted", BindingKind = "Formula" }));
+        var data = JsonNode.Parse(Read("LinkedSubreport.json"))!;
+        data["rows"]!.AsArray().RemoveAt(1);
+        foreach (var row in data["subreports"]!["OrderLines"]!.AsArray().Select(r => r!.AsObject()).ToArray())
+            foreach (var (name, value) in row.ToArray()) { row.Remove(name); row["CReport_Models_Customer." + name] = value; }
+        data["subreportParameters"] = new JsonObject { ["ByCity"] = new JsonObject { ["From"] = 5 } };
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+        string text = string.Join("\n", Pages(result));
+        Assert.DoesNotContain("LineOne", text);
+        Assert.Matches(@"<1>\s+12\s+LineTwo", text);
+        Assert.Contains("LineAlt", text);
+    }
+
     [Fact]
     public async Task AnOnDemandChildCannotShowEveryLineWhenItsParentKeyIsNull()
     {

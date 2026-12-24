@@ -70,7 +70,9 @@ internal static class PrintRecordFormulas
         // The saved clock and selection text still print in a heading when selection removes every row.
         if (scripts.Count > 0)
         {
-            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: names.Compared);
+            // A record can bring its own answer to a parameter, and the selection reads that one.
+            var compared = names.Compared.Where(name => "@" + name != selectionField).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: compared);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         // In a subreport with a parameter, the column of a formula that is calculated while the records are read is empty
@@ -147,7 +149,7 @@ internal static class PrintRecordFormulas
                 {
                     string diagnostic = $"Record selection on row {index + 1}: {answer.Error}";
                     // The report engine printed a selection that is here for its comparisons only, and can still take what this one does not.
-                    bool compared = selectionField.StartsWith("@" + ReportEngineFormulas.ComparedSelection, StringComparison.Ordinal);
+                    bool compared = selectionField == "@" + names.ComparedSelection;
                     if (!linkedSelection && (answer.NativeError || !compared)) throw new ArgumentException(diagnostic);
                     if (answer.NativeError)
                     {

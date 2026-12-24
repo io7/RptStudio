@@ -26,7 +26,6 @@ internal sealed class PrintSpecialFields : IDisposable
     private readonly string prefix = "RptStudioSpecial" + Guid.NewGuid().ToString("N") + "_";
     private readonly List<Alias> aliases = [];
     private readonly List<(ReportDefinition Report, FormulaField Field)> fields = [];
-    private readonly List<(FormulaField Field, string Text)> constants = [];
     // The names of all reports in the print. One pass replaces the temporary names in every one.
     private readonly HashSet<string> used;
     private readonly RdlConverter converter = new();
@@ -72,18 +71,6 @@ internal sealed class PrintSpecialFields : IDisposable
                         SuppressOverride = field.SuppressOverride, SuppressFormula = field.SuppressFormula
                     });
         }
-
-        // The converter edits a formula's text before it reads it, also inside quoted text: "1. Sales" loses its period.
-        // So the text of a placed field takes the same way around it as a field in text.
-        foreach (var field in report.Fields.OfType<FormulaField>())
-            if (field.ResultType == "String" && layout.ConstantFormulas.TryGetValue(field.Name, out string? function))
-            {
-                constants.Add((field, field.FormulaText));
-                string value = NextValue(), text = ConstantText(function, layout);
-                aliases.Add(new(value, value, Literal(null, text), false, false));
-                // The converter writes Crystal's tab stops where it finds a tab in the formula.
-                field.FormulaText = "\"" + value + "\"" + (text.Contains('\t') ? " // Chr(9)" : "");
-            }
 
         // The converter gives the cells of one field the settings of the first, also for the record number.
         static bool Repeats(Section section, string source) =>
@@ -255,7 +242,6 @@ internal sealed class PrintSpecialFields : IDisposable
     {
         foreach (var (band, index, original) in objects) band.Objects[index] = original;
         foreach (var (report, field) in fields) report.Fields.Remove(field);
-        foreach (var (field, text) in constants) field.FormulaText = text;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "QuoteLiteral")]
