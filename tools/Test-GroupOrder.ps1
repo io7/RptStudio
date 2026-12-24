@@ -50,6 +50,12 @@ function Test-GroupOrder([string]$template, [string]$dataFile) {
     Set-EditorValue ($id + 'Name2') 'Slow'
     Choose ($id + 'Operator2') 'is greater than or equal to'
     Set-EditorValue ($id + 'Value2') 'five'
+    # A formula and a value each keep their own text while another condition is chosen.
+    Choose ($id + 'Operator2') 'formula'
+    if ((Get-EditorValue ($id + 'Value2')) -cne '') { throw 'The value of a named group became its formula.' }
+    Set-EditorValue ($id + 'Value2') '{@TransitDays} > 4'
+    Choose ($id + 'Operator2') 'is greater than or equal to'
+    if ((Get-EditorValue ($id + 'Value2')) -cne 'five') { throw 'The formula of a named group became its value.' }
     Invoke-EditorButton ($id + 'DialogOK')
     Wait-Status 'Enter a number for the group "Slow"*'
     Set-EditorValue ($id + 'Value2') '5'

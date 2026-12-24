@@ -90,6 +90,7 @@ internal static class PrintRecordFormulas
         var chartInputs = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []);
         var selectedFields = gridKeys.Concat(groupKeys).Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
+            .Concat(PrintScripts.InText(report, layout).Where(f => f.Total).Select(f => f.Name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         HashSet<string>? formulaAggregates = null;
         var errorColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

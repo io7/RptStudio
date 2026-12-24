@@ -57,7 +57,8 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
-        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
+        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplateTextTarget, Task<TemplateTextEditor>> inspectText,
+        Func<TemplateTextContent, string?> setTextContent, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
         Func<TemplateParameterChange, string?> setParameter, Func<TemplateNewRunningTotal, string?> insertRunningTotal,
         Func<TemplateRunningTotalChange, string?> setRunningTotal, Func<TemplateGroupOrderChange, string?> setGroupOrder, RenderPreview print, Func<string> reportPath)
     {
@@ -79,6 +80,8 @@ internal sealed partial class TemplateView : UserControl
         this.inspectFormat = inspectFormat;
         this.validateObjectFormat = validateObjectFormat;
         this.setObjectFormat = setObjectFormat;
+        this.inspectText = inspectText;
+        this.setTextContent = setTextContent;
         this.setPrintDateAndTime = setPrintDateAndTime;
         this.setParameter = setParameter;
         this.insertRunningTotal = insertRunningTotal;
@@ -417,6 +420,20 @@ internal sealed partial class TemplateView : UserControl
         return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
     }
 
+    private static Run ElementRun(TemplateTextElement element)
+    {
+        var face = element.Font;
+        var run = new Run(element.Text) { FontSize = Math.Max(1, Math.Min(400, face.Size)) * 96d / 72,
+            FontWeight = face.Bold ? FontWeights.Bold : FontWeights.Normal, FontStyle = face.Italic ? FontStyles.Italic : FontStyles.Normal,
+            Foreground = ColorBrush(element.Color) ?? Brushes.Black };
+        if (InstalledFonts.TryGetValue(face.Family, out var family)) run.FontFamily = family;
+        var lines = new TextDecorationCollection();
+        if (face.Underline) lines.Add(TextDecorations.Underline);
+        if (face.Strikeout) lines.Add(TextDecorations.Strikethrough);
+        run.TextDecorations = lines;
+        return run;
+    }
+
     private void AddObject(TreeViewItem section, Canvas[] bands, double[] starts, int index, TemplateObject obj, RowValue? row)
     {
         var node = new TreeViewItem { Tag = obj, Header = ObjectTitle(obj, TextOf(obj)), ToolTip = obj.Name };
@@ -468,7 +485,8 @@ internal sealed partial class TemplateView : UserControl
             text.TextDecorations=lines;
         }
         var box = Bounds(obj);
-        if (row == null && obj.TextElements is { Length: > 0 } elements)
+        // The runs of a text with several styles, or the lines of a caption that differ. Such lines are no elements to select.
+        if (row == null && (obj.TextElements ?? (TextOf(obj) == obj.Text ? obj.CaptionLines : null)) is { Length: > 0 } elements)
         {
             text.Inlines.Clear();
             text.TextDecorations = null;
@@ -476,6 +494,8 @@ internal sealed partial class TemplateView : UserControl
             foreach (var element in elements)
             {
                 while (paragraph < element.Paragraph) { text.Inlines.Add(new LineBreak()); paragraph++; }
+                text.Inlines.Add(ElementRun(element));
+                if (obj.TextElements == null) continue;
                 element.Owner = obj;
                 var elementNode = new TreeViewItem { Tag = element, Header = (element.Index + 1) + ". " +
                     (string.IsNullOrWhiteSpace(element.Text) ? "(blank text)" : element.Text.Trim()) };
@@ -491,18 +511,16 @@ internal sealed partial class TemplateView : UserControl
                 }
                 AddCommand("Text Formatting…", "RptStudioTextFormatting");
                 if (element.IsField) AddCommand("Format Embedded Field…", "RptStudioFormatEmbeddedField");
+                if (CanFormatText(obj))
+                {
+                    var editAll = new MenuItem { Header = "Edit Text Object…" };
+                    AutomationProperties.SetAutomationId(editAll, "RptStudioEditTextElements");
+                    editAll.Click += (_, _) => { node.IsSelected = true; _ = OpenTextObjectAsync(); };
+                    menu.Items.Add(editAll);
+                }
                 menu.Opened += (_, _) => elementNode.IsSelected = true;
                 elementNode.ContextMenu = menu;
-                var face = element.Font;
-                var run = new Run(element.Text) { ContextMenu = menu, FontSize = Math.Max(1, Math.Min(400, face.Size)) * 96d / 72,
-                    FontWeight = face.Bold ? FontWeights.Bold : FontWeights.Normal, FontStyle = face.Italic ? FontStyles.Italic : FontStyles.Normal,
-                    Foreground = ColorBrush(element.Color) ?? Brushes.Black };
-                if (InstalledFonts.TryGetValue(face.Family, out var elementFamily)) run.FontFamily = elementFamily;
-                var lines = new TextDecorationCollection();
-                if (face.Underline) lines.Add(TextDecorations.Underline);
-                if (face.Strikeout) lines.Add(TextDecorations.Strikethrough);
-                run.TextDecorations = lines;
-                text.Inlines.Add(run);
+                text.Inlines.LastInline.ContextMenu = menu;
             }
         }
         if (obj.Look != null) PlaceText(text, obj, FormatValue("VerticalAlignment") ?? obj.Look.VerticalAlignment);

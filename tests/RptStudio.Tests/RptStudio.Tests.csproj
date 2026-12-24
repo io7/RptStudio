@@ -27,7 +27,9 @@
     <Compile Include="../../src/RptStudio.VisualStudio/TemplatePrintContracts.cs" Link="TemplatePrintContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateParameterContracts.cs" Link="TemplateParameterContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateSummaryContracts.cs" Link="TemplateSummaryContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplateTextContracts.cs" Link="TemplateTextContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateViewContracts.cs" Link="TemplateViewContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TextObjectDraft.cs" Link="TextObjectDraft.cs" />
     <None Include="../fixtures/parameters/*.rpt" LinkBase="parameters" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/HeaderDetailSections.rpt" Link="HeaderDetailSections.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LegacyFields.rpt" Link="LegacyFields.rpt" CopyToOutputDirectory="PreserveNewest" />
@@ -118,6 +120,7 @@
     <None Include="../../artifacts/test-inputs/SavedChildLines.rpt" Condition="Exists('../../artifacts/test-inputs/SavedChildLines.rpt')" Link="SavedChildLines.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/PercentageOfCountry.rpt" Condition="Exists('../../artifacts/test-inputs/PercentageOfCountry.rpt')" Link="PercentageOfCountry.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/legacy85/*.rpt" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/text-draft-scenarios.json" Link="text-draft-scenarios.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/legacy85/*.json" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -195,6 +195,8 @@ internal sealed class TemplateSection
 internal sealed class TemplateObject
 {
     [DataMember] public TemplateTextElement[]? TextElements { get; set; }
+    [DataMember] public TemplateTextElement[]? CaptionLines { get; set; }
+    [DataMember] public bool CanFormatText { get; set; }
     [DataMember] public bool HasChartExpert { get; set; }
     [DataMember] public int? FormatIndex { get; set; }
     [DataMember] public int? FormulaOrdinal { get; set; }

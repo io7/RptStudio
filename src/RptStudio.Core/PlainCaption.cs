@@ -27,14 +27,14 @@ internal sealed class PlainCaption
         if (value is not null && value.Length <= 2 * ReportDocument.MaxLabelLength)
         {
             string text = value.Replace("\r\n", "\n").Replace('\r', '\n');
-            if (text.Length <= ReportDocument.MaxLabelLength && text.Split('\n').All(IsLine)) return text;
+            if (text.Length <= ReportDocument.MaxLabelLength && text.Split('\n').All(line => IsLine(line))) return text;
         }
         throw new ArgumentException($"Use up to {ReportDocument.MaxLabelLength} characters of caption text, including line breaks.");
     }
 
-    internal static bool IsLine(string line)
+    internal static bool IsLine(string line, int limit = ReportDocument.MaxLabelLength)
     {
-        if (line.Length > ReportDocument.MaxLabelLength) return false;
+        if (line.Length > limit) return false;
         for (int i = 0; i < line.Length; i++)
         {
             char c = line[i];

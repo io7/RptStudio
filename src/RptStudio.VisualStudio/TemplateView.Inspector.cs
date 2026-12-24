@@ -75,6 +75,7 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(openLinks, "RptStudioOpenSubreportLinks");
         openLinks.Click += (_, _) => OpenSubreportLinks();
         inspector.Children.Add(openLinks);
+        BuildTextObjectButton(inspector);
         string[] names = { "Left", "Top", "Width", "Height" };
         for (int i = 0; i < names.Length; i++)
         {
@@ -191,6 +192,7 @@ internal sealed partial class TemplateView
 
     private void UpdateInspector(TemplateObject? obj)
     {
+        ShowTextObjectButton(obj);
         ShowSuppress(obj);
         ShowFont(obj);
         ShowDrawingStyle(obj);

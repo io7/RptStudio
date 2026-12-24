@@ -510,6 +510,9 @@ internal static class PrintConditionalFormats
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
                         limits[limitedName] = target.MaxLines;
                     }
+                    // Crystal calculates a hidden field too, so read its place and its value before the style and the value go.
+                    var site = target.RecordErrorExpression == null ? null : style.Parent is { Name.LocalName: "Textbox" } failing ? failing : null;
+                    string? siteValue = target.RecordErrorValue && site?.Element(ns + "Value") is { } own ? ValueExpression(own) : null;
                     if ((hideEmptyCounter || target.Suppressed || target.FormulaField is { Suppressed: true }) &&
                         style.Parent is { Name.LocalName: "Textbox" } hidden)
                     {
@@ -522,10 +525,9 @@ internal static class PrintConditionalFormats
                     }
                     else if (target.SuppressedExpression is string hideWhen && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } hiddenValue)
                         hiddenValue.Value = $"=IIF({hideWhen}, Nothing, {ValueExpression(hiddenValue)})";
-                    if (target.RecordErrorExpression is string input && style.Parent is { Name.LocalName: "Textbox" } site)
+                    if (target.RecordErrorExpression is string input && site != null)
                     {
-                        if (target.RecordErrorValue && site.Element(ns + "Value") is { } own)
-                            input = $"IIf(InStr({ValueExpression(own)}, \"{PrintDivisions.Message}\") > 0, {ValueExpression(own)}, Nothing)";
+                        if (siteValue != null) input = $"IIf(InStr({siteValue}, \"{PrintDivisions.Message}\") > 0, {siteValue}, Nothing)";
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");
@@ -611,9 +613,14 @@ internal static class PrintConditionalFormats
 
     internal static bool HasRules(ReportLayout layout, ReportDefinition? report = null) =>
         layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
+            (o.CaptionLines != null || o.TextElements is { Count: > 1 }) && PrintObjectLooks.KeepsOneBox(o) ||
             EmbeddedFormulas(o).Any(name => layout.Formulas.TryGetValue(name, out var source) && PossibleEmbeddedValue(source)))) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout)) ||
-        report != null && HasStaticDetailsDropShadow(report);
+        report != null && (HasStaticDetailsDropShadow(report) || HasLostRuns(report, PrintTextLines.For(report)));
+
+    private static bool HasLostRuns(ReportDefinition report, PrintTextLines lines) =>
+        report.Sections.SelectMany(s => s.Objects).Any(o => o is TextObject text && lines.LosesRuns(text) ||
+            o is SubreportObject { Report: { } child } && HasLostRuns(child, lines));
 
     private static bool HasStaticDetailsDropShadow(ReportDefinition report) =>
         report.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Any(o => o is FieldObject && o.Format.DropShadow)) ||
@@ -622,11 +629,12 @@ internal static class PrintConditionalFormats
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
         IReadOnlyDictionary<DataRow, JsonElement>? originals, PrintClock printClock, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
-        if (!HasRules(layout) && !HasStaticDetailsDropShadow(report)) return null;
+        if (!HasRules(layout, report)) return null;
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
+        var lines = PrintTextLines.For(report);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
+            Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
 
@@ -637,7 +645,7 @@ internal static class PrintConditionalFormats
         }
     }
 
-    private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
+    private static void Bind(ReportDefinition report, ReportLayout layout, PrintTextLines lines, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
         PrintClock printClock, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading)
     {
@@ -677,6 +685,7 @@ internal static class PrintConditionalFormats
             if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check))
                 printedValues.Add(namedFields[i], namedChecks[i]);
         }
+        plan.TextElements.KeepWhole(report, layout, lines, printedValues.ContainsKey);
 
         foreach (var layoutSection in layout.Sections)
         {
@@ -707,7 +716,8 @@ internal static class PrintConditionalFormats
             }
             bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
             bool hasStaticShadow = section.Type == SectionType.Details && section.Objects.Any(o => o is FieldObject && o.Format.DropShadow);
-            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || hasStaticShadow || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))
+            var lostRuns = section.Objects.OfType<TextObject>().Where(lines.LosesRuns).ToHashSet();
+            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || hasStaticShadow || lostRuns.Count > 0 || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
@@ -717,9 +727,10 @@ internal static class PrintConditionalFormats
                 vertical[modelObj] = layoutObj.Look?.VerticalAlignment;
                 if (PrintDisplayFormats.TargetFor(layoutObj) is { } displayTarget)
                     displayFields.Add(modelObj, displayTarget);
-                if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
+                if (modelObj is TextObject source && (lostRuns.Contains(source) ? layoutObj.LostElements : layoutObj.PrintedElements) is { } elements &&
+                    (PrintTextElements.NeedsFormatting(layoutObj) || lostRuns.Contains(source) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
-                    foreach (var style in plan.TextElements.Add(layout, layoutObj))
+                    foreach (var style in plan.TextElements.Add(layout, layoutObj, elements, lines, source))
                     {
                         if (PrintTextElements.NamedField(style.Element) is { } name && printedValues.TryGetValue(name, out var check))
                         {

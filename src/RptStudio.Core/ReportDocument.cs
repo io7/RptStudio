@@ -231,17 +231,10 @@ public sealed partial class ReportDocument
             var field = part.DatabaseFields.ResolvePicture(request.Binding);
             return WriteContents(part, storage => section.InsertDatabasePicture(part, request, field, NativeDatabasePicture.UnusedCache(part, storage)));
         }
-        // Printing numbers records only beside the rows: in Details and the main report's group headers.
-        string band = layout.Sections[request.Section].Name;
         // The field lookup ignores case, so check the field it found and not the requested spelling.
-        string? special = request.BindingKind == "Special"
-            ? part.ReportFields.Resolve(request.BindingKind, request.Binding).Field.Source : null;
-        if (special == "Record Number" && band != "Details" &&
-            !(request.Scope.Length == 0 && band.StartsWith("Group header ", StringComparison.Ordinal)))
-            throw new ArgumentException("Place Record Number in a Details section or a main report group header.");
-        // Only these sections belong to one group. The number of a page's or the report's group has no example.
-        if (special == "Group Number" && !(band.StartsWith("Group ", StringComparison.Ordinal) || band == "Details" && layout.Groups.Count > 0))
-            throw new ArgumentException("Place Group Number in a group header, a group footer or the Details section of a grouped report.");
+        if (request.BindingKind == "Special" && NativeReportFields.PlaceRefusal(layout, request.Scope, layout.Sections[request.Section].Name,
+                part.ReportFields.Resolve(request.BindingKind, request.Binding).Field.Source) is { } refusal)
+            throw new ArgumentException(refusal);
         return WriteContents(part, section.Insert(part, request));
     }
 

@@ -289,6 +289,10 @@ internal sealed partial class TemplateView
         // Crystal Reports edits the caption in place on the canvas. Format Object keeps the dialog.
         editText.Click += (_, _) => BeginTextEdit();
         objectMenu.Items.Insert(0, editText);
+        var formatText = new MenuItem();
+        AutomationProperties.SetAutomationId(formatText, "RptStudioEditFormattedText");
+        formatText.Click += (_, _) => _ = OpenTextObjectAsync();
+        objectMenu.Items.Insert(1, formatText);
         var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
         showProperties.Click += (_, _) => PropertiesRequested?.Invoke();
@@ -339,6 +343,9 @@ internal sealed partial class TemplateView
             chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
             editText.Visibility = !readOnly && !showingPreview && selected is { Editable: true, Kind: "Text" or "Field heading" }
                 ? Visibility.Visible : Visibility.Collapsed;
+            // A text with several styles or fields opens in the dialog. A caption can be typed in place, or styled there.
+            formatText.Visibility = CanFormatText(selected) ? Visibility.Visible : Visibility.Collapsed;
+            formatText.Header = editText.Visibility == Visibility.Visible ? "Edit Formatted _Text…" : "_Edit Text Object…";
             formula.Visibility = !readOnly && !showingPreview && selected?.FormulaOrdinal != null ? Visibility.Visible : Visibility.Collapsed;
             // A text element node in the outline belongs to its object; the command aligns the object.
             alignMenuItem.Visibility = CanAlign(selected) ? Visibility.Visible : Visibility.Collapsed;

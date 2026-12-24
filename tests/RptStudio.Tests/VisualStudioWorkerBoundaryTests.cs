@@ -177,6 +177,32 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.Equal("Formula checked.", Host.EngineJson.Deserialize<string>(result));
     }
 
+    // Edit Text Object reads the text, and its answer goes back as it came: a run and a field that are kept, and a new field.
+    [Theory]
+    [InlineData("inspect-text")]
+    [InlineData("edit-v1")]
+    public async Task EditTextObjectKeepsTheStoredRunsAndAddsAField(string command)
+    {
+        byte[] report = Fixture("MixedTextFields.rpt");
+        var doc = ReportDocument.Open(report);
+        var target = new Host.TemplateTextTarget { Index = TextContentTests.Named(doc, "SizeProbe").FormatIndex!.Value };
+        var text = Host.EngineJson.Deserialize<Host.TemplateTextEditor>(await Worker("inspect-text", report, Host.EngineJson.Serialize(target)));
+        var runs = Assert.Single(text.Paragraphs).Runs;
+        Assert.Equal(TextContentTests.Inspect(doc, "SizeProbe").Paragraphs[0].Runs.Select(r => (r.Text, r.Field, r.Element)), runs.Select(r => (r.Text, r.Field, r.Element)));
+        Assert.Contains(text.Fields, f => f is { Kind: "Special", Source: "Page Number" });
+        if (command == "inspect-text") return;
+
+        text.Paragraphs[0].Runs = [new() { Font = runs[0].Font, Color = "#000000", Field = "Page Number", FieldKind = "Special" }, .. runs,
+            new() { Font = runs[1].Font, Color = runs[1].Color, Field = runs[1].Field, Element = runs[1].Element, Copy = true }];
+        byte[] saved = await Worker(command, report, Host.EngineJson.Serialize(new Host.TemplateWrite
+        {
+            Revision = doc.Layout.Revision!,
+            SetTextContent = new() { Index = target.Index, Paragraphs = text.Paragraphs }
+        }));
+        Assert.Equal(["Page Number", .. runs.Select(r => r.Field), runs[1].Field],
+            TextContentTests.Inspect(ReportDocument.Open(saved), "SizeProbe").Paragraphs[0].Runs.Select(r => r.Field));
+    }
+
     // The Chart tool places a bar chart; the Chart Expert then sets its type and second value.
     // The file reopens with both, as the other editor reads it.
     [Fact]

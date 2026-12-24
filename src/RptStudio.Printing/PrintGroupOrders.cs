@@ -299,13 +299,18 @@ internal static partial class PrintGroupOrders
     [GeneratedRegex(@"\{[^{}]*\}|""(?:""""|[^""])*""|'(?:''|[^'])*'")]
     private static partial Regex Quoted();
 
+    private static List<(string Field, GroupCondition Condition, string Column)> Bindings(ReportDefinition report) =>
+        report.Groups.Select(g => (Group: g, Named: For(g))).Where(g => g.Named != null).Select(g => (g.Named!.Field, g.Named.Condition, g.Group.FieldName)).ToList();
+
+    /// <summary>The text of one formula that BindFormulas has not seen, with the columns that the groups now break on.</summary>
+    internal static string Bind(ReportDefinition report, string text) => Bindings(report) is { Count: > 0 } groups ? Bind(text, groups) : text;
+
     /// <summary>Lets the formulas that name a group by its field find it by the column it now breaks on.</summary>
     internal static void BindFormulas(ReportDefinition report)
     {
         foreach (var definition in PrintData.Descendants(report).Select(s => s.Report).OfType<ReportDefinition>().Prepend(report).Distinct().ToArray())
         {
-            var groups = definition.Groups.Select(g => (Group: g, Named: For(g))).Where(g => g.Named != null)
-                .Select(g => (g.Named!.Field, g.Named.Condition, g.Group.FieldName)).ToList();
+            var groups = Bindings(definition);
             if (groups.Count == 0) continue;
             string? Bound(string? text) => text == null ? null : Bind(text, groups);
             foreach (var formula in definition.Fields.OfType<FormulaField>()) formula.FormulaText = Bind(formula.FormulaText, groups);
@@ -354,6 +359,10 @@ internal static partial class PrintGroupOrders
             string[] keys = named.Value == null ? [rank] : [rank, named.Condition == GroupCondition.EachValue ? value : IntervalStart(null, value, named.Condition)];
             foreach (var grouping in document.Descendants(ns + "Grouping").Where(g => (string?)g.Attribute("Name") == $"Group{index + 1}").ToArray())
             {
+                // The number of the group in a text counts its key already. Two groups can have one name.
+                string old = PrintGroupNumbers.Key(grouping), now = string.Join(" & ", keys.Select(PrintGroupNumbers.Key));
+                foreach (var text in document.Descendants(ns + "Value").Where(v => v.Value.StartsWith('=') && v.Value.Contains("RunningValue(", StringComparison.Ordinal)))
+                    text.Value = text.Value.Replace(old, now, StringComparison.Ordinal);
                 grouping.Element(ns + "GroupExpressions")!.ReplaceNodes(keys.Select(k => new XElement(ns + "GroupExpression", "=" + k)));
                 grouping.Parent!.Element(ns + "Sorting")?.ReplaceNodes(keys.Select(k => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", "=" + k))));
             }
