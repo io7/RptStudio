@@ -38,7 +38,7 @@ internal static class PrintGroupSelection
             }
             try
             {
-                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Layout.Selections.Group)]);
+                if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.

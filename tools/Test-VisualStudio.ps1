@@ -221,8 +221,8 @@ EndGlobal
     Write-Host "Started Visual Studio process $($process.Id)."
     $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
-    $ide.SuppressUI = $true
-    Wait-For { $ide.MainWindow.Visible = $true; return $true } 'visible Visual Studio window' | Out-Null
+    # Visual Studio rejects calls while it starts.
+    Wait-For { $ide.SuppressUI = $true; $ide.MainWindow.Visible = $true; return $true } 'visible Visual Studio window' | Out-Null
     if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
     function Open-Report([string]$path, [switch]$designer, [switch]$canvasOnly) {
         # DTE can reject OpenFile or Activate while the shell is busy.

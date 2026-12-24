@@ -77,14 +77,17 @@ public sealed class FixedSubreportTests
     [InlineData("1 / (Sum({Crew.Units}, {Crew.Low}) - 9) > 0", "Division by zero")]
     [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0 And \"ADA\" In {?Names}", "Supply 'Names'")]
     [InlineData("Sum({Crew.Units}, {Crew.Low}) > 0", null)]
+    // The answer of the first parameter leaves the list out.
+    [InlineData("If HasValue({?Least}) Then Sum({Crew.Units}, {Crew.Low}) > {?Least} Else \"ADA\" In {?Names}", null)]
     public async Task AGroupSelectionThatFailsInASubreportStopsThePrint(string selection, string? message)
     {
         var child = CrewReport.Parameter(CrewReport.New, new() { Name = "Names", Type = "String", AllowMultipleValues = true });
+        child = CrewReport.Parameter(child, new() { Name = "Least", Type = "Number", Optional = true });
         child = CrewReport.Select(CrewReport.Open(child.InsertGroup(new("", "Crew.Low", "Ascending", "Crew.Units"))), selection, "Group selection");
         var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, 400))
             { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));
         var rows = CrewReport.Rows();
-        var data = JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, parameters = CrewReport.Answers });
+        var data = JsonSerializer.SerializeToElement(new { rows, subreports = new { Crews = rows }, subreportParameters = new { Crews = new { Least = 1 } }, parameters = CrewReport.Answers });
         if (message != null) Assert.Contains(message, (await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(doc.SaveDesign(new()), data))).Message);
         // The sums of the three groups.
         else Assert.Matches(@"9\.00[\s\S]*18\.00[\s\S]*36\.00", PrintedReport.ReadPage((await PrintedReport.RenderAsync(doc.SaveDesign(new()), data)).Pdf, 1).Text);
