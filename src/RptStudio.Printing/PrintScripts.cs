@@ -318,6 +318,10 @@ internal static partial class PrintScripts
             .Where(name => name.StartsWith('@')).Select(name => name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>The formulas that the text objects show, as "@Name".</summary>
+    internal static IEnumerable<string> InText(IEnumerable<ReportObject> objects) =>
+        objects.OfType<TextObject>().SelectMany(o => FormulaReference().Matches(o.Text)).Select(m => m.Groups[1].Value);
+
     [GeneratedRegex("""\{(@[^}]*)\}""", RegexOptions.CultureInvariant)]
     private static partial Regex FormulaReference();
 

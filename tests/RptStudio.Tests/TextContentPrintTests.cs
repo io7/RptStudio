@@ -329,6 +329,86 @@ public sealed class TextContentPrintTests
         Assert.Equal((0, 2), (await Strokes(Arial), await Strokes(both)));
     }
 
+    // A box that may grow has no limit on its lines, so its lines stand where they belong.
+    [Theory]
+    [InlineData("7")]
+    [InlineData("8")]
+    public async Task LinesInSeveralSizesAreAlignedByTheirOwnHeights(string alignment)
+    {
+        async Task<double[]> Lines(bool grow)
+        {
+            var small = Arial with { Size = 9 };
+            var doc = ReportDocument.Open(Set(Letter(1200, grow), Line(Literal("Large", Arial with { Size = 24 })), Line(Literal("One", small)), Line(Literal("Two", small)), Line(Literal("Three", small))));
+            using var pdf = await Print(doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new("VerticalAlignment", alignment)])), "Ada");
+            var words = Words(pdf);
+            Assert.True(words.Length == 5, (grow ? "growing: " : "fixed: ") + string.Join(" | ", words.Select(w => w.Text + " " + w.Baseline)));
+            return Baselines(words);
+        }
+        Assert.Equal(await Lines(true), await Lines(false), (a, b) => Math.Abs(a - b) < 0.3);
+    }
+
+    // The result of such a formula gives the text one box, as an alignment does.
+    [Theory]
+    [InlineData("BackColor", "If {customer.name} = \"Ada\" Then crYellow Else crWhite")]
+    [InlineData("BackColor", "WhilePrintingRecords; crYellow")]
+    [InlineData("VerticalAlignment", "If {customer.name} = \"Ada\" Then crTopAligned Else crBottomAligned")]
+    public async Task ACaptionInSeveralSizesWithAFormulaKeepsItsLastLine(string property, string formula)
+    {
+        var small = Arial with { Size = 9 };
+        var doc = ReportDocument.Open(Set(Letter(1200), Line(Literal("Large", Arial with { Size = 24 })), Line(Literal("One", small)), Line(Literal("Two", small)), Line(Literal("Three", small))));
+        double[] plain = Baselines(Words(await Print(doc.SaveDesign(new()), "Ada")));
+        using var pdf = await Print(doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new(property, Formula: formula, Syntax: "Crystal")])), "Ada");
+        var words = Words(pdf);
+        Assert.Equal(["Large", "One", "Two", "Three", "Next"], words.Select(w => w.Text));
+        // The lines in one box stand up to 1.5 points lower than in boxes of their own.
+        Assert.Equal(plain, Baselines(words), (a, b) => Math.Abs(a - b) < 1.6);
+    }
+
+    [Fact]
+    public async Task ATurnedTextInSeveralSizesKeepsItsLastLine()
+    {
+        // The lines stand side by side in a box of 200 points: six of 27.6 points and three of 10.35.
+        TextContentParagraph[] text = [.. Enumerable.Range(1, 6).Select(n => Line(Literal("L" + n, Arial with { Size = 24 }))), .. Enumerable.Range(1, 3).Select(n => Line(Literal("S" + n, Arial with { Size = 9 })))];
+        var doc = ReportDocument.Open(Set(Letter(1200, next: false), text));
+        using var pdf = await Print(doc.SetObjectFormat(new(new("", TextContentTests.Named(doc, "Letter").FormatIndex!.Value), [new("Rotation", "90")])), "Ada");
+        Assert.Equal("L1L2L3L4L5L6S1S2S3", string.Concat(pdf.GetPage(1).Letters.Select(l => l.Value)));
+    }
+
+    // The converter reads a renamed copy of a text that shows one of two fields with nearly the same name.
+    [Theory]
+    [InlineData("Net-Amount", "Net_Amount")]
+    [InlineData("Net", "Other")]
+    public async Task ALineInAnotherSizePrintsWithEitherOfTwoFieldNames(string first, string second)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("sales", [new(first, TableColumnType.Text), new(second, TableColumnType.Text)]));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Late", "Crystal", "String", "WhilePrintingRecords; \"late\"")));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", details, "Text", "Letter", new(6000, 0, 4000, 1200), "Text")));
+        var small = Arial with { Size = 9 };
+        TextContentRun Of(string kind, string name) => new("", small) { FieldKind = kind, Field = name, Color = "#000000" };
+        byte[] file = Set(doc, Line(Literal("Large", Arial with { Size = 24 })), Line(Of("Database", "sales." + second)), Line(Of("Formula", "@Late")), Line(Literal("Last", small)));
+        var print = await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["sales." + first] = "a", ["sales." + second] = "b" } } }));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal(["Large", "b", "late", "Last"], Words(pdf).Where(w => w.Left > 300).Select(w => w.Text));
+    }
+
+    // A column can have the name of a special field. A bare name in a text is the special field.
+    [Theory]
+    [InlineData("Page_Number", "Page Number")]
+    [InlineData("Page Number", "Page_Number")]
+    public async Task ASpecialFieldPrintsItsOwnValueBesideAColumnWithItsName(string first, string second)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("sales", [new(first, TableColumnType.Number), new(second, TableColumnType.Number)]));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", details, "Text", "Letter", new(6000, 0, 4000, 300), "Text")));
+        byte[] file = Set(doc, Line(Literal("Page ", Bold, "#FF0000"), Field("Special", "Page Number")));
+        var print = await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["sales." + first] = 42, ["sales." + second] = 43 } } }));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal("Page 1", string.Join(" ", Words(pdf).Where(w => w.Left > 300).Select(w => w.Text).TakeLast(2)));
+    }
+
     // The converter leaves out the lines under a full box. The last one that prints keeps its own indent.
     [Fact]
     public async Task ALineAtTheFootOfAFullBoxKeepsItsIndent()

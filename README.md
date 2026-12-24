@@ -133,7 +133,7 @@ The editor also warns if the rows have no column for a field that chooses the li
 
 A selection chooses the records or groups before the report prints. If a formula that it uses reads a value that comes later, such as a running total, a summary, a shared variable or `PageNumber`, the print can have the wrong records. The print preview then names the formula and the value.
 
-Two columns or formulas whose names differ only in spaces or special characters, such as `Net-Amount` and `Net_Amount`, each print their own value. Two such parameters stop the print, and the message names them. A field that is placed twice in one row of Details has its own font, color and number format in each place.
+Two columns or formulas whose names differ only in spaces or special characters, such as `Net-Amount` and `Net_Amount`, each print their own value. A percentage or a weighted average of such a field prints blank with a warning. Two such parameters stop the print, and the message names them. A field that is placed twice in one row of Details has its own font, color and number format in each place.
 
 The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives support inspection and byte-preserving Save As.
 

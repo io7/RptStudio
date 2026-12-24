@@ -186,10 +186,19 @@ internal sealed class PrintTextElements
 
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
     // culture (RdlCulture), so the whole rewrite runs in the invariant one.
-    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl) =>
-        PrintFieldNames.Convert(report, () => RewriteRdl(report, layout, printed, rdl));
+    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl)
+    {
+        // Convert puts a copy in the place of a text that names a renamed field.
+        var stored = report.Sections.SelectMany(s => s.Objects).ToArray();
+        return PrintFieldNames.Convert(report, () =>
+        {
+            var copies = new Dictionary<object, ReportObject>(ReferenceEqualityComparer.Instance);
+            foreach (var (now, before) in report.Sections.SelectMany(s => s.Objects).Zip(stored)) copies.TryAdd(now, before);
+            return RewriteRdl(report, layout, printed, rdl, copies);
+        });
+    }
 
-    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl)
+    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl, Dictionary<object, ReportObject> stored)
     {
         if (layout == null || !scopes.TryGetValue(layout, out var names)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -260,15 +269,16 @@ internal sealed class PrintTextElements
                     Add(element.Column == null ? span : "Fields!" + element.Column + ".Value", span);
                     if (run.IsField)
                     {
-                        string reference = PrintFieldNames.Reference(report, run.Text[1..^1]);
+                        string named = run.Text[1..^1];
+                        // A bare name is the special field, also when a parameter or a column shares it.
+                        bool special = PrintSpecialFields.IsName(named);
+                        string reference = special ? named : PrintFieldNames.Reference(report, named);
                         if (element.PrintedName != null) element.ValueFormat = format(reference);
                         if (!fields.ContainsKey(reference) && PlacedFieldBindings.PhysicalField(report, reference) is { } saved &&
                             fields.TryGetValue(saved.TableName + "." + saved.ColumnName, out var column))
                             fields.Add(reference, column);
                         // Text beside the reference selects the converter's joined date/number
                         // display and HTML escaping for the actual field or parameter value.
-                        // A bare name is the special field, also when a parameter or a column shares it.
-                        bool special = PrintSpecialFields.IsName(reference);
                         string field = FieldValue(null, "{" + reference + "}</span>", special ? [] : fields, groups, report.ReportComments, report.ReportTitle,
                             special ? [] : parameters, format, e => HtmlValue(null, e));
                         if ((PrintSpecialFields.IsGroupNumber(reference) ? PrintGroupNumbers.At(value) :
@@ -300,7 +310,7 @@ internal sealed class PrintTextElements
             var style = box.Element(ns + "Style");
             if (style == null) box.Add(style = new XElement(ns + "Style"));
             style.SetElementValue(ns + "Format", "html");
-            var runsOf = whole.GetValueOrDefault(source, source);
+            var runsOf = stored.GetValueOrDefault(source) is TextObject text ? whole.GetValueOrDefault(text, source) : source;
             lines.Fit(box, source, runsOf);
             if (emptyExpression != null)
             {

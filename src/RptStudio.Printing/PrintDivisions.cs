@@ -83,7 +83,7 @@ internal sealed partial class PrintDivisions : IDisposable
                 found = true;
                 return "{@" + Add(match.Groups[1].Value, "Boolean", nested) + "}";
             });
-            text = ReportEngineFormulas.Write(text, layout.Inputs);
+            text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
             return conditions[name] = found && ReportEngineFormulas.CanRead(text) ? text : null;
         }
 

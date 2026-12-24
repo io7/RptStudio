@@ -510,6 +510,9 @@ internal static class PrintConditionalFormats
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
                         limits[limitedName] = target.MaxLines;
                     }
+                    // Crystal calculates a hidden field too, so read its place and its value before the style and the value go.
+                    var site = target.RecordErrorExpression == null ? null : style.Parent is { Name.LocalName: "Textbox" } failing ? failing : null;
+                    string? siteValue = target.RecordErrorValue && site?.Element(ns + "Value") is { } own ? ValueExpression(own) : null;
                     if ((hideEmptyCounter || target.Suppressed || target.FormulaField is { Suppressed: true }) &&
                         style.Parent is { Name.LocalName: "Textbox" } hidden)
                     {
@@ -522,10 +525,9 @@ internal static class PrintConditionalFormats
                     }
                     else if (target.SuppressedExpression is string hideWhen && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } hiddenValue)
                         hiddenValue.Value = $"=IIF({hideWhen}, Nothing, {ValueExpression(hiddenValue)})";
-                    if (target.RecordErrorExpression is string input && style.Parent is { Name.LocalName: "Textbox" } site)
+                    if (target.RecordErrorExpression is string input && site != null)
                     {
-                        if (target.RecordErrorValue && site.Element(ns + "Value") is { } own)
-                            input = $"IIf(InStr({ValueExpression(own)}, \"{PrintDivisions.Message}\") > 0, {ValueExpression(own)}, Nothing)";
+                        if (siteValue != null) input = $"IIf(InStr({siteValue}, \"{PrintDivisions.Message}\") > 0, {siteValue}, Nothing)";
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");
@@ -611,6 +613,7 @@ internal static class PrintConditionalFormats
 
     internal static bool HasRules(ReportLayout layout, ReportDefinition? report = null) =>
         layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
+            o.CaptionLines != null && PrintObjectLooks.KeepsOneBox(o) ||
             EmbeddedFormulas(o).Any(name => layout.Formulas.TryGetValue(name, out var source) && PossibleEmbeddedValue(source)))) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout)) ||
         report != null && (HasStaticDetailsDropShadow(report) || HasLostRuns(report, PrintTextLines.For(report)));

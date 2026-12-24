@@ -36,7 +36,7 @@ internal sealed class PrintTextLines
     private static bool SameFont(string? name, double? size, string? otherName, double? otherSize) =>
         size == otherSize && string.Equals(name, otherName, StringComparison.OrdinalIgnoreCase);
 
-    private static bool MixesFonts(TextObject text) => text.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToArray() is { Length: > 1 } runs &&
+    internal static bool MixesFonts(TextObject text) => text.Runs.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToArray() is { Length: > 1 } runs &&
         runs.Any(r => !SameFont(r.FontName, r.FontSize, runs[0].FontName, runs[0].FontSize));
 
     // The tallest font in a paragraph. An empty one has the font of its line break.

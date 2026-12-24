@@ -73,6 +73,23 @@ public sealed class CrossTabGroupSelectionTests
         Assert.Contains("Print the report", error.Message);
     }
 
+    // "sales_amount" is a column of its own here, and not another spelling of sales.amount.
+    [Theory]
+    [InlineData("sales.")]
+    [InlineData("")]
+    public async Task ThePreviewReadsTheColumnThatTheSelectionNames(string table)
+    {
+        byte[] report = ReportDocument.CreateFromTable("sales", [new("region", TableColumnType.Text), new("amount", TableColumnType.Number), new("sales_amount", TableColumnType.Number), new("day", TableColumnType.Text)]);
+        report = Open(report).InsertGroup(new("", "sales.region", "Ascending"));
+        var slot = Open(report).Layout.Scripts.Single(s => s.Kind == "Group selection");
+        report = Open(report).SetScript(new("", slot.Name, "Crystal", "Boolean", "Sum({sales.amount}, {sales.region}) >= 100") { Kind = slot.Kind, Ordinal = slot.Ordinal });
+        report = Open(report).InsertCrossTab(new("", Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == "Report header"), "Grid", 0, 0, ["sales.region"], ["sales.day"], "sales.amount"));
+        string data = JsonSerializer.Serialize(new { rows = new[] { ("North", 120, 0), ("South", 5, 900) }.Select(r => new Dictionary<string, object>
+            { [table + "region"] = r.Item1, [table + "amount"] = r.Item2, [table + "sales_amount"] = r.Item3, [table + "day"] = "d" }) });
+        Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(report, data));
+        Assert.Contains("North 120.00 120.00 Total 120.00 120.00", await Print(report, data));
+    }
+
     // A named group has the records that its conditions take, not those with one value of the field.
     [Fact]
     public async Task ThePreviewStopsForAGroupInSpecifiedOrder()

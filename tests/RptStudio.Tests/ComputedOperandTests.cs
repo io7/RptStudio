@@ -98,6 +98,36 @@ public sealed class ComputedOperandTests
         else Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(file, data))).Message);
     }
 
+    // A text shows the value that the formula had when its record was read.
+    [Fact]
+    public async Task ATextShowsAFormulaThatRunsWhileRecordsAreRead()
+    {
+        async Task<string> Text(string formula)
+        {
+            var doc = TextContentTests.Letter();
+            doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "WhileReadingRecords; " + formula)));
+            var font = new ReportFont("Arial", 10, false, false, false, false);
+            byte[] file = TextContentTests.Set(doc, "Letter", new TextContentParagraph([new("Rate ", font) { Color = "#000000" }, new("", font) { FieldKind = "Formula", Field = "@Rate", Color = "#000000" }]));
+            var rows = new[] { 10, 0, 50 }.Select((limit, i) => new Dictionary<string, object> { ["customer.name"] = "N" + i, ["customer.credit_limit"] = limit, ["customer.tier"] = "Gold" });
+            return (await PrintAsync(file, System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text;
+        }
+        string counted = await Text("NumberVar n; n := n + {customer.credit_limit}; n");
+        Assert.Equal(["10", "10", "60"], System.Text.RegularExpressions.Regex.Matches(counted, @"Rate (\d+)").Select(m => m.Groups[1].Value));
+        Assert.Equal("@Rate: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Text("100 / {customer.credit_limit}"))).Message);
+    }
+
+    // Crystal calculates a hidden field too. A formula for its format does not change that.
+    [Theory]
+    [InlineData("Negative", "If {Crew.Low} < 0 Then crBracketed Else crLeadingMinus")]
+    [InlineData("DecimalPlaces", "If {Crew.Low} < 0 Then 1 Else 2")]
+    public async Task AHiddenDivisionWithAFormatFormulaStopsThePrint(string property, string formula)
+    {
+        var doc = Formula(New, "Number", "{Crew.Units} / {Crew.Low}");
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", field), [new("Suppress", "true"), new(property, Formula: formula, Syntax: "Crystal")])));
+        Assert.Equal("@Answer on row 2: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+    }
+
     // The report engine still divides, and catches the processor's fault. Before, the formula engine's library had
     // taken over that fault, and a garbage collection after it could hang or end the process.
     [Fact]

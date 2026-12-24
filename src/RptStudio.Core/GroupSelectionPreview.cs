@@ -93,6 +93,13 @@ internal static class GroupSelectionPreview
             }
             table.Rows.Add(cells);
         }
+        // A lookup of {sales.amount} takes a column "sales_amount" before "amount". That can be a column of its own.
+        foreach (string field in layout.DatabaseFields.Where(f => !table.Columns.Contains(f) && table.Columns.Contains(f.Replace('.', '_'))).ToArray())
+            if (table.Columns[field[(field.LastIndexOf('.') + 1)..]] is { } bare)
+            {
+                var full = table.Columns.Add(field, typeof(object));
+                foreach (DataRow row in table.Rows) row[full] = row[bare];
+            }
         return table;
     }
 
