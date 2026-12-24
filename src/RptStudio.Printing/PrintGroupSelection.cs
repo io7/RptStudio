@@ -41,17 +41,18 @@ internal static class PrintGroupSelection
                 if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
                 {
                     bool answered = Supplied.GetValueOrDefault(field.Name) != null;
-                    (answered ? kept : unanswered).Add(field.Name);
-                    // The read pass has a value of its own for a list without an answer.
-                    if (answered || Reading == null) continue;
+                    if (!answered) unanswered.Add(field.Name);
+                    // The read pass takes no value for these. A required list gets an empty one there.
+                    bool required = !answered && prompt is { Multiple: true, Range: false, Optional: false };
+                    if (!required) kept.Add(field.Name);
+                    if (!required || Reading == null) continue;
                 }
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
             try
             {
-                // A subreport cannot ask for an optional list, so that one has no value.
-                if (asked != null) NativeParameterPrompt.RequireAnswers(asked, native.Keys.Except(unanswered).Concat(prompts?.Values.Where(p => p.Optional).Select(p => p.Name) ?? []).Select(name => "?" + name), [new(Definition.GroupSelectionFormula ?? "")]);
+                if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
@@ -64,6 +65,17 @@ internal static class PrintGroupSelection
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);
                 return Source.Clone();
+            }
+
+            void RequireLists(ReportLayout asked)
+            {
+                // A branch that the answers rule out asks for nothing. An optional list has no value.
+                var formulas = asked.Formulas.ToDictionary(f => f.Key, f => f.Value.Basic ? f.Value : f.Value with { Text =
+                    PrintParameters.FoldOptional(f.Value.Text, fields.Values.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase), name => native.GetValueOrDefault(name) != null) },
+                    StringComparer.OrdinalIgnoreCase);
+                NativeParameterPrompt.RequireAnswers(asked with { Formulas = formulas },
+                    native.Keys.Except(unanswered, StringComparer.OrdinalIgnoreCase).Concat(prompts!.Values.Where(p => p.Optional).Select(p => p.Name)).Select(name => "?" + name),
+                    [new(Definition.GroupSelectionFormula ?? "")]);
             }
         }
     }
