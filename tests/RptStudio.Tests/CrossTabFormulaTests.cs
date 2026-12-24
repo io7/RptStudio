@@ -257,6 +257,25 @@ public sealed class CrossTabFormulaTests
         Assert.Contains("Other 0.00 1,234.50 1,234.50", text);
     }
 
+    // Nobody can answer the list of the subreport: the main report has no parameter with its name.
+    [Theory]
+    [InlineData("If {region.name} In {?Areas} Then \"Local\" Else \"Other\"", "Other -2.25 1,234.50 1,232.25")]
+    [InlineData("\"Areas \" & Join({?Areas}, \", \")", "Areas -2.25 1,234.50 1,232.25")]
+    public async Task ARequiredListWithoutAnAnswerDoesNotStopTheSubreport(string formula, string expected)
+    {
+        byte[] child = WithBucket(new() { Name = "Areas", Type = "String", AllowMultipleValues = true }, formula);
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        parent = ReportDocument.Open(parent.SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Regions", Type = "String", AllowMultipleValues = true })));
+        byte[] report = parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, string> { ["area.name"] = "x" } }, ["reportDate"] = "2024-03-01",
+            ["parameters"] = new { Regions = new[] { "East" } },
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = JsonNode.Parse(Invoices)!["rows"]! }
+        }));
+        Assert.Contains(expected, Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " "));
+    }
+
     // The subreport has a parameter of its own, which has no answer.
     [Theory]
     [InlineData("String")]

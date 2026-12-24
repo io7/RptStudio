@@ -190,7 +190,7 @@ internal sealed class ReadTimeFormulas
         else
         {
             var answers = new Hashtable(StringComparer.OrdinalIgnoreCase);
-            foreach (var parameter in definition.Fields.OfType<ParameterField>()) answers[RdlConverter.ParameterRdlName(parameter)] = supplied.GetValueOrDefault(parameter.Name);
+            foreach (var parameter in definition.Fields.OfType<ParameterField>()) answers[RdlConverter.ParameterRdlName(parameter)] = ranges.Contains(parameter.Name) ? null : supplied.GetValueOrDefault(parameter.Name);
             if (await SelectionProbe.SelectedIndicesAsync(printedRdl, table, answers) is { } kept)
                 rows = rows.Where(row => kept.Contains(table.Rows.IndexOf(row))).ToArray();
         }

@@ -38,8 +38,10 @@ internal static class PrintGroupSelection
                 // The report engine has no value for a list or a range. The answer of the main report stays.
                 if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
                 {
-                    kept.Add(field.Name);
-                    continue;
+                    bool answered = Supplied.GetValueOrDefault(field.Name) != null;
+                    if (answered) kept.Add(field.Name);
+                    // The read pass has a value of its own for a list without an answer.
+                    if (answered || Reading == null) continue;
                 }
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
