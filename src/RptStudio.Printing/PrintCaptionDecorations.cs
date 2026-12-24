@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Reporting.Rdl;
@@ -8,8 +9,10 @@ using UglyToad.PdfPig;
 
 namespace RptStudio.Printing;
 
-internal sealed class PrintCaptionDecorations
+internal sealed partial class PrintCaptionDecorations
 {
+    [GeneratedRegex(@"^(.+)_Line\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex LineOfText();
     private const string Tag = "RptStudioStrike";
     internal const string MarkStart = "=\"" + Tag;
     private readonly string prefix = Tag + Guid.NewGuid().ToString("N");
@@ -21,17 +24,23 @@ internal sealed class PrintCaptionDecorations
         var labels = layout.Sections.SelectMany(section => section.Objects).Where(o => o.Name.Length > 0).ToArray();
         var names = labels.Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
-        var mixed = labels.Where(o => o.TextElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
+        var mixed = labels.Where(o => o.PrintedElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
                 (e.Font.Strikeout || e.FontRules.Any(r => r.Property == "Strikeout"))) == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
-        if (names.Count == 0 && mixed.Count == 0) return rdl;
+        // PrintTextElements writes this for a run with both decorations.
+        const string both = "text-decoration:overline";
+        if (names.Count == 0 && mixed.Count == 0 && !rdl.Contains(both, StringComparison.Ordinal)) return rdl;
+        var own = labels.Where(obj => obj.Kind is "Text" or "Field" or "Field heading").Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         foreach (var box in doc.Descendants(ns + "Textbox"))
         {
             string name = (string?)box.Attribute("Name") ?? "";
-            bool perRun = mixed.Contains(name);
-            if (!perRun && !names.Contains(name)) continue;
+            // The converter divides a text with lines in several fonts and copies each text for an empty result: Text1_Line2_NoRows.
+            string text = PrintTextElements.IsForEmptyResult(box) ? name[..^PrintTextElements.NoRows.Length] : name;
+            if (!own.Contains(text) && LineOfText().Match(text) is { Success: true } line) text = line.Groups[1].Value;
+            bool perRun = mixed.Contains(text) || box.Element(ns + "Value")?.Value.Contains(both, StringComparison.Ordinal) == true;
+            if (!perRun && !names.Contains(text)) continue;
             var bookmark = box.Element(ns + "Bookmark")?.Value;
             var original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";
             box.SetElementValue(ns + "Bookmark", $"=\"{prefix}{(perRun ? 'R' : 'T')}\" & ({original})");

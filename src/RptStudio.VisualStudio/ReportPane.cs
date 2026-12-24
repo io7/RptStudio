@@ -41,7 +41,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, CaptureRevision, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, SetGroupOrder, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, InspectTextAsync, SetTextContent, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, SetGroupOrder, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -338,6 +338,19 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
 
     private async Task<TemplatePropertySheet> InspectFormatAsync(TemplateFormatTarget target) =>
         await EngineClient.InspectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), target).ConfigureAwait(false);
+
+    private async Task<TemplateTextEditor> InspectTextAsync(TemplateTextTarget target) =>
+        await EngineClient.InspectTextAsync(await PreviewBytesAsync().ConfigureAwait(false), target).ConfigureAwait(false);
+
+    // Returns null, or the engine's message for the dialog.
+    private string? SetTextContent(TemplateTextContent content)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, textContent: content), null,
+            formatIndex: content.Index, focusOutline: false, reportError: message => error = message);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
 
     private async Task<string> CheckObjectFormatAsync(TemplateObjectFormat change)
     {

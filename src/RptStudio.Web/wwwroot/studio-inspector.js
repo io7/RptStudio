@@ -5,7 +5,7 @@ export function createInspector({
   previewSummaries, canvasItems, outlineItems, sectionsByObject, objectList,
   boundsOf, isDiagonal, currentText, formatCaption, drawingRefusal,
   design, post, read, setDocument, operation, renderReport, updateActions, updateSave, notify,
-  setCaption, editSubreport, openFormat, openSubreportLinks, openGroupOrder, groupOrderText
+  setCaption, editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText
 }) {
   function addGridInspector(obj, properties) {
     const values = grids.get(obj.id) ?? obj.crossTab.options;
@@ -235,8 +235,7 @@ export function createInspector({
     panel.append(element("legend", "Font"));
     const family = element("input"), choices = element("datalist"), size = element("input");
     choices.id = "report-fonts";
-    const families = new Set(["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", font.family]);
-    for (const section of state.layout.sections) for (const object of section.objects) if (object.fontName) families.add(object.fontName);
+    const families = new Set([...reportFonts(state.layout), font.family]);
     for (const name of [...families].sort()) { const option = element("option"); option.value = name; choices.append(option); }
     family.setAttribute("list", choices.id); family.maxLength = 128; family.value = font.family;
     size.type = "number"; size.min = 1; size.max = 255; size.step = obj.wholePointFont ? 1 : .05; size.value = font.size;
@@ -395,6 +394,11 @@ export function createInspector({
     const format = element("button",formatCaption(obj));
     format.type = "button"; format.id = "open-object-format";
     format.onclick = () => openFormat(obj, format); panel.append(format);
+    if (obj.canFormatText && !state.preview) {
+      const edit = element("button", obj.editable ? "Edit Formatted Text…" : "Edit Text Object…");
+      edit.type = "button"; edit.id = "open-text-object";
+      edit.onclick = () => openTextObject(obj, edit); panel.append(edit);
+    }
     if (obj.textElements?.length) {
       const group = element("div", undefined, "text-element-tools");
       const label = element("label", "Text element ");

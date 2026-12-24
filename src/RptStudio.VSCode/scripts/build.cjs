@@ -24,6 +24,7 @@ const bundledImports = [
   ['import {showParameterFields, showNewRunningTotal, showRunningTotalFields} from "./parameter-fields.js";', () => readWebModule('parameter-fields.js')],
   ['import {showGroupOrder, groupOrderText} from "./group-order.js";', () => readWebModule('group-order.js').replace(dialogImport, '')],
   ['import {showFormatEditor} from "./format-editor.js";', () => readWebModule('format-editor.js').replace(componentImport, '')],
+  ['import {showTextObjectEditor} from "./text-object.js";', () => readWebModule('text-object.js')],
   ['import {createWebHistory} from "./studio-history.js";', () => readWebModule('studio-history.js')],
   ['import {createTextEditor} from "./studio-text-edit.js";', () => readWebModule('studio-text-edit.js')],
   ['import {createFormulaWorkshop} from "./studio-workshop.js";', () => readWebModule('studio-workshop.js')],

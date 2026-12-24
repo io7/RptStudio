@@ -166,6 +166,7 @@ function activate(context) {
         setRunningTotal: msg => [parameterCommand(msg.change) + ' running total', doc.setRunningTotal(msg.change, msg.selection, doc.epoch)],
         setGroupOrder: msg => ['Change group order', doc.setGroupOrder(msg.change, doc.epoch)],
         setParameter: msg => [parameterCommand(msg.change) + ' parameter field', doc.setParameter(msg.change, msg.selection, doc.epoch)],
+        setTextContent: msg => ['Edit text object', doc.setTextContent(msg.content, doc.epoch)],
         setObjectFormat: msg => ['Format object', doc.setObjectFormat(withMode(msg.format), doc.epoch)],
         setScript: msg => ['Edit report script', doc.setScript(msg.script, doc.epoch)],
         setDatabasePictureField: msg => ['Change picture field', doc.setDatabasePictureField(msg.binding, doc.epoch)],
@@ -239,6 +240,11 @@ function activate(context) {
               : await doc.queryFormat('check-object-format', withMode(msg.format));
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }
+          else if (msg?.type === 'inspectText') {
+            if (msg.generation !== doc.generation) throw new Error('The report changed. Reopen Edit Text Object.');
+            const result = await doc.queryFormat('inspect-text', msg.target);
+            await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          }
           else if (msg?.type === 'parameterList') {
             // The list goes back to the dialog. The report changes only when the dialog's OK saves it.
             const result = await fillParameterList(msg.kind, msg.request);
@@ -280,7 +286,7 @@ function activate(context) {
           }
         } catch (err) {
           if (Object.hasOwn(nativeCommands, msg?.type)) await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
-          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript' || msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat' || msg?.type === 'parameterList') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript' || msg?.type === 'inspectFormat' || msg?.type === 'inspectText' || msg?.type === 'checkObjectFormat' || msg?.type === 'parameterList') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         } finally {
           // Wait for the command to record a real change. A cancellation, rejection

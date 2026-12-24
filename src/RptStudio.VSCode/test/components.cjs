@@ -44,6 +44,7 @@ const {testEmbeddedGroupDrawings} = require('./embedded-group-drawings.cjs');
 const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
 const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testTextElements} = require('./text-elements.cjs');
+const {testFormattedText} = require('./formatted-text.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 const {testParameterFields} = require('./parameter-fields.cjs');
 const {testParameterLists} = require('./parameter-lists.cjs');
@@ -54,7 +55,7 @@ const {testKeyboardAndHistory} = require('./keyboard-history.cjs');
 const {testObjectLooks} = require('./object-looks.cjs');
 
 const fixtures = ['PaperEdgePortrait.rpt','PaperEdgeLandscape.rpt','PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'ObjectLooks.rpt','LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','Legacy85Upgrade.rpt',
+  'ObjectLooks.rpt','LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt','EmbeddedPrintCounter.rpt','Legacy85Upgrade.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt','OleObjects.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
@@ -82,10 +83,12 @@ async function exercise(session) {
   if (shard === 'sqlite') return testSqlitePreview(session, workspace);
   if (shard === 'crosstab') return testCrossTabLevels(session, path.join(workspace, 'CrossTabSales.rpt'));
   if (shard === 'ole') return testOleObjects(session, workspace);
+  if (shard === 'text') { await testTextElements(session, workspace); return testFormattedText(session, workspace); }
   if (shard === 'chart') return testChartExpert(session, report);
   if (shard === 'parameters') { await testParameterFields(session, sample); return testParameterLists(session, sample); }
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
+    await testFormattedText(session, workspace);
     await testLegacyFields(session, workspace);
     await testUpgradeCopy(session, workspace);
     await testOlapGrid(session, workspace);
