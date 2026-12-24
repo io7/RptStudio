@@ -83,6 +83,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool HasChartExpert => Chart != null;
     public string? PictureId { get; init; }
     public ReportFont? Font { get; init; }
+    /// <summary>Rotation, vertical alignment, field indents and picture borders; null when all have their defaults.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ObjectLook? Look { get; init; }
     public bool WholePointFont { get; init; }
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
@@ -91,9 +94,10 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal ReportFormula? StoredSuppression { get; init; }
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
     // SP40 renders a text object's saved run font even when an older file contains font formulas.
-    internal IEnumerable<FormatRule> AppliedFormatRules => Kind is "Text" or "Field heading"
+    // A turned object does not grow: SAP's user guide says that rotation clears Can Grow.
+    internal IEnumerable<FormatRule> AppliedFormatRules => (Kind is "Text" or "Field heading"
         ? (StoredFormatRules ?? []).Where(r => r.Property is not ("FontName" or "FontSize" or "FontStyle" or "FontColor" or "Underline" or "Strikeout"))
-        : StoredFormatRules ?? [];
+        : StoredFormatRules ?? []).Where(r => r.Property != "CanGrow" || Look is not { Rotation: not 0 });
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormatRule>? FormatRules
     {
@@ -676,7 +680,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
-            LinkFormat = c?.LinkFormat,
+            LinkFormat = c?.LinkFormat, Look = ObjectLook.Read(part, c),
             CanEditParagraphs = c?.Caption != null,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",

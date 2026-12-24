@@ -100,6 +100,8 @@ internal static class PrintConditionalFormats
             internal ReportObject? GrowingFont { get; init; }
             internal FormulaPlacement? FormulaField { get; set; }
             internal int MaxLines { get; set; }
+            // The mark of an object that is turned, placed or indented on the page.
+            internal int? Look { get; set; }
             internal bool KeepTogether { get; init; }
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
@@ -116,6 +118,7 @@ internal static class PrintConditionalFormats
             internal List<PrintCondition> Conditions { get; } = [];
         }
         internal List<string> Warnings { get; } = [];
+        internal PrintObjectLooks Looks { get; } = new();
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
         private readonly Dictionary<ReportObject, string> suppressedColumns = [];
         private string? recordErrorPrefix;
@@ -127,10 +130,11 @@ internal static class PrintConditionalFormats
         private static extern ref List<Majorsilence.Reporting.Rdl.PageItem> PageItems(Majorsilence.Reporting.Rdl.Page page);
 
         internal static void InsertDropShadow(Majorsilence.Reporting.Rdl.Page page, Majorsilence.Reporting.Rdl.PageItem item,
-            PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null)
+            PrintSubreportEdges? edges = null, PrintPaintOrder? paintOrder = null, System.Drawing.RectangleF? bounds = null)
         {
             const float shadowOffset = 62f / 20f;
-            if (item.W <= 0 || item.H <= 0) return;
+            var box = bounds ?? new(item.X, item.Y, item.W, item.H);
+            if (box.Width <= 0 || box.Height <= 0) return;
             var items = PageItems(page);
             int idx = items.IndexOf(item);
             if (idx < 0) return;
@@ -138,9 +142,9 @@ internal static class PrintConditionalFormats
             var bottom = new Majorsilence.Reporting.Rdl.PageRectangle
             {
                 Page = page,
-                X = item.X + shadowOffset,
-                Y = item.Y + item.H,
-                W = item.W,
+                X = box.X + shadowOffset,
+                Y = box.Bottom,
+                W = box.Width,
                 H = shadowOffset,
                 SI = black,
                 ZIndex = item.ZIndex
@@ -148,10 +152,10 @@ internal static class PrintConditionalFormats
             var right = new Majorsilence.Reporting.Rdl.PageRectangle
             {
                 Page = page,
-                X = item.X + item.W,
-                Y = item.Y + shadowOffset,
+                X = box.Right,
+                Y = box.Y + shadowOffset,
                 W = shadowOffset,
-                H = item.H,
+                H = box.Height,
                 SI = (Majorsilence.Reporting.Rdl.StyleInfo)black.Clone(),
                 ZIndex = item.ZIndex
             };
@@ -227,19 +231,22 @@ internal static class PrintConditionalFormats
                     if (item.Bookmark?.StartsWith(recordErrorPrefix, StringComparison.Ordinal) == true)
                         throw new ArgumentException(item.Bookmark[recordErrorPrefix.Length..]);
         }
-        internal sealed record ObjectLink(ReportLayout Layout, ObjectLinkFormat Format)
+        internal sealed record ObjectLink(ObjectLinkFormat Format)
         {
             internal string? Column { get; set; }
         }
         internal Dictionary<ReportObject, ObjectLink> Links { get; } = [];
-        private readonly Dictionary<ReportLayout, Dictionary<string, string>> imageLinks = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<ReportObject, string> imageLinks = [];
         internal bool HasImageLinks => imageLinks.Count > 0;
         internal PrintTextElements TextElements { get; } = new();
         internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
 
         internal Dictionary<ReportLayout, PrintGroupSectionFormats> GroupSections { get; } = new(ReferenceEqualityComparer.Instance);
 
-        internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
+        // Two placements of one subreport share its layout, and each has pictures and format columns of its own.
+        private readonly Dictionary<ReportObject, List<PrintCondition>> imageConditions = [];
+        internal bool HasImageConditions => imageConditions.Count > 0;
+        internal Dictionary<string, List<ConditionalCell>> Images { get; } = [];
 
         internal Dictionary<ReportObject, bool> NeighborKeeps { get; } = [];
         internal bool UsesObjectFlow(ReportObject obj) => StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target) &&
@@ -247,14 +254,14 @@ internal static class PrintConditionalFormats
              target.Conditions.Any(r => r.Property is "CanGrow" or "KeepTogether"));
         internal bool WaitsForNamedFormula { get; private set; }
 
-        internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
+        internal void AddPrintCondition(ReportObject obj, PrintCondition condition)
         {
             WaitsForNamedFormula |= condition.Check.References.Any(r => r.After);
             if (obj is ImageObject)
             {
-                if (!Images.TryGetValue(layout, out var images)) Images.Add(layout, images = []);
-                string name = Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name);
-                images.Add(new(name, null, [condition], "Image"));
+                // A picture's own shadow is in its mark, so a formula that moves it says nothing about the shadow.
+                if (!imageConditions.TryGetValue(obj, out var images)) imageConditions.Add(obj, images = []);
+                images.Add(condition.Property is "DeltaX" or "DeltaWidth" ? condition with { DropShadowDefault = false } : condition);
             }
             else
             {
@@ -263,7 +270,7 @@ internal static class PrintConditionalFormats
             }
             if (condition.Property == "CanGrow") obj.Format = obj.Format with { CanGrow = true };
             if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
-            if (condition.Property == "DropShadow" || condition.Property is "DeltaX" or "DeltaWidth" && obj.Format.DropShadow)
+            if (obj is not ImageObject && (condition.Property == "DropShadow" || condition.Property is "DeltaX" or "DeltaWidth" && obj.Format.DropShadow))
                 obj.Format = obj.Format with { DropShadow = false };
         }
 
@@ -281,11 +288,7 @@ internal static class PrintConditionalFormats
             {
                 var address = link.Column == null ? link.Format.Address(link.Format.Target) : $"=Fields!{link.Column}.Value";
                 if (address == null) continue;
-                if (obj is ImageObject)
-                {
-                    if (!imageLinks.TryGetValue(link.Layout, out var names)) imageLinks.Add(link.Layout, names = []);
-                    names[Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name)] = address;
-                }
+                if (obj is ImageObject) imageLinks[obj] = address;
                 else Target(obj).Hyperlink = address;
             }
             foreach (var (obj, rules) in printConditions)
@@ -306,6 +309,9 @@ internal static class PrintConditionalFormats
             obj.Format = obj.Format with { ForeColor = token };
             return target;
         }
+
+        // Found by the token, which stays in the format when another pass replaces the object.
+        internal bool Places(ReportObject obj) => StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target) && target.Look != null;
 
         private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
 
@@ -350,15 +356,37 @@ internal static class PrintConditionalFormats
             }
         }
 
-        internal string ApplyImageLinks(ReportLayout? layout, string rdl)
+        // The converter leaves a suppressed picture out, with nothing for its formulas to change.
+        internal string ApplyImages(ReportDefinition report, string scope, string rdl)
         {
-            if (layout == null || !imageLinks.TryGetValue(layout, out var names)) return rdl;
+            var pictures = report.Sections.SelectMany(s => s.Objects).OfType<ImageObject>()
+                .Where(p => imageLinks.ContainsKey(p) || imageConditions.ContainsKey(p) || Looks.Marks(p)).ToLookup(PictureName);
+            if (pictures.Count == 0) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
-            foreach (var image in doc.Descendants(doc.Root!.Name.Namespace + "Image"))
-                if ((string?)image.Attribute("Name") is string name && names.TryGetValue(name, out string? address))
-                    SetHyperlink(image, address);
+            foreach (var image in doc.Descendants(doc.Root!.Name.Namespace + "Image").ToArray())
+            {
+                string name = (string?)image.Attribute("Name") ?? "";
+                if (pictures[name].FirstOrDefault() is { } picture)
+                {
+                    if (imageLinks.TryGetValue(picture, out var address)) SetHyperlink(image, address);
+                    if (imageConditions.TryGetValue(picture, out var conditions))
+                    {
+                        if (!Images.TryGetValue(scope, out var cells)) Images.Add(scope, cells = []);
+                        cells.AddRange(conditions.Select(condition => new ConditionalCell(name, null, [condition], "Image")));
+                    }
+                    Looks.FramePicture(picture, image);
+                }
+                // The converter's copy for an empty result prints when no record has given a formula a column.
+                else if (name.EndsWith("_NoRows", StringComparison.Ordinal) && pictures[name[..^7]].FirstOrDefault() is { } copied)
+                    Looks.FramePicture(copied, image, withoutRecords: true);
+            }
             return doc.ToString(SaveOptions.DisableFormatting);
         }
+
+        // Two names can give one RDL name: "Logo A" and "Logo_A". Those pictures have another name during the conversion.
+        internal Dictionary<ReportObject, string> PictureNames { get; } = [];
+        internal string PictureName(ReportObject picture) => PictureNames.GetValueOrDefault(picture) ??
+            Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", picture.Name);
 
         private static void SetHyperlink(XElement item, string address)
         {
@@ -415,6 +443,7 @@ internal static class PrintConditionalFormats
                         neighbor.SetAttributeValue(PrintObjectFlow.NeighborKeep, neighborKeep ? "True" : "False");
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
+                    if (target.Look is int look && style.Parent is { Name.LocalName: "Textbox" } looked) Looks.Place(look, looked, style);
                     if (target.Hyperlink is string address && style.Parent is XElement linked && linked.Name.LocalName is "Textbox" or "Rectangle" or "Chart" or "Line")
                         SetHyperlink(linked, address);
                     foreach (var (key, column) in target.Columns)
@@ -469,7 +498,7 @@ internal static class PrintConditionalFormats
                         string origBm = bm == null ? "\"\"" : ValueExpression(bm);
                         geomItem.SetElementValue(ns + "Bookmark", $"=\"{geometryPrefix}\" & {dxExpr} & \",\" & {dwExpr} & \",\" & {shExpr} & \"|\" & {origBm}");
                     }
-                    if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
+                    if (target.MaxLines > 0 && !(target.Look is int broken && Looks.LimitsLines(broken)) && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
                     {
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
                         limits[limitedName] = target.MaxLines;
@@ -592,7 +621,7 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Warnings.Count > 0 ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -617,6 +646,7 @@ internal static class PrintConditionalFormats
         var elementRules = new Dictionary<string, PrintTextElements.ElementStyle>();
         var displayFields = new Dictionary<ReportObject, PrintDisplayTarget>();
         var keepTogether = new Dictionary<ReportObject, bool>();
+        var vertical = new Dictionary<ReportObject, string?>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
@@ -677,6 +707,7 @@ internal static class PrintConditionalFormats
                 var modelObj = matches[0];
                 if (section.Type == SectionType.Details && modelObj is FieldObject && modelObj.Format.DropShadow)
                     staticDetailsShadows.Add(modelObj);
+                vertical[modelObj] = layoutObj.Look?.VerticalAlignment;
                 if (PrintDisplayFormats.TargetFor(layoutObj) is { } displayTarget)
                     displayFields.Add(modelObj, displayTarget);
                 if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
@@ -687,7 +718,7 @@ internal static class PrintConditionalFormats
                         {
                             style.AtPrint = true;
                             style.PrintedName = name;
-                            plan.AddPrintCondition(layout, modelObj, new(PrintTextElements.PrintedValue, layout.Formulas[name], check, "@" + name, fileIndex, modelObj) { TextElement = style });
+                            plan.AddPrintCondition(modelObj, new(PrintTextElements.PrintedValue, layout.Formulas[name], check, "@" + name, fileIndex, modelObj) { TextElement = style });
                         }
                         // The value itself needs the qualified column even when
                         // the run's style is static or reads only the page number.
@@ -710,7 +741,7 @@ internal static class PrintConditionalFormats
                     keepTogether[modelObj] = layoutObj.KeepObjectTogether;
                 else if (hasFlow && modelObj.Format.CanGrow && modelObj is FieldObject or TextObject)
                     plan.NeighborKeeps[modelObj] = layoutObj.KeepObjectTogether;
-                if (layoutObj.LinkFormat is { External: true } link) plan.Links[modelObj] = new(layout, link);
+                if (layoutObj.LinkFormat is { External: true } link) plan.Links[modelObj] = new(link);
                 IEnumerable<FormatRule> objectRules = layoutObj.AppliedFormatRules;
                 if (layoutObj.StoredSuppression is { } suppression)
                     objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", suppression.Text, suppression.Basic ? "Basic" : "Crystal")
@@ -784,7 +815,7 @@ internal static class PrintConditionalFormats
             PrintDisplayFormats.IsFormatProperty(t.Rule.Property) && MatchDisplayFormat(t.Obj, t.Rule) != null)
             .Select(t => t.Obj).ToHashSet();
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || MatchDisplayFormat(t.Obj, t.Rule) != null ||
+            t.Obj is ImageObject && (t.Rule.Property is "Suppress" or "Hyperlink" || PrintObjectLooks.FramesPicture(t.Rule.Property))) && (t.Rule.Property == "SuppressDuplicate" || MatchDisplayFormat(t.Obj, t.Rule) != null ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintFormulaCalls.MayUsePrintState(report, layout, t.Rule.Formula) : FormulaDependencies.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
@@ -801,7 +832,7 @@ internal static class PrintConditionalFormats
             var script = byKey[key];
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
-            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
+            plan.AddPrintCondition(obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
                 { TextElement = element, DisplayFormat = displayFormat, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticRules.Contains(key) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
@@ -865,6 +896,12 @@ internal static class PrintConditionalFormats
                     case "FontColor": obj.Format = obj.Format with { ForeColor = value }; break;
                     case "BackColor": obj.Format = obj.Format with { BackColor = value }; break;
                     case "BorderColor": obj.Format = obj.Format with { BorderColor = value }; break;
+                    case "VerticalAlignment": plan.Looks.SetVertical(obj, value); break;
+                    case "LeftLine": obj.Format = obj.Format with { BorderLeft = PrintObjectLooks.Code(value) }; break;
+                    case "RightLine": obj.Format = obj.Format with { BorderRight = PrintObjectLooks.Code(value) }; break;
+                    case "TopLine": obj.Format = obj.Format with { BorderTop = PrintObjectLooks.Code(value) }; break;
+                    case "BottomLine": obj.Format = obj.Format with { BorderBottom = PrintObjectLooks.Code(value) }; break;
+                    case "DropShadow": obj.Format = obj.Format with { DropShadow = value == "true" }; break;
                 }
             }
             foreach (var (fileIndex, section, rule, key) in sectionTargets)
@@ -949,7 +986,7 @@ internal static class PrintConditionalFormats
                     "Underline" => obj.Format.Underline ? "Underline" : "None",
                     "Strikeout" => "None",
                     "Alignment" => obj.Format.HAlign == HorizontalAlignment.Default ? "General" : obj.Format.HAlign.ToString(),
-                    "VerticalAlignment" => "Top",
+                    "VerticalAlignment" => vertical.GetValueOrDefault(obj) ?? "Top",
                     "Hyperlink" => (object?)plan.Links[obj].Format.Address(plan.Links[obj].Format.Target) ?? DBNull.Value,
                     "BorderColor" => obj.Format.BorderColor ?? "#000000",
                     "LeftLine" => Line(obj.Format.BorderLeft),
@@ -1150,6 +1187,7 @@ internal static class PrintConditionalFormats
                         obj.SuppressOverride = null; obj.SuppressFormula = "{" + primary + "}";
                         if (obj is FieldObject or TextObject) columns["Suppress"] = primary;
                         break;
+                    case "BackColor" when obj is ImageObject: columns["BackColor"] = primary; break;
                     case "FontColor": case "BackColor": break;
                     case "Hyperlink": plan.Links[obj].Column = primary; break;
                     case "FontStyle": columns["FontWeight"] = primary; columns["FontStyle"] = secondary!; break;
@@ -1178,6 +1216,12 @@ internal static class PrintConditionalFormats
                         row[combined] = strike != null && Equals(row[strike], "LineThrough") ? "LineThrough" : underlined ? "Underline" : "None";
                     }
                 columns["TextDecoration"] = combined;
+            }
+            if (obj is ImageObject)
+            {
+                // The columns that frame it. The converter and the links apply its other rules.
+                if (columns.Count > 0) plan.Looks.AddPictureColumns(obj, columns);
+                continue;
             }
             if (columns.Count == 0) continue;
             bool staticDropShadow = (columns.ContainsKey("DeltaX") || columns.ContainsKey("DeltaWidth")) &&

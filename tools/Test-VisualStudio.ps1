@@ -631,6 +631,8 @@ EndGlobal
     Test-CarrierGroup "$root/tests/fixtures/meridian/CarrierScorecard.rpt" "$root/tests/fixtures/meridian/DateScorecards.json" 'carrier_scorecard.period_month' 'Monthly'
     . "$PSScriptRoot/Test-SummaryFunctions.ps1"
     Test-SummaryFunctions "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/SummaryCustomers.json"
+    . "$PSScriptRoot/Test-ObjectLooks.ps1"
+    Test-ObjectLooks "$root/tests/fixtures/ObjectLooks.rpt"
     . "$PSScriptRoot/Test-WideShape.ps1"
     Test-WideShape "$root/tests/fixtures/meridian/WideShape.rpt"
     . "$PSScriptRoot/Test-DrawingStyles.ps1"

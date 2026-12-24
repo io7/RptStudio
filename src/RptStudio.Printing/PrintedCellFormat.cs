@@ -268,7 +268,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
 
     private bool hasObjectBackColor;
     internal void Apply(PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring, PrintSubreportEdges? edges = null,
-        PrintPaintOrder? paintOrder = null)
+        PrintPaintOrder? paintOrder = null, PrintObjectLooks? looks = null)
     {
         if (measuring) flow.RecordLayout(cell, grow, keep, suppress);
         else
@@ -277,7 +277,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
         var text = displayString ?? numberText ?? booleanText ?? temporalText ?? Text;
-        if (cell is PageText field && text != null) field.Text = text;
+        if (cell is PageText field && text != null) field.Text = looks?.FieldText(cell, text, Sized(style ?? cell.SI), deltaWidth ?? 0, metrics) ?? text;
+        if (text != null || style != null) looks?.Rebuild(cell);
         if (cell is PageTextHtml html && elementStyles != null)
         {
             foreach (var (element, changes) in elementStyles) html.Text = element.ApplyPrinted(html.Text, changes.Font, text: changes.Text);
@@ -304,18 +305,25 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
                 if (cell is PageLine ln) ln.X2 = Math.Max(ln.X + 0.5f, ln.X2 + delta);
                 else cell.W = Math.Max(0.5f, cell.W + delta);
             }
-            if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell, edges, paintOrder);
+            if (looks?.SetShadow(cell, dropShadow) != true && dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell, edges, paintOrder);
         }
         if (displayString == null && numberText is { Length: > 0 } amount && cell is PageText numeric &&
             numberField?.NumberDisplay?.FixedPrefix(numberOverrides) is { Length: > 0 } prefix)
-            numeric.Text = PrintNumberSpacing.PadFixed(numeric, amount, prefix);
+            numeric.Text = PrintNumberSpacing.PadFixed(numeric, amount, prefix, looks?.LineRoom(cell));
         if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
+    }
+
+    private StyleInfo Sized(StyleInfo style)
+    {
+        if (fontPoints is not double points) return style;
+        var sized = (StyleInfo)style.Clone();
+        sized.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
+        return sized;
     }
 
     private void ApplyStyle(StyleInfo style)
     {
-        if (fontPoints is double points)
-            style.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
+        style.FontSize = Sized(style).FontSize;
         if (underline.HasValue || strikeout.HasValue)
             style.TextDecoration = (strikeout ?? style.TextDecoration == TextDecorationEnum.LineThrough) ? TextDecorationEnum.LineThrough :
                 (underline ?? style.TextDecoration == TextDecorationEnum.Underline) ? TextDecorationEnum.Underline : TextDecorationEnum.None;

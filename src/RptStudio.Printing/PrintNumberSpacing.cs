@@ -20,7 +20,7 @@ internal static class PrintNumberSpacing
     // capacity of other widths by how many digits fit, then right-align the run.
     // Count the sign, separators and stored spaces. Use the converter's font table so a
     // substitute face on the preview machine doesn't change the number of spaces.
-    internal static string PadFixed(PageText cell, string amount, string prefix)
+    internal static string PadFixed(PageText cell, string amount, string prefix, double? turnedLength = null)
     {
         var style = cell.SI;
         if (style.TextAlign != TextAlignEnum.Right ||
@@ -28,7 +28,7 @@ internal static class PrintNumberSpacing
         double? Width(string text) => Points(style.FontFamily, style.FontSize, style.IsFontBold(),
             style.FontStyle == FontStyleEnum.Italic, text);
         if (Width("0") is not double digit || digit <= 0) return amount;
-        double room = cell.W - style.PaddingLeft - style.PaddingRight;
+        double room = turnedLength ?? cell.W - style.PaddingLeft - style.PaddingRight;
         double capacity = Math.Floor(room / digit);
         // A damaged width or font size must not generate unbounded text for every row.
         if (capacity is not (> 0 and <= 1024) || capacity <= amount.Length) return amount;

@@ -72,6 +72,49 @@ export function createReportRenderer({
     item.replaceChildren(svg); item.classList.add("drawn-shape");
   }
 
+  // The print stands a picture's frame 1.5 pt outside the picture, on each side that has a line.
+  function framePicture(item, stored, fx, rowFill) {
+    const line = side => fx[side + "Line"] ?? stored?.[side.toLowerCase()] ?? "None";
+    const sides = ["Left","Right","Top","Bottom"];
+    const fill = rowFill ?? stored?.fill, shadow = fx.DropShadow == null ? stored?.shadow : fx.DropShadow === "true";
+    if (sides.every(side => line(side) === "None") && (!fill || fill === "transparent") && !shadow) return;
+    const frame = element("span", undefined, "picture-frame");
+    for (const side of sides) if (line(side) !== "None") {
+      frame.style["border" + side] = "1.33px " + line(side).toLowerCase() + " " + (fx.BorderColor ?? stored?.color ?? "#000000");
+      frame.style[side.toLowerCase()] = "-2.67px";
+    }
+    if (fill) frame.style.backgroundColor = fill;
+    if (shadow) frame.style.boxShadow = "4.13px 4.13px 0 #000000";
+    item.classList.add("framed");
+    item.prepend(frame);
+  }
+
+  // A turned object reads upwards (90 degrees) or downwards (270 degrees). Each line after a line break
+  // starts a paragraph, whose first line has its own indent. A button centers what it holds, so a tall
+  // object holds its text in a block of its own height.
+  function placeText(item, obj, vertical) {
+    const { rotation, firstIndent = 0, leftIndent = 0, rightIndent = 0 } = obj.look ?? {};
+    const block = !rotation && !vertical && singleLine(obj) ? item
+      : element("span", undefined, "placed" + (rotation ? " turned-" + rotation : ""));
+    if (firstIndent || leftIndent || rightIndent) {
+      // Along the line, which stands on end in a turned object.
+      block.style.paddingInlineStart = Math.max(0, leftIndent) / 15 + "px";
+      block.style.paddingInlineEnd = Math.max(0, rightIndent) / 15 + "px";
+      block.style.textIndent = Math.max(firstIndent, -Math.max(0, leftIndent)) / 15 + "px";
+      if (firstIndent && item.textContent.includes("\n") && !item.children.length)
+        item.replaceChildren(...item.textContent.split(/\r\n?|\n/).map(text => element("div", text || "\u00a0")));
+    }
+    if (block === item) return;
+    block.style.alignContent = {Middle:"center",Bottom:"end"}[vertical] ?? "start";
+    if (rotation) {
+      // The length of a line is the height of the object. A field stays on one line.
+      const oneLine = obj.kind === "Field" || boundsOf(obj).width / 15 <= (obj.fontSize || 10) * 2;
+      block.style.whiteSpace = oneLine ? "pre" : "pre-wrap";
+    }
+    block.append(...item.childNodes);
+    item.append(block);
+  }
+
   function renderReport() {
     const layout = state.layout;
     // A rerender replaces the item and may replace its object. Close an open caption edit
@@ -254,17 +297,17 @@ export function createReportRenderer({
         if (fx.FontSize) item.style.fontSize = fx.FontSize + "pt";
         if (fx.FontName) item.style.fontFamily = fx.FontName;
         if (fx.Alignment) item.style.textAlign = fx.Alignment === "General" ? "start" : fx.Alignment.toLowerCase();
-        if (fx.VerticalAlignment) { item.style.alignContent = {Middle:"center",Bottom:"end",Top:"start"}[fx.VerticalAlignment]; }
         if (fx.Underline != null || fx.Strikeout != null) item.style.textDecoration = [
           (fx.Underline == null ? font?.underline ?? obj.underline : fx.Underline === "true") && "underline",
           (fx.Strikeout == null ? font?.strikeout : fx.Strikeout === "true") && "line-through"].filter(Boolean).join(" ") || "none";
-        for (const side of ["Left","Right","Top","Bottom"]) if (fx[side+"Line"]) {
+        const framed = ["Picture", "OLE object", "BLOB field"].includes(obj.kind);
+        for (const side of ["Left","Right","Top","Bottom"]) if (fx[side+"Line"] && !framed) {
           item.style["border"+side+"Style"] = fx[side+"Line"].toLowerCase();
           item.style["border"+side+"Width"] = "1px";
         }
         if (fx.BorderColor) item.style.borderColor = fx.BorderColor;
         if (value?.color) item.style.color = value.color;
-        if (value?.background) item.style.backgroundColor = value.background;
+        if (value?.background && !framed) item.style.backgroundColor = value.background;
         if (value?.bold != null) item.style.fontWeight = value.bold ? "bold" : "normal";
         if (value?.italic != null) item.style.fontStyle = value.italic ? "italic" : "normal";
         if (obj.gridId) {
@@ -299,6 +342,8 @@ export function createReportRenderer({
           }
           item.style.textDecoration = "none";
         }
+        if (framed) framePicture(item, obj.look?.frame, fx, value?.background);
+        else if (["Text", "Field", "Field heading"].includes(obj.kind)) placeText(item, obj, fx.VerticalAlignment ?? obj.look?.verticalAlignment);
         item.title = fx.ToolTip ?? fx.Hyperlink ?? ((obj.name || obj.kind) + (currentText(obj) ? " · " + currentText(obj) : ""));
         canvasItems.set(obj, item);
         if (show) band.append(item);

@@ -223,6 +223,7 @@ internal sealed class TemplateObject
     [DataMember] public string? PictureId { get; set; }
     [DataMember] public TemplateFont? Font { get; set; }
     [DataMember] public bool WholePointFont { get; set; }
+    [DataMember] public TemplateLook? Look { get; set; }
     [DataMember] public string? FormatCommand { get; set; }
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
@@ -249,6 +250,29 @@ internal sealed class TemplateTextElement
     [DataMember] public TemplateFont Font { get; set; } = new();
     [DataMember] public string? Color { get; set; }
     internal TemplateObject? Owner { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateLook
+{
+    [DataMember] public int Rotation { get; set; }
+    [DataMember] public string? VerticalAlignment { get; set; }
+    [DataMember] public int FirstIndent { get; set; }
+    [DataMember] public int LeftIndent { get; set; }
+    [DataMember] public int RightIndent { get; set; }
+    [DataMember] public TemplatePictureFrame? Frame { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplatePictureFrame
+{
+    [DataMember] public string? Left { get; set; }
+    [DataMember] public string? Right { get; set; }
+    [DataMember] public string? Top { get; set; }
+    [DataMember] public string? Bottom { get; set; }
+    [DataMember] public string? Color { get; set; }
+    [DataMember] public string? Fill { get; set; }
+    [DataMember] public bool Shadow { get; set; }
 }
 
 [DataContract]

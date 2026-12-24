@@ -219,7 +219,7 @@ internal static partial class FormulaEvaluationTime
 
     // The formula's text without its string literals and comments, which can name anything. A
     // field in braces stays whole, whatever its name holds.
-    private static string WithoutLiterals(ReportFormula formula) => formula.Basic
+    internal static string WithoutLiterals(ReportFormula formula) => formula.Basic
         ? BasicLiterals().Replace(formula.Text, KeepFields)
         : CrystalLiterals().Replace(formula.Text, KeepFields);
 

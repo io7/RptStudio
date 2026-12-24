@@ -128,7 +128,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - A page footer with a database field or a running total can be missing on the page before the report footer.
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
 - A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
-- Some properties are saved but not printed, such as text rotation, vertical alignment, and the border and shadow of a picture.
+- Some properties are saved but not printed, such as text rotation in a cross-tab, a formula for a subreport's own border, and a link on a line or box.
 - 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.
 
 A report with an OLAP grid makes no PDF. The message names the grid.

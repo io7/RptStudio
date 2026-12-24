@@ -89,7 +89,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 updated = updated.Replace("Globals!PageNumber", "1", StringComparison.Ordinal).Replace("Globals!TotalPages", "1", StringComparison.Ordinal);
             updated = PrintChartText.Apply(layout, updated);
             if (!ReferenceEquals(definition, report)) updated = PrintAuthoredChart.Apply(definition, updated, null, layout, null, subreport: true);
-            return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
+            updated = PrintObjectLooks.FillSubreports(definition, updated);
+            if (formats != null) updated = formats.ApplyImages(definition, scope, updated);
+            return decorations.Mark(layout, updated);
         }
 
         main = PrintBlankSections.RepeatPageHeader(report, Rewrite(report, main, "Report"));
@@ -178,13 +180,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         PrintScripts.BindBooleanSelection(definition);
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
-                        specials.Mark(definition, scope.Layout, printClock.Moment);
+                        specials.Mark(definition, scope.Layout, printClock.Moment, formats);
                         divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
                 if (divisions.Active) recordErrors = formats;
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
+                fields.Rewrite(ref mainRdl, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);
@@ -312,6 +315,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
         pagination.PaintOrder.Mark(printModel, ref printRdl, printed);
+        formats?.Looks.Finish(ref printRdl, printed);
+        // The cell marks go on last: a split cell copies everything from its first cell mark on.
         drawings?.MarkCells(ref printRdl, printed);
 
         return new(Load, drawings, variables, drilldowns, runningTotals);
