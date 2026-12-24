@@ -56,8 +56,9 @@ internal static partial class PrintLateSelections
         // The converter makes a filter only of a selection that has one of these, or is a Boolean column.
         return expression != "=\"\"" && (selected == null || expression.IndexOfAny(['=', '<', '>'], 1) > 0 ||
             new[] { "Like", " And ", " Or " }.Any(word => expression.Contains(word, StringComparison.OrdinalIgnoreCase)) ||
-            OneField().Match(expression) is { Success: true } column && selected.Fields.OfType<DatabaseField>().Any(f => f.DataType == "Boolean" &&
-                RdlConverter.SubreportRdlName("", f.ColumnName).Equals(column.Groups[1].Value, StringComparison.OrdinalIgnoreCase)));
+            // Of two tables with such a column it knows only one.
+            OneField().Match(expression) is { Success: true } column && selected.Fields.OfType<DatabaseField>().Where(f =>
+                RdlConverter.SubreportRdlName("", f.ColumnName).Equals(column.Groups[1].Value, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is [{ DataType: "Boolean" }]);
     }
 
     [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]

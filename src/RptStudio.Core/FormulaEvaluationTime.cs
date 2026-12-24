@@ -269,7 +269,8 @@ internal static partial class FormulaEvaluationTime
         IEnumerable<string> PrintOnly(ReportFormula formula, FormulaEngine.Check check, bool root)
         {
             if (check.Identifiers.Contains("currentfieldvalue")) yield return "CurrentFieldValue";
-            if (groups || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) yield break;
+            // A formula field with this directive is calculated as the records are read. The selection itself is not.
+            if (groups || !root && check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) yield break;
             if (check.Variables.FirstOrDefault(v => v.Scope == 1) is { } variable && settled?.Invoke(formula, root) != true) yield return $"the global variable {variable.Name}";
             foreach (var adjacent in check.Adjacent) yield return $"the value of {{{adjacent.Name}}} in another record";
         }

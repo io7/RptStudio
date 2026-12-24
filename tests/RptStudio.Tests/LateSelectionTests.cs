@@ -64,6 +64,8 @@ public sealed class LateSelectionTests
     [InlineData("NumberVar g := {sales.amount}; g > 25", "30.00", false)]
     [InlineData("StringVar g := \"A\" + \"*\"; {sales.city} Like g", "30.00 10.00", false)]
     [InlineData("Global BooleanVar g := {@Large}; g", "30.00 10.00 20.00", true)]
+    [InlineData("WhileReadingRecords; Global NumberVar g; g := g + 1; g <= 2", "30.00 10.00 20.00", true)]
+    [InlineData("WhileReadingRecords; NumberVar g := {sales.amount}; g > 25", "30.00", false)]
     public async Task ASelectionWithAGlobalVariableIsNamedOnlyWhenItIsLost(string selection, string expected, bool lost)
     {
         byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]);
@@ -112,11 +114,13 @@ public sealed class LateSelectionTests
     [InlineData("Global BooleanVar g := {sales.active}; Not g", false)]
     [InlineData("Global BooleanVar g := {@active}; g", true)]
     [InlineData("Global BooleanVar g := {sales.city}; g", true)]
+    [InlineData("Global BooleanVar g := {supplier.active}; g", true)]
     public void ABooleanColumnIsASelection(string selection, bool lost)
     {
         byte[] file = Report("Record selection", "{sales.amount} > 25");
         var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;
-        if (!selection.Contains('@')) report.Fields.Add(new Majorsilence.Crystal.Model.Fields.DatabaseField { Name = "sales.active", TableName = "sales", ColumnName = "active", DataType = "Boolean" });
+        foreach (string table in selection.Contains('@') ? [] : selection.Contains("supplier") ? new[] { "sales", "supplier" } : ["sales"])
+            report.Fields.Add(new Majorsilence.Crystal.Model.Fields.DatabaseField { Name = table + ".active", TableName = table, ColumnName = "active", DataType = "Boolean" });
         var layout = Open(file).Layout;
         layout = layout with { Selections = layout.Selections with { Record = selection } };
         Assert.Equal(lost, PrintLateSelections.Warnings(report, layout, savedSelection: false).Any());
