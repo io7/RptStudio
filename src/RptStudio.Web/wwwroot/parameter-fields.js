@@ -11,21 +11,21 @@ const PARAMETER_FIELDS = ["name", "type", "promptText", "descriptionOnly", "opti
   "valueKind", "values", "defaultValue", "minLength", "maxLength", "editMask", "minValue", "maxValue", "showOnPanel"];
 let parameterDialogCount = 0;
 
-function parameterNode(tag, text, className) {
+export function parameterNode(tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
   if (className) node.className = className;
   return node;
 }
 
-function parameterButton(text, action, className) {
+export function parameterButton(text, action, className) {
   const button = parameterNode("button", text, className);
   button.type = "button";
   if (action) button.onclick = action;
   return button;
 }
 
-function parameterLabel(text, control) {
+export function parameterLabel(text, control) {
   const label = parameterNode("label", text);
   label.append(control);
   return label;
@@ -46,7 +46,7 @@ function parameterTypeName(type) {
 
 // A modal dialog in the style of the Format Editor. run(save) keeps the dialog open with the
 // engine's message when save fails, and closes it when save succeeds.
-function parameterModal(title, className, restoreFocus) {
+export function parameterModal(title, className, restoreFocus) {
   const id = "parameter-dialog-" + ++parameterDialogCount;
   const dialog = parameterNode("dialog", undefined, "format-dialog parameter-modal " + className);
   dialog.setAttribute("aria-labelledby", id);

@@ -25,7 +25,10 @@ internal static class ReportScripts
         IReadOnlyList<byte[]> Declarations, int LastDatabaseSlot, int? Parameters, IReadOnlyList<FormulaEngine.Variable> NewVariables)
     {
         internal bool ChangesOnlyNullTreatment { get; init; }
+        internal IReadOnlyList<Retyped> Readers { get; init; } = [];
     }
+    /// <summary>A formula field whose result type follows from the edited script.</summary>
+    internal sealed record Retyped(NativeFormula Formula, (byte Code, int Width, int Bytes) Type);
     private static readonly string[] Types = ["", "Number", "Currency", "Boolean", "Date", "Time", "DateTime", "String"];
 
     internal static FormulaPool? Pool(ReportDefinitionPart part)
@@ -83,11 +86,12 @@ internal static class ReportScripts
     internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null, ReportDefinitionPart? root = null,
         byte? purpose = null)
     {
-        bool condition = purpose == RunningTotalCondition;
+        // The formula of a running total's condition or of a group's order, which no workshop lists.
+        bool condition = purpose != null;
         var original = change.Ordinal is int id ? (id < 0 ? part.CustomFunctions.ElementAtOrDefault(~id) : part.Formulas.ElementAtOrDefault(id)) ??
             throw new ArgumentException("Select an existing script in this report.") : null;
-        if (original != null && ((Kind(original) == null && original.Purpose != 11 && !(condition && original.Purpose == RunningTotalCondition)) ||
-            original.Name != change.Name || condition != (original.Purpose == RunningTotalCondition)))
+        if (original != null && ((Kind(original) == null && original.Purpose != 11 && original.Purpose != purpose) ||
+            original.Name != change.Name || condition != (original.Purpose == purpose)))
             throw new ArgumentException("This script no longer matches the selection. Reopen the workshop.");
         bool function = original?.Purpose == 11 || original == null && change.Kind == "Custom function";
         if (!formatProperty && !condition && original == null && change.Kind is not ("Custom function" or "Formula field")) throw new ArgumentException("Choose a formula field or a custom function.");
@@ -139,6 +143,11 @@ internal static class ReportScripts
         if (!function && original is { Purpose: 0 } && Numeric(ResultKind(original.ResultCode)) && !Numeric(result) &&
             RunningTotalOptions.NumberTotalOf(part, "@" + original.Name) is { } total)
             throw new ArgumentException($"The running total {{#{total}}} calculates with this formula and needs a number. Change the running total first.");
+        var readers = original is { Purpose: 0 } && ResultKind(original.ResultCode) != result || original?.Purpose == 11
+            ? Readers(part, original, result, functions, root) : [];
+        foreach (var field in readers.Select(r => r.Formula).Concat(original is { Purpose: 0 } && ResultKind(original.ResultCode) != result ? [original] : []))
+            if (NativeGroupCondition.Compares(part.Records, "@" + field.Name))
+                throw new ArgumentException($"The group on {{@{field.Name}}} is in specified order, and its named groups compare {{@{field.Name}}} with values of type {Types[ResultKind(field.ResultCode)]}. Change the order of the group first.");
         var deps = new List<FormulaDependency>();
         var declarations = new List<byte[]>();
         int lastDb = -1;
@@ -180,7 +189,90 @@ internal static class ReportScripts
         // Some stored dependencies are implicit, for example a subtotal or a localized print special.
         if (original != null)
             foreach (var dep in original.Dependencies.Where(d => d.Entry[^3] is 2 or 3 or 4 && known.Add(d.Name))) deps.Add(dep);
-        return new(original, name, source, basic, type, deps, declarations, lastDb, check.ParameterCount, NativeVariables.New(part, check.Variables));
+        return new(original, name, source, basic, type, deps, declarations, lastDb, check.ParameterCount, NativeVariables.New(part, check.Variables))
+            { Readers = readers };
+    }
+
+    /// <summary>The formula fields that read the edited formula field or custom function, directly or through others, and
+    /// get another result type from the edit. A formula keeps the type it stores when the engine gives it the same type
+    /// as before, or cannot tell its type.</summary>
+    private static List<Retyped> Readers(ReportDefinitionPart part, NativeFormula edited, int result,
+        IReadOnlyDictionary<string, ReportFormula> functions, ReportDefinitionPart? root)
+    {
+        bool function = edited.Purpose == 11;
+        var fields = RunningTotalFormulas.Named(part).Values.Where(f => f.Ordinal != edited.Ordinal && ResultKind(f.ResultCode) != 0).ToArray();
+        var before = FormulaEvaluationTime.CheckAll(part, fields.Select(f => f.Expression).ToArray());
+        var calls = function ? functions.Where(f => !f.Key.Equals(edited.Name, StringComparison.OrdinalIgnoreCase)).ToArray() : [];
+        var callChecks = FormulaEvaluationTime.CheckAll(part, calls.Select(f => f.Value with { FunctionName = f.Key }).ToArray());
+        var nodes = fields.Select((f, i) => (Name: "@" + f.Name, Reads: FormulaEvaluationTime.Next(before[i], references: true).ToArray()))
+            .Concat(calls.Select((f, i) => (Name: "()" + f.Key, Reads: FormulaEvaluationTime.Next(callChecks[i], references: false).ToArray()))).ToArray();
+        var reached = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { (function ? "()" : "@") + edited.Name };
+        bool grew;
+        do
+        {
+            grew = false;
+            foreach (var (name, reads) in nodes)
+                if (reads.Any(reached.Contains)) grew |= reached.Add(name);
+        } while (grew);
+
+        var affected = Enumerable.Range(0, fields.Length).Where(i => reached.Contains("@" + fields[i].Name)).ToArray();
+        if (affected.Length == 0) return [];
+        // The engine finds a type under the name in lower case.
+        static string Key(NativeFormula f) => "@" + f.Name.ToLowerInvariant();
+        var types = new Dictionary<string, int>(part.ScriptTypes);
+        if (!function) types[Key(edited)] = result;
+        var sources = affected.Select(i => fields[i].Expression).ToArray();
+        FormulaEngine.Check[] after;
+        bool changed;
+        int rounds = 0;
+        // Each round moves the types one formula further along the longest chain of references.
+        do
+        {
+            changed = false;
+            after = FormulaEvaluationTime.CheckAll(part, sources, types, functions);
+            for (int n = 0; n < affected.Length; n++)
+            {
+                var (field, was, now) = (fields[affected[n]], before[affected[n]], after[n]);
+                if (now.Error != null || now.ResultKind is 0 || now.ResultKind >= Types.Length) continue;
+                int type = was.Error == null && was.ResultKind == now.ResultKind ? ResultKind(field.ResultCode) : now.ResultKind;
+                if (types.GetValueOrDefault(Key(field)) == type) continue;
+                types[Key(field)] = type;
+                changed = true;
+            }
+        } while (changed && ++rounds <= affected.Length);
+
+        var retyped = new List<Retyped>();
+        for (int n = 0; n < affected.Length; n++)
+        {
+            var field = fields[affected[n]];
+            // A custom function can also lose or gain a parameter. A formula that fails for that reason, whatever the types
+            // of the formulas it reads, is edited after the function.
+            if (before[affected[n]].Error == null && after[n].Error is { } error &&
+                (!function || FormulaEvaluationTime.CheckAll(part, [sources[n]], functions: functions)[0].Error == null))
+                throw new ArgumentException((function ? $"{{@{field.Name}}} reads a formula that uses this function and does not work with its new result type"
+                    : $"{{@{field.Name}}} uses this formula and does not work with the result type {Types[result]}") + $": {error.TrimEnd('.')}. Change {{@{field.Name}}} first.");
+            int type = types[Key(field)];
+            if (type == ResultKind(field.ResultCode)) continue;
+            if (UsedBySubreportLink(part, field, root))
+                throw new ArgumentException($"{{@{field.Name}}} takes its result type from this {(function ? "function" : "formula")}. It is used by a subreport link and cannot change its result type.");
+            retyped.Add(new(field, Storage(type)));
+        }
+        return retyped;
+    }
+
+    // A new type takes the bytes of the old one, so every offset in the payload stays valid.
+    private static byte[] Retype(byte[] payload, IReadOnlyList<Retyped> readers)
+    {
+        if (readers.Count == 0) return payload;
+        var result = (byte[])payload.Clone();
+        foreach (var (formula, type) in readers)
+        {
+            using var record = new MemoryStream();
+            formula.Write(record, payload, formula.Text, formula.Dependencies, resultType: type);
+            if (record.Length != formula.End - formula.Wrapper.StreamOffset) throw new InvalidDataException($"The result type of {{@{formula.Name}}} cannot be changed in place.");
+            record.ToArray().CopyTo(result, formula.Wrapper.StreamOffset);
+        }
+        return result;
     }
 
     private static FormulaDependency Dependency(string name, byte pool, int slot) => new(name, [..String(name), pool, ..UInt16(slot)]);
@@ -241,19 +333,20 @@ internal static class ReportScripts
         byte? purpose = null)
     {
         var plan = Prepare(part, change, formatProperty, sourceTemplate, root, purpose);
+        var source = Retype(part.Payload, plan.Readers);
         using var output = new MemoryStream();
         int at;
         if (plan.Original is { } original)
         {
             at = original.Wrapper.StreamOffset;
-            output.Write(part.Payload, 0, at);
+            output.Write(source, 0, at);
             // Keep nonstandard numeric declarations and string widths on an unchanged body.
             var type = plan.Type;
             bool replaceType = ResultKind(original.ResultCode) != ResultKind(type.Code) || type.Code == 11 && original.Text != plan.Text;
             byte[]? trailer = plan.Parameters is int n ? NativeFunction.Options(original, n) : null;
-            original.Write(output, part.Payload, plan.Text, plan.Dependencies, plan.Basic,
+            original.Write(output, source, plan.Text, plan.Dependencies, plan.Basic,
                 replaceType && plan.Parameters == null ? type : null, trailer, change.DefaultValuesForNulls);
-            output.Write(part.Payload.AsSpan(original.End));
+            output.Write(source.AsSpan(original.End));
         }
         else
         {
@@ -262,16 +355,16 @@ internal static class ReportScripts
             if (function && pool.FunctionCount == ushort.MaxValue) throw new ArgumentException("The custom function pool is full.");
             int countAt = pool.CountAt + (function ? 14 : 0);
             at = function ? pool.FunctionsAt : pool.InsertAt;
-            output.Write(part.Payload, 0, countAt);
+            output.Write(source, 0, countAt);
             output.Write(UInt16(((function ? pool.FunctionCount : pool.Count) + 1) ^ 0x0101));
-            output.Write(part.Payload, countAt + 2, at - countAt - 2);
+            output.Write(source, countAt + 2, at - countAt - 2);
             var (code, width, bytes) = plan.Type;
             var value = function ? Frame(113, [..String(plan.Name), 0x80, 0xff, ..UInt16(0), ..String(""), ..Int32(0)]) :
                 Frame(113, [..String(plan.Name), code, ..UInt16(width), ..String(""), ..Int32(bytes)]);
             var formula = Frame(118, [..value, ..UInt16(plan.Dependencies.Count), ..plan.Dependencies.SelectMany(d => d.Entry),
                 ..FormulaString.Native(plan.Text), (byte)(function ? 11 : purpose ?? (formatProperty ? 6 : 0)), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), (byte)(change.DefaultValuesForNulls == true ? 1 : 0), 0, 0]);
             output.Write(function ? Frame(335, [..formula, ..NativeFunction.Options(null, plan.Parameters!.Value)]) : Frame(119, [..formula, ..Int32(0)]));
-            output.Write(part.Payload.AsSpan(at));
+            output.Write(source.AsSpan(at));
         }
         var payload = output.ToArray();
         if (plan.Declarations.Count > 0)

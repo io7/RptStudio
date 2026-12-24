@@ -73,6 +73,22 @@ public sealed class CrossTabGroupSelectionTests
         Assert.Contains("Print the report", error.Message);
     }
 
+    // A named group has the records that its conditions take, not those with one value of the field.
+    [Fact]
+    public async Task ThePreviewStopsForAGroupInSpecifiedOrder()
+    {
+        byte[] Named(string selection, int level) => GroupOrderPrintTests.SetOrder(Report(selection), "Specified",
+            GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("Both", "OneOf", "North; South; Oslo; Moss")), level);
+        const string All = "North 150.00 150.00|South 105.00 105.00|Total 255.00 255.00";
+        byte[] report = Named("Sum({sales.amount}, {sales.region}) > 200", 0);
+        Assert.Contains("the group on sales.region is in specified order", Assert.Throws<ArgumentException>(() => Preview(report)).Message);
+        Assert.Contains(All.Replace('|', ' '), await Print(report));
+        // The selection does not read this one.
+        report = Named("Sum({sales.amount}, {sales.region}) > 100", 1);
+        Assert.Equal(All.Split('|'), Preview(report));
+        Assert.Contains(All.Replace('|', ' '), await Print(report));
+    }
+
     [Fact]
     public void ASummaryThatCannotBeCalculatedStopsThePreview() =>
         Assert.Contains("median", Assert.Throws<ArgumentException>(() => Preview(Report("Median({sales.amount}, {sales.city}) > 1"))).Message);

@@ -278,7 +278,8 @@ internal sealed class GroupSelection
             var check = FormulaEngine.CheckFormulas([formula], functions: functions)[0];
             yield return check;
             foreach (var name in check.Calls)
-                if (functions?.TryGetValue(name, out var callee) == true) pending.Enqueue(callee);
+                // Under its own name the engine reads a custom function as one: its parameters and variables are its own.
+                if (functions?.TryGetValue(name, out var callee) == true) pending.Enqueue(callee with { FunctionName = name });
             foreach (var reference in check.References)
                 if (reference.Name.StartsWith('@') && definitions.TryGetValue(reference.Name[1..], out var field))
                     pending.Enqueue(field);
@@ -340,6 +341,8 @@ internal sealed class GroupSelection
                 _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""
             };
         }
+        // 2.0 and 2.00 are one number.
+        if (value is decimal number) return number.ToString("G29", CultureInfo.InvariantCulture);
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
 
@@ -389,8 +392,7 @@ internal sealed class GroupSelection
             foreach (int r in rows)
             {
                 object? v = Value(r);
-                if (v is not null and not DBNull)
-                    distinct.Add(Convert.ToString(v, CultureInfo.InvariantCulture) ?? "");
+                if (v is not null and not DBNull) distinct.Add(FormatKeyPart(v, GroupCondition.EachValue));
             }
             return distinct.Count;
         }

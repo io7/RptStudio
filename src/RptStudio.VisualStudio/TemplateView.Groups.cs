@@ -38,6 +38,9 @@ internal sealed partial class TemplateView
         groupOptions.Children.Add(ascending);
         groupOptions.Children.Add(descending);
         inspector.Children.Add(groupOptions);
+        AutomationProperties.SetAutomationId(changeGroupOrder, "RptStudioGroupOrder");
+        changeGroupOrder.Click += (_, _) => ShowGroupOrder();
+        inspector.Children.Add(changeGroupOrder);
         intervalLabel.Target = calendarInterval;
         intervalOptions.Children.Add(intervalLabel);
         AutomationProperties.SetAutomationId(calendarInterval, "RptStudioGroupInterval");
@@ -146,6 +149,8 @@ internal sealed partial class TemplateView
     private void ShowGroup(TemplateGroup? group)
     {
         groupOptions.Visibility = group == null ? Visibility.Collapsed : Visibility.Visible;
+        changeGroupOrder.Visibility = group?.CanSetOrder == true ? Visibility.Visible : Visibility.Collapsed;
+        changeGroupOrder.IsEnabled = !readOnly && !showingPreview;
         bool summaries = group != null && (group.CanAddSummary || current.CanSummarizeReport && current.SummaryFunctions.Length > 0);
         summaryOptions.Visibility = summaries ? Visibility.Visible : Visibility.Collapsed;
         if (summaries)
@@ -176,8 +181,9 @@ internal sealed partial class TemplateView
         if (!group.CanEditOrder)
         {
             groupOptions.Visibility = Visibility.Collapsed;
-            string order = group.Order switch { "Formula" => "Determined by formula", "OriginalOrder" => "Original order", _ => group.Order };
-            description.Text += "\nGroup order (read-only): " + order;
+            description.Text += (group.CanSetOrder ? "\nGroup order: " : "\nGroup order (read-only): ") + GroupOrderText(group);
+            foreach (var named in group.Order == "Specified" ? group.OrderDetails?.Named ?? Array.Empty<TemplateNamedGroup>() : Array.Empty<TemplateNamedGroup>())
+                description.Text += "\n    " + named.Name;
             return;
         }
         string activeOrder = GroupValue(group, GroupSetting.Order);

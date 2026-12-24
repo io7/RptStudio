@@ -1,0 +1,237 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+
+namespace RptStudio.VisualStudio;
+
+// The order of a report group: ascending, descending, named groups in the user's order, or a formula.
+// The report engine checks the names, the conditions and the formula. Its message shows in the dialog.
+internal sealed partial class TemplateView
+{
+    private static readonly (string Value, string Text)[] GroupOrders =
+    {
+        ("Ascending", "In ascending order"), ("Descending", "In descending order"), ("Specified", "In specified order"), ("Formula", "From a formula")
+    };
+    private static readonly (string Value, string Text)[] GroupOthers =
+    {
+        ("Together", "Put them together in one group"), ("Separate", "Leave them in their own groups"), ("Discard", "Discard them")
+    };
+    private static readonly Dictionary<string, string> GroupComparisons = new()
+    {
+        ["Equal"] = "is equal to", ["NotEqual"] = "is not equal to", ["OneOf"] = "is one of", ["Less"] = "is less than",
+        ["LessOrEqual"] = "is less than or equal to", ["Greater"] = "is greater than", ["GreaterOrEqual"] = "is greater than or equal to",
+        ["Between"] = "is between", ["StartsWith"] = "starts with", ["Like"] = "is like", ["Formula"] = "formula"
+    };
+    private readonly Func<TemplateGroupOrderChange, string?> setGroupOrder;
+    private readonly Button changeGroupOrder = new() { Content = "_Specified order or formula…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 4, 0, 4) };
+
+    private sealed class NamedGroupRow
+    {
+        public Grid Panel = new() { Margin = new Thickness(0, 0, 0, 3) };
+        public TextBox Name = new() { MaxLength = 254, VerticalContentAlignment = VerticalAlignment.Center };
+        public ComboBox Operator = new() { Margin = new Thickness(4, 0, 0, 0) };
+        // A condition can have several lines.
+        public TextBox Value = new() { VerticalContentAlignment = VerticalAlignment.Center, MaxLines = 4, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(4, 0, 0, 0) };
+        public TextBox To = new() { VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+        public Button Up = RowButton("↑"), Down = RowButton("↓"), Remove = RowButton("×");
+
+        public string Comparison => (Operator.SelectedItem as ComboBoxItem)?.Tag as string ?? "Equal";
+
+        private static Button RowButton(string glyph) => new() { Content = glyph, MinWidth = 26, Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(3, 0, 0, 0) };
+    }
+
+    // How the inspector describes an order that has no radio button.
+    private static string GroupOrderText(TemplateGroup group) => group.Order switch
+    {
+        "Specified" when group.OrderDetails?.Named is { } named =>
+            "Specified order, " + named.Length.ToString(CultureInfo.InvariantCulture) + (named.Length == 1 ? " named group" : " named groups"),
+        "Specified" => "Specified order",
+        "Formula" => "Determined by formula",
+        "OriginalOrder" => "Original order",
+        _ => group.Order
+    };
+
+    private void ShowGroupOrder()
+    {
+        if (SelectionReadOnly || selectedGroup is not { CanSetOrder: true } group) return;
+        CommitTextEdit();
+        const string id = "RptStudioGroupOrder";
+        string scope = ParameterScope, stored = GroupValue(group, GroupSetting.Order);
+        string? revision = RootLayout.Revision;
+        var details = group.OrderDetails ?? new TemplateGroupOrderDetails();
+        var (window, content, ok, status) = ParameterDialog(ParameterOwner, "Order of the group on " + group.Field, id + "Dialog", 660, 620, "OK");
+
+        ComboBox Choices(IEnumerable<(string Value, string Text)> items, string selected, string name, string automationId)
+        {
+            var box = Named(new ComboBox(), name, automationId);
+            foreach (var (value, text) in items) box.Items.Add(new ComboBoxItem { Content = text, Tag = value });
+            box.SelectedItem = box.Items.Cast<ComboBoxItem>().FirstOrDefault(i => Equals(i.Tag, selected)) ?? box.Items[0];
+            return box;
+        }
+        string Chosen(ComboBox box) => (string)((ComboBoxItem)box.SelectedItem).Tag;
+        TextBlock Note(string text)
+        {
+            var note = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 4) };
+            UseDesignerTextColor(note);
+            return note;
+        }
+
+        // The dialog can replace an original order, but not choose it.
+        var choice = Choices(stored == "OriginalOrder" ? new[] { (stored, "In original order") }.Concat(GroupOrders) : GroupOrders, stored, "Print the groups", id + "Choice");
+        content.Children.Add(ParameterLabel("_Print the groups", choice));
+        content.Children.Add(choice);
+        if (group.NamedGroupOperators == null)
+        {
+            foreach (ComboBoxItem item in choice.Items) if (Equals(item.Tag, "Specified")) item.IsEnabled = false;
+            content.Children.Add(Note("RptStudio can store a specified order for groups on a text or a number."));
+        }
+
+        var specified = new StackPanel();
+        content.Children.Add(specified);
+        var listPanel = new StackPanel { Margin = new Thickness(6) };
+        specified.Children.Add(new GroupBox { Header = "Named groups", Content = listPanel, Margin = new Thickness(0, 10, 0, 0) });
+        listPanel.Children.Add(Note("The groups print from the top down. A record goes to the first group whose condition it meets."));
+        var rowsPanel = new StackPanel();
+        var rows = new List<NamedGroupRow>();
+        var add = Named(new Button { Content = "Add _group", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 3, 0, 0) },
+            "Add group", id + "Add");
+        listPanel.Children.Add(rowsPanel);
+        listPanel.Children.Add(add);
+
+        // No stored report shows how Crystal keeps "Discard", so RptStudio only keeps one that is there.
+        var others = Choices(GroupOthers.Where(o => o.Value != "Discard" || details.Others == "Discard"), details.Others ?? "Together", "All other records", id + "Others");
+        specified.Children.Add(ParameterLabel("All _other records", others));
+        specified.Children.Add(others);
+        var othersName = Named(new TextBox { MaxLength = 254, Text = details.OthersName ?? "Others" }, "Name of that group", id + "OthersName");
+        var othersNameLabel = ParameterLabel("_Name of that group", othersName);
+        specified.Children.Add(othersNameLabel);
+        specified.Children.Add(othersName);
+
+        var formulaPanel = new StackPanel();
+        content.Children.Add(formulaPanel);
+        var syntax = Named(new ComboBox { ItemsSource = new[] { "Crystal", "Basic" }, SelectedItem = details.Syntax == "Basic" ? "Basic" : "Crystal" }, "Syntax", id + "Syntax");
+        var formula = Named(new TextBox
+        {
+            AcceptsReturn = true, MaxLength = 65534, MinLines = 5, MaxLines = 10, TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = new System.Windows.Media.FontFamily("Consolas"), Text = details.Formula ?? ""
+        }, "Formula", id + "Formula");
+        formulaPanel.Children.Add(ParameterLabel("S_yntax", syntax));
+        formulaPanel.Children.Add(syntax);
+        formulaPanel.Children.Add(ParameterLabel("_Formula", formula));
+        formulaPanel.Children.Add(formula);
+        formulaPanel.Children.Add(Note("Return crAscendingOrder, crDescendingOrder or crOriginalOrder. The formula can use parameters."));
+
+        void LayoutRows()
+        {
+            rowsPanel.Children.Clear();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                string number = (i + 1).ToString(CultureInfo.InvariantCulture);
+                Named(row.Name, "Name of group " + number, id + "Name" + number);
+                Named(row.Operator, "Condition of group " + number, id + "Operator" + number);
+                Named(row.Value, "Value of group " + number, id + "Value" + number);
+                Named(row.To, "Last value of group " + number, id + "To" + number);
+                Named(row.Up, "Move group " + number + " up", id + "Up" + number);
+                Named(row.Down, "Move group " + number + " down", id + "Down" + number);
+                Named(row.Remove, "Remove group " + number, id + "Remove" + number);
+                row.Up.IsEnabled = i > 0;
+                row.Down.IsEnabled = i < rows.Count - 1;
+                rowsPanel.Children.Add(row.Panel);
+            }
+        }
+        NamedGroupRow AddRow(TemplateNamedGroup named)
+        {
+            var row = new NamedGroupRow();
+            row.Name.Text = named.Name;
+            row.Value.Text = named.Value;
+            row.To.Text = named.To ?? "";
+            foreach (string code in group.NamedGroupOperators ?? Array.Empty<string>())
+                row.Operator.Items.Add(new ComboBoxItem { Content = GroupComparisons.TryGetValue(code, out string? text) ? text : code, Tag = code });
+            row.Operator.SelectedItem = row.Operator.Items.Cast<ComboBoxItem>().FirstOrDefault(i => Equals(i.Tag, named.Operator));
+            var star = new GridLength(1, GridUnitType.Star);
+            foreach (var width in new[] { star, new GridLength(170), star, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
+                row.Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+            UIElement[] cells = { row.Name, row.Operator, row.Value, row.To, row.Up, row.Down, row.Remove };
+            for (int c = 0; c < cells.Length; c++) { Grid.SetColumn(cells[c], c); row.Panel.Children.Add(cells[c]); }
+            void ShowRange()
+            {
+                bool range = row.Comparison == "Between";
+                row.To.Visibility = range ? Visibility.Visible : Visibility.Collapsed;
+                row.Panel.ColumnDefinitions[3].Width = range ? star : GridLength.Auto;
+                row.Value.AcceptsReturn = row.Comparison == "Formula";
+                row.Value.ToolTip = row.Comparison switch { "OneOf" => "Separate the values with semicolons, for example North; South", "Formula" => "A condition on {" + group.Field + "}", _ => null };
+            }
+            row.Operator.SelectionChanged += (_, _) => { status(""); ShowRange(); };
+            foreach (var box in new[] { row.Name, row.Value, row.To }) box.TextChanged += (_, _) => status("");
+            ShowRange();
+            row.Up.Click += (_, _) => Move(row, -1, row.Up);
+            row.Down.Click += (_, _) => Move(row, 1, row.Down);
+            row.Remove.Click += (_, _) =>
+            {
+                int index = rows.IndexOf(row);
+                rows.RemoveAt(index);
+                LayoutRows();
+                status("");
+                if (rows.Count == 0) add.Focus();
+                else rows[Math.Min(index, rows.Count - 1)].Name.Focus();
+            };
+            rows.Add(row);
+            return row;
+        }
+        void Move(NamedGroupRow row, int step, Button focus)
+        {
+            int index = rows.IndexOf(row);
+            if (index + step < 0 || index + step >= rows.Count) return;
+            rows.RemoveAt(index);
+            rows.Insert(index + step, row);
+            LayoutRows();
+            status("");
+            if (focus.IsEnabled) focus.Focus();
+            else row.Name.Focus();
+        }
+        void ShowChoice()
+        {
+            string order = Chosen(choice);
+            specified.Visibility = order == "Specified" ? Visibility.Visible : Visibility.Collapsed;
+            formulaPanel.Visibility = order == "Formula" ? Visibility.Visible : Visibility.Collapsed;
+            othersName.Visibility = othersNameLabel.Visibility = Chosen(others) == "Together" ? Visibility.Visible : Visibility.Collapsed;
+            if (order == "Specified" && rows.Count == 0) { AddRow(new TemplateNamedGroup()); LayoutRows(); }
+        }
+        foreach (var named in details.Named ?? Array.Empty<TemplateNamedGroup>()) AddRow(named);
+        LayoutRows();
+        add.Click += (_, _) => { var row = AddRow(new TemplateNamedGroup()); LayoutRows(); status(""); row.Name.Focus(); };
+        choice.SelectionChanged += (_, _) => { status(""); ShowChoice(); };
+        others.SelectionChanged += (_, _) => { status(""); ShowChoice(); };
+        othersName.TextChanged += (_, _) => status("");
+        formula.TextChanged += (_, _) => status("");
+        syntax.SelectionChanged += (_, _) => status("");
+        ShowChoice();
+
+        ok.Click += (_, _) =>
+        {
+            string order = Chosen(choice);
+            if (order == stored && details.Named == null && details.Formula == null) { window.DialogResult = false; return; }
+            if (RootLayout.Revision != revision || ParameterScope != scope) { status("The report changed. Close the dialog and try again."); return; }
+            var change = new TemplateGroupOrderChange { Scope = scope, Group = group.Id, Order = order };
+            if (order == "Specified")
+                change.Details = new TemplateGroupOrderDetails
+                {
+                    Named = rows.Select(r => new TemplateNamedGroup { Name = r.Name.Text, Operator = r.Comparison, Value = r.Value.Text, To = r.Comparison == "Between" ? r.To.Text : null }).ToArray(),
+                    // A choice that has no group for the others keeps the stored name.
+                    Others = Chosen(others), OthersName = Chosen(others) == "Together" ? othersName.Text : null
+                };
+            else if (order == "Formula")
+                change.Details = new TemplateGroupOrderDetails { Formula = formula.Text, Syntax = syntax.SelectedItem as string ?? "Crystal" };
+            if (setGroupOrder(change) is string error) { status(error); choice.Focus(); return; }
+            window.DialogResult = true;
+        };
+        window.ContentRendered += (_, _) => choice.Focus();
+        window.ShowDialog();
+        changeGroupOrder.Focus();
+    }
+}

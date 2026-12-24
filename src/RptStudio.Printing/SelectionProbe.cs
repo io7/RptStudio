@@ -38,7 +38,37 @@ internal static class SelectionProbe
             ? report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList()
             : [];
         var (selected, formulaValues) = await SelectedRowsAsync(rdl, data, parms, formulaGroups);
-        return TableJoiner.AddGroupRuns(report, TableJoiner.AddTopNRanks(report, data, selected), selected, formulaValues);
+        return TableJoiner.AddGroupRuns(report, AddRanks(report, data, selected), selected, formulaValues);
+    }
+
+    // Two groups in a specified order can have one name. Their ranks and values tell them apart for a top N inside them.
+    private static DataTable AddRanks(ReportDefinition report, DataTable data, ISet<int>? selected)
+    {
+        var named = report.Groups.Select((g, i) => (Index: i, Group: g, Named: PrintGroupOrders.For(g))).Where(g => g.Named != null).ToArray();
+        if (named.Length == 0 || !report.Groups.Any(g => g.TopN is not null)) return TableJoiner.AddTopNRanks(report, data, selected);
+        var keyed = data.Copy();
+        var added = new List<string>();
+        try
+        {
+            foreach (var (index, group, order) in named)
+            {
+                if (data.Columns[order!.Rank] is not { } rank || data.Columns[order.Value ?? group.FieldName] is not { } value) continue;
+                string key = $"RptStudioGroup{index + 1}Key";
+                while (keyed.Columns.Contains(key)) key += "_";
+                keyed.Columns.Add(key, typeof(string));
+                added.Add(key);
+                for (int r = 0; r < data.Rows.Count; r++)
+                    keyed.Rows[r][key] = data.Rows[r][rank] + "\u001e" + GroupSelection.FormatKeyPart(data.Rows[r][value], order.Condition);
+                report.Groups[index] = PrintGroupOrders.Copy(group, "", key, group.SortOrder);
+            }
+            var ranked = TableJoiner.AddTopNRanks(report, keyed, selected);
+            foreach (string key in added) ranked.Columns.Remove(key);
+            return ranked;
+        }
+        finally
+        {
+            foreach (var (index, group, _) in named) report.Groups[index] = group;
+        }
     }
 
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>

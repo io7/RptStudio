@@ -75,15 +75,21 @@ internal static class PrintGroupSelection
         bool hasUnboundLinkParam = parms == null && !string.IsNullOrWhiteSpace(report.RecordSelectionFormula) &&
             report.RecordSelectionFormula.Contains("{?", StringComparison.Ordinal);
 
-        var groupColumns = new DataColumn?[report.Groups.Count];
+        DataColumn?[] groupColumns = new DataColumn?[report.Groups.Count], rankColumns = new DataColumn?[report.Groups.Count];
         var groupLevelByField = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < report.Groups.Count; i++)
         {
             var g = report.Groups[i];
-            GroupSelection.Name(groupLevelByField, g.TableName, g.FieldName, i);
+            // Formulas name a group in specified order by its own field.
+            var named = PrintGroupOrders.For(g);
+            GroupSelection.Name(groupLevelByField, named == null ? g.TableName : "", named?.Field ?? g.FieldName, i);
             // The rows can have a column with the name of the formula. It is another field.
             if (!g.FieldName.StartsWith('@'))
                 groupColumns[i] = (g.TableName.Length == 0 ? null : PrintData.FindColumn(data, g.TableName + "." + g.FieldName)) ?? PrintData.FindColumn(data, g.FieldName);
+            if (named == null) continue;
+            rankColumns[i] = data.Columns[named.Rank];
+            // Two numbers can print the same name.
+            if (named.Value != null) groupColumns[i] = data.Columns[named.Value];
         }
         if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField) is not { } selection) return data;
 
@@ -127,7 +133,9 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    string part = GroupSelection.FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
+                    string part = GroupSelection.FormatKeyPart(data.Rows[r][groupColumns[lvl]!], PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
+                    // Another value can have the text of a named group's name.
+                    if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;
                     prefix = lvl == 0 ? part : prefix + "\u001f" + part;
                 }
                 keys[lvl] = prefix;

@@ -404,6 +404,17 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .running-total-formula { display: grid; gap: 6px; padding-left: 12px; border-left: 2px solid var(--vscode-input-border, var(--dialog-edge)); }
 .running-total-formula[hidden] { display: none; }
 .running-total-formula textarea { resize: vertical; font-family: var(--vscode-editor-font-family, monospace); }
+.format-dialog.group-order-dialog { width: min(48rem, calc(100vw - 24px)); }
+.group-order-dialog .parameter-values table { margin-top: 6px; }
+.group-order-dialog .parameter-values td:nth-child(1) { width: 26%; }
+.group-order-dialog .parameter-values td:nth-child(3) { width: 38%; }
+.group-order-dialog .parameter-values :is(input, select, textarea) { width: 100%; }
+.group-order-value { display: flex; align-items: center; gap: 6px; }
+.group-order-value > :is(input, textarea) { flex: 1 1 0; min-width: 0; }
+.group-order-value textarea { font-family: var(--vscode-editor-font-family, monospace); }
+.group-order-formula { display: grid; gap: 9px; }
+.group-order-formula textarea { font-family: var(--vscode-editor-font-family, monospace); }
+.group-order-name { margin: 0; padding-left: 12px; overflow-wrap: anywhere; }
 .format-dialog.align-dialog { width: min(26rem, calc(100vw - 24px)); }
 .format-dialog.parameter-dialog { width: min(46rem, calc(100vw - 24px)); }
 .format-dialog.parameter-rename, .format-dialog.parameter-confirm { width: min(27rem, calc(100vw - 24px)); }
@@ -439,4 +450,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
   .parameter-values th:last-child { display: none; }
   .parameter-values td:last-child { grid-column: 1 / -1; width: auto; text-align: end; }
   .parameter-values tr + tr { margin-top: 6px; border-top: 1px solid var(--dialog-edge); padding-top: 6px; }
+  .group-order-dialog .parameter-values td:nth-child(1) { width: auto; }
+  .group-order-dialog .parameter-values td:nth-child(3) { width: auto; grid-column: 1 / -1; }
+  .group-order-dialog .parameter-values th:nth-child(3) { display: none; }
 }

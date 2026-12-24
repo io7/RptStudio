@@ -124,7 +124,7 @@ internal sealed class NativeFormula
 
     // Special fields without braces, such as RecordNumber, also enter the dependency list,
     // under a localized display name. They can be kept, but not added.
-    private static readonly HashSet<string> SpecialFields = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> SpecialFields = new(StringComparer.OrdinalIgnoreCase)
     {
         "pagenumber", "pagenofm", "totalpagecount", "recordnumber", "groupnumber", "groupname", "groupselection",
         "recordselection", "printdate", "printtime", "datadate", "datatime", "modificationdate", "modificationtime",

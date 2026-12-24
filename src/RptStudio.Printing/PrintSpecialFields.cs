@@ -90,6 +90,10 @@ internal sealed class PrintSpecialFields : IDisposable
             section.Objects.OfType<FieldObject>().Count(f => f.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)) > 1;
 
         bool Renamed(string source) => shared.Contains(source) || Value(source, layout, printed, null) != null || IsGroupNumber(source);
+        // A text names a group that keeps its own number or date as an ordinary group does (see PrintGroupOrders.Caption).
+        var captions = report.Groups.Select((g, i) => (Group: g, Number: i + 1)).Where(g => PrintGroupOrders.For(g.Group)?.Own != null)
+            .SelectMany(g => new[] { $"Group #{g.Number} Name", $"Group #{g.Number}" }.Select(n => KeyValuePair.Create(n, PrintGroupOrders.Caption(g.Group))))
+            .ToDictionary(StringComparer.OrdinalIgnoreCase);
         // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.
         foreach (var section in report.Sections)
             for (int i = 0; i < section.Objects.Count; i++)
@@ -101,8 +105,13 @@ internal sealed class PrintSpecialFields : IDisposable
                 bool Fits() => fits ??= !ReferenceEquals(LinesByFont(converter, text).FirstOrDefault(), text);
                 var renamed = PrintRunningTotalNames.RenameFields(text, LongestName, source =>
                 {
-                    if (!Renamed(source)) return null;
+                    // A text with nothing but the name takes the format of its box. The converter looks for the fields of a page band,
+                    // so PrintGroupOrders.Rewrite names the groups in those.
+                    string? caption = section.Type is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.Details &&
+                        text.Text.Length > source.Length + 2 ? captions.GetValueOrDefault(source.Trim()) : null;
+                    if (caption == null && !Renamed(source)) return null;
                     if (names.TryGetValue(source, out string? known)) return known;
+                    if (caption != null) return names[source] = "@" + Add(report, source, caption, NameInText(source, Fits()), records: true);
                     string? format = IsDate(source) ? StoredFormats(text, report)(source) : null;
                     return names[source] = "@" + Add(report, source, Value(source, layout, printed, format) ??
                         (format == null ? null : Formatted("Globals!ExecutionTime", format)), NameInText(source, Fits()));
@@ -182,7 +191,7 @@ internal sealed class PrintSpecialFields : IDisposable
 
     private string NextValue() => prefix + aliases.Count.ToString(CultureInfo.InvariantCulture) + "_";
 
-    private string Add(ReportDefinition report, string source, string? expression, string? name = null)
+    private string Add(ReportDefinition report, string source, string? expression, string? name = null, bool records = false)
     {
         string value = NextValue();
         name ??= value;
@@ -195,7 +204,7 @@ internal sealed class PrintSpecialFields : IDisposable
         var field = new FormulaField { Name = name, FormulaText = counts ? "Record Number" : "\"" + value + "\"" };
         report.Fields.Add(field);
         fields.Add((report, field));
-        aliases.Add(new(name, value, expression, counts, counted));
+        aliases.Add(new(name, value, expression, counts || records, counted));
         return name;
     }
 
@@ -236,7 +245,7 @@ internal sealed class PrintSpecialFields : IDisposable
                 text.Value = text.Value == "=" + field || text.Value == "=" + literal ? "=" + expression
                     : text.Value.Replace(field, expression, StringComparison.Ordinal).Replace(literal, expression, StringComparison.Ordinal);
             }
-        // The copy of a row for an empty result has no record or group to count. The converter leaves its number out.
+        // The copy of a row for an empty result has no record or group to count or to name. The converter leaves it out.
         foreach (var box in doc.Descendants(ns + "Textbox").Where(b => (string?)b.Attribute("Name") is { } name && counters.Contains(name)))
             box.SetElementValue(ns + "Value", "");
         return doc.ToString(SaveOptions.DisableFormatting);

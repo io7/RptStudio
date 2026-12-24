@@ -350,11 +350,12 @@ internal sealed partial class GroupDrawingPrint
         foreach (var tableGroup in tableGroups)
         {
             var expressions = tableGroup.Element(ns + "Grouping")?.Element(ns + "GroupExpressions");
-            string? key = Only(expressions?.Elements(ns + "GroupExpression"))?.Value;
-            if (key is null || !key.StartsWith("=Fields!", StringComparison.Ordinal) || !key.EndsWith(".Value", StringComparison.Ordinal)
-                || key.Length <= 14 || !key[8..^6].All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            var parts = expressions?.Elements(ns + "GroupExpression").Select(e => e.Value).ToArray() ?? [];
+            if (parts.Length == 0 || parts.Any(key => !key.StartsWith("=Fields!", StringComparison.Ordinal) || !key.EndsWith(".Value", StringComparison.Ordinal)
+                || key.Length <= 14 || !key[8..^6].All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
                 break;
-            keys.Add(key[1..]);
+            // A group that is not one of the named ones has its rank and its value.
+            keys.Add(GroupValues(parts.Select(key => key[1..])));
         }
 
         // A group header that repeats prints at the top of every page its group continues on,

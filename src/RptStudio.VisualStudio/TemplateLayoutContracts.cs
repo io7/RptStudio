@@ -88,6 +88,9 @@ internal sealed class TemplateGroup
     [DataMember] public string? Interval { get; set; }
     [DataMember] public string[]? Intervals { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
+    [DataMember] public bool CanSetOrder { get; set; }
+    [DataMember] public string[]? NamedGroupOperators { get; set; }
+    [DataMember] public TemplateGroupOrderDetails? OrderDetails { get; set; }
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
     [DataMember] public int Level { get; set; }

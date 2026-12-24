@@ -23,6 +23,9 @@ internal static class GroupSelectionPreview
         var used = groups.Take(selection.TargetLevel + 1).ToArray();
         if (used.FirstOrDefault(g => g.Field.StartsWith('@') && g.Original) is { Field: { } original })
             throw Unavailable($"the group on {original} follows the order of the records");
+        // The records of a named group are chosen by its conditions, not by the value of the field.
+        if (used.Where((_, i) => i < layout.Groups.Count && layout.Groups[i].OrderDetails?.Conditions != null).Select(g => g.Field).FirstOrDefault() is { } named)
+            throw Unavailable($"the group on {named} is in specified order");
 
         var own = rows.Select(row => row.ValueKind != JsonValueKind.Object ? throw new ArgumentException("Every preview row must be a JSON object.")
             : row.EnumerateObject().Where(field => IsAnswer(field.Name, layout)).ToArray()).ToArray();

@@ -742,6 +742,39 @@ test('group order edits survive backup and native save, and support undo back to
   await doc.save(uri, true);
   assert.equal((await Report.open(uri)).layout.groups[0].order, 'Descending');
 });
+test('named groups and an order formula are one undo step each and keep the pending edits', async t => {
+  const {uri} = await fixture(t);
+  const original = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/TransitTime.rpt'));
+  await fs.writeFile(uri.fsPath, original);
+  const doc = await Report.open(uri);
+  const field = () => doc.layout.sections.flatMap(s => s.objects).find(o => o.name === 'DetShipId');
+  const group = doc.layout.groups[0].id, {id} = field(), bounds = twips(field().bounds), moved = {...bounds, left:bounds.left + 20};
+  doc.change([{group:'bounds', id, value:moved}], doc.epoch);
+  const named = [{name:'Slow', operator:'GreaterOrEqual', value:'5'}, {name:'Quick', operator:'Between', value:'0', to:'2'}];
+  const change = {scope:'', group, order:'Specified', details:{named, others:'Together', othersName:'Others'}};
+  await assert.rejects(doc.setGroupOrder({...change, details:{...change.details, named:[{...named[0], value:'five'}]}}, doc.epoch),
+    /Enter a number for the group "Slow"/);
+  const step = await doc.setGroupOrder(change, doc.epoch);
+  assert.deepEqual(step.selection, {scope:'', id:group});
+  const details = () => doc.layout.groups[0].orderDetails;
+  assert.deepEqual(details(), {named:[{...named[0], value:'5.00'}, {...named[1], value:'0.00', to:'2.00'}], others:'Together', othersName:'Others'});
+  assert.deepEqual(twips(field().bounds), moved);
+  // The radio buttons belong to the two ordinary orders.
+  assert.throws(() => doc.change([{group:'groupOrders', id:group, value:'Descending'}], doc.epoch), /Unknown report edit target/);
+  assert.ok(await doc.setGroupOrder({...change, details:details()}, doc.epoch) === undefined, 'The same named groups made an undo step');
+  await step.undo();
+  assert.equal(doc.layout.groups[0].order, 'Ascending');
+  assert.deepEqual(doc.edits.bounds[id], moved);
+  await step.redo();
+  await doc.setGroupOrder({scope:'', group, order:'Formula', details:{formula:'crDescendingOrder', syntax:'Crystal'}}, doc.epoch);
+  // The records before the field grew, so it has another ID now.
+  doc.change([{group:'bounds', id:field().id, value:bounds}], doc.epoch);
+  const back = await doc.setGroupOrder({scope:'', group, order:'Ascending'}, doc.epoch);
+  assert.deepEqual([doc.layout.groups[0].order, details(), twips(field().bounds)], ['Ascending', undefined, bounds]);
+  await back.undo();
+  await doc.save(uri, true);
+  assert.deepEqual((await Report.open(uri)).layout.groups[0].orderDetails, {formula:'crDescendingOrder', syntax:'Crystal'});
+});
 test('calendar interval edits validate the selected group and survive undo, backup and native save', async t => {
   const {uri} = await fixture(t);
   const source = await fs.readFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/CarrierScorecard.rpt'));

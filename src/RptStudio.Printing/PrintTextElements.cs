@@ -152,7 +152,7 @@ internal sealed class PrintTextElements
                 if (shadowed.TryGetValue(RdlConverter.SubreportRdlName("", field.ColumnName), out var column))
                     fields.TryAdd(field.TableName + "." + field.ColumnName, column);
         var parameters = ParameterNames(null, report);
-        var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupOrders.Caption(g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
         foreach (var (name, elements) in names)
         {

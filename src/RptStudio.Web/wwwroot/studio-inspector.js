@@ -5,7 +5,7 @@ export function createInspector({
   previewSummaries, canvasItems, outlineItems, sectionsByObject, objectList,
   boundsOf, isDiagonal, currentText, formatCaption, drawingRefusal,
   design, post, read, setDocument, operation, renderReport, updateActions, updateSave, notify,
-  setCaption, editSubreport, openFormat, openSubreportLinks
+  setCaption, editSubreport, openFormat, openSubreportLinks, openGroupOrder, groupOrderText
 }) {
   function addGridInspector(obj, properties) {
     const values = grids.get(obj.id) ?? obj.crossTab.options;
@@ -350,8 +350,9 @@ export function createInspector({
       properties.append(label, interval);
     } else if (group.interval) properties.append(element("p", "Interval · " + group.interval));
     if (!group.canEditOrder) {
-      const order = {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
-      properties.append(element("p", "Group order (read-only): " + order));
+      properties.append(element("p", (group.canSetOrder ? "Group order: " : "Group order (read-only): ") + groupOrderText(group)));
+      for (const named of group.order === "Specified" ? group.orderDetails?.named ?? [] : [])
+        properties.append(element("p", named.name, "group-order-name"));
     } else {
       const panel = element("fieldset", undefined, "group-order");
       panel.append(element("legend", "Group order"));
@@ -370,6 +371,14 @@ export function createInspector({
         panel.append(label);
       }
       properties.append(panel);
+    }
+    if (group.canSetOrder) {
+      const change = element("button", "Specified order or formula…");
+      change.type = "button";
+      change.id = "group-order-change";
+      change.disabled = state.preview;
+      change.onclick = () => openGroupOrder(group);
+      properties.append(change);
     }
     if ((group.canAddSummary || layout.canSummarizeReport && layout.summaryFunctions.length) && editorHost?.insertSummary && !state.preview)
       addGroupSummary(properties, group);

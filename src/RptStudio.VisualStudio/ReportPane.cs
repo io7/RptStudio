@@ -41,7 +41,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, CaptureRevision, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertCrossTab, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, SetGroupOrder, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -415,6 +415,15 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, runningTotalChange: change),
             keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
             reportError: message => error = message, skipIfUnchanged: true);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
+    private string? SetGroupOrder(TemplateGroupOrderChange change)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, groupOrder: change),
+            null, selectGroup: change.Group, focusOutline: false, reportError: message => error = message, skipIfUnchanged: true);
         return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
     }
 

@@ -77,6 +77,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         string Rewrite(ReportDefinition definition, string rdl, string scope)
         {
             var layout = scopeFor(definition);
+            rdl = PrintGroupOrders.Rewrite(definition, rdl);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated, formats);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
@@ -167,6 +168,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             PrintRunningTotalNames.Bind(child, childNames);
             totalNames[child] = childNames;
         }
+        PrintGroupOrders.BindFormulas(printModel);
         PrintFieldNames.Choose(printModel, report);
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
@@ -247,7 +249,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
-                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null) && child.Fields.OfType<ParameterField>().Any())
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
                         totals, warnings);

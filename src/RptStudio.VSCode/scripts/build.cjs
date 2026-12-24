@@ -13,6 +13,7 @@ for (const name of ['index.html', 'studio.js', 'studio.css']) {
 const bundle = path.join(media, 'studio.js');
 const wwwroot = path.join(root, 'src/RptStudio.Web/wwwroot');
 const componentImport = 'import {createFormulaComponents} from "./formula-components.js";';
+const dialogImport = 'import {parameterNode, parameterButton, parameterLabel, parameterModal} from "./parameter-fields.js";';
 const readWebModule = name => fs.readFileSync(path.join(wwwroot, name), 'utf8');
 const bundledImports = [
   [componentImport, () => readWebModule('formula-components.js')],
@@ -21,6 +22,7 @@ const bundledImports = [
   ['import {drawingRefusal} from "./drawing-rules.js";', () => readWebModule('drawing-rules.js')],
   ['import {groupDatabaseFields} from "./database-fields.js";', () => readWebModule('database-fields.js')],
   ['import {showParameterFields, showNewRunningTotal, showRunningTotalFields} from "./parameter-fields.js";', () => readWebModule('parameter-fields.js')],
+  ['import {showGroupOrder, groupOrderText} from "./group-order.js";', () => readWebModule('group-order.js').replace(dialogImport, '')],
   ['import {showFormatEditor} from "./format-editor.js";', () => readWebModule('format-editor.js').replace(componentImport, '')],
   ['import {createWebHistory} from "./studio-history.js";', () => readWebModule('studio-history.js')],
   ['import {createTextEditor} from "./studio-text-edit.js";', () => readWebModule('studio-text-edit.js')],
