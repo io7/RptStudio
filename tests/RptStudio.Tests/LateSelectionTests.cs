@@ -61,16 +61,17 @@ public sealed class LateSelectionTests
 
     // The converter leaves out a selection that compares nothing, so the print has every record.
     [Theory]
-    [InlineData("NumberVar g := {sales.amount}; g > 25", false)]
-    [InlineData("Global BooleanVar g := {@Large}; g", true)]
-    public async Task ASelectionWithAGlobalVariableIsNamedOnlyWhenItIsLost(string selection, bool lost)
+    [InlineData("NumberVar g := {sales.amount}; g > 25", "30.00", false)]
+    [InlineData("StringVar g := \"A\" + \"*\"; {sales.city} Like g", "30.00 10.00", false)]
+    [InlineData("Global BooleanVar g := {@Large}; g", "30.00 10.00 20.00", true)]
+    public async Task ASelectionWithAGlobalVariableIsNamedOnlyWhenItIsLost(string selection, string expected, bool lost)
     {
         byte[] report = ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]);
         report = Open(report).SetScript(new("", "Large", "Crystal", "Boolean", "{sales.amount} > 25") { Kind = "Formula field" });
         report = Script(report, Open(report).Layout.Scripts.Single(s => s.Kind == "Record selection").Name, selection, "Record selection");
         report = Open(report).InsertControl(new("", Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Value", new(0, 0, 1500, 240)) { Binding = "sales.amount" });
         var print = await Print(report);
-        Assert.Equal(lost ? "30.00 10.00 20.00" : "30.00", print.Text);
+        Assert.Equal(expected, print.Text);
         Assert.Equal(lost, print.Warnings.Any(w => w.StartsWith("The record selection reads the global variable g.", StringComparison.Ordinal)));
     }
 
@@ -105,9 +106,38 @@ public sealed class LateSelectionTests
         if (text.Contains(" x := {") || text.Contains("Array") || text.Contains("Else ")) Assert.Equal(kind == "Record selection" ? "A 30.00" : "A 30.00 10.00", print.Text);
     }
 
+    // The converter makes a filter of a Boolean column alone too, but not of a formula.
+    [Theory]
+    [InlineData("Global BooleanVar g := {sales.active}; g", false)]
+    [InlineData("Global BooleanVar g := {sales.active}; Not g", false)]
+    [InlineData("Global BooleanVar g := {@active}; g", true)]
+    [InlineData("Global BooleanVar g := {sales.city}; g", true)]
+    public void ABooleanColumnIsASelection(string selection, bool lost)
+    {
+        byte[] file = Report("Record selection", "{sales.amount} > 25");
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;
+        if (!selection.Contains('@')) report.Fields.Add(new Majorsilence.Crystal.Model.Fields.DatabaseField { Name = "sales.active", TableName = "sales", ColumnName = "active", DataType = "Boolean" });
+        var layout = Open(file).Layout;
+        layout = layout with { Selections = layout.Selections with { Record = selection } };
+        Assert.Equal(lost, PrintLateSelections.Warnings(report, layout, savedSelection: false).Any());
+    }
+
+    // The print joins the two selections, and a variable in one of them then loses both.
+    [Fact]
+    public void ASavedDataSelectionBesideOneWithAVariableIsNamed()
+    {
+        byte[] file = Report("Record selection", "NumberVar g := {sales.amount}; g > 25");
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;
+        var layout = Open(file).Layout;
+        layout = layout with { Scripts = [new(-1, "Saved", "Saved data selection", "Crystal", "Boolean", "{sales.city} = \"A\""), .. layout.Scripts] };
+        Assert.Empty(PrintLateSelections.Warnings(report, layout, savedSelection: false));
+        Assert.Contains("The record selection reads the global variable g.", Assert.Single(PrintLateSelections.Warnings(report, layout, savedSelection: true)));
+    }
+
     // The same in Basic syntax.
     [Theory]
     [InlineData("Global t As String\nIf {sales.city} = \"A\" Then t = \"yes\"\nformula = Length(t) * 10", true)]
+    [InlineData("Global t As _\n  String\nIf {sales.city} = \"A\" Then t = \"yes\"\nformula = Length(t) * 10", true)]
     [InlineData("Global t As String\nt = \"yes\"\nformula = Length(t) * 10", false)]
     [InlineData("Global n As Number\nn = {sales.amount}\nformula = n", false)]
     public async Task ABasicFormulaIsReadToo(string text, bool late)

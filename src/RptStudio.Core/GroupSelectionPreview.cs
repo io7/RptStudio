@@ -71,7 +71,7 @@ internal static class GroupSelectionPreview
         foreach (var answers in own.DistinctBy(row => string.Join('\n', row.Select(a => a.Name + (a.Value.ValueKind == JsonValueKind.Null)))))
         {
             var all = new Dictionary<string, JsonElement>(parameters ?? new Dictionary<string, JsonElement>(), StringComparer.OrdinalIgnoreCase);
-            foreach (var answer in answers) all[answer.Name] = answer.Value;
+            foreach (var answer in answers) all.TryAdd(answer.Name, answer.Value);
             RecordFormulas.RequireSelectionAnswers(JsonSerializer.SerializeToElement(all), prompts);
         }
     }

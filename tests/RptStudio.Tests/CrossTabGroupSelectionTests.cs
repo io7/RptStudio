@@ -119,14 +119,15 @@ public sealed class CrossTabGroupSelectionTests
         Assert.Equal(rows[..2], GroupSelectionPreview.Filter(rows, layout, PrintClock.Read(default, null), null));
     }
 
-    [Fact]
-    public async Task ARowCanAnswerAParameterForItself()
+    [Theory]
+    [InlineData("20")]
+    [InlineData("null")]
+    public async Task TheGeneralAnswerGoesBeforeTheOneThatARowHas(string own)
     {
         byte[] report = Report("Sum({sales.amount}, {sales.city}) > {?Least}");
-        // Moss asks for more than 20, the others for more than 100.
-        string data = Data().Replace("\"sales.city\":\"Moss\"", "\"?Least\":20,\"sales.city\":\"Moss\"");
-        Assert.Equal(["North 150.00 150.00", "Total 150.00 150.00"], Preview(report, data));
-        Assert.Contains("North 150.00 150.00 Total 150.00 150.00", await Print(report, data));
+        string data = Data().Replace("\"sales.city\":\"Moss\"", $"\"?Least\":{own},\"sales.city\":\"Moss\"");
+        Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(report, data));
+        Assert.Contains("North 120.00 120.00 Total 120.00 120.00", await Print(report, data));
     }
 
     [Fact]

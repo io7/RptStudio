@@ -71,7 +71,7 @@ internal sealed class GroupSelection
         internal IReadOnlyList<string> Parameters { get; init; } = [];
         /// <summary>The answers of the prompts by name, without the question mark. A later one replaces an earlier one.</summary>
         internal IReadOnlyList<KeyValuePair<string, object?>> Answers { get; init; } = [];
-        /// <summary>The answers that a record has itself, beside those in a column "?Name". They replace the general ones.</summary>
+        /// <summary>The answers that a record has itself. A general one goes first.</summary>
         internal Func<int, IEnumerable<KeyValuePair<string, object?>>>? RowAnswers { get; init; }
         internal ReportLayout? Layout { get; init; }
         internal string RecordSelection { get; init; } = "";
@@ -118,9 +118,7 @@ internal sealed class GroupSelection
             }
 
             foreach (var (name, value) in input.Answers) values["?" + name] = NormalizeValue(value);
-            foreach (string name in input.Parameters)
-                if (data.Columns["?" + name] is { } answer && !row.IsNull(answer)) values["?" + name] = NormalizeValue(row[answer]);
-            foreach (var (name, value) in input.RowAnswers?.Invoke(index) ?? []) values["?" + name] = NormalizeValue(value);
+            foreach (var (name, value) in input.RowAnswers?.Invoke(index) ?? []) values.TryAdd("?" + name, NormalizeValue(value));
             return values;
         }
 
