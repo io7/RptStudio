@@ -21,10 +21,6 @@ internal static class GroupSelectionPreview
             throw Unavailable("it uses the number or the name of a group");
 
         var used = groups.Take(selection.TargetLevel + 1).ToArray();
-        // The preview does not calculate an order formula. The records make other groups in original order.
-        if (used.Where((_, i) => i < layout.Groups.Count && layout.Groups[i].OrderDetails?.Formula?.Contains("crOriginalOrder", StringComparison.OrdinalIgnoreCase) == true)
-            .Select(g => g.Field).FirstOrDefault() is { } ordered)
-            throw Unavailable($"a formula sets the order of the group on {ordered}");
         // The records of a named group are chosen by its conditions, not by the value of the field.
         if (used.Where((_, i) => i < layout.Groups.Count && layout.Groups[i].OrderDetails?.Conditions != null).Select(g => g.Field).FirstOrDefault() is { } named)
             throw Unavailable($"the group on {named} is in specified order");
@@ -36,6 +32,15 @@ internal static class GroupSelectionPreview
         RequireAnswers(own, layout, parameters, [selection.Predicate, .. selection.ValueFields.Where(f => f.StartsWith('@')).Select(f => new ReportFormula("{" + f + "}"))]);
         foreach (string formula in formulas)
             RequireAnswers(own.Where((_, index) => !rows[index].TryGetProperty(formula, out JsonElement _)), layout, parameters, [new("{" + formula + "}")]);
+
+        // The records make other groups in original order. A formula that does not give ascending or descending can mean that.
+        for (int i = 0; i < used.Length && i < layout.Groups.Count; i++)
+            if (layout.Groups[i].OrderDetails is { Formula: { } text } order)
+            {
+                var formula = new ReportFormula(text, order.Syntax == "Basic");
+                RequireAnswers(own, layout, parameters, [formula]);
+                if (!Sorts(formula, own[0])) throw Unavailable($"a formula sets the order of the group on {used[i].Field}");
+            }
 
         var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout);
         var columns = used.Select(g => g.Field.StartsWith('@') ? table.Columns[g.Field] : GroupSelection.FindColumn(table, g.Field)).ToArray();
@@ -66,6 +71,17 @@ internal static class GroupSelectionPreview
             RowAnswers = index => own[index].Select(p => KeyValuePair.Create(p.Name[1..], (object?)p.Value))
         }, keys);
         return kept == null ? rows : rows.Where((_, index) => kept.Contains(index)).ToArray();
+
+        bool Sorts(ReportFormula formula, JsonProperty[] first)
+        {
+            var answers = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = value;
+            foreach (var answer in first) answers.TryAdd(answer.Name, answer.Value);
+            var record = JsonSerializer.SerializeToElement(answers);
+            var result = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(record) ?? record], layout.Formulas, [new("order", formula)], clock, false,
+                parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];
+            return result is { Error: null, Value.ValueKind: JsonValueKind.Number } && result.Value.GetDouble() is 0 or 1;
+        }
 
         static ArgumentException Unavailable(string reason) =>
             new($"The preview cannot apply the group selection: {reason}. Print the report to see this cross-tab.");

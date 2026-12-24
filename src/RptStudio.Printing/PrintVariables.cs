@@ -847,7 +847,7 @@ internal sealed partial class PrintVariables
                     expression += empty || breakAfter == null ? " & \"0|\"" : $" & IIf({breakAfter}, \"1|\", \"0|\")";
                     expression += empty || groupBreakStart == null ? " & \"0|\"" : $" & CStr({groupBreakStart}) & \"|\"";
                 }
-                if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
+                if (needsRecord) expression += empty ? " & \"0|\"" : $" & CStr({RecordCount(cell)}) & \"|\"";
                 foreach (var input in inputs)
                 {
                     if (input.Constant != null) continue;
@@ -926,7 +926,7 @@ internal sealed partial class PrintVariables
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
 
-            var inputs = new List<object> { "RowNumber(Nothing)", "(RowNumber(Nothing) = 1)", "(RowNumber(Nothing) = CountRows(\"DataSet1\"))" };
+            var inputs = new List<object> { "RowNumber(Nothing)", "(RowNumber(Nothing) = 1)", $"(RowNumber(Nothing) = {RecordCount(box)})" };
             inputs.Add(formula.Check.Identifiers.Contains("groupnumber") ? PrintGroupNumbers.At(box) : "0");
             inputs.AddRange(formula.Check.Adjacent.Select(neighbor => AdjacentInput(formula.Scope, box, neighbor).Expression));
             PrintConditionalFormats.Plan.ApplyRecordFormat(box, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, inputs.ToArray()));
@@ -939,6 +939,10 @@ internal sealed partial class PrintVariables
             // so its final style combines this size with any page-dependent font rules.
             return rule.TextElement == null;
         }
+
+        // The rows of a table count without the records that a top or bottom N leaves out.
+        string RecordCount(XElement cell) => cell.Ancestors(ns + "Table").FirstOrDefault(t => t.Element(ns + "Filters") != null) is { } table
+            ? $"CountRows(\"{(string?)table.Attribute("Name")}\")" : "CountRows(\"DataSet1\")";
 
         Input AdjacentInput(Scope report, XElement cell, FormulaEngine.AdjacentField neighbor)
         {

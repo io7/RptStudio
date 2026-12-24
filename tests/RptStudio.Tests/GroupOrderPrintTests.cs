@@ -474,6 +474,7 @@ public sealed class GroupOrderPrintTests
         byte[] stored = Direct(Report(), 0, 2), formula = Direct(OnFormula("If {ledger.region} = 'A' Then 1 Else If {ledger.region} = 'B' Then 2 Else 3"), 0, 2);
         Assert.Equal("A 1.00 10.00 B 2.00 20.00 A 3.00 4.00 70.00 C 5.00 5.00", string.Join(" ", await Lines(stored, Rows(records))));
         Assert.Equal(expected, string.Join(" ", await Lines(Select(stored, selection), Rows(records))));
+        Assert.Equal(expected, string.Join(" ", await Lines(Select(SetOrder(Report(), "Formula", new() { Formula = "crOriginalOrder" }), selection), Rows(records))));
         Assert.Equal(expected.Replace('A', '1').Replace('B', '2').Replace('C', '3'), string.Join(" ", await Lines(Select(formula, selection.Replace("{ledger.region}", "{@Band}")), Rows(records))));
         // A linked subreport counts the records of its link: here all but the last.
         var doc = ReportDocument.Open(WithKey(Select(stored, selection)));
@@ -635,6 +636,24 @@ public sealed class GroupOrderPrintTests
             { ["rows"] = new[] { Row(1, null), Row(2, 0m), Row(3, 5m) } });
         Assert.Equal(["1.00", "2.00", "0.00"], (await Lines(report, rows))[1..]);
         static object Row(int id, decimal? amount) => new Dictionary<string, object?> { ["ledger.id"] = id, ["ledger.region"] = "South", ["ledger.amount"] = amount };
+    }
+
+    // The group footer prints the same value as the selection compares.
+    [Theory]
+    [InlineData("Average", "ledger.amount", "5", "5.00")]
+    [InlineData("Minimum", "ledger.amount", "0", "0.00")]
+    [InlineData("Count", "ledger.amount", "2", "2.00")]
+    [InlineData("DistinctCount", "ledger.amount", "2", "2.00")]
+    [InlineData("Minimum", "ledger.region", "\"\"", "")]
+    [InlineData("Maximum", "ledger.region", "\"a\"", "a")]
+    public async Task AGroupSelectionReadsANullThatTheReportConvertsAsItPrints(string function, string field, string value, string printed)
+    {
+        byte[] report = ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)]);
+        report = ReportDocument.Open(report).InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount"));
+        report = Select(ReportDocument.Open(report).InsertGroupSummary(new(":g0", field, function)), $"{function}({{{field}}}, {{ledger.id}}) = {value}");
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = new[] { Row(1, 10m, "a"), Row(1, null, null), Row(2, 20m, "c"), Row(2, 20m, "b"), Row(2, 20m, "b") } });
+        Assert.Equal($"1 10.00 {printed}".Trim(), string.Join(" ", await Lines(ConvertNulls(report), rows)));
+        static object Row(int id, decimal? amount, string? region) => new Dictionary<string, object?> { ["ledger.id"] = id, ["ledger.region"] = region, ["ledger.amount"] = amount };
     }
 
     // A report on customer.customer_id and customer.since_date with a group for each interval of the date.

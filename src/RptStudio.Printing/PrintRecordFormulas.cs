@@ -28,7 +28,7 @@ internal static class PrintRecordFormulas
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText,
-                reading?.GetValueOrDefault(scope.Layout)?.Columns);
+                ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null);
         return errors;
 
         void Reserve(long cells)
@@ -71,8 +71,8 @@ internal static class PrintRecordFormulas
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
-        // A formula that is calculated while the records are read has a column of its own. In a subreport with a
-        // parameter that column is empty until the subreport prints.
+        // In a subreport with a parameter, the column of a formula that is calculated while the records are read is empty
+        // until the subreport prints.
         bool IsRead(string field) => readColumns?.ContainsKey(field) == true;
         if (grids.SelectMany(Fields).Any(IsRead)) ReadFrom(readColumns!);
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -98,6 +98,9 @@ internal static class PrintRecordFormulas
         var selectedFields = gridKeys.Concat(groupKeys).Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The summary that ranks a group reads every record too. Its helper has the values of a formula of the report.
+        var ranking = PrintTopN.Helpers(report);
+        selectedFields.UnionWith(ranking.Keys);
         HashSet<string>? formulaAggregates = null;
         var errorColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long rowCount = tables.Sum(t => (long)t.Rows.Count);
@@ -164,7 +167,7 @@ internal static class PrintRecordFormulas
                 {
                     // The same formula may appear in Details or just a header. Carry the
                     // diagnostic with the record until its actual placement has been paginated.
-                    string message = $"{field} on row {index + 1}: {answer.Error}";
+                    string message = $"{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
                     if (UsedForEverySelectedRow(field))
                     {
                         // Group keys, sorts and summaries read every selected record before formatting.

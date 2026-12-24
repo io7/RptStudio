@@ -21,6 +21,8 @@ public sealed class CrossTabGroupSelectionTests
     {
         byte[] report = ReportDocument.CreateFromTable("sales", [new("region", TableColumnType.Text), new("city", TableColumnType.Text), new("amount", TableColumnType.Number), new("day", TableColumnType.Text)]);
         report = Open(report).SetScript(new("", "Double", "Crystal", "Number", "{sales.amount} * 2"));
+        report = Open(report).SetScript(new("", "Text", "Crystal", "String", "CStr({sales.amount}, 0)"));
+        report = Open(report).SetScript(new("", "Day", "Crystal", "Date", "CDate(2026, If {sales.amount} = 30 Then 5 Else 4, 1)"));
         report = new NativeEdit(Open(report).Layout.Revision!, SetParameter: new("", "Create", Definition: new() { Name = "Least", Type = "Number", DefaultValue = "100", Values = [new("100")] })).Apply(Open(report));
         if (inner[0] == '@')
             report = Open(report).InsertControl(new("", Open(report).Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Placed", new(0, 0, 900, 240)) { Binding = inner, BindingKind = "Formula" });
@@ -53,6 +55,10 @@ public sealed class CrossTabGroupSelectionTests
     [InlineData("Sum({@Double}, {sales.city}) >= 240", null, "North 120.00 120.00|Total 120.00 120.00")]
     [InlineData("Sum({sales.amount}, {sales.city}) > {?Least}", null, "North 120.00 120.00|Total 120.00 120.00")]
     [InlineData("Average({sales.amount}, {sales.city}) < 100 and Count({sales.amount}, {sales.region}) = 2", null, "North 30.00 30.00|South 5.00 5.00|Total 35.00 35.00")]
+    [InlineData("Maximum({sales.city}, {sales.region}) = \"Oslo\"", null, "North 150.00 150.00|Total 150.00 150.00")]
+    [InlineData("Minimum({sales.city}, {sales.region}) = \"Bergen\"", null, "South 105.00 105.00|Total 105.00 105.00")]
+    [InlineData("Maximum({@Text}, {sales.region}) = \"5\"", null, "South 105.00 105.00|Total 105.00 105.00")]
+    [InlineData("Maximum({@Day}, {sales.region}) = CDate(2026, 5, 1)", null, "North 150.00 150.00|Total 150.00 150.00")]
     // The record selection comes first, so a group has the sum of the records that are left.
     [InlineData("Sum({sales.amount}, {sales.region}) < 125", "{sales.city} <> \"Moss\"", "North 120.00 120.00|South 105.00 105.00|Total 225.00 225.00")]
     [InlineData("Sum({sales.amount}, {sales.city}) > 1000", null, "Total ")]
@@ -172,6 +178,20 @@ public sealed class CrossTabGroupSelectionTests
             .Select(r => new Dictionary<string, object> { ["sales.region"] = r.Item1, ["sales.city"] = r.Item2, ["sales.amount"] = r.Item3, ["sales.day"] = "d" }), parameters = new { Least = 100 } });
         Assert.Equal(expected.Split('|'), Preview(report, data));
         Assert.Contains(expected.Replace('|', ' '), await Print(report, data));
+    }
+
+    // The formula of the order can come to the original order through another formula and a prompt.
+    [Fact]
+    public async Task ThePreviewCalculatesWhatTheOrderFormulaGives()
+    {
+        byte[] report = Report("Sum({sales.amount}, {sales.region}) >= 100");
+        report = Open(report).SetScript(new("", "Choice", "Crystal", "Number", "If {?Least} = 100 Then crOriginalOrder Else crDescendingOrder"));
+        report = GroupOrderPrintTests.SetOrder(report, "Formula", new() { Formula = "{@Choice}" }, 0);
+        string data = JsonSerializer.Serialize(new { rows = new[] { ("North", 60), ("South", 5), ("North", 60) }
+            .Select(r => new Dictionary<string, object> { ["sales.region"] = r.Item1, ["sales.city"] = "c", ["sales.amount"] = r.Item2, ["sales.day"] = "d" }), parameters = new { Least = 100 } });
+        Assert.DoesNotContain("120.00", await Print(report, data));
+        Assert.Contains("a formula sets the order of the group on sales.region", Assert.Throws<ArgumentException>(() => Preview(report, data)).Message);
+        Assert.Equal(["North 120.00 120.00", "Total 120.00 120.00"], Preview(report, data.Replace("\"Least\":100", "\"Least\":1")));
     }
 
     [Fact]

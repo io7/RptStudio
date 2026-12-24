@@ -18,8 +18,11 @@ namespace RptStudio.Printing;
 /// </summary>
 internal static class PrintTopN
 {
-    /// <summary>What ranks the instances: a summary by its stored code, and the names of the values it reads.</summary>
-    private sealed record Measure(byte Operation, int Parameter, string Source, string Second);
+    /// <summary>What ranks the instances: a summary by its stored code, and the names of the values it reads. A formula
+    /// that is calculated for it has a helper with the values.</summary>
+    private sealed record Measure(byte Operation, int Parameter, string Source, string Second, string? SourceHelper = null, string? SecondHelper = null);
+
+    private static readonly Measure Unknown = new(byte.MaxValue, 0, "", "");
 
     private static readonly ConditionalWeakTable<GroupTopN, Measure> Measures = new();
 
@@ -49,9 +52,10 @@ internal static class PrintTopN
                 if (scope.Layout.Groups[i].Ranking is not { } stored) continue;
                 if (stored.Summary is not { } summary)
                 {
-                    // Without a definition the parser's reading of the caption stands. A caption that it cannot read ranks nothing.
-                    if (definition.Groups[i].TopN == null)
-                        Measures.Add(definition.Groups[i].TopN = new() { Count = stored.Count, DiscardOthers = stored.Discard, OthersName = stored.OthersName }, new(byte.MaxValue, 0, "", ""));
+                    // The parser can give this group the sort of another one.
+                    if (stored.Source == GroupRanking.Origin.None) definition.Groups[i].TopN = null;
+                    else if (stored.Source == GroupRanking.Origin.Unclear || definition.Groups[i].TopN == null)
+                        Measures.Add(definition.Groups[i].TopN = new() { Count = stored.Count, DiscardOthers = stored.Discard, OthersName = stored.OthersName, Bottom = stored.Bottom }, Unknown);
                     continue;
                 }
                 string source = Source(summary.Summarized), second = Source(summary.Secondary);
@@ -77,20 +81,20 @@ internal static class PrintTopN
             for (int i = 0; i < definition.Groups.Count; i++)
             {
                 if (definition.Groups[i].TopN is not { } top || Of(top) is not { } measure) continue;
-                var computed = measure with { Source = Column(measure.Source, "Rank"), Second = Column(measure.Second, "Weight") };
+                var computed = measure with { SourceHelper = Helper(measure.Source, "Rank"), SecondHelper = Helper(measure.Second, "Weight") };
                 if (computed != measure) Measures.AddOrUpdate(top, computed);
 
-                string Column(string source, string part)
+                string? Helper(string source, string part)
                 {
-                    if (!source.StartsWith('@') || definition.Fields.OfType<FormulaField>().FirstOrDefault(f => Names(f, source)) is not { } formula) return source;
+                    if (!source.StartsWith('@') || definition.Fields.OfType<FormulaField>().FirstOrDefault(f => Names(f, source)) is not { } formula) return null;
                     // A formula that is calculated while the records are read is a column by now.
                     var calculated = reading?.GetValueOrDefault(scope.Layout)?.Columns.Values;
-                    if (calculated?.Contains(formula.FormulaText.Trim('{', '}'), StringComparer.OrdinalIgnoreCase) == true) return source;
+                    if (calculated?.Contains(formula.FormulaText.Trim('{', '}'), StringComparer.OrdinalIgnoreCase) == true) return null;
                     // A subreport gets its parameters, and those columns, when it prints.
                     bool linked = ReadTimeFormulas.ReadsPerChildInvocation(report, definition);
                     if (!scope.Layout.Formulas.TryGetValue(source[1..], out var text) || PrintGroupSelection.Dependencies(text, scope.Layout.Formulas, scope.Layout.Functions)
                         .Any(c => !GroupSelection.HasRecordValue(c) || linked && c.References.Any(r => r.Name.StartsWith('?') || calculated?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true)))
-                        return source;
+                        return null;
                     string helper = $"RptStudioGroup{i + 1}{part}";
                     while (definition.Fields.Any(f => Names(f, helper))) helper += "_";
                     definition.Fields.Add(new FormulaField { Name = helper, FormulaText = "{" + source + "}", ResultType = formula.ResultType });
@@ -99,6 +103,19 @@ internal static class PrintTopN
                     return "@" + helper;
                 }
             }
+    }
+
+    /// <summary>The helpers of a report with the formula that each has the values of.</summary>
+    internal static Dictionary<string, string> Helpers(ReportDefinition report)
+    {
+        var helpers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var top in report.Groups.Select(g => g.TopN).OfType<GroupTopN>())
+            if (Of(top) is { } measure)
+            {
+                if (measure.SourceHelper is { } source) helpers.TryAdd(source, measure.Source);
+                if (measure.SecondHelper is { } second) helpers.TryAdd(second, measure.Second);
+            }
+        return helpers;
     }
 
     private static bool Names(ReportField field, string name) => field.Name.TrimStart('@').Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
@@ -146,8 +163,8 @@ internal static class PrintTopN
             if (others && !top.DiscardOthers)
                 warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
             if (others && top.DiscardOthers)
-                foreach (int above in TotalsAbove(rdl, level))
-                    warnings.Add($"The totals of {Name(above)} count only the {which} of {Name(level)}: RptStudio cannot add the groups that are left out.");
+                foreach (string part in Partial(rdl, level, Name))
+                    warnings.Add($"{part} only the {which} of {Name(level)}: RptStudio cannot add the groups that are left out.");
         }
         return ranked;
 
@@ -156,22 +173,46 @@ internal static class PrintTopN
 
     private static readonly RunningTotalAccumulator.ValueComparer Comparer = new(ignoreCase: true);
 
-    // The summary over some of the rows, or null when it cannot be calculated.
+    // The summary over some of the rows, or null when it cannot be calculated. The statistics are those of the group footers, so a
+    // group whose summary prints blank has no value here.
     private static Func<IEnumerable<int>, object?>? Values(ReportDefinition report, DataTable data, GroupTopN top)
     {
         if (Of(top) is not { Operation: <= 18 } measure) return null;
-        bool any = measure.Operation is 4 or 5 or 6 or 9 or 17 or 18, two = measure.Operation is 10 or 11 or 12;
+        byte operation = measure.Operation;
         // A count of the records names no field.
-        if (measure is { Operation: 6, Source.Length: 0 }) return rows => (double)rows.Count();
-        if (Column(measure.Source) is not { } first) return null;
-        var second = two ? Column(measure.Second) : null;
-        if (two && second == null) return null;
+        if (operation == 6 && measure.Source.Length == 0) return rows => (double)rows.Count();
+        if (Column(measure.SourceHelper ?? measure.Source) is not { } first) return null;
+        var second = operation is 10 or 11 or 12 ? Column(measure.SecondHelper ?? measure.Second) : null;
+        if (operation is 10 or 11 or 12 && second == null) return null;
+        bool numeric = first.DataType != typeof(string) && first.DataType != typeof(bool) && first.DataType != typeof(DateTime);
         return rows =>
         {
-            var total = new RunningTotalAccumulator(measure.Operation, measure.Parameter, RunningTotalAccumulator.Output.Value, new(report.CaseInsensitiveStrings));
-            foreach (int row in rows) total.Add(Value(row, first), second == null ? null : Value(row, second));
-            return total.Result() switch { null when measure.Operation == 0 => 0d, int count => (double)count, var result => result };
+            var cells = rows.Select(row => Cell(row, first)).ToList();
+            object? value = operation switch
+            {
+                2 or 3 => PrintGroupStatistics.Calculate(operation == 3, Numbers(cells)),
+                7 or 8 => PrintGroupStatistics.CalculatePopulation(operation == 8, Numbers(cells)),
+                10 or 11 or 12 => PrintGroupStatistics.CalculatePair(operation, Numbers(cells), Numbers(rows.Select(row => Cell(row, second!)))),
+                >= 13 when numeric => PrintGroupStatistics.CalculateRanked(operation, measure.Parameter, Numbers(cells)),
+                _ => Accumulated(cells)
+            };
+            return value is IConvertible and not (string or bool or DateTime) ? Convert.ToDouble(value, CultureInfo.InvariantCulture) : value;
         };
+
+        object? Accumulated(List<object?> cells)
+        {
+            var total = new RunningTotalAccumulator(operation, measure.Parameter, RunningTotalAccumulator.Output.Value, new(report.CaseInsensitiveStrings));
+            foreach (object? cell in cells)
+                total.Add(cell switch
+                {
+                    null or string or bool or DateTime when operation is not (0 or 1) => cell,
+                    // Two numbers that a double cannot tell apart are two values.
+                    decimal number when operation == 9 => Text(number),
+                    long number when operation == 9 => Text(number),
+                    _ => Number(cell)
+                }, null);
+            return total.Result() ?? (operation == 0 ? 0d : null);
+        }
 
         DataColumn? Column(string source)
         {
@@ -181,17 +222,21 @@ internal static class PrintTopN
                 column.IndexOfAny(['{', '}', '@']) < 0 ? PrintData.FindColumn(data, column) : null;
         }
 
-        object? Value(int row, DataColumn column)
+        object? Cell(int row, DataColumn column) => data.Rows[row][column] switch
         {
-            object cell = data.Rows[row][column];
             // The converted report reads such a null as a value too. A date stays empty.
-            if (cell is DBNull) return !report.ConvertDatabaseNulls || column.DataType == typeof(DateTime) ? null
-                : !any || column.DataType != typeof(string) && column.DataType != typeof(bool) ? 0d : column.DataType == typeof(bool) ? false : "";
-            if (any && cell is string or bool or DateTime) return cell;
-            return double.TryParse(Convert.ToString(cell, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? number
-                : any ? Convert.ToString(cell, CultureInfo.InvariantCulture) : null;
-        }
+            DBNull => !report.ConvertDatabaseNulls || column.DataType == typeof(DateTime) ? null : column.DataType == typeof(string) ? "" : column.DataType == typeof(bool) ? false : 0d,
+            var cell => cell
+        };
+
+        static List<object?> Numbers(IEnumerable<object?> cells) => cells.Select(c => c is decimal ? c : Number(c)).ToList();
+
+        static object? Number(object? cell) => cell != null && double.TryParse(Convert.ToString(cell, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double number) &&
+            double.IsFinite(number) ? number : null;
     }
+
+    // 2.0 and 2.00 are one number.
+    private static string Text(decimal number) => (number / 1.0000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
 
     /// <summary>Leaves the groups past N out of a report without detail columns too. The converter writes the filter only for a table
     /// with them. A total outside the groups still counts every record, as Crystal's does (SAP Knowledge Base 1212705).</summary>
@@ -258,14 +303,32 @@ internal static class PrintTopN
         return expression;
     }
 
-    // The groups above a level whose totals the converted report counts after the filter.
-    private static IEnumerable<int> TotalsAbove(string rdl, int level)
+    // What the converted report counts after the filter: the totals of the groups above a level, and a chart or cross-tab that
+    // stands beside a field in the report footer. The print engine gives that one the records of the table.
+    private static IEnumerable<string> Partial(string rdl, int level, Func<int, string> name)
     {
-        if (level == 0 || MainTable(XDocument.Parse(rdl)) is not { } table) return [];
+        if (MainTable(XDocument.Parse(rdl)) is not { } table) return [];
         XNamespace ns = table.Name.Namespace;
-        var named = Enumerable.Range(0, level).ToDictionary(l => $"Group{l + 1}");
+        var above = Enumerable.Range(0, level).ToDictionary(l => $"Group{l + 1}");
+        var regions = table.Elements(ns + "Header").Concat(table.Elements(ns + "Footer")).Descendants().Select(e => e.Name.LocalName).ToHashSet();
         return Expressions(table).SelectMany(text => Calls(text.Value).Select(c => c.Scope ??
                 (string?)text.Ancestors(ns + "TableGroup").FirstOrDefault()?.Element(ns + "Grouping")?.Attribute("Name") ?? ""))
-            .Where(named.ContainsKey).Select(scope => named[scope]).Distinct().Order();
+            .Where(above.ContainsKey).Select(scope => above[scope]).Distinct().Order().Select(l => $"The totals of {name(l)} count")
+            .Concat(regions.Contains("Matrix") ? ["The cross-tab beside a field in the report footer counts"] : [])
+            .Concat(regions.Contains("Chart") ? ["The chart beside a field in the report footer counts"] : []);
+    }
+
+    /// <summary>The report before a top or bottom N leaves groups out.</summary>
+    internal static string WithoutFilters(ReportDefinition report, string rdl)
+    {
+        if (!report.Groups.Any(g => g.TopN is { DiscardOthers: true })) return rdl;
+        var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        if (MainTable(document) is not { } table) return rdl;
+        XNamespace ns = table.Name.Namespace;
+        var ranks = report.Groups.Where(g => g.TopN != null).Select(g => $"Fields!{RdlConverter.TopNRankField(g.Level)}.Value").ToArray();
+        var filters = table.Element(ns + "Filters");
+        filters?.Elements(ns + "Filter").Where(f => ranks.Any(((string?)f.Element(ns + "FilterExpression") ?? "").Contains)).Remove();
+        if (filters?.HasElements == false) filters.Remove();
+        return document.ToString(SaveOptions.DisableFormatting);
     }
 }

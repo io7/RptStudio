@@ -404,6 +404,13 @@ public sealed class RunningTotalPageFooterTests
     internal static async Task<(string[] Lines, IReadOnlyList<string> Warnings)> PrintPipelineAsync(
         ReportDefinition report, ReportLayout layout, JsonObject data, string cultureName = "en-US")
     {
+        var (pdf, warnings) = await RenderPipelineAsync(report, layout, data, cultureName);
+        return (RunningTotalPrintTests.Lines(pdf), warnings);
+    }
+
+    internal static async Task<(byte[] Pdf, IReadOnlyList<string> Warnings)> RenderPipelineAsync(
+        ReportDefinition report, ReportLayout layout, JsonObject data, string cultureName = "en-US")
+    {
         var previous = CultureInfo.CurrentCulture;
         var previousUi = CultureInfo.CurrentUICulture;
         var culture = CultureInfo.GetCultureInfo(cultureName);
@@ -425,7 +432,7 @@ public sealed class RunningTotalPageFooterTests
             foreach (var (site, text) in civil) (formats ??= new()).Target(site).LiteralText = text;
             PrintLineLimits.Mark(report, ref formats);
             var printed = await ModelPrinter.RenderAsync(report, overrides, new HashSet<string>(), formats: formats, printClock: clock, layout: layout);
-            return (RunningTotalPrintTests.Lines(printed.Pdf), printed.Warnings);
+            return (printed.Pdf, printed.Warnings);
         }
         finally
         {

@@ -132,10 +132,10 @@ internal sealed class PrintTextElements
 
     // The converter's helpers below write sizes and a formula's decimal numbers in the current
     // culture (RdlCulture), so the whole rewrite runs in the invariant one.
-    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl) =>
-        PrintFieldNames.Convert(report, () => RewriteRdl(report, layout, printed, rdl));
+    internal string Rewrite(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl, List<string>? warnings = null) =>
+        PrintFieldNames.Convert(report, () => RewriteRdl(report, layout, printed, rdl, warnings));
 
-    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl)
+    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, DateTime printed, string rdl, List<string>? warnings)
     {
         if (layout == null || !scopes.TryGetValue(layout, out var names)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -218,7 +218,17 @@ internal sealed class PrintTextElements
             string text = "=" + string.Join(" & ", expression);
             // The converter writes a formula out in the page header and the page footer, which have no fields.
             if (box.Ancestors().Any(e => e.Name.LocalName is "PageHeader" or "PageFooter"))
+            {
                 text = PrintPageFooterRecords.WithoutFields(text, calculated ??= PrintPageFooterRecords.CalculatedFields(doc.Root)) ?? text;
+                // The style that a formula sets is in the records.
+                foreach (var element in elements.Where(e => e.Column != null))
+                {
+                    text = text.Replace($"Fields!{element.Column}.Value", $"First(Fields!{element.Column}.Value, \"DataSet1\")", StringComparison.Ordinal);
+                    if (element.Element.FontRules.SelectMany(r => GroupSelection.Dependencies(r.Expression, layout.Formulas, layout.Functions))
+                        .SelectMany(c => c.References).Any(r => r.Name is not ['?' or '@', ..]))
+                        warnings?.Add($"{source.Name} {element.Element.Text}: a page header or footer without a field has no record, so the format is that of the first record.");
+                }
+            }
             value.Value = text;
             // The converter omits Style for a text box with only run-level formatting.
             var style = box.Element(ns + "Style");

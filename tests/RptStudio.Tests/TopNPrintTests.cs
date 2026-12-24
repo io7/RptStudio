@@ -51,7 +51,7 @@ public sealed class TopNPrintTests
 
     // The summary that ranks the groups gets the slot of the sum that the group has.
     internal static byte[] Rank(byte[] report, int count, bool bottom = false, string? others = null, int level = 0, string function = "Sum", byte operation = 0,
-        string field = Amount, int parameter = 0, int? shareOf = null, string? caption = null) => NativeReportFixture.ReplaceContents(report, "", stored =>
+        string field = Amount, int parameter = 0, int? shareOf = null, string? caption = null, string? weight = null, bool sorted = true) => NativeReportFixture.ReplaceContents(report, "", stored =>
     {
         byte[] payload = ContentsCodec.Decode(stored);
         var records = TslvReader.ReadAll(payload);
@@ -61,6 +61,7 @@ public sealed class TopNPrintTests
         var summary = NativeSummaryDefinition.Read(body)! with { Operation = operation, Parameter = parameter, ShareOf = shareOf };
         if (field[0] == '@') summary = summary with { Summarized = new(field, 1, StoredFormula.Read(records).ToList().FindIndex(f => f.Name == field[1..])) };
         else if (field != Amount) summary = summary with { Summarized = new(field, 0, ReportDocument.Open(report).Layout.DatabaseFields.ToList().IndexOf(field)) };
+        if (weight != null) summary = summary with { Secondary = new(weight, 0, ReportDocument.Open(report).Layout.DatabaseFields.ToList().IndexOf(weight)) };
         byte[] definition = Frame(127, [.. summary.Encode(new(6, 8, 8)), .. definitions[slot].Data[^4..]]);
 
         var condition = records.Single(r => r.Tag == 229 && r.Data.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes($"@Group #{level + 1} Order")) >= 0);
@@ -71,7 +72,7 @@ public sealed class TopNPrintTests
         byte[] ranked = Frame(229, [.. condition.Data[..at], .. UInt16(count), .. UInt16(others == null ? 1 : 0), .. String(others ?? "Others"), .. condition.Data[(at + 4 + gathered)..]]);
         byte[] sort = Frame(41, [.. String(caption ?? $"{function} of {field}"), GroupRanking.SummarySort, .. UInt16(slot), (byte)(bottom ? 0 : 1)]);
         sort[3] = 1;
-        return ContentsCodec.Encode([.. NativeFieldPool.Splice(payload, [Replace(definitions[slot], definition), Replace(condition, ranked)]), .. sort], stored);
+        return ContentsCodec.Encode([.. NativeFieldPool.Splice(payload, [Replace(definitions[slot], definition), Replace(condition, ranked)]), .. sorted ? sort : []], stored);
 
         static (int, int, byte[]) Replace(TslvRecord record, byte[] with) => (record.StreamOffset, record.StreamOffset + 8 + record.Data.Length, with);
     });
@@ -260,5 +261,91 @@ public sealed class TopNPrintTests
             .Select((r, i) => new Dictionary<string, object?> { ["ledger.region"] = r.Item1, ["ledger.id"] = i, ["ledger.amount"] = r.Item2 }) });
         Assert.Equal("b", (await Lines(Rank(Report(false), 1, bottom: true, function: "Minimum", operation: 5), rows))[0]);
         Assert.Equal("c", (await Lines(Rank(Report(false), 1, function: "Minimum", operation: 5), rows))[0]);
+    }
+
+    // The selection takes its groups from all of them, and the N from those that are left.
+    [Theory]
+    [InlineData("GroupName({ledger.region}) <> \"Center\"")]
+    [InlineData("GroupNumber <> 1")]
+    public async Task AGroupSelectionByNameOrNumberComesBeforeTheTopN(string selection)
+    {
+        Assert.Equal("North 70.00 East 40.00", string.Join(" ", await Lines(Rank(Select(Report(false), "Group selection", selection), 2))));
+        Assert.Equal(["North", "East"], (await Lines(Rank(Select(Report(true), "Group selection", selection), 2))).Where(l => char.IsLetter(l[0])));
+    }
+
+    // The group with the value that prints first, or the only one with a value.
+    [Theory]
+    [InlineData("Variance", 2)]
+    [InlineData("StdDev", 3)]
+    public async Task ASummaryThatPrintsBlankComesLast(string function, int operation) =>
+        Assert.Equal("b", (await Lines(Rank(Report(false), 1, bottom: true, function: function, operation: (byte)operation), Rows([("a", 1, 5m), ("b", 2, 1m), ("b", 3, 3m)])))[0]);
+
+    [Fact]
+    public async Task AWeightedAverageWithoutAnyWeightComesLast()
+    {
+        // The weights of a add up to exactly 0.
+        var rows = Rows([("a", 3, 0.1m), ("a", 2, 0.2m), ("a", 1, -0.3m), ("b", 10, 1m)]);
+        var printed = await PrintedReport.RenderAsync(Rank(Report(false), 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: Amount), rows);
+        Assert.Equal("1 b", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
+    }
+
+    [Fact]
+    public async Task ADistinctCountTellsLongNumbersApart()
+    {
+        var rows = Rows([("a", 1, 1m), ("a", 2, 2m), ("b", 3, 100000000000000000m), ("b", 4, 100000000000000001m), ("b", 5, 100000000000000002m)]);
+        Assert.Equal("b", (await Lines(Rank(Report(false), 1, function: "DistinctCount", operation: 9), rows))[0]);
+    }
+
+    [Fact]
+    public async Task TwoSpellingsOfOneNumberAreOneGroup()
+    {
+        byte[] report = ReportDocument.Open(Table()).InsertGroup(new("", Amount, "Ascending", "ledger.id"));
+        var rows = Rows([("a", 50, 2.0m), ("b", 50, 2.00m), ("c", 60, 3m)]);
+        Assert.Equal(["2.0", "100.00", "3", "60.00"], await Lines(report, rows));
+        Assert.Equal(["2.0", "100.00"], await Lines(Rank(report, 1, field: "ledger.id"), rows));
+        Assert.Equal(["2.0", "100.00"], await Lines(Select(GroupOrderPrintTests.Direct(report, 0, 2), "Group selection", "Sum({ledger.id}, {ledger.amount}) > 80"), rows));
+    }
+
+    [Fact]
+    public async Task AnErrorInTheRankingFormulaStopsThePrintWithTheNameOfTheFormula()
+    {
+        byte[] report = Rank(Script(Report(false), "Ratio", "1 / {ledger.amount}"), 1, field: "@Ratio");
+        Assert.Equal("@Ratio on row 1: Division by zero.", (await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, Rows([("a", 1, 0m), ("b", 2, -1m)])))).Message);
+    }
+
+    [Fact]
+    public async Task ASortWithTheNameOfAnotherFieldRanksNothingAndSaysSo() =>
+        Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: "Sum of ledger.id"), null,
+            "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them."));
+
+    // Such an N is left in the file when the group gets another order. The group inside it keeps its own sort.
+    [Fact]
+    public async Task ANWithoutASortLeavesNoGroupOut()
+    {
+        byte[] report = Rank(ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount)), 5, level: 1);
+        Assert.Equal(await Lines(report), await Lines(Rank(report, 1, sorted: false)));
+    }
+
+    [Theory]
+    [InlineData(true, "The cross-tab beside a field in the report footer counts only the top 2 of Group 1 ({ledger.region}): RptStudio cannot add the groups that are left out.")]
+    [InlineData(false, "The chart beside a field in the report footer counts only the top 2 of Group 1 ({ledger.region}): RptStudio cannot add the groups that are left out.")]
+    public async Task ACrossTabOrChartBesideTheReportTotalSaysWhatItCounts(bool grid, string warning)
+    {
+        byte[] report = ReportDocument.Open(Report(false)).InsertGroupSummary(new(":g0", Amount, "Sum", WholeReport: true));
+        var doc = ReportDocument.Open(report);
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        report = grid ? doc.InsertCrossTab(new("", footer, "Grid", 0, 400, ["ledger.region"], ["ledger.id"], Amount))
+            : doc.InsertControl(new("", footer, "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", "ledger.region", [new(Amount)]) });
+        await Lines(report);
+        await Lines(Rank(report, 2), null, warning);
+    }
+
+    [Fact]
+    public async Task TheLastRecordIsTheLastThatPrints()
+    {
+        var doc = ReportDocument.Open(Script(Report(false), "End", "WhilePrintingRecords; If OnLastRecord Then \"last\" Else \"more\""));
+        byte[] report = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer")), "Field", "End", new(7000, 0, 1500, 240)) { Binding = "@End", BindingKind = "Formula" });
+        Assert.Equal("Center 70.00 more East 40.00 more North 70.00 more South 10.00 more West 30.00 last", string.Join(" ", await Lines(report)));
+        Assert.Equal("Center 70.00 more North 70.00 last", string.Join(" ", await Lines(Rank(report, 2))));
     }
 }

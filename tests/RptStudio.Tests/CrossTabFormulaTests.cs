@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
@@ -105,6 +106,19 @@ public sealed class CrossTabFormulaTests
             Assert.Equal(expected, preview.Rows[0]);
             Assert.All(preview.Rows, row => Assert.Contains(string.Join(" ", row), text));
         }
+    }
+
+    // A row can give the value of a formula itself, whenever the formula is calculated.
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; ")]
+    public async Task ACrossTabTakesTheValueOfAFormulaFromTheRow(string time)
+    {
+        byte[] report = WithBucket(new() { Name = "Area", Type = "String" }, time + """If {region.name} = "East" Then "Local" Else "Other" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows[0]!["@AgingBucket"] = "Historic";
+        var input = JsonSerializer.SerializeToElement(new { rows });
+        Assert.Contains("Historic", PrintedReport.ReadPage((await PrintedReport.RenderAsync(report, input)).Pdf, 1).Text);
     }
 
     // The records of a linked subreport get the value of a formula that is calculated while they are read when the link is known.

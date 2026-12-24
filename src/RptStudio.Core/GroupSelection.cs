@@ -213,7 +213,7 @@ internal sealed class GroupSelection
                 {
                     if (answer.Error != null)
                         throw new ArgumentException($"Group selection: {name} on row {index + 1}: {answer.Error}");
-                    calculated[name][index] = answer.Value.ValueKind switch
+                    calculated[name][index] = answer.Iso != null && TemporalDisplay.TryParseTemporal(answer.Iso, out var date) ? date : answer.Value.ValueKind switch
                     {
                         JsonValueKind.Number => answer.Value.GetDouble(),
                         JsonValueKind.True or JsonValueKind.False => answer.Value.GetBoolean(),
@@ -240,7 +240,7 @@ internal sealed class GroupSelection
                 if (computed == null && column == null && agg.ValueField.Length != 0 &&
                     layout?.Inputs?.Nulls?.Fields.ContainsKey(agg.ValueField.ToLowerInvariant()) != true)
                     throw new NotSupportedException($"Group selection cannot resolve the database field {agg.ValueField}.");
-                values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed);
+                values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed, layout?.Inputs?.Nulls);
             }
 
             if (input.Groups != null)
@@ -377,12 +377,15 @@ internal sealed class GroupSelection
         _ => value
     };
 
-    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated)
+    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated, FormulaNulls? nulls)
     {
         string fn = aggregate.Function.ToLowerInvariant();
         if (aggregate.ValueField.Length == 0) return fn == "count" ? rows.Count : null;
+        int kind = calculated != null ? 0 : nulls?.Fields.GetValueOrDefault(aggregate.ValueField.ToLowerInvariant()) ?? 0;
+        // The printed summary has these values too when the report converts database nulls. A date stays empty.
+        object? empty = calculated != null || nulls?.ConvertDatabase != true ? null : kind switch { 1 or 2 => 0d, 3 => false, 7 => "", _ => null };
         // An omitted declared column contributes the same values as a column of database nulls.
-        object? Value(int index) => calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column];
+        object? Value(int index) => (calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column]) is { } value and not DBNull ? value : empty;
         if (fn == "count")
         {
             int count = 0;
@@ -399,6 +402,22 @@ internal sealed class GroupSelection
                 if (v is not null and not DBNull) distinct.Add(FormatKeyPart(v, GroupCondition.EachValue));
             }
             return distinct.Count;
+        }
+
+        // The highest or lowest text or date, compared as the print engine does. It prints with the invariant culture.
+        if (kind is not (1 or 2) && fn is ("minimum" or "min" or "maximum" or "max") && rows.Select(Value).FirstOrDefault(v => v != null) is string or DateTime or bool)
+        {
+            object? extreme = null;
+            foreach (object? v in rows.Select(Value))
+                if (v != null && (extreme == null || (fn.StartsWith("max", StringComparison.Ordinal) ? Compare(v, extreme) > 0 : Compare(v, extreme) < 0))) extreme = v;
+            return NormalizeValue(extreme);
+
+            static int Compare(object a, object b) => (a, b) switch
+            {
+                (DateTime x, DateTime y) => x.CompareTo(y),
+                (bool x, bool y) => x.CompareTo(y),
+                _ => string.Compare(Convert.ToString(a, CultureInfo.InvariantCulture), Convert.ToString(b, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture, CompareOptions.None)
+            };
         }
 
         var numbers = new List<double>();

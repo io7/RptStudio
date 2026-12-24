@@ -110,7 +110,7 @@ internal static class PrintGroupSelection
             var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
             // Two groups with one value stay two when the selection leaves out the group between them.
             if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
-            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, PrintTopN.WithoutFilters(report, rdl), ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
         }
         else if (!hasUnboundLinkParam)

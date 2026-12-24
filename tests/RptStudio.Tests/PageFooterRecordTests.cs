@@ -117,8 +117,19 @@ public sealed class PageFooterRecordTests
         Assert.Equal(new[] { first, second }.OfType<string>().Select((number, i) => $"{i + 1} SEQLEFT {number} SEQMIDDLE {number} SEQEND"),
             await SavedText(formula, plain, field: false, pages, band));
 
+    // A style that a formula gives is in the records, which such a page footer does not have.
+    [Theory]
+    [InlineData("If 1 = 1 Then crRed Else crBlue", false)]
+    [InlineData("If {customer.customer_id} = 1 Then crRed Else crBlue", true)]
+    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, bool warns)
+    {
+        const string Warning = "SizeProbe {@SelectedSequence}: a page header or footer without a field has no record, so the format is that of the first record.";
+        string[] lines = await SavedText("PageNumber", false, field: false, 2, colour: colour);
+        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND", .. warns ? new[] { Warning } : [], "red 1.00", "red 2.00"], lines);
+    }
+
     // The text that SP40 saved, in a page band, with one record on each page. No page is a report without records.
-    private static async Task<string[]> SavedText(string formula, bool plain, bool field, int pages, string band = "Page footer")
+    private static async Task<string[]> SavedText(string formula, bool plain, bool field, int pages, string band = "Page footer", string? colour = null)
     {
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt"));
         var script = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "SelectedSequence");
@@ -128,6 +139,11 @@ public sealed class PageFooterRecordTests
             int index = ReportDocument.Open(bytes).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe").FormatIndex!.Value;
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index) { TextElement = 3 }, [new("FontColor", Formula: "")]));
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index), [new("CanGrow", "true")]));
+        }
+        if (colour != null)
+        {
+            int index = ReportDocument.Open(bytes).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe").FormatIndex!.Value;
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index) { TextElement = 3 }, [new("FontColor", Formula: colour, Syntax: "Crystal")]));
         }
         if (field) bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, band), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
         bytes = Break(bytes, "Details", "NewPageAfter", "Not OnLastRecord");
@@ -144,11 +160,16 @@ public sealed class PageFooterRecordTests
         var rows = new JsonObject
         {
             ["rows"] = new JsonArray([.. Enumerable.Range(1, pages).Select(i => new JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "A" })]),
-            ["subreports"] = new JsonObject { ["/1"] = new JsonArray() }
-        };
-        var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, layout, rows);
+            ["subreports"] = new JsonObject { ["/1"] = new JsonArray() },         };
+        var (pdf, warnings) = await RunningTotalPageFooterTests.RenderPipelineAsync(report, layout, rows);
+        var lines = RunningTotalPrintTests.Lines(pdf).Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal) || l.Contains("not found", StringComparison.Ordinal));
+        if (colour != null)
+        {
+            using var file = UglyToad.PdfPig.PdfDocument.Open(pdf);
+            return [.. lines, .. warnings, .. file.GetPages().Select(page => "red " + string.Concat(page.Letters.Where(l => l.Color.ToRGBValues() == (1, 0, 0)).Select(l => l.Value)).Trim())];
+        }
         Assert.Empty(warnings);
-        return lines.Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal) || l.Contains("not found", StringComparison.Ordinal)).ToArray();
+        return lines.ToArray();
     }
 
     [Fact]
