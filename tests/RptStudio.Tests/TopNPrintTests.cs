@@ -46,6 +46,19 @@ public sealed class TopNPrintTests
         return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Id", new(4000, 0, 1500, 240)) { Binding = "ledger.id" });
     }
 
+    internal static byte[] Nested(string band, string formula)
+    {
+        byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        return Whole(report, band, formula);
+    }
+
+    private static byte[] Whole(byte[] report, string section, string formula)
+    {
+        var doc = ReportDocument.Open(Script(report, "Whole", formula));
+        int index = doc.Layout.Sections.ToList().FindIndex(s => s.Name.Equals(section, StringComparison.OrdinalIgnoreCase));
+        return doc.InsertControl(new("", index, "Field", "Whole1", new(6000, 0, 3000, 240)) { Binding = "@Whole", BindingKind = "Formula" });
+    }
+
     // A group on a formula, which RptStudio inserts only for some of the formulas that Crystal takes.
     private static byte[] OnFormula(byte[] table, string formula) => Script(Report(false, "@Band", Script(table, "Band", "{ledger.amount}")), "Band", formula);
 
@@ -113,17 +126,51 @@ public sealed class TopNPrintTests
     [InlineData("Details", "Sum({ledger.amount}, {ledger.region})", "70.00", "50.00", true)]
     [InlineData("Group footer 1", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "31.82", "22.73", true)]
     [InlineData("Page footer", "If Sum({ledger.amount}, {ledger.region}) > 0 Then 'some' Else 'none'", "some", "some", true)]
-    [InlineData("Group header 1", "{@Twice} + 1", "141.00", "101.00", true)]
+    [InlineData("Group header 0", "{@Twice} + 1", "141.00", "101.00", true)]
+    [InlineData("Group header 1", "{@tWICE} + 1", "141.00", "101.00", true)]
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "220", "200", true)]
+    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200", false)]
+    [InlineData("Details", "If {ledger.amount} > 0 Then 'Fields!Twice.Value' Else ''", "Fields!Twice.Value", "Fields!Twice.Value", false)]
     [InlineData("Details", "Sum({ledger.amount})", "220.00", "220.00", false)]
     [InlineData("Details", "Sum({ledger.amount}, {ledger.id}) * 3", "60.00", "150.00", false)]
     public async Task ATotalInAFormulaAroundATopNSaysWhatItCounts(string section, string formula, string all, string ranked, bool warns)
     {
         byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        report = Script(Script(report, "Twice", "Sum({ledger.amount}, {ledger.region}) * 2"), "Whole", formula);
-        var doc = ReportDocument.Open(report);
-        report = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name.Equals(section, StringComparison.OrdinalIgnoreCase)), "Field", "Whole1", new(6000, 0, 3000, 240)) { Binding = "@Whole", BindingKind = "Formula" });
+        report = Whole(Script(report, "Twice", "Sum({ledger.amount}, {ledger.region}) * 2"), section, formula);
         Assert.Contains(all, string.Join(' ', await Lines(report)).Split(' '));
         Assert.Contains(ranked, string.Join(' ', await Lines(Rank(report, 1, level: 1), null, warns ? [OuterTotal] : [])).Split(' '));
+    }
+
+    // The subreport leaves the records out before it counts, so the total of the whole report needs its scope in a formula too.
+    [Theory]
+    [InlineData("Details", "Sum({ledger.amount})", "220.00")]
+    [InlineData("Group footer 0", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "31.82")]
+    [InlineData("Report footer", "{@Twice} + 1", "441.00")]
+    [InlineData("Report header", "Count({ledger.id}) + 0.5", "6.50")]
+    public async Task AReportTotalInAFormulaOfASubreportCountsEveryRecord(string section, string formula, string expected)
+    {
+        byte[] child = Whole(Script(Report(false), "Twice", "Sum({ledger.amount}) * 2"), section, formula);
+        child = ReportDocument.Open(child).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        child = Select(child, "Record selection", "{ledger.amount} < {?Key}");
+        foreach (byte[] report in new[] { child, Rank(child, 2) })
+            Assert.Contains(expected, string.Join(' ', await Lines(Linked(report), LinkedRows([100]))).Split(' '));
+    }
+
+    // A total that no group of the print shows: in a hidden section, or around a group that the outer top N leaves out.
+    [Fact]
+    public async Task ATotalThatDoesNotPrintGivesNoWarning()
+    {
+        byte[] report = Nested("Details", "Sum({ledger.amount}, {ledger.region}) * 2");
+        await Lines(Rank(report, 1, level: 1), null, OuterTotal);
+        var doc = ReportDocument.Open(report);
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        await Lines(Rank(doc.SetObjectFormat(new(new("", Section: details), [new("SectionSuppress", "true")])), 1, level: 1));
+
+        // Only North has two groups inside, and East, with one, comes first.
+        var rows = GroupOrderPrintTests.Rows([("East", 1, 100), ("North", 2, 20), ("North", 3, 10)]);
+        report = Rank(ReportDocument.Open(report).InsertGroupSummary(new(":g0", Amount, "Sum")), 1, level: 1);
+        await Lines(report, rows, OuterTotal);
+        await Lines(Rank(report, 1), rows);
     }
 
     // The converted report leaves the records out before it counts for the group around them.
@@ -168,6 +215,23 @@ public sealed class TopNPrintTests
         ["rows"] = ids.Select(id => new Dictionary<string, object?> { ["ledger.id"] = id }), ["parameters"] = new { },
         ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows().GetProperty("rows") }
     });
+
+    // The search for blank subreports prepares the child of each record, also of those that the report leaves out.
+    [Fact]
+    public async Task ASubreportThatDoesNotPrintGivesNoWarning()
+    {
+        byte[] child = ReportDocument.Open(Nested("Group header 0", "Sum({ledger.amount}, {ledger.region}) * 2")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        byte[] report = Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, level: 1));
+        var doc = ReportDocument.Open(report);
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        report = doc.SetObjectFormat(new(new("", Section: details), [new("SuppressBlankSection", "true")]));
+        doc = ReportDocument.Open(report);
+        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Sub");
+        report = doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value) { FormatDialog = true }, [new("SuppressBlankSubreport", "true")]));
+        // North has 20 and 50.
+        await Lines(report, LinkedRows([100, 45]), OuterTotal);
+        await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 45]));
+    }
 
     [Theory]
     [InlineData("If {ledger.amount} > 45 Then 2 Else 1", 100)]

@@ -61,7 +61,8 @@ internal static class SubreportPresence
         report.SubreportDataRetrieval += (_, args) =>
         {
             args.Report.DataSets?[RdlConverter.RowSentinelDataSetName]?.SetData(sentinel).GetAwaiter().GetResult();
-            var selected = selection == null ? childRows : selection.RowsAsync(args.Report, 0).GetAwaiter().GetResult();
+            // The print itself gives the warnings, for the instances that it prints.
+            var selected = selection == null ? childRows : (selection with { Warnings = null }).RowsAsync(args.Report, 0).GetAwaiter().GetResult();
             args.Report.DataSets!["DataSet1"].SetData(selected).GetAwaiter().GetResult();
         };
         await report.RunGetData(parameters ?? new Hashtable());

@@ -7,6 +7,7 @@ using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
 using RptStudio.Core;
 
@@ -131,6 +132,7 @@ internal static partial class PrintTopN
         var rows = await SelectionProbe.GroupRowsAsync(report, rdl, data, parms, []).ConfigureAwait(false);
         var selected = Enumerable.Range(0, rows.Length).Where(r => rows[r] != null).ToArray();
         var ranked = data.Copy();
+        var discarded = new HashSet<int>();
         for (int level = 0; level < report.Groups.Count; level++)
         {
             var group = report.Groups[level];
@@ -157,23 +159,27 @@ internal static partial class PrintTopN
                 var ordered = (top.Bottom ? filled.ThenBy(g => g.Value, Comparer) : filled.ThenByDescending(g => g.Value, Comparer))
                     .ThenBy(g => group.SortOrder == GroupSortOrder.Descending ? -g.Number : g.Number);
                 int rank = 0;
+                bool prints = !discarded.Contains(outer.First());
                 foreach (var instance in ordered)
                 {
                     rank++;
                     foreach (int row in instance.Rows) ranked.Rows[row][column] = rank;
+                    if (rank > top.Count && top.DiscardOthers) discarded.UnionWith(instance.Rows);
                 }
-                others |= rank > top.Count;
+                others |= prints && rank > top.Count;
             }
             if (others && !top.DiscardOthers)
                 warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
             if (others && top.DiscardOthers)
-                foreach (string part in Partial(rdl, level, column.ColumnName, Name))
+                foreach (string part in Partial(report, rdl, level, column.ColumnName, Name))
                     warnings.Add($"{part} only the {which} of {Name(level)}: RptStudio cannot add the groups that are left out.");
         }
         return ranked;
 
-        string Name(int level) => report.Groups[level] is var group ? $"Group {level + 1} ({{{PrintGroupOrders.For(group)?.Field ?? Qualified(group.TableName, group.FieldName)}}})" : "";
+        string Name(int level) => $"Group {level + 1} ({{{Field(report.Groups[level])}}})";
     }
+
+    private static string Field(GroupDefinition group) => PrintGroupOrders.For(group)?.Field ?? Qualified(group.TableName, group.FieldName);
 
     private static readonly Comparer<object?> Comparer = Comparer<object?>.Create((a, b) =>
         a is decimal x && b is decimal y ? x.CompareTo(y) : a is decimal or double && b is decimal or double ? Convert.ToDouble(a).CompareTo(Convert.ToDouble(b)) : Texts.Compare(a, b));
@@ -288,6 +294,10 @@ internal static partial class PrintTopN
         }
         foreach (var text in table.Elements(ns + "Header").Concat(table.Elements(ns + "Footer")).SelectMany(Expressions).ToArray())
             text.Value = OverAllRecords(text.Value, data.Value);
+        // A calculated field names the group of each total but that of the whole report. Beside the second dataset of a subreport,
+        // the print engine would count only the records of the table there.
+        foreach (var value in document.Descendants(ns + "DataSet").Where(d => (string?)d.Attribute("Name") == data.Value).Descendants(ns + "Field").Elements(ns + "Value"))
+            value.Value = OverAllRecords(value.Value, data.Value);
         return document.ToString(SaveOptions.DisableFormatting);
     }
 
@@ -335,15 +345,18 @@ internal static partial class PrintTopN
 
     // What the converted report counts after the filter: the totals of the groups above a level, and a chart or cross-tab in a row
     // of the table that is outside the level. The print engine gives that one the records of the row.
-    private static IEnumerable<string> Partial(string rdl, int level, string rank, Func<int, string> name)
+    private static IEnumerable<string> Partial(ReportDefinition report, string rdl, int level, string rank, Func<int, string> name)
     {
         if (MainTable(XDocument.Parse(rdl)) is not { } table) return [];
         XNamespace ns = table.Name.Namespace;
+        table.Descendants().Where(e => e.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim() == "true").Remove();
         var above = Enumerable.Range(0, level).ToDictionary(l => $"Group{l + 1}");
         var totals = Expressions(table).SelectMany(text => Calls(text.Value).Select(c => c.Scope ??
                 (string?)text.Ancestors(ns + "TableGroup").FirstOrDefault()?.Element(ns + "Grouping")?.Attribute("Name") ?? ""))
             .Concat(Calculated(table).SelectMany(Calls).Select(c => c.Scope ?? ""))
-            .Where(above.ContainsKey).Select(scope => above[scope]).Distinct().Order().Select(l => $"The totals of {name(l)} count");
+            .Where(above.ContainsKey).Select(scope => above[scope])
+            .Concat(Carried(report).SelectMany(field => above.Values.Where(l => Field(report.Groups[l]).Equals(field, StringComparison.OrdinalIgnoreCase))))
+            .Distinct().Order().Select(l => $"The totals of {name(l)} count");
         var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? []).Take(level).Select((g, l) => (Band: g, Place: $"in {name(l)}"))
             .Prepend((Band: table, Place: "beside a field in the report header or footer"));
         return totals.Concat(bands.SelectMany(b => b.Band.Elements(ns + "Header").Concat(b.Band.Elements(ns + "Footer")).Descendants()
@@ -358,20 +371,35 @@ internal static partial class PrintTopN
     {
         XNamespace ns = table.Name.Namespace;
         var fields = table.Document!.Descendants(ns + "Field").Where(f => f.Element(ns + "Value") != null)
-            .ToLookup(f => (string?)f.Attribute("Name") ?? "", f => f.Element(ns + "Value")!.Value, StringComparer.Ordinal);
+            .ToLookup(f => (string?)f.Attribute("Name") ?? "", f => f.Element(ns + "Value")!.Value, StringComparer.OrdinalIgnoreCase);
         var bands = table.Document.Root!.Elements().Where(e => e.Name.LocalName is "PageHeader" or "PageFooter");
         var written = bands.SelectMany(Expressions).Select(t => t.Value).ToArray();
-        var pending = new Queue<string>(table.DescendantNodes().OfType<XText>().Select(t => t.Value).Concat(written));
-        var read = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<string>(table.DescendantNodes().OfType<XText>().Select(t => t.Value).Where(t => t.TrimStart().StartsWith('=')).Concat(written));
+        var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (pending.TryDequeue(out string? expression))
-            foreach (Match reference in FieldReference().Matches(expression))
+            foreach (Match reference in FieldReference().Matches(expression).Where(m => m.Groups[1].Success))
                 if (read.Add(reference.Groups[1].Value))
                     foreach (string value in fields[reference.Groups[1].Value]) pending.Enqueue(value);
         return read.SelectMany(name => fields[name]).Concat(written);
     }
 
-    [GeneratedRegex(@"\bFields!(\w+)\.Value\b", RegexOptions.CultureInvariant)]
+    // Passes over the quoted texts.
+    [GeneratedRegex("""
+        "[^"]*"|\bFields!(\w+)\.Value\b
+        """, RegexOptions.CultureInvariant)]
     private static partial Regex FieldReference();
+
+    // The group of each total that a formula adds to a variable, also in a hidden section, which still calculates. The converted
+    // report adds the records in its place, and no longer names the group.
+    private static IEnumerable<string> Carried(ReportDefinition report)
+    {
+        var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return report.Fields.OfType<FormulaField>().Where(f => placed.Contains(f.Name.TrimStart('@')) && (f.Syntax == FormulaSyntax.Basic || f.FormulaText.Contains(":=", StringComparison.Ordinal)))
+            .SelectMany(f => GroupTotal().Matches(f.FormulaText)).Select(m => m.Groups[1].Value);
+    }
+
+    [GeneratedRegex(@"\b(?:Sum|Count)\s*\(\s*\{[^{}]+\}\s*,\s*\{([^{}]+)\}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex GroupTotal();
 
     /// <summary>The report before a top or bottom N leaves groups out.</summary>
     internal static string WithoutFilters(ReportDefinition report, string rdl)
