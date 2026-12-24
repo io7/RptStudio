@@ -164,6 +164,42 @@ public sealed class ParameterAnswerTests
         }
     }
 
+    // The read pass keeps a time in a column of dates and times. A selection by it still compares two times.
+    [Theory]
+    [InlineData("{@At} > Time(8, 0, 0)", "8:30:00AM")]
+    [InlineData("{@At} > Time(12, 0, 0)", "")]
+    [InlineData("{@At} = {?P}", "8:30:00AM")]
+    public async Task ASelectionReadsATimeOfTheReadPass(string selection, string printed)
+    {
+        var doc = Open(Report("Time").SetScript(new("", "At", "Crystal", "Time", "CTime({?P})")));
+        doc = Place(Open(doc.SetScript(new("", "Copy", "Crystal", "Time", "WhileReadingRecords; {@At}"))), "Details", "CopyField", "@Copy", "Formula", 0);
+        // In a subreport, the report engine compares the answer itself.
+        foreach (bool child in selection.Contains('?') ? new[] { false } : [false, true])
+        {
+            var (text, warnings) = await Print(Select(doc, selection), "08:30:00", child);
+            Assert.Equal(printed, text);
+            Assert.Empty(warnings);
+        }
+    }
+
+    // The subreport gets its own answer when it prints. That of the main report has another shape.
+    [Theory]
+    [InlineData("String", "x", true)]
+    [InlineData("Date", "2024-03-10", false)]
+    public async Task AParameterOfTheMainReportWithTheSameNameStopsNothing(string type, string answer, bool list)
+    {
+        var child = Open(Report(type).SetScript(new("", "Score", "Crystal", type, "WhileReadingRecords; {?P}")));
+        child = Place(Place(Open(child.SetScript(new("", "Shown", "Crystal", "String", "If {t.name} <> \"B\" Then \"yes\" Else \"no\""))), "Details", "ShownField", "@Shown", "Formula", 0), "Details", "ScoreField", "@Score", "Formula", 3400);
+        var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+        main = Parameter(main, new() { Name = "P", Type = type, AllowMultipleValues = list, ValueKind = list ? "Discrete" : "Range" });
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+        object many = list ? new[] { "a", "b" } : new { lower = "2024-01-01", upper = "2024-12-31" };
+        var (text, warnings) = await PrintAsync(main.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, parameters = new { P = many },
+            subreports = new { Lines = new[] { new Dictionary<string, object> { ["t.name"] = "a" } } }, subreportParameters = new { Lines = new { P = answer } } }));
+        Assert.Equal("yes " + (list ? "x" : "3/10/2024"), text);
+        Assert.Empty(warnings);
+    }
+
     [Fact]
     public async Task ATextThatIsNoNumberIsNamed()
     {

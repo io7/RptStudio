@@ -41,8 +41,8 @@ internal sealed class ReadTimeFormulas
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
         current != null && Columns.ContainsKey(current) && check.Identifiers.Contains("currentfieldvalue");
 
-    // Record formulas and format conditions are calculated before a subreport with a parameter opens, and its columns are empty
-    // until then. A formula that needs only its own record has the same value from its own text. The others stay columns.
+    // Record formulas are calculated before a subreport with a parameter opens, and its columns are empty until then. A formula
+    // that needs only its own record has the same value from its own text. The others stay columns.
     internal static ReportLayout ForRecords(ReportDefinition root, ReportDefinition report, ReportLayout layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
     {
         if (!ReadsPerChildInvocation(root, report) || reading?.GetValueOrDefault(layout) is not { } plan) return layout;
@@ -129,7 +129,7 @@ internal sealed class ReadTimeFormulas
                 var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
-                scope = plan.DefineColumns(tables);
+                scope = plan.DefineColumns(tables, definition == report);
                 foreach (var table in tables)
                 {
                     foreach (var (name, type) in plan.types) table.Columns.Add(name, type);
@@ -372,7 +372,7 @@ internal sealed class ReadTimeFormulas
         }
     }
 
-    private ReportLayout DefineColumns(IReadOnlySet<DataTable> tables)
+    private ReportLayout DefineColumns(IReadOnlySet<DataTable> tables, bool main)
     {
         var nativeFields = definition.Fields.OfType<FormulaField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var rewritten = new Dictionary<string, ReportFormula>(source.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -391,14 +391,15 @@ internal sealed class ReadTimeFormulas
             Type columnType = type switch { "DateTime" => typeof(DateTime), "Boolean" => typeof(bool),
                 "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal" => typeof(decimal), _ => typeof(string) };
             types.Add(column, columnType);
-            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
+            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly, TimeOnly = field.Source.ResultKind == 5 });
             native.FormulaText = "{" + column + "}";
             native.Syntax = FormulaSyntax.Crystal;
             rewritten[field.Name] = new(native.FormulaText) { ResultKind = field.Source.ResultKind };
             if (field.Source.ResultKind != 0) referenceTypes[column] = field.Source.ResultKind;
             Columns.Add("@" + field.Name, column);
         }
-        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes, source.Inputs?.Modification, source.Inputs?.Prompts) };
+        // The answers that the next steps have are those of the main report. A parameter of a subreport can have the same name.
+        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes, source.Inputs?.Modification, main ? source.Inputs?.Prompts : null) };
     }
 
     private void BindResults(DataRow[] rows, string[] sourceNames, Dictionary<DataRow, JsonElement>? originals,

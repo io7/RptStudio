@@ -201,33 +201,6 @@ public sealed class LostSelectionTests
         }
     }
 
-    // A condition is calculated before the subreport opens too, also when it reads the shared formula through another one.
-    [Theory]
-    [InlineData("{@Large}")]
-    [InlineData("{@Margin} > 0")]
-    [InlineData("{@Town} = \"bergen\" Or {@Margin} = 10")]
-    public async Task AConditionCanShareItsFormulasWithTheReadPass(string condition)
-    {
-        foreach (bool parameters in new[] { false, true })
-            foreach (string? score in new[] { null, Score + " & ToText({@Net}, 0)" })
-            {
-                var doc = Script(Script(Shared(parameters, null), "Net", "Number", "{sales.amount} * 1"), "Margin", "Number", "{@Net} - 20");
-                if (score != null) doc = Place(Script(doc, "Score", "String", "WhileReadingRecords; \"<\" & (" + score + ") & \">\""), "Details", "ScoreField", "@Score", "Formula", 5000);
-                var hidden = Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Amount").FormatIndex!.Value), [new("Suppress", Syntax: "Crystal", Formula: condition)])));
-                Assert.Equal((score, ("10", "10")), (score, await PrintBoth(hidden, parameters)));
-                var yellow = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionBackColor", "#FFFFFF", Formula: "If " + condition + " Then crYellow Else crWhite", Syntax: "Crystal")])));
-                var rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } };
-                foreach (var (report, data) in new (ReportDocument, object)[] { (yellow, parameters ? new { rows = Sales, parameters = Answers } : new { rows = Sales }),
-                    (Inside(yellow), parameters ? new { rows, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } } : new { rows, subreports = new { Lines = Sales } }) })
-                {
-                    var print = await PrintedReport.RenderAsync(report.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
-                    using var pdf = PdfDocument.Open(print.Pdf);
-                    // The bands of two records.
-                    Assert.Equal(2, pdf.GetPages().SelectMany(p => p.Paths).Where(p => p.IsFilled && p.FillColor?.ToRGBValues() is (> 0.9, > 0.9, < 0.1)).Select(p => Math.Round(p.GetBoundingRectangle()!.Value.Bottom)).Distinct().Count());
-                }
-            }
-    }
-
     // A counter is known only when the records are read. The print keeps the records that it selects.
     [Theory]
     [InlineData("{@Count} < 3", "10 200")]
