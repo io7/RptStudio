@@ -19,8 +19,8 @@ namespace RptStudio.Printing;
 // PlacedFieldBindings tells columns with the same name in two tables apart, and PrintRunningTotalNames
 // a running total from a column or formula.
 //
-// Every formula that the converter reads comes through here, so this is also where its quoted texts are kept from the
-// converter's edits (see QuotedText).
+// Every formula that the converter reads comes through here. So this is also where its quoted texts are kept from the
+// converter's edits (see QuotedText), and where its summaries get the names of their groups (see PrintSummaryGroups).
 internal sealed class PrintFieldNames
 {
     private static readonly ConditionalWeakTable<ReportDefinition, PrintFieldNames> Chosen = new();
@@ -135,8 +135,11 @@ internal sealed class PrintFieldNames
         Chosen.TryGetValue(report, out var names) ? names.Find(source) ?? source : source;
 
     /// <summary>Formula text for a call of the converter outside Convert. Its result goes through QuotedText.Restore.</summary>
-    internal static string Text(ReportDefinition? report, string text, bool basic = false) =>
-        QuotedText.Protect(report != null && Chosen.TryGetValue(report, out var names) ? FormulaReferences.Rename(text, basic, names.Find) : text, basic);
+    internal static string Text(ReportDefinition? report, string text, bool basic = false)
+    {
+        if (report != null) text = PrintSummaryGroups.Bind(report, text, basic);
+        return QuotedText.Protect(report != null && Chosen.TryGetValue(report, out var names) ? FormulaReferences.Rename(text, basic, names.Find) : text, basic);
+    }
 
     private string? Find(string source)
     {
@@ -211,7 +214,7 @@ internal sealed class PrintFieldNames
             set(value);
             undo.Push(() => set(old));
         }
-        void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : QuotedText.Protect(FormulaReferences.Rename(old, basic, Find), basic), set);
+        void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : QuotedText.Protect(FormulaReferences.Rename(PrintSummaryGroups.Bind(report, old, basic), basic, Find), basic), set);
         void Name(string old, Action<string> set) => Set(old, Find(old) ?? old, set);
         void Charted(string old, Action<string> set) => Set(old, Find(old) ?? captions.GetValueOrDefault(old, old), set);
         void Sort(string table, string old, Action<string> set) =>
@@ -238,12 +241,7 @@ internal sealed class PrintFieldNames
 
         Text(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v);
         Text(report.GroupSelectionFormula, v => report.GroupSelectionFormula = v);
-        foreach (var group in report.Groups)
-        {
-            Sort(group.TableName, group.FieldName, v => group.FieldName = v);
-            Text(group.SortOrderFormula, v => SetOrder(group, v));
-            if (group.TopN is { } top) Sort(top.TableName, top.FieldName, v => top.FieldName = v);
-        }
+        foreach (var group in report.Groups) Text(group.SortOrderFormula, v => SetOrder(group, v));
         foreach (var sort in report.SortFields) Sort(sort.TableName, sort.FieldName, v => sort.FieldName = v);
 
         foreach (var band in report.Sections)
@@ -291,6 +289,12 @@ internal sealed class PrintFieldNames
                         break;
                 }
             }
+        }
+        // The formulas above find their groups by the report's own names.
+        foreach (var group in report.Groups)
+        {
+            Sort(group.TableName, group.FieldName, v => group.FieldName = v);
+            if (group.TopN is { } top) Sort(top.TableName, top.FieldName, v => top.FieldName = v);
         }
     }
 

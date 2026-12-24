@@ -27,7 +27,8 @@ internal static class QuotedText
             if (quote != '"' && (basic || quote != '\'')) return;
             // An apostrophe over a line break starts a comment of a formula that is in Basic syntax after all.
             closed &= length > 1 && text[start + length - 1] == quote && (quote == '"' || text.IndexOf('\n', start, length) < 0);
-            quoted.Add((start + 1)..(start + length - 1));
+            // The converter must know the name of a group.
+            if (closed && !PrintSummaryGroups.GroupName().IsMatch(text.AsSpan(start + 1, length - 2))) quoted.Add((start + 1)..(start + length - 1));
         });
         if (!closed) return text;
         var result = new StringBuilder(text.Length * 2);

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -115,50 +114,10 @@ internal static partial class PrintedTotals
     // The formula with a reference in the place of each summary and each running total. Sum([1, {field}]) is no summary.
     private static string Replace(ReportFormula formula, FormulaEngine.Check check, Func<string, string> helper)
     {
-        string text = formula.Text;
-        // The scanner's own parts: quoted texts and comments, and the field references.
-        var skipped = new Dictionary<int, int>();
-        FormulaReferences.Rename(text, formula.Basic, _ => null, (start, length) => skipped.Add(start, length));
         var summaries = check.References.Select(r => r.Summary).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var result = new StringBuilder();
-        for (int i = 0; i < text.Length;)
-        {
-            int end = Part(i);
-            if (text[i] == '{' && text.AsSpan(i).StartsWith("{#")) result.Append("{@").Append(helper(text[i..end])).Append('}');
-            else if (char.IsLetter(text[i]))
-            {
-                while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_')) end++;
-                if (summaries.Contains(text[i..end]) && Call(end) is int close && text.IndexOf('{', end, close - end) >= 0 && text.IndexOf('[', end, close - end) < 0)
-                {
-                    end = close;
-                    result.Append("{@").Append(helper(text[i..end])).Append('}');
-                }
-                else result.Append(text, i, end - i);
-            }
-            else result.Append(text, i, end - i);
-            i = end;
-        }
-        return result.ToString();
-
-        int Part(int at)
-        {
-            if (skipped.TryGetValue(at, out int length)) return at + length;
-            int close = text[at] == '{' ? text.IndexOf('}', at) : -1;
-            return close < 0 ? at + 1 : close + 1;
-        }
-
-        // The position after the closing bracket of a call.
-        int? Call(int at)
-        {
-            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
-            if (at == text.Length || text[at] != '(') return null;
-            for (int depth = 0; at < text.Length; at = Part(at))
-            {
-                if (text[at] == '(') depth++;
-                else if (text[at] == ')' && --depth == 0) return at + 1;
-            }
-            return null;
-        }
+        return FormulaCalls.Replace(formula.Text, formula.Basic,
+            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.StartsWith('{')) ? "{@" + helper(call.Text) + "}" : null,
+            field => field.StartsWith("{#", StringComparison.Ordinal) ? "{@" + helper(field) + "}" : null);
     }
 
     [GeneratedRegex(@"\b(?:Previous(?:Value|IsNull)?|Next(?:Value|IsNull)?|GroupNumber)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

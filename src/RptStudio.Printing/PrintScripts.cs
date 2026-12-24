@@ -286,6 +286,17 @@ internal static partial class PrintScripts
             // The report engine takes the upper case of a field in the computer's language. In Turkish, that of i is not I.
             check.LiteralEquality && CultureInfo.CurrentCulture.TextInfo.ToUpper('i') != 'I');
 
+    /// <summary>The formulas that the print of a report reads, directly or through another one.</summary>
+    internal static HashSet<string> Used(ReportDefinition definition, ReportLayout scope)
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Stack<string>(Roots(definition, scope, ""));
+        while (pending.TryPop(out var name))
+            if (scope.Formulas.TryGetValue(name, out var formula) && used.Add(name))
+                foreach (Match reference in FormulaReference().Matches(formula.Text)) pending.Push(reference.Groups[1].Value[1..]);
+        return used;
+    }
+
     // The formulas that the report shows, groups, sorts, selects or formats by. The others matter only to a formula.
     private static HashSet<string> Roots(ReportDefinition definition, ReportLayout scope, string selection)
     {

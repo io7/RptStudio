@@ -1,0 +1,59 @@
+using System.Text;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+/// <summary>Finds the function calls in the text of a formula. Words in a quoted text, a comment or a field name are no calls.</summary>
+internal static class FormulaCalls
+{
+    internal sealed record Call(string Name, string Text, string[] Arguments);
+
+    /// <summary>The formula with another text for each call and each field that the functions give one for.</summary>
+    internal static string Replace(string text, bool basic, Func<Call, string?> call, Func<string, string?>? field = null)
+    {
+        // The scanner's own parts: quoted texts and comments.
+        var skipped = new Dictionary<int, int>();
+        FormulaReferences.Rename(text, basic, _ => null, (start, length) => skipped.Add(start, length));
+        var result = new StringBuilder(text.Length);
+        for (int i = 0; i < text.Length;)
+        {
+            int end = Part(i);
+            string? replacement = null;
+            if (text[i] == '{') replacement = field?.Invoke(text[i..end]);
+            else if (char.IsLetter(text[i]))
+            {
+                while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_')) end++;
+                if (Read(text[i..end], i, end) is { } found && (replacement = call(found)) != null) end = i + found.Text.Length;
+            }
+            result.Append(replacement ?? text[i..end]);
+            i = end;
+        }
+        return result.ToString();
+
+        int Part(int at)
+        {
+            if (skipped.TryGetValue(at, out int length)) return at + length;
+            int close = text[at] == '{' ? text.IndexOf('}', at) : -1;
+            return close < 0 ? at + 1 : close + 1;
+        }
+
+        Call? Read(string name, int start, int at)
+        {
+            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+            if (at == text.Length || text[at] != '(') return null;
+            var arguments = new List<string>();
+            int from = at + 1;
+            for (int depth = 0; at < text.Length; at = Part(at))
+            {
+                if (skipped.ContainsKey(at)) continue;
+                if (text[at] is '(' or '[') depth++;
+                else if (text[at] is ')' or ']') depth--;
+                if (depth > 0 && (depth > 1 || text[at] != ',')) continue;
+                arguments.Add(text[from..at].Trim());
+                from = at + 1;
+                if (depth == 0) return new(name, text[start..from], [.. arguments]);
+            }
+            return null;
+        }
+    }
+}
