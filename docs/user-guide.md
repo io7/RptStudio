@@ -129,6 +129,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - A formula that divides by zero stops the print and names the formula. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
 - A formatting formula on an object in Details that reads a summary or a running total is ignored. There is no warning.
 - A formatting formula takes a calculated time as later than any `Time(…)`. A suppression such as `{@At} > Time(12, 0, 0)` then hides every record. There is no warning.
+- A text that grows longer than a page is cut at the bottom of the page. With a database field in the page footer, a page with only the footer can follow it.
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - Some record selections are ignored, and the report then prints every record. One example is `Not {@Large}`, where `@Large` is a Boolean formula. There is no warning.
 - A group selection counts equal values together when the group is in the order of the data. A selection on the minimum or maximum of a text keeps no group. There is no warning.

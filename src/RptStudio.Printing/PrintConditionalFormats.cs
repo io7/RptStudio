@@ -511,7 +511,8 @@ internal static class PrintConditionalFormats
                         limits[limitedName] = target.MaxLines;
                     }
                     // Crystal calculates a hidden field too, so read its place and its value before the style and the value go.
-                    var site = target.RecordErrorExpression == null ? null : style.Parent is { Name.LocalName: "Textbox" } failing ? failing : null;
+                    var held = style.Parent?.Elements(ns + PrintDivisions.Held).ToArray() ?? [];
+                    var site = target.RecordErrorExpression == null && held.Length == 0 ? null : style.Parent is { Name.LocalName: "Textbox" } failing ? failing : null;
                     string? siteValue = target.RecordErrorValue && site?.Element(ns + "Value") is { } own ? ValueExpression(own) : null;
                     if ((hideEmptyCounter || target.Suppressed || target.FormulaField is { Suppressed: true }) &&
                         style.Parent is { Name.LocalName: "Textbox" } hidden)
@@ -525,9 +526,14 @@ internal static class PrintConditionalFormats
                     }
                     else if (target.SuppressedExpression is string hideWhen && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } hiddenValue)
                         hiddenValue.Value = $"=IIF({hideWhen}, Nothing, {ValueExpression(hiddenValue)})";
-                    if (target.RecordErrorExpression is string input && site != null)
+                    if (site != null)
                     {
-                        if (siteValue != null) input = $"IIf(InStr({siteValue}, \"{PrintDivisions.Message}\") > 0, {siteValue}, Nothing)";
+                        var values = held.Elements(ns + "Textbox").Elements(ns + "Value").Select(ValueExpression);
+                        if (siteValue != null) values = values.Prepend(siteValue);
+                        var inputs = values.Select(value => $"IIf(InStr({value}, \"{PrintDivisions.Message}\") > 0, {value}, Nothing)");
+                        if (target.RecordErrorExpression is string expression && siteValue == null) inputs = inputs.Prepend(expression);
+                        string input = inputs.Aggregate((first, second) => $"IIf(IsNothing({first}), {second}, {first})");
+                        held.Remove();
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");

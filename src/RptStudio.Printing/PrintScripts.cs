@@ -179,7 +179,9 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            string selection = definition.RecordSelectionFormula ?? "";
+            // Some files store the selection as a formula field, which can have Basic syntax. The report engine reads that itself.
+            string selection = scope.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == definition.RecordSelectionFormula?.Trim())
+                ? "" : definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
             var sources = fields.Select(f => f.FormulaText).Append(selection);
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||

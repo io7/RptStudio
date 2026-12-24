@@ -45,7 +45,7 @@ public sealed class ComputedOperandTests
         Assert.Equal("@Answer: " + Zero, error.Message);
     }
 
-    // The print looks for the zero in a hidden field. The other bands keep their places beside it: 63 is the sum of the units.
+    // The converter gets a hidden field that looks for the zero. It has no place in the layout: 63 is the sum of the units.
     [Theory]
     [InlineData("100 * {Crew.Units} / Sum({Crew.Units})", false)]
     [InlineData("If Sum({Crew.Units}) = 0 Then 0 Else 100 * {Crew.Units} / Sum({Crew.Units})", false)]
@@ -56,6 +56,7 @@ public sealed class ComputedOperandTests
         {
             var doc = Place(Open(New.InsertGroup(new("", "Crew.Low", "Ascending", null))), "Details", "NameField", "Crew.Name", null, 0);
             doc = Formula(doc, "Number", text);
+            doc = Open(doc.InsertControl(new("", Section(doc, "Report header"), "Text", "Heading", new(0, 0, 11000, 240), "Shares")));
             int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer", StringComparison.Ordinal));
             doc = Open(doc.InsertControl(new("", footer, "Text", "Caption", new(wide ? 5000 : 6100, 0, wide ? 7000 : 1500, 240), "Ends {Group #1 Name}")));
             using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data())).Pdf);
