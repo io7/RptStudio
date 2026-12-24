@@ -255,8 +255,10 @@ internal static partial class PrintScripts
                 }
                 IncludeCallers(childParameters);
                 // A column of the read pass changes every formula that shares one with it. A comparison alone does not need that:
-                // it stays with the report engine.
-                var bound = interpret.Where(name => childParameters.Contains(name) && crystalTypes.Contains(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                // it stays with the report engine. A cross-tab needs its values as a column before the report engine has them.
+                var inGrids = definition.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>()
+                    .SelectMany(PrintRecordFormulas.Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var bound = interpret.Where(name => childParameters.Contains(name) && (crystalTypes.Contains(name) || inGrids.Contains("@" + name))).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (bound.Count > 0) linkedRecords?.Add(definition, bound);
                 interpret.ExceptWith(childParameters);
                 foreach (var context in new[] { interpret, printOnly, whileReading, childParameters }) divided.ExceptWith(context);

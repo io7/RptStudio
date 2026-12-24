@@ -11,7 +11,7 @@ namespace RptStudio.Printing;
 
 internal static class PrintRecordFormulas
 {
-    private static IEnumerable<string> Fields(CrossTabObject grid) =>
+    internal static IEnumerable<string> Fields(CrossTabObject grid) =>
         grid.RowGroupFields.Concat(grid.ColumnGroupFields).Concat(grid.Cells.Select(c => c.FieldName)).Where(f => f.StartsWith('@'));
 
     internal static bool HasFormulas(ReportDefinition report) =>
