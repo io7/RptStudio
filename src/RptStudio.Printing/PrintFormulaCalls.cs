@@ -138,8 +138,14 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
     internal FormulaEngine.Check ForValue(FormulaEngine.Check own)
     {
         var closure = Discover([own]).ToArray();
-        return !closure.Any(h => PrintedTotals.FollowPrint(layout).Contains(h.Name)) ? ForFormatting(own)
-            : IncludeState(own, closure.Select(h => h.Check)) with { Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray() };
+        if (!closure.Any(h => PrintedTotals.FollowPrint(layout).Contains(h.Name))) return ForFormatting(own);
+        var combined = IncludeState(own, closure.Select(h => h.Check));
+        return combined with
+        {
+            Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray(),
+            // A called formula of the read pass gives a message. It does not move this one there.
+            Identifiers = combined.Identifiers.Where(id => id is not ("whilereadingrecords" or "beforereadingrecords") || own.Identifiers.Contains(id)).ToArray()
+        };
     }
 
     private static FormulaEngine.Check IncludeState(FormulaEngine.Check own, IEnumerable<FormulaEngine.Check> closure) =>

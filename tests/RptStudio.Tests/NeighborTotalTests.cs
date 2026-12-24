@@ -61,7 +61,7 @@ public sealed class NeighborTotalTests
     [InlineData("ToText(GroupNumber * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
     [InlineData("WhilePrintingRecords; if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
     [InlineData("if PreviousValue({ledger.id}) = 5 then formula = \"five\" & ToText(Sum({ledger.amount}), 0) else formula = \"no\"", "no no no five92 no no", "Basic")]
-    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous(({ledger.id})) + Sum(({ledger.amount})), 0)", "- 98 96 97 93 94")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum((// all\n ({ledger.amount}))), 0)", "- 98 96 97 93 94")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum( // the {whole} (sum\n {ledger.amount}), 0)", "- 98 96 97 93 94")]
     // Words in a text or a comment are no totals, and an array has no records.
     [InlineData("if OnFirstRecord then \"Sum({ledger.id})\" else 'Sum(' & ToText(Previous({ledger.id}), 0) & \"){#Run}\" & ToText( Sum ( {ledger.amount} ), 0) // Sum(", "Sum({ledger.id}) Sum(6){#Run}92 Sum(4){#Run}92 Sum(5){#Run}92 Sum(1){#Run}92 Sum(2){#Run}92")]
@@ -157,6 +157,20 @@ public sealed class NeighborTotalTests
         Assert.Equal("1 2 3 4 5 6", Shown(printed, "C"));
         Assert.Equal("- 6 4 5 1 2", Shown(printed, "N"));
         Assert.Contains("@F: ", Assert.Single(warnings));
+    }
+
+    // A formula can be in the print pass only because one that names a neighbor comes after it.
+    [Fact]
+    public async Task AFormulaThatAnotherOneWaitsForLosesNothingElse()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Row", "Crystal", "Number", "RecordNumber")));
+        doc = Open(doc.SetScript(new("", "Double", "Crystal", "Number", "{@Row} * 2")));
+        foreach (string placed in new[] { "Row", "Double" })
+            doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", placed, new(9000, 0, 300, 240)) { Binding = "@" + placed, BindingKind = "Formula" }));
+        doc = Formula(doc, "Details", "Near", "\"<N\" & (if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0)) & \">\"", 6000);
+        var (text, warnings) = await Print(Formula(doc, "Details", "F", "EvaluateAfter({@Double}); if {ledger.id} = 1 then \"-\" else ToText({@Before}, 0)", 3000));
+        Assert.Equal("- 6 4 5 1 2", Shown(text, "N"));
+        Assert.StartsWith("Print variables: @F: ", Assert.Single(warnings));
     }
 
     // In Basic, Next closes a loop. A formula with one still has its own value, that of the formula engine.

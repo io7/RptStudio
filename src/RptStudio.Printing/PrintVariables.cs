@@ -349,8 +349,11 @@ internal sealed partial class PrintVariables
         }
         catch (NotSupportedException ex)
         {
-            foreach (var formula in (plan.marking is { } failed ? [failed] : candidates).Where(JoinsForNeighbor))
-                refused.TryAdd(Key(formula), ex.Message.StartsWith('@') ? ex.Message : $"@{formula.Name}: {ex.Message}");
+            if (plan.marking is { } failed && JoinsForNeighbor(failed))
+                refused.Add(Key(failed), ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
+            // Another formula can be here only for the order or a variable of one that joined.
+            else foreach (var formula in candidates.Where(JoinsForNeighbor))
+                refused.TryAdd(Key(formula), $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {ex.Message}");
             warnings.Add("Print variables: " + ex.Message);
             return null;
         }

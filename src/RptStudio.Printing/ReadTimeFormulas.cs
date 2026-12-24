@@ -175,16 +175,27 @@ internal sealed class ReadTimeFormulas
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
     {
         if (selection == null || rows.Length == 0) return rows;
-        var parameters = Parameters(definition, [selection], supplied, ranges);
+        // A subreport has a null for a parameter without a value, which would count as 0 or an empty text.
+        supplied = supplied.Where(p => p.Value != null).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var applied = selection;
+        var parameters = Parameters(definition, [applied], supplied, ranges);
+        if (!main && parameters.Values.Contains(null))
+        {
+            // The report engine selects the records of a subreport with a parameter. It leaves out what HasValue turns off.
+            var declared = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+            var folded = new ReportFormula(PrintParameters.FoldOptional(selection.Source.Text, declared, name => parameters.GetValueOrDefault("?" + name) != null));
+            applied = new(selection.Name, folded, FormulaEngine.CheckFormulas([folded], functions: source.Functions)[0]);
+            parameters = Parameters(definition, [applied], supplied, ranges);
+        }
         // An unanswered parameter lets every record through. In the main report, an optional one has no value for the
-        // formula, as in the print. The report engine selects the records of a subreport with a parameter.
+        // formula, as in the print.
         bool Optional(string name) => main && source.Inputs?.Prompts.GetValueOrDefault(name[1..])?.Optional == true;
         if (parameters.Any(p => p.Value == null && !Optional(p.Key))) return rows;
         var events = new List<FormulaEngine.PrintEvent>();
-        ScheduleEvents(rows, names, source.Inputs, [selection], [], parameters, [], events);
+        ScheduleEvents(rows, names, source.Inputs, [applied], [], parameters, [], events);
         try
         {
-            var keep = FormulaEngine.EvaluatePrintEvents([new(selection.Name, selection.Source, 0)], [source], events, clock);
+            var keep = FormulaEngine.EvaluatePrintEvents([new(applied.Name, applied.Source, 0)], [source], events, clock);
             return rows.Where((_, i) => keep[i].ValueKind == JsonValueKind.True).ToArray();
         }
         catch (ArgumentException e) when (e.Message.StartsWith("@" + selection.Name, StringComparison.Ordinal))

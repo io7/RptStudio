@@ -142,8 +142,11 @@ public sealed class SummaryGroupTests
         noted = Open(noted.SetObjectFormat(new(new("", Section: Section(noted, "Details")), [new("SectionSuppress", Formula: "{customer.customer_id} = 40 // formerly {@Inner} = 0", Syntax: "Crystal")])));
         Assert.Equal("30 20 5", await Print(noted));
         // In Basic, an underscore continues the comment on the next line.
-        noted = Open(noted.SetObjectFormat(new(new("", Section: Section(noted, "Details")), [new("SectionSuppress", Formula: "formula = {customer.customer_id} = 40 ' formerly _\n {@Inner} = 0", Syntax: "Basic")])));
-        Assert.Equal("30 20 5", await Print(noted));
+        foreach (string comment in new[] { "'", ": Rem" })
+        {
+            noted = Open(noted.SetObjectFormat(new(new("", Section: Section(noted, "Details")), [new("SectionSuppress", Formula: "formula = {customer.customer_id} = 40 " + comment + " formerly _\n {@Inner} = 0", Syntax: "Basic")])));
+            Assert.Equal("30 20 5", await Print(noted));
+        }
         doc = Formula(doc, "F", "\"<\" & ToText({@Inner}, 0) & \">\"");
         foreach (bool child in new[] { false, true })
         {

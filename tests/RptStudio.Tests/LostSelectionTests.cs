@@ -218,6 +218,16 @@ public sealed class LostSelectionTests
         Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
     }
 
+    // The print of a subreport leaves out what HasValue turns off.
+    [Fact]
+    public async Task TheReadPassAppliesTheSamePartAsASubreport()
+    {
+        const string Selection = "If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} > 20";
+        var doc = Script(Select(Parameter(Plain.Value, new() { Name = "Least", Type = "Number", Optional = true }), Selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        Assert.Equal("200 1 30 2", (await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+    }
+
     // These formulas run while the records are read, so only for the records that the selection keeps.
     [Theory]
     [InlineData("Sqr({sales.amount} * 10) = 10 Or Exp({sales.amount} - 30) = 1", "10 1 30 2")]
