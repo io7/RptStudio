@@ -198,6 +198,27 @@ public sealed class CrossTabFormulaTests
         Assert.Contains("Local -2.25 0.00 -2.25", text);
     }
 
+    // Lets the second of two places show the stored subreport of the first.
+    internal static byte[] ShareSubreport(byte[] report)
+    {
+        report = NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            var places = records.Where(r => r.Tag == 163).ToArray();
+            var links = records.Where(r => r.Tag == 262).ToArray();
+            // The number of the stored subreport follows the header of the object.
+            int Number(TslvRecord place) => place.StreamOffset + 8 + 8 + place.ParseChildren()[0].Data.Length;
+            Assert.Equal(2, places.Length);
+            payload.AsSpan(Number(places[0]), 4).CopyTo(payload.AsSpan(Number(places[1])));
+            // The number of the parameter starts each link.
+            if (links.Length == 2) payload.AsSpan(links[0].StreamOffset + 8, 2).CopyTo(payload.AsSpan(links[1].StreamOffset + 8));
+            return ContentsCodec.Encode(payload, stored);
+        });
+        Assert.Single(ReportDocument.Open(report).Layout.Subreports);
+        return report;
+    }
+
     // Both places show one stored subreport, each with its own link. They share its rows, or each has rows of its own.
     [Theory]
     [InlineData("String", "East", "West", "{region.name} = {?Area}", @"Local -2\.25 0\.00 -2\.25.*Local 0\.00 1,234\.50 1,234\.50")]
@@ -214,21 +235,7 @@ public sealed class CrossTabFormulaTests
             parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", field, new(0, top, 11000, 300)) { Report = child, ReportName = "Sub.rpt" }));
             parent = ReportDocument.Open(parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == field).Id, "Area", type == "Date" ? "@Day " + field : "area." + field, "Add")));
         }
-        byte[] report = NativeReportFixture.ReplaceContents(parent.SaveDesign(new()), "", stored =>
-        {
-            byte[] payload = ContentsCodec.Decode(stored);
-            var records = TslvReader.ReadAll(payload);
-            var places = records.Where(r => r.Tag == 163).ToArray();
-            var links = records.Where(r => r.Tag == 262).ToArray();
-            // The number of the stored subreport follows the header of the object.
-            int Number(TslvRecord place) => place.StreamOffset + 8 + 8 + place.ParseChildren()[0].Data.Length;
-            Assert.Equal(2, places.Length);
-            payload.AsSpan(Number(places[0]), 4).CopyTo(payload.AsSpan(Number(places[1])));
-            // So does the number of the parameter in each link.
-            payload.AsSpan(links[0].StreamOffset + 8, 2).CopyTo(payload.AsSpan(links[1].StreamOffset + 8));
-            return ContentsCodec.Encode(payload, stored);
-        });
-        Assert.Single(ReportDocument.Open(report).Layout.Subreports);
+        byte[] report = ShareSubreport(parent.SaveDesign(new()));
         var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
         {
             ["rows"] = new[] { new Dictionary<string, string> { ["area.first"] = first, ["area.second"] = second } }, ["reportDate"] = "2024-03-01",
