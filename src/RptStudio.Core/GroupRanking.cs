@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
@@ -41,7 +42,7 @@ internal sealed record GroupRanking(int Count, bool Discard, string OthersName, 
                 continue;
             }
             if ((high << 8 | low) != level + 1) continue;
-            return sort.Caption.Contains(summary.Summarized.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)
+            return Regex.IsMatch(sort.Caption, $@"(?<!\w){Regex.Escape(summary.Summarized.Name.TrimStart('@'))}(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? new(count, discard, othersName, sort.Direction == 0, Origin.Definition, summary) : new(count, discard, othersName, sort.Direction == 0, Origin.Unclear);
         }
         return new(count, discard, othersName, false, source);

@@ -22,6 +22,9 @@ internal sealed class GroupSelection
 
     private sealed record AggregateSpec(string Key, string Function, string ValueField, int GroupLevel);
 
+    // A summary without a group counts every record that the record selection keeps.
+    private const int WholeReport = -1;
+
     private readonly string formula;
     private readonly List<AggregateSpec> aggregates = [];
 
@@ -40,7 +43,7 @@ internal sealed class GroupSelection
         Predicate = new(AggregateCall.Replace(formula, match =>
         {
             string? group = match.Groups[3].Success ? match.Groups[3].Value.Trim() : null;
-            int level = group != null && TryResolveGroupLevel(group, levels, out int resolved) ? resolved : 0;
+            int level = group == null ? WholeReport : TryResolveGroupLevel(group, levels, out int resolved) ? resolved : 0;
             TargetLevel = Math.Max(TargetLevel, level);
             string key = "__rptstudio_gagg_" + aggregates.Count.ToString(CultureInfo.InvariantCulture);
             aggregates.Add(new(key, match.Groups[1].Value, match.Groups[2].Value.Trim(), level));
@@ -228,19 +231,25 @@ internal sealed class GroupSelection
         omitted.Clear();
         if (layout?.Inputs?.Nulls != null)
             foreach (var check in Dependencies(Predicate, definitions, functions)) CollectOmitted(check);
+        var totals = new Dictionary<(string Key, string Group), object?>();
         JsonElement PredicateRow(int firstRowIndex)
         {
             var values = ReadRow(firstRowIndex);
             foreach (var agg in aggregates)
             {
-                string aggKey = keys[firstRowIndex]![agg.GroupLevel];
-                var aggRows = levelPartitions[agg.GroupLevel][aggKey];
+                string aggKey = agg.GroupLevel == WholeReport ? "" : keys[firstRowIndex]![agg.GroupLevel];
+                if (totals.TryGetValue((agg.Key, aggKey), out object? known))
+                {
+                    values[agg.Key] = known;
+                    continue;
+                }
+                var aggRows = agg.GroupLevel == WholeReport ? Enumerable.Range(0, keys.Count).Where(r => keys[r] != null).ToList() : levelPartitions[agg.GroupLevel][aggKey];
                 var computed = calculated.GetValueOrDefault(agg.ValueField);
                 var column = computed == null ? FindColumn(data, agg.ValueField) : null;
                 if (computed == null && column == null && agg.ValueField.Length != 0 &&
                     layout?.Inputs?.Nulls?.Fields.ContainsKey(agg.ValueField.ToLowerInvariant()) != true)
                     throw new NotSupportedException($"Group selection cannot resolve the database field {agg.ValueField}.");
-                values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed, layout?.Inputs?.Nulls);
+                totals[(agg.Key, aggKey)] = values[agg.Key] = ComputeAggregate(agg, data, column, aggRows, computed, layout?.Inputs);
             }
 
             if (input.Groups != null)
@@ -347,6 +356,7 @@ internal sealed class GroupSelection
         }
         // 2.0 and 2.00 are one number.
         if (value is decimal number) return number.ToString("G29", CultureInfo.InvariantCulture);
+        if (value is TimeOnly time) return time.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
 
@@ -374,18 +384,28 @@ internal sealed class GroupSelection
         decimal d => (double)d,
         DateTime dt => new { date = dt.TimeOfDay == TimeSpan.Zero ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) },
         DateOnly d => new { date = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+        TimeOnly t => new { date = t.ToString("HH:mm:ss", CultureInfo.InvariantCulture) },
         _ => value
     };
 
-    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated, FormulaNulls? nulls)
+    /// <summary>What a database null of a field prints and counts as: null, unless the report converts such nulls. A date stays empty.</summary>
+    internal static object? Empty(string field, FormulaNulls? nulls) => nulls?.ConvertDatabase != true ? null
+        : nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) switch { 1 or 2 => 0d, 3 => false, 7 => "", _ => null };
+
+    private static object? ComputeAggregate(AggregateSpec aggregate, DataTable data, DataColumn? column, List<int> rows, object?[]? calculated, FormulaInputs? inputs)
     {
         string fn = aggregate.Function.ToLowerInvariant();
         if (aggregate.ValueField.Length == 0) return fn == "count" ? rows.Count : null;
-        int kind = calculated != null ? 0 : nulls?.Fields.GetValueOrDefault(aggregate.ValueField.ToLowerInvariant()) ?? 0;
-        // The printed summary has these values too when the report converts database nulls. A date stays empty.
-        object? empty = calculated != null || nulls?.ConvertDatabase != true ? null : kind switch { 1 or 2 => 0d, 3 => false, 7 => "", _ => null };
+        // The engine's result kind of the field or formula: 1 number, 2 currency, 5 time.
+        int kind = inputs?.Types.GetValueOrDefault(aggregate.ValueField) ?? 0;
+        object? empty = calculated != null ? null : Empty(aggregate.ValueField, inputs?.Nulls);
         // An omitted declared column contributes the same values as a column of database nulls.
-        object? Value(int index) => (calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column]) is { } value and not DBNull ? value : empty;
+        object? Value(int index) => (calculated != null ? calculated[index] : column == null ? null : data.Rows[index][column]) switch
+        {
+            null or DBNull => empty,
+            DateTime moment when kind == 5 => TimeOnly.FromDateTime(moment),
+            var value => value
+        };
         if (fn == "count")
         {
             int count = 0;
@@ -405,7 +425,7 @@ internal sealed class GroupSelection
         }
 
         // The highest or lowest text or date, compared as the print engine does. It prints with the invariant culture.
-        if (kind is not (1 or 2) && fn is ("minimum" or "min" or "maximum" or "max") && rows.Select(Value).FirstOrDefault(v => v != null) is string or DateTime or bool)
+        if (kind is not (1 or 2) && fn is ("minimum" or "min" or "maximum" or "max") && rows.Select(Value).FirstOrDefault(v => v != null) is string or DateTime or TimeOnly or bool)
         {
             object? extreme = null;
             foreach (object? v in rows.Select(Value))
@@ -415,6 +435,7 @@ internal sealed class GroupSelection
             static int Compare(object a, object b) => (a, b) switch
             {
                 (DateTime x, DateTime y) => x.CompareTo(y),
+                (TimeOnly x, TimeOnly y) => x.CompareTo(y),
                 (bool x, bool y) => x.CompareTo(y),
                 _ => string.Compare(Convert.ToString(a, CultureInfo.InvariantCulture), Convert.ToString(b, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture, CompareOptions.None)
             };

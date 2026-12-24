@@ -621,7 +621,7 @@ public sealed class GroupOrderPrintTests
     }
 
     // "Convert database NULL values to default" is the fifth byte of the report options.
-    private static byte[] ConvertNulls(byte[] report)
+    internal static byte[] ConvertNulls(byte[] report)
     {
         var payload = ParameterAuthoringTests.Payload(report);
         payload[TslvReader.ReadAll(payload).First(r => r.Tag == 352).StreamOffset + 12] = 96 ^ 1;
@@ -635,6 +635,8 @@ public sealed class GroupOrderPrintTests
         var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object>
             { ["rows"] = new[] { Row(1, null), Row(2, 0m), Row(3, 5m) } });
         Assert.Equal(["1.00", "2.00", "0.00"], (await Lines(report, rows))[1..]);
+        var plain = await Lines(ConvertNulls(Select(Report("ledger.amount"), "Count({ledger.id}, {ledger.amount}) > 1")), rows);
+        Assert.Equal(["1.00", "2.00", "0.00"], plain[1..]);
         static object Row(int id, decimal? amount) => new Dictionary<string, object?> { ["ledger.id"] = id, ["ledger.region"] = "South", ["ledger.amount"] = amount };
     }
 

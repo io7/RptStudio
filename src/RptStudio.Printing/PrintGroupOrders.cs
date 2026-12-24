@@ -35,7 +35,7 @@ internal static partial class PrintGroupOrders
     internal static bool HasNamedGroups(ReportLayout layout) =>
         layout.Groups.Any(g => g.OrderDetails?.Conditions != null) || layout.Subreports.Any(s => HasNamedGroups(s.Layout));
 
-    private static string Qualified(GroupDefinition group) => group.TableName.Length == 0 ? group.FieldName : group.TableName + "." + group.FieldName;
+    internal static string Qualified(GroupDefinition group) => group.TableName.Length == 0 ? group.FieldName : group.TableName + "." + group.FieldName;
 
     /// <summary>Gives each group with an order formula the order that the formula returns. One that cannot decide
     /// the order for the whole report is named, and its group keeps the stored order.</summary>

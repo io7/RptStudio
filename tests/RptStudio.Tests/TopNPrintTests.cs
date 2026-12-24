@@ -313,9 +313,11 @@ public sealed class TopNPrintTests
         Assert.Equal("@Ratio on row 1: Division by zero.", (await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, Rows([("a", 1, 0m), ("b", 2, -1m)])))).Message);
     }
 
-    [Fact]
-    public async Task ASortWithTheNameOfAnotherFieldRanksNothingAndSaysSo() =>
-        Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: "Sum of ledger.id"), null,
+    [Theory]
+    [InlineData("Sum of ledger.id")]
+    [InlineData("Sum of ledger.amountPaid")]
+    public async Task ASortWithTheNameOfAnotherFieldRanksNothingAndSaysSo(string caption) =>
+        Assert.Equal(await Lines(Report(false)), await Lines(Rank(Report(false), 2, caption: caption), null,
             "Group 1 ({ledger.region}) prints all its groups, not only the top 2: RptStudio cannot calculate the summary that ranks them."));
 
     // Such an N is left in the file when the group gets another order. The group inside it keeps its own sort.
@@ -326,18 +328,88 @@ public sealed class TopNPrintTests
         Assert.Equal(await Lines(report), await Lines(Rank(report, 1, sorted: false)));
     }
 
+    // 0.1 + 0.2 is as much as 0.3, so the first name comes first.
+    [Fact]
+    public async Task DecimalAmountsAddUpExactly() =>
+        Assert.Equal("a", (await Lines(Rank(Report(false), 1), Rows([("a", 1, 0.3m), ("b", 2, 0.1m), ("b", 3, 0.2m)])))[0]);
+
+    [Fact]
+    public async Task ANullThatTheReportConvertsRanksAsAZero()
+    {
+        byte[] Converting(string function, byte operation) => GroupOrderPrintTests.ConvertNulls(Rank(Report(false), 1, function: function, operation: operation));
+        // One value in a, two in b.
+        Assert.Equal("b", (await Lines(Converting("DistinctCount", 9), Nulls(("a", 0m), ("a", null), ("b", 1m), ("b", 2m))))[0]);
+        // A column of nulls only.
+        Assert.Equal("a", (await Lines(Converting("Median", 13), Nulls(("a", null), ("b", null))))[0]);
+        static JsonElement Nulls(params (string Region, decimal? Amount)[] rows) => JsonSerializer.SerializeToElement(new Dictionary<string, object>
+            { ["rows"] = rows.Select((r, i) => new Dictionary<string, object?> { ["ledger.id"] = i + 1, ["ledger.region"] = r.Region, ["ledger.amount"] = r.Amount }) });
+    }
+
+    [Fact]
+    public async Task AnNthLargestWithoutAnNIsTheLargest() =>
+        Assert.Equal("b", (await Lines(Rank(Report(false), 1, function: "NthLargest", operation: 15), Rows([("a", 1, 5m), ("a", 2, 6m), ("b", 3, 7m)])))[0]);
+
+    // The print engine gives a cross-tab or chart in a row of the report the records of that row that print.
     [Theory]
-    [InlineData(true, "The cross-tab beside a field in the report footer counts only the top 2 of Group 1 ({ledger.region}): RptStudio cannot add the groups that are left out.")]
-    [InlineData(false, "The chart beside a field in the report footer counts only the top 2 of Group 1 ({ledger.region}): RptStudio cannot add the groups that are left out.")]
-    public async Task ACrossTabOrChartBesideTheReportTotalSaysWhatItCounts(bool grid, string warning)
+    [InlineData("Report footer", "ledger.id", "The cross-tab beside a field in the report header or footer counts")]
+    [InlineData("Report footer", "ledger.region", "The chart beside a field in the report header or footer counts")]
+    // A chart on the ranked group shows the groups that print, as in Crystal.
+    [InlineData("Report footer", "ledger.id", null)]
+    public async Task ACrossTabOrChartSaysWhatItCounts(string section, string category, string? warning)
     {
         byte[] report = ReportDocument.Open(Report(false)).InsertGroupSummary(new(":g0", Amount, "Sum", WholeReport: true));
+        report = ReportDocument.Open(report).InsertGroup(new("", "ledger.id", "Ascending", Amount));
         var doc = ReportDocument.Open(report);
-        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
-        report = grid ? doc.InsertCrossTab(new("", footer, "Grid", 0, 400, ["ledger.region"], ["ledger.id"], Amount))
-            : doc.InsertControl(new("", footer, "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", "ledger.region", [new(Amount)]) });
+        int band = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
+        report = warning?.Contains("cross-tab") == true ? doc.InsertCrossTab(new("", band, "Grid", 0, 400, ["ledger.region"], [category], Amount))
+            : doc.InsertControl(new("", band, "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", category, [new(Amount)]) });
         await Lines(report);
-        await Lines(Rank(report, 2), null, warning);
+        // North has two records.
+        string rest = " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
+        await Lines(Rank(report, 1, level: 1), null, ["The totals of Group 1 ({ledger.region}) count" + rest, .. warning == null ? Array.Empty<string>() : [warning + rest]]);
+    }
+
+    // RptStudio inserts neither in a group, so the test moves them there.
+    [Theory]
+    [InlineData(true, "The cross-tab in Group 1 ({ledger.region}) counts")]
+    [InlineData(false, "The chart in Group 1 ({ledger.region}) counts")]
+    public async Task ACrossTabOrChartInAGroupAroundATopNSaysWhatItCounts(bool grid, string warning)
+    {
+        byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        var doc = ReportDocument.Open(report);
+        int band = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        report = grid ? doc.InsertCrossTab(new("", band, "Grid", 0, 0, ["ledger.region"], ["ledger.id"], Amount))
+            : doc.InsertControl(new("", band, "Chart", "Bars", new(0, 0, 7200, 4320)) { Chart = new("Bar", "ledger.region", [new(Amount)]) });
+        report = Rank(report, 1, level: 1);
+        var parsed = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(report)).Report!;
+        var from = parsed.Sections.Single(s => s.Type == Majorsilence.Crystal.Model.SectionType.ReportFooter);
+        var to = parsed.Sections.Single(s => s.Type == Majorsilence.Crystal.Model.SectionType.GroupHeader && s.GroupLevel == 0);
+        to.Objects.AddRange(from.Objects);
+        from.Objects.Clear();
+        to.HeightTwips = from.HeightTwips;
+        var layout = ReportDocument.Open(report).Layout;
+        var moved = layout.Sections[band].Objects;
+        layout = layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == parsed.Sections.IndexOf(to) ? moved : s.FileIndex == parsed.Sections.IndexOf(from) ? [] : s.Objects })] };
+        var (_, warnings) = await RunningTotalPageFooterTests.RenderPipelineAsync(parsed, layout, System.Text.Json.Nodes.JsonNode.Parse(Rows().GetRawText())!.AsObject());
+        Assert.Contains(warning + " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.", warnings);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheReportFooterStartsANewPageAfterTheLastGroupThatPrints(bool details)
+    {
+        byte[] report = Report(details);
+        foreach (var (section, kind) in new[] { ("Page footer", "Field"), ("Report footer", "Text") })
+        {
+            var doc = ReportDocument.Open(report);
+            var control = new NewControl("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), kind, kind, new(6000, 0, 1500, 240), "Closing");
+            report = doc.InsertControl(kind == "Text" ? control : control with { Text = null, Binding = "ledger.id" });
+        }
+        var last = ReportDocument.Open(report);
+        report = last.SetObjectFormat(new(new FormatTarget("", Section: last.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer")), [new("NewPageBefore", "true")]));
+        foreach (byte[] printed in new[] { report, Rank(report, 2) })
+            Assert.Contains("2 Closing", RunningTotalPrintTests.Lines((await PrintedReport.RenderAsync(printed, Rows())).Pdf));
     }
 
     [Fact]

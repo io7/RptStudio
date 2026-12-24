@@ -135,7 +135,8 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    string part = GroupSelection.FormatKeyPart(data.Rows[r][groupColumns[lvl]!], PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
+                    object? cell = data.Rows[r][groupColumns[lvl]!] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
+                    string part = GroupSelection.FormatKeyPart(cell, PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
                     // Another value can have the text of a named group's name.
                     if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;
                     prefix = lvl == 0 ? part : prefix + "\u001f" + part;

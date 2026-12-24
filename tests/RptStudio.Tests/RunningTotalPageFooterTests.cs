@@ -441,6 +441,34 @@ public sealed class RunningTotalPageFooterTests
         }
     }
 
+    // The last record is the last that prints, also when a top N leaves the other groups out.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APageFooterFormatKnowsTheLastRecordThatPrints(bool ranked)
+    {
+        var rows = MakeRows(20);
+        var (report, layout) = MakeCustomPageFooterReport((r, _, footer) =>
+        {
+            r.Groups.Add(new GroupDefinition { Level = 1, TableName = "Items", FieldName = "Grp",
+                TopN = ranked ? new() { Count = 1, DiscardOthers = true, TableName = "Items", FieldName = "Qty" } : null });
+            int details = r.Sections.FindIndex(s => s.Type == SectionType.Details);
+            r.Sections.Insert(details, new Section { Type = SectionType.GroupHeader, GroupLevel = 1, HeightTwips = 200 });
+            r.Sections.Insert(details + 2, new Section { Type = SectionType.GroupFooter, GroupLevel = 1, HeightTwips = 200 });
+            var total = new FieldObject { Name = "PfLast", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 4000, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "0" } };
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(total);
+            footer.Add(new LayoutObject("PfLast", "Field", "", false, total.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum", NumberDisplay = new NumberDisplay(2, null, 0), NumberPattern = "0",
+                StoredFormatRules = [new FormatRule("", "DisplayString", "Display string", "WhilePrintingRecords; If OnLastRecord Then \"LAST:\" & ToText(CurrentFieldValue, 0, \"\") Else \"MORE\"", "Crystal")]
+            });
+        });
+        var (lines, warnings) = await PrintPipelineAsync(report, layout, ToJson(rows));
+        Assert.Empty(warnings);
+        double expected = ranked ? rows.GroupBy(r => r.Group).Max(g => g.Sum(r => r.Qty ?? 0)) : rows.Sum(r => r.Qty ?? 0);
+        Assert.Contains($"LAST:{expected.ToString("0", CultureInfo.InvariantCulture)}", lines[^1]);
+    }
+
     private static string[] NonDetailLines(string[] lines, string pagePrefix) =>
         lines.Where(l => l.StartsWith(pagePrefix, StringComparison.Ordinal) &&
             !l.Contains(" Alpha ", StringComparison.Ordinal) &&

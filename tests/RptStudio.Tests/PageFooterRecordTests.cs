@@ -120,16 +120,17 @@ public sealed class PageFooterRecordTests
     // A style that a formula gives is in the records, which such a page footer does not have.
     [Theory]
     [InlineData("If 1 = 1 Then crRed Else crBlue", false)]
+    [InlineData("If 1 = 1 Then crRed Else crBlue", false, true)]
     [InlineData("If {customer.customer_id} = 1 Then crRed Else crBlue", true)]
-    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, bool warns)
+    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, bool warns, bool converts = false)
     {
         const string Warning = "SizeProbe {@SelectedSequence}: a page header or footer without a field has no record, so the format is that of the first record.";
-        string[] lines = await SavedText("PageNumber", false, field: false, 2, colour: colour);
+        string[] lines = await SavedText("PageNumber", false, field: false, 2, colour: colour, converts: converts);
         Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND", .. warns ? new[] { Warning } : [], "red 1.00", "red 2.00"], lines);
     }
 
     // The text that SP40 saved, in a page band, with one record on each page. No page is a report without records.
-    private static async Task<string[]> SavedText(string formula, bool plain, bool field, int pages, string band = "Page footer", string? colour = null)
+    private static async Task<string[]> SavedText(string formula, bool plain, bool field, int pages, string band = "Page footer", string? colour = null, bool converts = false)
     {
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt"));
         var script = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "SelectedSequence");
@@ -147,6 +148,7 @@ public sealed class PageFooterRecordTests
         }
         if (field) bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, band), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
         bytes = Break(bytes, "Details", "NewPageAfter", "Not OnLastRecord");
+        if (converts) bytes = GroupOrderPrintTests.ConvertNulls(bytes);
         var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
         var details = report.Sections.Single(s => s.Type == SectionType.Details);
         var target = report.Sections.Single(s => s.Type == (band == "Page footer" ? SectionType.PageFooter : SectionType.PageHeader));

@@ -40,6 +40,7 @@ internal static class GroupSelectionPreview
                 var formula = new ReportFormula(text, order.Syntax == "Basic");
                 RequireAnswers(own, layout, parameters, [formula]);
                 if (!Sorts(formula, own[0])) throw Unavailable($"a formula sets the order of the group on {used[i].Field}");
+                used[i] = used[i] with { Original = false };
             }
 
         var table = Table(formulas.Length == 0 ? rows : RecordFormulas.Project(rows, layout, formulas, clock, promptValues: parameters), layout);
@@ -52,7 +53,7 @@ internal static class GroupSelectionPreview
             var names = new string[columns.Length];
             for (int level = 0; level < names.Length; level++)
             {
-                string outer = level == 0 ? "" : names[level - 1] + "\u001f", value = GroupSelection.FormatKeyPart(row[columns[level]!], used[level].Condition);
+                string outer = level == 0 ? "" : names[level - 1] + "\u001f", value = GroupSelection.FormatKeyPart(row[columns[level]!] is var cell and not DBNull ? cell : GroupSelection.Empty(used[level].Field, layout.Inputs?.Nulls), used[level].Condition);
                 if (used[level].Original)
                 {
                     if (!runs.TryGetValue((level, outer), out var run) || run.Value != value) runs[(level, outer)] = run = (value, run.Number + 1);
@@ -77,6 +78,10 @@ internal static class GroupSelectionPreview
             var answers = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             foreach (var (name, value) in parameters ?? new Dictionary<string, JsonElement>()) answers["?" + name.TrimStart('?')] = value;
             foreach (var answer in first) answers.TryAdd(answer.Name, answer.Value);
+            // The print reads "1" as the answer to a prompt for a number.
+            foreach (var (name, value) in answers.ToArray())
+                if (value.ValueKind == JsonValueKind.String && layout.Inputs?.Prompts.GetValueOrDefault(name[1..])?.FormulaType is 1 or 2 &&
+                    double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double number)) answers[name] = JsonSerializer.SerializeToElement(number);
             var record = JsonSerializer.SerializeToElement(answers);
             var result = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(record) ?? record], layout.Formulas, [new("order", formula)], clock, false,
                 parameters: layout.Parameters.Select(p => p.Name).ToArray(), functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0]["order"];

@@ -1064,7 +1064,9 @@ internal sealed partial class PrintRunningTotals
                 // probe still has no detail events and uses the totals before the first record.
                 cellExpr = cellExpr
                     .Replace("RowNumber(Nothing)", $"IIf(Fields!{rowIdField}.Value = 0, 1, Fields!{rowIdField}.Value)", StringComparison.Ordinal)
-                    .Replace("CountRows(\"DataSet1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                    .Replace("CountRows(\"DataSet1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                    // The records that a top or bottom N leaves.
+                    .Replace("CountRows(\"Table1\")", printOrder.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
             }
             var style = new XElement(ns + "Style");
             if (item.Format != null && !string.Equals(item.Format.Value.Trim(), "html", StringComparison.OrdinalIgnoreCase))

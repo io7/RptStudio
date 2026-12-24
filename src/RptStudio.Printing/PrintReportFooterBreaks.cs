@@ -249,9 +249,13 @@ internal sealed class PrintReportFooterBreaks : IDisposable
 
         // Grouping conditions cannot use aggregates directly. The calculated field
         // is read on the last record of each group, in print order.
+        // The table can leave records out, those of the groups after a top or bottom N.
+        string records = $"CountRows(\"{source}\")";
+        if (table.Element(ns + "Filters")?.Elements(ns + "Filter").ToArray() is { Length: > 0 } filters)
+            records = $"Sum(IIf({string.Join(" AndAlso ", filters.Select(f => $"({f.Element(ns + "FilterExpression")!.Value.TrimStart('=')}) <= {f.Descendants(ns + "FilterValue").First().Value.TrimStart('=')}"))}, 1, 0), \"{source}\")";
         string last = name();
         fields.Add(new XElement(ns + "Field", new XAttribute("Name", last),
-            new XElement(ns + "Value", $"=RowNumber(Nothing) = CountRows(\"{source}\")")));
+            new XElement(ns + "Value", $"=RowNumber(Nothing) = {records}")));
         rule.Add(new XElement(ns + "PageBreakAtEnd", true), new XElement(ns + "PageBreakCondition", $"=Fields!{last}.Value"));
         return source;
     }

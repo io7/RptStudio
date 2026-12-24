@@ -223,9 +223,9 @@ internal sealed class PrintTextElements
                 // The style that a formula sets is in the records.
                 foreach (var element in elements.Where(e => e.Column != null))
                 {
-                    text = text.Replace($"Fields!{element.Column}.Value", $"First(Fields!{element.Column}.Value, \"DataSet1\")", StringComparison.Ordinal);
+                    text = Regex.Replace(text, $@"Fields!{element.Column}(_Stored\w*)?\.Value", "First($0, \"DataSet1\")", RegexOptions.CultureInvariant);
                     if (element.Element.FontRules.SelectMany(r => GroupSelection.Dependencies(r.Expression, layout.Formulas, layout.Functions))
-                        .SelectMany(c => c.References).Any(r => r.Name is not ['?' or '@', ..]))
+                        .Any(c => FormulaDependencies.UsesRecord(c) || c.References.Any(r => r.Name is not ['?' or '@', ..])))
                         warnings?.Add($"{source.Name} {element.Element.Text}: a page header or footer without a field has no record, so the format is that of the first record.");
                 }
             }

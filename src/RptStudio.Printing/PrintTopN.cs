@@ -171,7 +171,9 @@ internal static class PrintTopN
         string Name(int level) => report.Groups[level] is var group ? $"Group {level + 1} ({{{PrintGroupOrders.For(group)?.Field ?? Qualified(group.TableName, group.FieldName)}}})" : "";
     }
 
-    private static readonly RunningTotalAccumulator.ValueComparer Comparer = new(ignoreCase: true);
+    private static readonly Comparer<object?> Comparer = Comparer<object?>.Create((a, b) =>
+        a is decimal x && b is decimal y ? x.CompareTo(y) : a is decimal or double && b is decimal or double ? Convert.ToDouble(a).CompareTo(Convert.ToDouble(b)) : Texts.Compare(a, b));
+    private static readonly RunningTotalAccumulator.ValueComparer Texts = new(ignoreCase: true);
 
     // The summary over some of the rows, or null when it cannot be calculated. The statistics are those of the group footers, so a
     // group whose summary prints blank has no value here.
@@ -179,8 +181,10 @@ internal static class PrintTopN
     {
         if (Of(top) is not { Operation: <= 18 } measure) return null;
         byte operation = measure.Operation;
+        // An Nth value starts at the first.
+        int parameter = operation is 15 or 16 or 18 ? Math.Max(1, measure.Parameter) : measure.Parameter;
         // A count of the records names no field.
-        if (operation == 6 && measure.Source.Length == 0) return rows => (double)rows.Count();
+        if (operation == 6 && measure.Source.Length == 0) return rows => (decimal)rows.Count();
         if (Column(measure.SourceHelper ?? measure.Source) is not { } first) return null;
         var second = operation is 10 or 11 or 12 ? Column(measure.SecondHelper ?? measure.Second) : null;
         if (operation is 10 or 11 or 12 && second == null) return null;
@@ -188,30 +192,40 @@ internal static class PrintTopN
         return rows =>
         {
             var cells = rows.Select(row => Cell(row, first)).ToList();
+            var numbers = cells.Select(Number).ToList();
+            var filled = numbers.OfType<object>().ToArray();
             object? value = operation switch
             {
-                2 or 3 => PrintGroupStatistics.Calculate(operation == 3, Numbers(cells)),
-                7 or 8 => PrintGroupStatistics.CalculatePopulation(operation == 8, Numbers(cells)),
-                10 or 11 or 12 => PrintGroupStatistics.CalculatePair(operation, Numbers(cells), Numbers(rows.Select(row => Cell(row, second!)))),
-                >= 13 when numeric => PrintGroupStatistics.CalculateRanked(operation, measure.Parameter, Numbers(cells)),
+                0 => Total(filled),
+                1 => filled.Length == 0 ? null : Total(filled) is decimal sum ? sum / filled.Length : Convert.ToDouble(Total(filled)) / filled.Length,
+                2 or 3 => PrintGroupStatistics.Calculate(operation == 3, numbers),
+                7 or 8 => PrintGroupStatistics.CalculatePopulation(operation == 8, numbers),
+                10 or 11 or 12 => PrintGroupStatistics.CalculatePair(operation, numbers, rows.Select(row => Number(Cell(row, second!))).ToList()),
+                13 or 14 => PrintGroupStatistics.CalculateRanked(operation, parameter, numbers),
+                >= 15 when numeric => PrintGroupStatistics.CalculateRanked(operation, parameter, numbers),
+                4 when numeric => filled.Max(Comparer),
+                5 when numeric => filled.Min(Comparer),
+                // 2.0 and 2.00 are one number, and two numbers that a double cannot tell apart are not.
+                9 when numeric => (decimal)filled.Select(n => n is decimal exact ? exact / 1.0000000000000000000000000000m : n).Distinct().Count(),
                 _ => Accumulated(cells)
             };
-            return value is IConvertible and not (string or bool or DateTime) ? Convert.ToDouble(value, CultureInfo.InvariantCulture) : value;
+            return value is int count ? (decimal)count : value;
         };
 
+        // Decimal amounts add up exactly, so 0.1 + 0.2 and 0.3 are equal.
+        static object Total(object[] numbers)
+        {
+            try { if (numbers.All(n => n is decimal)) return numbers.Sum(n => (decimal)n); }
+            catch (OverflowException) { }
+            return numbers.Sum(Convert.ToDouble);
+        }
+
+        // Texts, dates and booleans.
         object? Accumulated(List<object?> cells)
         {
-            var total = new RunningTotalAccumulator(operation, measure.Parameter, RunningTotalAccumulator.Output.Value, new(report.CaseInsensitiveStrings));
-            foreach (object? cell in cells)
-                total.Add(cell switch
-                {
-                    null or string or bool or DateTime when operation is not (0 or 1) => cell,
-                    // Two numbers that a double cannot tell apart are two values.
-                    decimal number when operation == 9 => Text(number),
-                    long number when operation == 9 => Text(number),
-                    _ => Number(cell)
-                }, null);
-            return total.Result() ?? (operation == 0 ? 0d : null);
+            var total = new RunningTotalAccumulator(operation, parameter, RunningTotalAccumulator.Output.Value, new(report.CaseInsensitiveStrings));
+            foreach (object? cell in cells) total.Add(cell, null);
+            return total.Result();
         }
 
         DataColumn? Column(string source)
@@ -225,18 +239,20 @@ internal static class PrintTopN
         object? Cell(int row, DataColumn column) => data.Rows[row][column] switch
         {
             // The converted report reads such a null as a value too. A date stays empty.
-            DBNull => !report.ConvertDatabaseNulls || column.DataType == typeof(DateTime) ? null : column.DataType == typeof(string) ? "" : column.DataType == typeof(bool) ? false : 0d,
+            DBNull => !report.ConvertDatabaseNulls || column.DataType == typeof(DateTime) ? null : column.DataType == typeof(string) ? "" : column.DataType == typeof(bool) ? false
+                : column.DataType == typeof(double) || column.DataType == typeof(float) ? 0d : 0m,
             var cell => cell
         };
 
-        static List<object?> Numbers(IEnumerable<object?> cells) => cells.Select(c => c is decimal ? c : Number(c)).ToList();
-
-        static object? Number(object? cell) => cell != null && double.TryParse(Convert.ToString(cell, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double number) &&
-            double.IsFinite(number) ? number : null;
+        static object? Number(object? cell) => cell switch
+        {
+            null or bool or DateTime => null,
+            double or float => double.IsFinite(Convert.ToDouble(cell)) ? Convert.ToDouble(cell) : null,
+            string text => decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal exact) ? exact
+                : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && double.IsFinite(number) ? number : null,
+            _ => Convert.ToDecimal(cell, CultureInfo.InvariantCulture)
+        };
     }
-
-    // 2.0 and 2.00 are one number.
-    private static string Text(decimal number) => (number / 1.0000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
 
     /// <summary>Leaves the groups past N out of a report without detail columns too. The converter writes the filter only for a table
     /// with them. A total outside the groups still counts every record, as Crystal's does (SAP Knowledge Base 1212705).</summary>
@@ -303,19 +319,22 @@ internal static class PrintTopN
         return expression;
     }
 
-    // What the converted report counts after the filter: the totals of the groups above a level, and a chart or cross-tab that
-    // stands beside a field in the report footer. The print engine gives that one the records of the table.
+    // What the converted report counts after the filter: the totals of the groups above a level, and a chart or cross-tab in a row
+    // of the table that is outside the level. The print engine gives that one the records of the row.
     private static IEnumerable<string> Partial(string rdl, int level, Func<int, string> name)
     {
         if (MainTable(XDocument.Parse(rdl)) is not { } table) return [];
         XNamespace ns = table.Name.Namespace;
         var above = Enumerable.Range(0, level).ToDictionary(l => $"Group{l + 1}");
-        var regions = table.Elements(ns + "Header").Concat(table.Elements(ns + "Footer")).Descendants().Select(e => e.Name.LocalName).ToHashSet();
-        return Expressions(table).SelectMany(text => Calls(text.Value).Select(c => c.Scope ??
+        var totals = Expressions(table).SelectMany(text => Calls(text.Value).Select(c => c.Scope ??
                 (string?)text.Ancestors(ns + "TableGroup").FirstOrDefault()?.Element(ns + "Grouping")?.Attribute("Name") ?? ""))
-            .Where(above.ContainsKey).Select(scope => above[scope]).Distinct().Order().Select(l => $"The totals of {name(l)} count")
-            .Concat(regions.Contains("Matrix") ? ["The cross-tab beside a field in the report footer counts"] : [])
-            .Concat(regions.Contains("Chart") ? ["The chart beside a field in the report footer counts"] : []);
+            .Where(above.ContainsKey).Select(scope => above[scope]).Distinct().Order().Select(l => $"The totals of {name(l)} count");
+        var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? []).Take(level).Select((g, l) => (Band: g, Place: $"in {name(l)}"))
+            .Prepend((Band: table, Place: "beside a field in the report header or footer"));
+        return totals.Concat(bands.SelectMany(b => b.Band.Elements(ns + "Header").Concat(b.Band.Elements(ns + "Footer")).Descendants()
+            // Crystal charts the printed groups in a chart on the group itself. The converter gives that one the same filter.
+            .Where(e => e.Name.LocalName == "Matrix" || e.Name.LocalName == "Chart" && !e.Descendants(ns + "Filters").Any())
+            .Select(e => $"The {(e.Name.LocalName == "Chart" ? "chart" : "cross-tab")} {b.Place} counts")).Distinct());
     }
 
     /// <summary>The report before a top or bottom N leaves groups out.</summary>
