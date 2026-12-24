@@ -163,4 +163,40 @@ public sealed class LateSelectionTests
         var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows, subreports = new Dictionary<string, object> { ["Totals"] = rows } }));
         Assert.Single(printed.Warnings, w => w.StartsWith("Subreport Totals (", StringComparison.Ordinal) && w.Contains("The record selection reads {@Amount}, which uses the running total {#Run}.", StringComparison.Ordinal));
     }
+
+    // The read pass turns the formulas that its own formulas read into columns, which a subreport with a parameter fills
+    // when it opens. A record formula and the record selection are calculated before that.
+    [Theory]
+    [InlineData("{@Town} <> \"oslo\"", "Bergen Rome")]
+    [InlineData("{@Town} > \"C\"", "Oslo Rome")]
+    [InlineData("{@Town} In [\"Oslo\", \"Paris\"]", "Oslo")]
+    [InlineData("{@Town} = \"Oslo\"", "Oslo")]
+    [InlineData("{@Money} > 20", "Bergen Rome")]
+    [InlineData("{@Day} > Date(2026, 1, 20)", "Bergen Rome")]
+    [InlineData("{@Ratio} > 0.04", "Oslo")]
+    public async Task ASelectionCanShareItsFormulaWithTheReadPass(string selection, string expected)
+    {
+        foreach (string reads in new[] { "0", "Length({@Town})", "ToNumber({@Money})", "Day({@Day})", "{@Ratio}" })
+        {
+            var doc = Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+            foreach (var (name, type, text) in new[] { ("Town", "String", "{sales.city}"), ("Money", "Currency", "CCur({sales.amount})"), ("Day", "Date", "Date(2026, 1, 1) + {sales.amount}"),
+                ("Ratio", "Number", "1 / {sales.amount}"), ("Read", "Number", "WhileReadingRecords; " + reads) })
+                doc = Open(doc.SetScript(new("", name, "Crystal", type, text)));
+            doc = CrewReport.Parameter(CrewReport.Select(doc, selection), new() { Name = "Limit", Type = "Number" });
+            doc = CrewReport.Place(CrewReport.Place(doc, "Details", "City", "sales.city", null, 0), "Details", "Read", "@Read", "Formula", 4000);
+            var rows = new[] { ("Oslo", 10), ("Bergen", 200), ("Rome", 30) }.Select(r => new Dictionary<string, object> { ["sales.city"] = r.Item1, ["sales.amount"] = r.Item2 }).ToArray();
+            Assert.Equal(expected, await Cities(doc, new { rows, parameters = new { Limit = 1 } }));
+
+            var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+            main = Open(main.InsertControl(new("", CrewReport.Section(main, "Details"), "Subreport", "Lines", new(0, 0, 9000, 600)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+            Assert.Equal(expected, await Cities(main, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = rows }, subreportParameters = new { Lines = new { Limit = 1 } } }));
+        }
+
+        static async Task<string> Cities(ReportDocument doc, object data)
+        {
+            var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+            Assert.Empty(print.Warnings);
+            return string.Join(" ", Regex.Matches(PrintedReport.ReadPage(print.Pdf, 1).Text, "Oslo|Bergen|Rome").Select(m => m.Value));
+        }
+    }
 }

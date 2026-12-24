@@ -38,6 +38,20 @@ internal sealed class ReadTimeFormulas
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
         current != null && Columns.ContainsKey(current) && check.Identifiers.Contains("currentfieldvalue");
 
+    // Record formulas are calculated before a subreport with a parameter opens, and its columns are empty until then. A formula
+    // that needs only its own record has the same value from its own text. The others stay columns.
+    internal ReportLayout ForRecords(ReportLayout layout, bool subreport)
+    {
+        var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
+        var waiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A formula comes after those that it reads.
+        foreach (var field in fields)
+            if (field.Check.Variables.Any(v => v.Scope != 2) || field.Check.References.Any(r => r.Name.StartsWith('?') ? subreport : waiting.Contains(r.Name)))
+                waiting.Add("@" + field.Name);
+            else formulas[field.Name] = field.Source;
+        return layout with { Formulas = formulas };
+    }
+
     private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges)
     {
         definition = report;

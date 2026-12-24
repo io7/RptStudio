@@ -20,13 +20,15 @@ internal static class PrintRecordFormulas
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null)
+        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null,
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         long remaining = PrintData.AvailableCells(data);
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText);
+            Bind(definition, reading?.GetValueOrDefault(scope.Layout)?.ForRecords(scope.Layout, definition != report) ?? scope.Layout, scope.Tables, originals, printClock, Reserve,
+                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText);
         return errors;
 
         void Reserve(long cells)
