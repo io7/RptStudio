@@ -54,7 +54,7 @@ internal static partial class PrintLateSelections
         string expression = FormulaTranspiler.ToRdlExpression(new FormulaField
         {
             Name = "", Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal,
-            FormulaText = formula.Basic ? BasicString().Replace(formula.Text, "As Number") : CrystalString().Replace(formula.Text, "NumberVar")
+            FormulaText = QuotedText.Protect(formula.Basic ? BasicString().Replace(formula.Text, "As Number") : CrystalString().Replace(formula.Text, "NumberVar"), formula.Basic)
         });
         return expression != "=\"\"";
     }

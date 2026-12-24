@@ -76,7 +76,7 @@ internal static class PrintConditionalFormats
         string? own = source != null && obj is FieldObject { SummaryFunction: null } field && PrintFieldNames.Own(report, field.FieldName) != null
             ? CurrentFieldValue.Replace(source, _ => "{" + field.FieldName + "}") : source;
         if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, own);
-        try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)); }
+        try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)) is { } written ? QuotedText.Restore(written) : null; }
         finally { obj.SuppressFormula = source; }
     }
     private static string FontPoints(ObjectFormat font, double points) =>

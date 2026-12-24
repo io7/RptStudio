@@ -33,7 +33,7 @@ internal static partial class ConvertedSelection
         Expression(selection) is var expression && !Filters(expression, report) && !expression.Equals("=True", StringComparison.OrdinalIgnoreCase);
 
     private static string Expression(string formula, FormulaSyntax syntax = FormulaSyntax.Crystal) =>
-        FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", Syntax = syntax, FormulaText = formula }).Trim();
+        FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", Syntax = syntax, FormulaText = QuotedText.Protect(formula, syntax == FormulaSyntax.Basic) }).Trim();
 
     /// <summary>Whether the converter makes a filter of a selection with this expression.</summary>
     private static bool Filters(string expression, ReportDefinition report) => expression.IndexOfAny(['=', '<', '>'], 1) > 0 ||

@@ -18,6 +18,9 @@ namespace RptStudio.Printing;
 // report while the converter reads it, and code that looks a field up in the RDL asks Own.
 // PlacedFieldBindings tells columns with the same name in two tables apart, and PrintRunningTotalNames
 // a running total from a column or formula.
+//
+// Every formula that the converter reads comes through here, so this is also where its quoted texts are kept from the
+// converter's edits (see QuotedText).
 internal sealed class PrintFieldNames
 {
     private static readonly ConditionalWeakTable<ReportDefinition, PrintFieldNames> Chosen = new();
@@ -29,6 +32,8 @@ internal sealed class PrintFieldNames
     // A chart can name a column as its captions do: "sales Net_Amount".
     private readonly Dictionary<string, string> captions = new(Names);
     private bool inForce;
+    // A report that needs no print names.
+    private static readonly PrintFieldNames None = new();
 
     /// <summary>Chooses the names for a report and its subreports. A report that the print works on beside its copy
     /// (SubreportCompanions) gets the names of the copy.</summary>
@@ -55,6 +60,8 @@ internal sealed class PrintFieldNames
     }
 
     private static ReportDefinition[] Definitions(ReportDefinition report) => PrintData.Descendants(report).Select(s => s.Report!).Prepend(report).Distinct().ToArray();
+
+    private PrintFieldNames() { }
 
     private PrintFieldNames(ReportDefinition report, HashSet<string> taken)
     {
@@ -127,9 +134,9 @@ internal sealed class PrintFieldNames
     internal static string Reference(ReportDefinition report, string source) =>
         Chosen.TryGetValue(report, out var names) ? names.Find(source) ?? source : source;
 
-    /// <summary>Formula text for a call of the converter outside Convert.</summary>
+    /// <summary>Formula text for a call of the converter outside Convert. Its result goes through QuotedText.Restore.</summary>
     internal static string Text(ReportDefinition? report, string text, bool basic = false) =>
-        report != null && Chosen.TryGetValue(report, out var names) ? FormulaReferences.Rename(text, basic, names.Find) : text;
+        QuotedText.Protect(report != null && Chosen.TryGetValue(report, out var names) ? FormulaReferences.Rename(text, basic, names.Find) : text, basic);
 
     private string? Find(string source)
     {
@@ -141,24 +148,35 @@ internal sealed class PrintFieldNames
     }
 
     /// <summary>Runs the converter on a report that has the print names, in the culture that RDL needs.</summary>
-    internal static T Convert<T>(ReportDefinition report, Func<T> convert)
+    internal static string? Convert(ReportDefinition report, Func<string?> convert) => Run(report, convert) is { } written ? QuotedText.Restore(written) : null;
+
+    /// <summary>The expressions that the converter gives a subreport's parameters, by name.</summary>
+    internal static List<(string Name, string Expression)> Convert(ReportDefinition report, Func<List<(string Name, string Expression)>> convert) =>
+        [.. Run(report, convert).Select(b => (b.Name, QuotedText.Restore(b.Expression)))];
+
+    private static T Run<T>(ReportDefinition report, Func<T> convert)
     {
         var undo = new Stack<Action>();
         try
         {
             foreach (var definition in Definitions(report))
-                if (Chosen.TryGetValue(definition, out var names) && !names.inForce) names.PutInForce(definition, undo);
+            {
+                var names = Chosen.TryGetValue(definition, out var chosen) ? chosen : None;
+                if (!names.inForce) names.PutInForce(definition, undo);
+            }
             return RdlCulture.Convert(convert);
         }
         finally { while (undo.TryPop(out var restore)) restore(); }
     }
 
     /// <summary>Converts a report, or one of its subreports. The fields of the RDL read the report's own columns.</summary>
-    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null) => ReadOwnColumns(part ?? report, Convert(report, convert));
+    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null) => ReadOwnColumns(part ?? report, Convert(report, convert)!);
 
     internal static (string Main, Dictionary<string, string> Subreports) ConvertReport(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
     {
-        var (main, children) = Convert(report, convert);
+        var (main, children) = Run(report, convert);
+        main = QuotedText.Restore(main);
+        foreach (string name in children.Keys.ToArray()) children[name] = QuotedText.Restore(children[name]);
         if (Definitions(report).Any(d => Chosen.TryGetValue(d, out _)))
         {
             var placements = SubreportCompilation.PlacementsOf(report);
@@ -182,15 +200,18 @@ internal sealed class PrintFieldNames
 
     private void PutInForce(ReportDefinition report, Stack<Action> undo)
     {
-        inForce = true;
-        undo.Push(() => inForce = false);
+        if (this != None)
+        {
+            inForce = true;
+            undo.Push(() => inForce = false);
+        }
         void Set<T>(T old, T value, Action<T> set)
         {
             if (EqualityComparer<T>.Default.Equals(old, value)) return;
             set(value);
             undo.Push(() => set(old));
         }
-        void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : FormulaReferences.Rename(old, basic, Find), set);
+        void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : QuotedText.Protect(FormulaReferences.Rename(old, basic, Find), basic), set);
         void Name(string old, Action<string> set) => Set(old, Find(old) ?? old, set);
         void Charted(string old, Action<string> set) => Set(old, Find(old) ?? captions.GetValueOrDefault(old, old), set);
         void Sort(string table, string old, Action<string> set) =>
