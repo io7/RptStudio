@@ -154,6 +154,7 @@ internal sealed class PrintTextElements
         var parameters = ParameterNames(null, report);
         var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupOrders.Caption(g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
+        Dictionary<string, string?>? calculated = null;
         foreach (var (name, elements) in names)
         {
             if (boxes[name].ToArray() is not [var box] || textObjects[name].ToArray() is not [var source] ||
@@ -214,7 +215,11 @@ internal sealed class PrintTextElements
                 Add(Quote("</div>"));
             }
             if (expression.Count == 0) continue;
-            value.Value = "=" + string.Join(" & ", expression);
+            string text = "=" + string.Join(" & ", expression);
+            // The converter writes a formula out in the page header and the page footer, which have no fields.
+            if (box.Ancestors().Any(e => e.Name.LocalName is "PageHeader" or "PageFooter"))
+                text = PrintPageFooterRecords.WithoutFields(text, calculated ??= PrintPageFooterRecords.CalculatedFields(doc.Root)) ?? text;
+            value.Value = text;
             // The converter omits Style for a text box with only run-level formatting.
             var style = box.Element(ns + "Style");
             if (style == null) box.Add(style = new XElement(ns + "Style"));

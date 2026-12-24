@@ -60,6 +60,33 @@ internal sealed partial class PrintPageFooterRecords
         internal int Page { get; set; } = -1;
     }
 
+    /// <summary>Each field of the records with its expression, or null for one that is stored.</summary>
+    internal static Dictionary<string, string?> CalculatedFields(XElement report)
+    {
+        XNamespace ns = report.Name.Namespace;
+        return report.Elements(ns + "DataSets").Elements(ns + "DataSet").Elements(ns + "Fields").Elements(ns + "Field")
+            .Where(f => f.Attribute("Name") != null).GroupBy(f => (string)f.Attribute("Name")!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Element(ns + "Value")?.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The page header and the page footer have no fields, so a calculated field gives its expression there. Null when
+    /// the result is too long: formulas that call each other several times multiply.</summary>
+    internal static string? WithoutFields(string expression, IReadOnlyDictionary<string, string?> fields, int depth = 0)
+    {
+        int length = expression.Length;
+        string result = FieldValue().Replace(expression, match =>
+        {
+            // A quoted text that looks like a field stays as it is.
+            if (length > MaxHeaderExpression || !match.Groups[1].Success ||
+                !fields.TryGetValue(match.Groups[1].Value, out var calculated) || calculated == null) return match.Value;
+            string? value = !calculated.StartsWith('=') ? $"\"{calculated.Replace("\"", "\"\"")}\""
+                : depth < 8 ? WithoutFields(calculated[1..], fields, depth + 1) : null;
+            length = value == null ? int.MaxValue : length + value.Length;
+            return $"({value})";
+        });
+        return length > MaxHeaderExpression ? null : result;
+    }
+
     internal string Rewrite(string rdl, PrintVariables? variables = null)
     {
         plan = null;
@@ -95,9 +122,7 @@ internal sealed partial class PrintPageFooterRecords
         if (!footer[..^count].Descendants(ns + "Subreport").Any()) bands.Add(footer[..^count]);
         next.Breaks = breaks.Length > 0;
 
-        var fields = xml.Elements(ns + "DataSets").Elements(ns + "DataSet").Elements(ns + "Fields").Elements(ns + "Field")
-            .Where(f => f.Attribute("Name") != null).GroupBy(f => (string)f.Attribute("Name")!, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().Element(ns + "Value")?.Value, StringComparer.OrdinalIgnoreCase);
+        var fields = CalculatedFields(xml);
         var items = bottom.SelectMany(r => r.Element(ns + "TableCells")!.Descendants())
             .Where(e => e.Name.LocalName is "Textbox" or "Rectangle" or "Line" or "Image").ToArray();
         var records = new List<(int Id, XElement Box)>();
@@ -222,24 +247,6 @@ internal sealed partial class PrintPageFooterRecords
 
         bool Accumulates(string expression) => Follow(expression).Expressions.Any(RunningTotal().IsMatch);
 
-        // A page header has no fields, so a calculated field gives its expression there. Null when the
-        // result is too long: formulas that call each other several times multiply.
-        string? WithoutFields(string expression, int depth)
-        {
-            int length = expression.Length;
-            string result = FieldValue().Replace(expression, match =>
-            {
-                // A quoted text that looks like a field stays as it is.
-                if (length > MaxHeaderExpression || !match.Groups[1].Success ||
-                    !fields.TryGetValue(match.Groups[1].Value, out var calculated) || calculated == null) return match.Value;
-                string? value = !calculated.StartsWith('=') ? $"\"{calculated.Replace("\"", "\"\"")}\""
-                    : depth < 8 ? WithoutFields(calculated[1..], depth + 1) : null;
-                length = value == null ? int.MaxValue : length + value.Length;
-                return $"({value})";
-            });
-            return length > MaxHeaderExpression ? null : result;
-        }
-
         string Expression(XElement item, string name) => item.Element(ns + name)?.Value is { } text && text.StartsWith('=') ? text : "";
 
         bool Summarizes(string expression) => Summary().IsMatch(RecordNumber().Replace(expression, "0"));
@@ -314,14 +321,14 @@ internal sealed partial class PrintPageFooterRecords
             foreach (var (id, box) in numbers)
             {
                 var number = next.PageNumbers[id];
-                string? text = number.Text ? WithoutFields(box.Element(ns + "Value")!.Value, 0) : "", bookmark = number.Bookmark ? WithoutFields(Expression(box, "Bookmark"), 0) : "";
+                string? text = number.Text ? WithoutFields(box.Element(ns + "Value")!.Value, fields) : "", bookmark = number.Bookmark ? WithoutFields(Expression(box, "Bookmark"), fields) : "";
                 if (text == null || bookmark == null) return false;
                 var copy = Unseen(box, "P" + Number(id), number.Bookmark ? $"({bookmark[1..]})" : null);
                 copy.Element(ns + "Action")?.Remove();
                 copy.SetElementValue(ns + "Value", text);
                 foreach (var style in copy.Element(ns + "Style")?.Descendants().Where(e => !e.HasElements && e.Value.StartsWith('=')).ToArray() ?? [])
                 {
-                    if (!Reads(style.Value) && !Summarizes(style.Value) && WithoutFields(style.Value, 0) is { } plain) style.Value = plain;
+                    if (!Reads(style.Value) && !Summarizes(style.Value) && WithoutFields(style.Value, fields) is { } plain) style.Value = plain;
                     else style.Remove();
                 }
                 copies.Add(copy);

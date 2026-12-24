@@ -100,38 +100,55 @@ public sealed class PageFooterRecordTests
     [InlineData("PageNumber", false)]
     // Without the conditional colour of the second formula, and with a height that grows.
     [InlineData("PageNumber", true)]
-    public async Task ABreakKeepsATextObjectWithAFormulaInside(string formula, bool plain)
+    public async Task ABreakKeepsATextObjectWithAFormulaInside(string formula, bool plain) =>
+        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND"], await SavedText(formula, plain, field: true, pages: 2));
+
+    // Without a field the page footer prints outside the records, and so does the page header.
+    [Theory]
+    [InlineData("PageNumber", false, 2, "1.00", "2.00")]
+    [InlineData("PageNumber", true, 2, "1.00", "2.00")]
+    [InlineData("WhilePrintingRecords; PageNumber", false, 2, "1.00", "2.00")]
+    [InlineData("TotalPageCount", true, 2, "2.00", "2.00")]
+    [InlineData("PageNofM", true, 2, "Page 1 of 2", "Page 2 of 2")]
+    [InlineData("PageNumber", true, 1, "1.00", null)]
+    [InlineData("PageNumber", false, 0, "1.00", null)]
+    [InlineData("PageNumber", true, 2, "1.00", "2.00", "Page header")]
+    public async Task ATextObjectWithAPageNumberNeedsNoFieldBesideIt(string formula, bool plain, int pages, string first, string? second, string band = "Page footer") =>
+        Assert.Equal(new[] { first, second }.OfType<string>().Select((number, i) => $"{i + 1} SEQLEFT {number} SEQMIDDLE {number} SEQEND"),
+            await SavedText(formula, plain, field: false, pages, band));
+
+    // The text that SP40 saved, in a page band, with one record on each page. No page is a report without records.
+    private static async Task<string[]> SavedText(string formula, bool plain, bool field, int pages, string band = "Page footer")
     {
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt"));
         var script = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "SelectedSequence");
-        bytes = ReportDocument.Open(bytes).SetScript(new("", script.Name, "Crystal", "Number", formula) { Ordinal = script.Ordinal });
+        bytes = ReportDocument.Open(bytes).SetScript(new("", script.Name, "Crystal", formula == "PageNofM" ? "String" : "Number", formula) { Ordinal = script.Ordinal });
         if (plain)
         {
             int index = ReportDocument.Open(bytes).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe").FormatIndex!.Value;
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index) { TextElement = 3 }, [new("FontColor", Formula: "")]));
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", index), [new("CanGrow", "true")]));
         }
-        bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, "Page footer"), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
+        if (field) bytes = ReportDocument.Open(bytes).InsertControl(new("", Section(bytes, band), "Field", "FootField", new(0, 0, 1600, 220)) { Binding = "customer.customer_id" });
         bytes = Break(bytes, "Details", "NewPageAfter", "Not OnLastRecord");
         var report = RptParser.Parse(new MemoryStream(bytes)).Report!;
         var details = report.Sections.Single(s => s.Type == SectionType.Details);
-        var footer = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        var target = report.Sections.Single(s => s.Type == (band == "Page footer" ? SectionType.PageFooter : SectionType.PageHeader));
         var text = details.Objects.Single(o => o.Name == "SizeProbe");
         details.Objects.Remove(text);
-        footer.Objects.Add(text);
-        footer.HeightTwips = Math.Max(footer.HeightTwips, details.HeightTwips);
+        target.Objects.Add(text);
+        target.HeightTwips = Math.Max(target.HeightTwips, details.HeightTwips);
         var layout = ReportDocument.Open(bytes).Layout;
         var moved = layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe");
-        layout = layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == report.Sections.IndexOf(footer) ? [.. s.Objects, moved] : [.. s.Objects.Where(o => o != moved)] })] };
+        layout = layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == report.Sections.IndexOf(target) ? [.. s.Objects, moved] : [.. s.Objects.Where(o => o != moved)] })] };
         var rows = new JsonObject
         {
-            ["rows"] = new JsonArray([.. Enumerable.Range(1, 2).Select(i => new JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "A" })]),
+            ["rows"] = new JsonArray([.. Enumerable.Range(1, pages).Select(i => new JsonObject { ["customer.customer_id"] = i, ["customer.account_code"] = "A" })]),
             ["subreports"] = new JsonObject { ["/1"] = new JsonArray() }
         };
         var (lines, warnings) = await RunningTotalPageFooterTests.PrintPipelineAsync(report, layout, rows);
         Assert.Empty(warnings);
-        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND"],
-            lines.Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal)));
+        return lines.Where(l => l.Contains("SEQLEFT", StringComparison.Ordinal) || l.Contains("not found", StringComparison.Ordinal)).ToArray();
     }
 
     [Fact]
