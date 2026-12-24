@@ -1,0 +1,153 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RptStudio.Core;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+// The print pass reads the neighbors of a record in the printed order. A formula that also reads a summary or a running
+// total took them from the order of the data, printed the smallest number there is where it found none, and had no
+// GroupNumber.
+public sealed class NeighborTotalTests
+{
+    private static readonly Dictionary<string, object>[] Ledger = new[] { ("South", 30), ("South", 5), ("West", 20), ("North", -50), ("North", 80), ("East", 7) }
+        .Select((row, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = row.Item1, ["ledger.amount"] = row.Item2,
+            ["ledger.fee"] = row.Item2 + 0.5 }).ToArray();
+
+    // Printed order of the ids: East 6, North 4 and 5, South 1 and 2, West 3. The sums are 7, 30, 35 and 20, and 92 for all.
+    private static readonly Lazy<ReportDocument> Grouped = new(() =>
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text),
+            new("amount", TableColumnType.Number), new("fee", TableColumnType.Decimal)]));
+        doc = Open(Open(doc.InsertGroup(new("", "ledger.region", "Ascending"))).InsertRunningTotal(new("", "Run", "ledger.amount", "Sum")));
+        foreach (var (name, type, text) in new[] { ("Twice", "Number", "{ledger.id} * 2"), ("Total", "Number", "Sum({ledger.amount}, {ledger.region})"), ("Before", "Number", "Previous({ledger.id})"),
+            ("Price", "Currency", "CCur({ledger.fee})"), ("Day", "Date", "Date(2024, 3, 9 + {ledger.id})") })
+            doc = Open(doc.SetScript(new("", name, "Crystal", type, text)));
+        return doc;
+    });
+
+    private static ReportDocument Formula(ReportDocument doc, string section, string name, string text, int left, string syntax = "Crystal", string type = "String")
+    {
+        int at = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith(section, StringComparison.OrdinalIgnoreCase));
+        doc = Open(doc.SetScript(new("", name, syntax, type, text)));
+        return Open(doc.InsertControl(new("", at, "Field", name, new(left, 0, 3000, 240)) { Binding = "@" + name, BindingKind = "Formula" }));
+    }
+
+    private static async Task<(string Text, IReadOnlyList<string> Warnings)> Print(ReportDocument doc, bool child = false)
+    {
+        if (!child) return await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Ledger }));
+        var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 6000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+        return await PrintAsync(main.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Ledger } }));
+    }
+
+    // What the formula, which returns text, printed between its brackets.
+    private static string Shown(string text, string name) => string.Join(" ", Regex.Matches(text, "<" + name + "([^>]*)>").Select(m => m.Groups[1].Value));
+
+    [Theory]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}, {ledger.region}), 0)", "- 36 34 40 36 22")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
+    [InlineData("if OnLastRecord then \"-\" else ToText(Next({ledger.id}) + Sum({ledger.amount}, {ledger.region}), 0)", "11 35 31 37 38 -")]
+    [InlineData("if PreviousIsNull({ledger.id}) then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
+    [InlineData("if NextIsNull({ledger.id}) then \"-\" else ToText(Next({ledger.id}) + Sum({ledger.amount}), 0)", "96 97 93 94 95 -")]
+    [InlineData("if OnFirstRecord then \"-\" else Previous({ledger.region}) & Maximum({ledger.region})", "- EastWest NorthWest NorthWest SouthWest SouthWest")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + DistinctCount({ledger.region}), 0)", "- 10 8 9 5 6")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.fee}) + Sum({ledger.fee}, {ledger.region}), 2)", "- 38.50 -18.50 116.50 66.50 26.00")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Price}) + Sum({@Price}, {ledger.region}), 2)", "- 38.50 -18.50 116.50 66.50 26.00")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0) & ToText(Maximum({@Day}, {ledger.region}), \"/dd\")", "- 6/14 4/14 5/11 1/11 2/12")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Twice}) + Sum({ledger.amount}), 0)", "- 104 100 102 94 96")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + {@Total}, 0)", "- 36 34 40 36 22")]
+    [InlineData("ToText(GroupNumber * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
+    [InlineData("WhilePrintingRecords; if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
+    [InlineData("if PreviousValue({ledger.id}) = 5 then formula = \"five\" & ToText(Sum({ledger.amount}), 0) else formula = \"no\"", "no no no five92 no no", "Basic")]
+    // Words in a text or a comment are no totals, and an array has no records.
+    [InlineData("if OnFirstRecord then \"Sum({ledger.id})\" else 'Sum(' & ToText(Previous({ledger.id}), 0) & \"){#Run}\" & ToText( Sum ( {ledger.amount} ), 0) // Sum(", "Sum({ledger.id}) Sum(6){#Run}92 Sum(4){#Run}92 Sum(5){#Run}92 Sum(1){#Run}92 Sum(2){#Run}92")]
+    public async Task TheNeighborIsTheOneInThePrintedOrder(string formula, string printed, string syntax = "Crystal")
+    {
+        var doc = Formula(Grouped.Value, "Details", "F", formula, 3000, syntax);
+        foreach (bool child in new[] { false, true })
+        {
+            var (text, warnings) = await Print(doc, child);
+            string shown = string.Join(" ", text.Split('\n').Where(line => line is not ("East" or "North" or "South" or "West")));
+            Assert.Equal(printed, shown);
+            Assert.Empty(warnings);
+        }
+    }
+
+    // Only the main report calculates a running total, and the report engine compiles every formula of a subreport but has no NextValue.
+    [Theory]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + {#Run}, 0)", "- -37 41 72 73 94")]
+    [InlineData("if NextIsNull({ledger.id}) then \"-\" else ToText(Next({ledger.id}), 0) & \"/\" & ToText({#Run}, 0) & \"/\" & ToText(Sum({ledger.amount}, {ledger.region}), 0)", "4/7/7 5/-43/30 1/37/30 2/67/35 3/72/35 -")]
+    [InlineData("' Sum({ledger.amount}) is 92\nif NextIsNull({ledger.id}) then\nformula = \"-\"\nelse\nformula = ToText(NextValue({ledger.id}) + Sum({ledger.amount}), 0)\nend if", "96 97 93 94 95 -", "Basic")]
+    public async Task TheMainReportReadsTheNeighborBesideATotal(string formula, string printed, string syntax = "Crystal")
+    {
+        var (text, warnings) = await Print(Formula(Grouped.Value, "Details", "F", formula, 3000, syntax));
+        Assert.Equal(printed, string.Join(" ", text.Split('\n').Where(line => line is not ("East" or "North" or "South" or "West"))));
+        Assert.Empty(warnings);
+    }
+
+    // A formula with both gives what a formula with the neighbor and one with the total give in the same section.
+    [Theory]
+    [InlineData("Page Header", "ToText(Sum({ledger.amount}, {ledger.region}), 0)")]
+    [InlineData("Group Header", "ToText(Sum({ledger.amount}, {ledger.region}), 0)")]
+    [InlineData("Group Footer", "ToText(Sum({ledger.amount}, {ledger.region}), 0)")]
+    [InlineData("Report Footer", "ToText(Sum({ledger.amount}), 0)")]
+    [InlineData("Page Footer", "ToText(Sum({ledger.amount}), 0)")]
+    [InlineData("Group Header", "ToText({#Run}, 0)")]
+    [InlineData("Group Footer", "ToText({#Run}, 0)")]
+    [InlineData("Report Footer", "ToText({#Run}, 0)")]
+    public async Task EverySectionReadsItsOwnRecord(string section, string total)
+    {
+        const string Neighbors = "(if PreviousIsNull({ledger.id}) then \"-\" else ToText(Previous({ledger.id}), 0)) & \"/\" & (if NextIsNull({ledger.id}) then \"-\" else ToText(Next({ledger.id}), 0))";
+        var doc = Grouped.Value;
+        doc = Formula(doc, section, "A", "\"<A\" & " + Neighbors + " & \">\"", 2500);
+        doc = Formula(doc, section, "B", "\"<B\" & " + total + " & \">\"", 5500);
+        doc = Formula(doc, section, "C", "\"<C\" & " + Neighbors + " & \":\" & " + total + " & \">\"", 8500);
+        var (text, warnings) = await Print(doc);
+        var (neighbors, totals) = (Shown(text, "A").Split(' '), Shown(text, "B").Split(' '));
+        Assert.Contains(neighbors, n => n != "-/-" && n.Length == 3);
+        Assert.Equal(string.Join(" ", neighbors.Zip(totals, (a, b) => a + ":" + b)), Shown(text, "C"));
+        Assert.Empty(warnings);
+    }
+
+    // The print pass still has no neighbor for a formula that another one calls, and the report engine no summary of
+    // the group before. The message names the formula.
+    [Theory]
+    [InlineData("ToText({@Before} + 1, 0)", "@F: @Before: ")]
+    [InlineData("ToText({@Before} + Sum({ledger.amount}), 0)", "@F: @Before: ")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Total}), 0)", "@Total ")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + NthLargest(2, {ledger.amount}), 0)", "@F: ")]
+    public async Task AValueThatIsNotKnownGivesAMessage(string formula, string name)
+    {
+        var (_, warnings) = await Print(Formula(Grouped.Value, "Details", "F", formula, 3000));
+        Assert.Contains(name, Assert.Single(warnings));
+    }
+
+    // In the order of the data, the first of these divides by zero in no record and the second in one.
+    [Fact]
+    public async Task ADivisionByZeroIsFoundWithTheSameNeighbor()
+    {
+        ReportDocument Divided(string neighbor, int add) => Formula(Grouped.Value, "Details", "F",
+            $"ToText(if {neighbor}IsNull({{ledger.id}}) then 0 else 60 / ({neighbor}({{ledger.id}}) + {add} - Sum({{ledger.amount}}, {{ledger.region}})), 0)", 3000);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(Divided("Previous", 30)));
+        Assert.Equal("@F: Division by zero.", error.Message);
+        var (text, warnings) = await Print(Divided("Previous", 27));
+        Assert.Equal("0 20 60 -20 -9 7", string.Join(" ", text.Split('\n').Where(line => line is not ("East" or "North" or "South" or "West"))));
+        Assert.Empty(warnings);
+    }
+
+    // Two placements of one formula and two formulas share one total.
+    [Fact]
+    public async Task OneTotalServesEveryFormulaThatReadsIt()
+    {
+        const string Text = "if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)";
+        var doc = Formula(Formula(Grouped.Value, "Details", "F", Text, 0), "Details", "G", "\"g\" & (" + Text + ")", 3000);
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Again", new(6000, 0, 3000, 240)) { Binding = "@F", BindingKind = "Formula" }));
+        doc = Formula(doc, "Details", "Alone", "ToText({@Total}, 0)", 9000);
+        var (text, warnings) = await Print(doc);
+        Assert.Equal("- g- - 7|98 g98 98 30|96 g96 96 30|97 g97 97 35|93 g93 93 35|94 g94 94 20",
+            string.Join("|", text.Split('\n').Where(line => line.Contains(" g"))));
+        Assert.Empty(warnings);
+    }
+}

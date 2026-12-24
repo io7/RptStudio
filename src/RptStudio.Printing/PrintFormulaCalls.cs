@@ -64,7 +64,7 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
         return false;
     }
 
-    private bool ReadColumn(string name) => columns?.ContainsKey("@" + name) == true;
+    private bool ReadColumn(string name) => PrintedTotals.Is(name) || columns?.ContainsKey("@" + name) == true;
 
     internal bool CanCall(string name) => layout.Formulas.TryGetValue(name, out var formula) &&
         (!placed.Contains("@" + name) || ExplicitPrintFormula(formula)) && !ReadColumn(name) &&
@@ -167,7 +167,9 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
             var inputs = closure.SelectMany(h => h.Check.References.Where(r => !r.After));
             var combined = IncludeState(own, closure.Select(h => h.Check)) with
             {
-                References = own.References.Concat(inputs).Where(r => !IsCall(r)).ToArray()
+                References = own.References.Concat(inputs).Where(r => !IsCall(r)).ToArray(),
+                // Only the print pass knows the neighbors, so the caller belongs to it and gets the message of UnsupportedCall.
+                Adjacent = own.Adjacent.Concat(closure.SelectMany(h => h.Check.Adjacent)).ToArray()
             };
             return new(combined, direct, closure.ToArray(), error);
 

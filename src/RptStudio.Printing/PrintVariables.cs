@@ -942,7 +942,7 @@ internal sealed partial class PrintVariables
 
         Input AdjacentInput(Scope report, XElement cell, FormulaEngine.AdjacentField neighbor)
         {
-            var input = BindInput(report, fields, ns, doc, neighbor.Name, allowCalculated: true);
+            var input = BindInput(report, fields, ns, doc, neighbor.Name, allowCalculated: true, neighbor: true);
             string table = (string?)cell.Ancestors(ns + "Table").FirstOrDefault()?.Attribute("Name") ?? "DataSet1";
             string direction = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? "Previous" : "Next";
             string expression = $"{direction}({input.Expression}, \"{table}\")";
@@ -997,7 +997,7 @@ internal sealed partial class PrintVariables
         }
     }
 
-    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false, string? callerName = null)
+    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false, string? callerName = null, bool neighbor = false)
     {
         if (name.StartsWith('?'))
         {
@@ -1012,7 +1012,7 @@ internal sealed partial class PrintVariables
         var readColumns = reading?.GetValueOrDefault(scope.Layout)?.Columns;
         string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
         if (allowCalculated && fieldName.StartsWith('@'))
-            return BindCalculatedInput(scope, fields, ns, doc, name, fieldName[1..], readColumns, callerName);
+            return BindCalculatedInput(scope, fields, ns, doc, name, fieldName[1..], readColumns, callerName, neighbor);
         bool bare = !fieldName.Contains('.');
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
             (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || bare &&
@@ -1038,7 +1038,7 @@ internal sealed partial class PrintVariables
     }
 
     private Input BindCalculatedInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc,
-        string name, string formulaName, IReadOnlyDictionary<string, string>? readColumns, string? callerName)
+        string name, string formulaName, IReadOnlyDictionary<string, string>? readColumns, string? callerName, bool neighbor)
     {
         if (!scope.Layout.Formulas.TryGetValue(formulaName, out var rootFormula))
             throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
@@ -1122,11 +1122,13 @@ internal sealed partial class PrintVariables
                 throw new NotSupportedException($"@{currentName}: {check.Error}");
             if (check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
                 check.Identifiers.Any(id => id is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords" or "currentfieldvalue") ||
-                check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#')))
+                // The report engine has no summary of the group before or after this one.
+                check.References.Any(r => r.After || r.Summary != null && neighbor || (r.Summary != null || r.Name.StartsWith('#')) && !PrintedTotals.Is(currentName)))
                 throw new NotSupportedException($"The value of {name} needs a formula calculated before printing.");
             foreach (var reference in check.References)
             {
                 anyReferences = true;
+                if (reference.Name.StartsWith('#')) continue;
                 if (reference.Name.StartsWith('@'))
                 {
                     Validate(reference.Name[1..], isRoot: false);
