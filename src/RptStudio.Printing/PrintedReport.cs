@@ -70,7 +70,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        var linkedRecords = new Dictionary<ReportDefinition, LinkedFormulas>();
+        var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
         var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
         PrintSummaryGroups.Check(parsed.Report, layout);
         PrintTemporalShapes.Apply(parsed.Report, layout);
@@ -110,7 +110,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();
         var namedGroups = PrintGroupOrders.Begin(parsed.Report, layout, overrides, scripts, reading);
         PrintTopN.Compute(parsed.Report, layout, overrides, scripts, reading);
-        var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText, reading) : [];
+        var openings = new Dictionary<ReportLayout, PrintRecordFormulas.Opening>(ReferenceEqualityComparer.Instance);
+        var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText, reading, openings) : [];
         orderWarnings = [.. orderWarnings, .. PrintGroupOrders.Finish(namedGroups)];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
@@ -124,7 +125,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         PrintObjectLooks.Mark(designs, ref formatPlan);
-        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading);
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading, openings);
         return result with { Warnings = [.. unlisted, .. answerWarnings, .. orderWarnings, .. result.Warnings, .. pictureWarnings, .. missing, .. PlacedSpecialFields.Warnings(layout), .. late, .. totalWarnings], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }

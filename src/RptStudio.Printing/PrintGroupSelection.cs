@@ -20,7 +20,8 @@ internal static class PrintGroupSelection
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
-        PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null)
+        PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
+        PrintRecordFormulas.Opening? Opening = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -40,6 +41,7 @@ internal static class PrintGroupSelection
             {
                 if (Layout != null) NativeParameterPrompt.RequireAnswers(Layout, native.Keys.Select(name => "?" + name), [new(Layout.Selections.Group)]);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation, Rdl).ConfigureAwait(false);
+                if (Opening != null) rows = Opening(Source, rows, native);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :

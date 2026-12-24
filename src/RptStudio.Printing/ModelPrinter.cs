@@ -15,7 +15,7 @@ namespace RptStudio.Printing;
 // field placements while retaining its pagination, selection, ranking and subreport behavior.
 internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames,
     PrintConditionalFormats.Plan? originalFormats, PrintClock printClock, ReportLayout? layout,
-    IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
+    IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, IReadOnlyDictionary<ReportLayout, PrintRecordFormulas.Opening>? openings)
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
@@ -28,8 +28,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
     // A print owns its compilation and diagnostics. No report state crosses print requests.
     internal static Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides,
         IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null,
-        ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null) =>
-        new ModelPrinter(report, overrides, rangeNames, formats, printClock ?? PrintClock.Read(), layout, reading).RenderAsync();
+        ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null,
+        IReadOnlyDictionary<ReportLayout, PrintRecordFormulas.Opening>? openings = null) =>
+        new ModelPrinter(report, overrides, rangeNames, formats, printClock ?? PrintClock.Read(), layout, reading, openings).RenderAsync();
 
     private void RecordError(string message) => childError ??= message;
 
@@ -259,13 +260,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
+                var opening = childLayout == null ? null : openings?.GetValueOrDefault(childLayout);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
-                if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
-                        totals, warnings, cut);
+                        totals, warnings, cut, opening);
                     continue;
                 }
                 subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,

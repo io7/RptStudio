@@ -136,7 +136,7 @@ internal static partial class PrintScripts
     }
 
     internal static Dictionary<ReportDefinition, RecordFormulaNames> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
-        Dictionary<ReportDefinition, LinkedFormulas>? linkedRecords = null)
+        Dictionary<ReportDefinition, HashSet<string>>? linkedRecords = null)
     {
         var needsInterpreter = new Dictionary<ReportDefinition, RecordFormulaNames>();
         var visited = new HashSet<ReportDefinition>();
@@ -202,14 +202,7 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            // The parameters of a subreport that have no value before it opens: the main report has no answer for them, or a link gives it.
-            var waiting = definition == report ? [] : definition.Fields.OfType<ParameterField>().Select(p => p.Name.TrimStart('?'))
-                .Except(report.Fields.OfType<ParameterField>().Select(p => p.Name.TrimStart('?')), StringComparer.OrdinalIgnoreCase)
-                .Concat(PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys))
-                .Select(name => "?" + name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var grouping = waiting.Count == 0 ? [] : definition.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().SelectMany(PrintRecordFormulas.Fields)
-                .Concat(PrintTopN.Sources(definition)).Where(name => name.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (checkScripts || checkCurrencyText || checkOperations || lost || grouping.Count != 0 || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkCurrencyText || checkOperations || lost || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -220,11 +213,9 @@ internal static partial class PrintScripts
                 var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var interpretAfterRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var childParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var linked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
-                    if (checks[i].References.Any(r => waiting.Contains(r.Name))) linked.Add(fields[i].Name);
                     if (checks[i].NumericText || UsesReportClock(checks[i]) ||
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
@@ -262,11 +253,7 @@ internal static partial class PrintScripts
                 // A column of the read pass changes every formula that shares one with it. A comparison alone does not need that:
                 // it stays with the report engine.
                 var bound = interpret.Where(name => childParameters.Contains(name) && crystalTypes.Contains(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                // A cross-tab and a top N need its values as a column before the report engine has them.
-                IncludeCallers(linked);
-                var early = linked.Where(name => grouping.Contains("@" + name) && !bound.Contains(name) && !printOnly.Contains(name) && !whileReading.Contains(name))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (bound.Count + early.Count > 0) linkedRecords?.Add(definition, new(bound, early));
+                if (bound.Count > 0) linkedRecords?.Add(definition, bound);
                 interpret.ExceptWith(childParameters);
                 foreach (var context in new[] { interpret, printOnly, whileReading, childParameters }) divided.ExceptWith(context);
                 // A formula that nothing prints or reads needs no column of its own.

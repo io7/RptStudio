@@ -45,10 +45,6 @@ internal static partial class PrintTopN
         return operation is byte code ? new(code, 0, Qualified(top.TableName, top.FieldName), "") : null;
     }
 
-    /// <summary>What the summaries that rank the groups read.</summary>
-    internal static IEnumerable<string> Sources(ReportDefinition report) =>
-        report.Groups.Select(g => g.TopN).OfType<GroupTopN>().Select(Of).OfType<Measure>().SelectMany(m => new[] { m.Source, m.Second });
-
     internal static bool RanksByFormula(ReportLayout layout) =>
         layout.Groups.Any(g => g.Ranking?.Summary is { } s && (s.Summarized.Pool == 1 || s.Secondary.Pool == 1)) || layout.Subreports.Any(s => RanksByFormula(s.Layout));
 
@@ -99,11 +95,8 @@ internal static partial class PrintTopN
                     // A formula that is calculated while the records are read is a column by now.
                     var calculated = reading?.GetValueOrDefault(scope.Layout)?.Columns.Values;
                     if (calculated?.Contains(formula.FormulaText.Trim('{', '}'), StringComparer.OrdinalIgnoreCase) == true) return null;
-                    // A subreport gets its parameters, and those columns, when it prints.
-                    bool linked = ReadTimeFormulas.ReadsPerChildInvocation(report, definition);
-                    if (!scope.Layout.Formulas.TryGetValue(source[1..], out var text) || PrintGroupSelection.Dependencies(text, scope.Layout.Formulas, scope.Layout.Functions)
-                        .Any(c => !GroupSelection.HasRecordValue(c) || linked && c.References.Any(r => r.Name.StartsWith('?') || calculated?.Contains(r.Name, StringComparer.OrdinalIgnoreCase) == true)))
-                        return null;
+                    if (!scope.Layout.Formulas.TryGetValue(source[1..], out var text) ||
+                        PrintGroupSelection.Dependencies(text, scope.Layout.Formulas, scope.Layout.Functions).Any(c => !GroupSelection.HasRecordValue(c))) return null;
                     string helper = $"RptStudioGroup{i + 1}{part}";
                     while (definition.Fields.Any(f => Names(f, helper))) helper += "_";
                     definition.Fields.Add(new FormulaField { Name = helper, FormulaText = "{" + source + "}", ResultType = formula.ResultType });
