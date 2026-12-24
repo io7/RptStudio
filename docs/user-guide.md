@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.276. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03276) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.277. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03277) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.276`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.277`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -71,7 +71,7 @@ You need x64 Visual Studio 2022 version 17.14 or later, or Visual Studio 2026, a
 2. Select the installation you use and finish the installer.
 3. Start Visual Studio. **Extensions → Manage Extensions** shows **RptStudio Report Editor** with its version.
 
-GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.276. If the installer refuses an older package, uninstall the extension first.
+GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.277. If the installer refuses an older package, uninstall the extension first.
 
 ## 4. Follow an example
 
@@ -110,9 +110,12 @@ The review can name charts, cross-tabs, summaries, search formulas and table lin
 | --- | --- | --- |
 | Open | Reports in the Unicode format that came after Crystal Reports 8.5, up to 16 MiB. Older files open for reading only. | Virtual workspaces in VS Code are not supported. |
 | Create | A blank report, a report from one SQLite table, or a report from one SQL Server table or view. | No joins in the designer. |
-| Edit | Text, fields, lines, boxes, pictures, groups, summaries, running totals, sections, subreports, parameters and formulas. Cross-tabs in a report header or footer. Charts in the header or footer of the main report. | A control or property that RptStudio cannot write safely is read-only. New OLE objects, maps and OLAP grids are not supported. The [control table](../ROADMAP.md#control-authoring-parity) lists the rest. |
+| Edit | Text, also with several styles, line breaks and fields in one text object. Fields, lines, boxes, pictures, running totals, sections, parameters and formulas. Cross-tabs in a report header or footer, with up to four levels on each axis. Charts in the header or footer of the main report. | A control or property that RptStudio cannot write safely is read-only. New OLE objects, maps and OLAP grids are not supported. The [control table](../ROADMAP.md#control-authoring-parity) lists the rest. |
+| Groups and summaries | Order a group up or down, by named groups in your own order, or by a formula. Add 16 kinds of summary and a weighted average, and show a sum as a percentage of the report or of an outer group. | You can name groups on text, number and currency fields only. The editors do not create a top or bottom N, a correlation or a covariance. Print preview says so when a group prints in another order than the one stored. |
+| Special fields | Page, record and group numbers, dates and times, title and comments. Also the data date and time, the record selection formula, and the author, creation date and path of the file. | A field without a known value prints blank with a warning. You cannot place the group selection formula or a template field. |
+| Subreports | Create or import a subreport. Create the parameter for a link in the same step, for text, number, Boolean, date and date-time values. | For a currency or time value, create the parameter in the subreport first. |
 | Save | **Save** rewrites only the parts you changed. A save without changes gives the same bytes. **Save As** keeps the format. | If another program changed the file, the editor refuses to overwrite it. Use **Save As**. |
-| Print and export | **Print preview** and **Save PDF…** show the same pages. | PDF is the only export format. The editors do not print to a printer: print the PDF. |
+| Print and export | **Print preview** and **Save PDF…** show the same pages. **Print…** sends them to a printer, at actual size or fitted to the page, and follows the job in the print queue. | PDF is the only export format. VS Code does not list Windows printers that ask for a file name. The output on paper has not been compared with the PDF. |
 | Data | JSON rows, the rows saved in the report, a SQLite file, or one SQL Server table or view. | Up to 8 MiB of JSON and two million cells. SQL Server refresh stops above 10,000 rows. RptStudio never uses the connection saved in a report and never runs SQL from it. |
 | Parameters | Create and edit static parameters with one value, several values or ranges. Fill the list of values from SQLite, SQL Server or a CSV file, up to 10,000 values. | No dynamic lists and no list export. |
 | Formulas | Crystal and Basic syntax for formula fields, formatting, page breaks and running-total conditions. Crystal syntax for record and group selections. **Check formula** gives the line and column of an error. | You cannot make a record selection read a value that comes later, such as a summary or a page number. |
@@ -125,7 +128,10 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 
 - A formula that divides by zero stops the print and names the formula. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
 - A formatting formula on an object in Details that reads a summary or a running total is ignored. There is no warning.
-- A page footer with a database field or a running total can be missing on the page before the report footer.
+- After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
+- Some record selections are ignored, and the report then prints every record. One example is `Not {@Large}`, where `@Large` is a Boolean formula. There is no warning.
+- In a report that RptStudio made from a table, a formula that reads a column with a letter such as `ø` in its name prints an empty field. The column itself prints.
+- A formula loses the period after a number inside a text: `"2025. Final"` prints as `2025 Final`.
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
 - A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
 - Some properties are saved but not printed, such as text rotation in a cross-tab, a formula for a subreport's own border, and a link on a line or box.
@@ -133,10 +139,10 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.276:
+These combinations have not been tested with 0.3.277:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
-- An application that uses the printing package, and paper from a printer.
+- An application that uses the printing package, and the result on paper.
 - Cross-tabs and charts that RptStudio inserted, opened in SAP's designer. SAP Crystal Reports for Visual Studio SP40 opened and saved blank reports, simple controls, groups and formulas from RptStudio 0.3.80 to 0.3.83. Newer kinds of edits have no such check.
 
 A print can have the same text as Crystal and still place it differently. [Comparing prints](workflow-coverage.md#comparing-prints) keeps the two measurements apart and gives the version of each.
