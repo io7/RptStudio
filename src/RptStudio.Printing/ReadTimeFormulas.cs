@@ -11,6 +11,10 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
+/// <summary>The formulas of a subreport that read a parameter and are calculated with its records: those that need it themselves,
+/// and those that a cross-tab or a top N groups or ranks by.</summary>
+internal sealed record LinkedFormulas(HashSet<string> Records, HashSet<string> Grouping);
+
 // Keep the value calculated while reading a record with that record through pagination.
 // The same compiled field schedule can run with different rows and parameters for each child invocation.
 internal sealed class ReadTimeFormulas
@@ -104,7 +108,7 @@ internal sealed class ReadTimeFormulas
 
     internal static async Task<(ReportLayout Layout, Dictionary<ReportLayout, ReadTimeFormulas> Plans)> PrepareAsync(
         ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<DataRow, JsonElement> originals,
-        PrintClock clock, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, HashSet<string>> linkedRecords)
+        PrintClock clock, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, LinkedFormulas> linkedRecords)
     {
         var scopes = PrintData.Scopes(report, layout, data);
         var prepared = new Dictionary<ReportDefinition, ReportLayout>();
@@ -127,7 +131,10 @@ internal sealed class ReadTimeFormulas
             }
             if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) scope = scope with { Subreports = children };
             var tables = scopes[definition].Tables;
-            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linkedRecords.GetValueOrDefault(definition));
+            // A row can give the value of a formula itself, and a cross-tab then takes it from there.
+            var linked = linkedRecords.GetValueOrDefault(definition) is not { } formulas ? null
+                : formulas.Records.Concat(formulas.Grouping.Where(name => !tables.Any(t => t.Columns.Contains("@" + name)))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linked is { Count: > 0 } ? linked : null);
             if (schedule is { } active)
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
@@ -184,7 +191,7 @@ internal sealed class ReadTimeFormulas
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
-        if (selection == null || printedRdl == null) rows = Selected(rows, names, supplied, ranges, clock);
+        if (selection == null || printedRdl == null) rows = selection == null ? rows : Selected(rows, names, supplied, ranges, clock, [selection]);
         else
         {
             var answers = new Hashtable(StringComparer.OrdinalIgnoreCase);
@@ -195,28 +202,64 @@ internal sealed class ReadTimeFormulas
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var events = new List<FormulaEngine.PrintEvent>();
         ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
-        var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
+        JsonElement[] results;
+        try { results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock); }
+        catch (ArgumentException) when (printedRdl != null && selection == null && Selection() is { } filter)
+        {
+            // The formula can fail for a record that a selection on another formula leaves out. The subreport never prints it.
+            var kept = Selected(rows, names, supplied, ranges, clock, filter);
+            if (kept.Length == rows.Length) throw;
+            foreach (var row in rows.Except(kept)) table.Rows.Remove(row);
+            rows = kept;
+            events.Clear();
+            initialResults.Clear();
+            ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
+            results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
+        }
         BindResults(rows, names, originals, initialResults, results);
         return events;
     }
 
-    private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
+    // The record selection, after the formulas that it reads. Null when a formula counts the records or keeps a value for the next one.
+    private List<Field>? Selection()
     {
-        if (selection == null || rows.Length == 0) return rows;
-        var parameters = Parameters(definition, [selection], supplied, ranges);
+        var order = new List<Field>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return fields.All(f => OneRecord(f.Check)) && PrintScripts.RecordSelection(source) is { } filter && Add("record selection", new(filter)) ? order : null;
+
+        static bool OneRecord(FormulaEngine.Check check) => check.Error == null && !NeedsPrint(check) && check.Variables.All(v => v.Scope == 2);
+
+        bool Add(string name, ReportFormula formula)
+        {
+            if (!seen.Add(name)) return order.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            var check = FormulaEngine.CheckFormulas([formula], functions: source.Functions)[0];
+            if (seen.Count > 128 || !OneRecord(check)) return false;
+            foreach (var reference in check.References.Where(r => r.Name.StartsWith('@')))
+                if (!source.Formulas.TryGetValue(reference.Name[1..], out var read) || !Add(reference.Name[1..], read)) return false;
+            order.Add(new(name, formula, check));
+            return true;
+        }
+    }
+
+    // The last formula of the order decides.
+    private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock, List<Field> order)
+    {
+        if (rows.Length == 0) return rows;
+        string name = order[^1].Name;
+        var parameters = Parameters(definition, order, supplied, ranges);
         // An unanswered parameter lets every record through. An optional one has no value for the formula, as in the print.
         bool Optional(string name) => source.Inputs?.Prompts.GetValueOrDefault(name[1..])?.Optional == true;
         if (parameters.Any(p => p.Value == null && !Optional(p.Key))) return rows;
         var events = new List<FormulaEngine.PrintEvent>();
-        ScheduleEvents(rows, names, source.Inputs, [selection], [], parameters, [], events);
+        ScheduleEvents(rows, names, source.Inputs, order, [], parameters, [], events);
         try
         {
-            var keep = FormulaEngine.EvaluatePrintEvents([new(selection.Name, selection.Source, 0)], [source], events, clock);
-            return rows.Where((_, i) => keep[i].ValueKind == JsonValueKind.True).ToArray();
+            var results = FormulaEngine.EvaluatePrintEvents([.. order.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0))], [source], events, clock);
+            return rows.Where((_, i) => results[(i + 1) * order.Count - 1].ValueKind == JsonValueKind.True).ToArray();
         }
-        catch (ArgumentException e) when (e.Message.StartsWith("@" + selection.Name, StringComparison.Ordinal))
+        catch (ArgumentException e) when (e.Message.StartsWith("@" + name, StringComparison.Ordinal))
         {
-            throw new ArgumentException("Record selection" + e.Message[(selection.Name.Length + 1)..], e);
+            throw new ArgumentException("Record selection" + e.Message[(name.Length + 1)..], e);
         }
     }
 

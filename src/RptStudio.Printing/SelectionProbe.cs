@@ -32,9 +32,10 @@ internal static class SelectionProbe
     /// </summary>
     public static async Task<DataTable> RankAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string>? warnings = null)
     {
-        // A fixed subreport that its headers fill has no groups left in its RDL, so none gets a rank (see PrintFixedSubreports).
+        // A fixed subreport that its headers fill has no groups left in its RDL, only a chart of them (see PrintFixedSubreports).
         if (report.Groups.Any(g => g.TopN is not null))
-            return data.Rows.Count == 0 || !rdl.Contains("<TableGroup>", StringComparison.Ordinal) ? data : await PrintTopN.AddRanksAsync(report, rdl, data, parms, warnings ?? []);
+            return data.Rows.Count == 0 ? data : rdl.Contains("<TableGroup", StringComparison.Ordinal)
+                ? await PrintTopN.AddRanksAsync(report, rdl, data, parms, warnings ?? []) : await PrintTopN.AddChartRanksAsync(report, rdl, data, parms, warnings ?? []);
         if (!report.Groups.Any(g => RdlConverter.GroupsByRun(report, g)) || HasRuns(report, data)) return data;
         // Crystal numbers the runs on a formula's value on each record; the engine evaluates
         // the formula, so the probe reads it back for every group on one.

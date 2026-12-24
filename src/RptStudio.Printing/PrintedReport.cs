@@ -70,7 +70,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
+        var linkedRecords = new Dictionary<ReportDefinition, LinkedFormulas>();
         var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
         PrintSummaryGroups.Check(parsed.Report, layout);
         PrintTemporalShapes.Apply(parsed.Report, layout);

@@ -165,6 +165,65 @@ public sealed class CrossTabFormulaTests
         Assert.Contains("Local 0.00 1,234.50 1,234.50", text);
     }
 
+    // One row gives the value itself. The formula has the value of the other rows.
+    [Fact]
+    public async Task AGridInALinkedSubreportTakesTheValueOfAFormulaFromTheRow()
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "String" }, """If {region.name} = {?Area} Then "Local" Else "Other" """);
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        foreach (var row in rows) row!["@AgingBucket"] = "Historic";
+        string text = await PrintInParent(child, rows, "East", linked: true);
+        Assert.Contains("Historic", text);
+        Assert.DoesNotContain("Local", text);
+        Assert.DoesNotContain("Other", text);
+    }
+
+    // The first invoice has no units left. The selection leaves it out before a group needs its value.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARecordThatTheSelectionLeavesOutNeedsNoGroupInASubreport(bool linked)
+    {
+        byte[] child = WithBucket(new() { Name = "Area", Type = "String" }, "{?Area}");
+        child = ReportDocument.Open(child).SetScript(new("", "Units", "Crystal", "Number", "{invoice.invoice_id} - 1"));
+        var bucket = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Name == "AgingBucket");
+        child = ReportDocument.Open(child).SetScript(new("", bucket.Name, "Crystal", "String",
+            """If {region.name} = {?Area} Then (If {invoice.amount_gross} / {@Units} > 40 Then "High" Else "Low") Else "Other" """) { Ordinal = bucket.Ordinal });
+        var selection = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Kind == "Record selection");
+        child = ReportDocument.Open(child).SetScript(new("", selection.Name, "Crystal", "Boolean", "{@Units} > 0") { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var rows = JsonNode.Parse(Invoices)!["rows"]!.AsArray();
+        rows.Add(JsonNode.Parse("""{ "invoice.invoice_id": 3, "invoice.due_date": "2025-11-01", "region.name": "East", "invoice.amount_gross": 100 }"""));
+        string text = await PrintInParent(child, rows, "East", linked);
+        Assert.Contains("High", text);
+        Assert.Contains("Other", text);
+        Assert.DoesNotContain("-2.25", text);
+        // An invoice that the selection keeps still stops the print.
+        rows[0]!["invoice.invoice_id"] = 3;
+        rows[0]!["region.name"] = "East";
+        var printed = ReportDocument.Open(child).SetScript(new("", "Units", "Crystal", "Number", "{invoice.invoice_id} - 3") { Ordinal = ReportDocument.Open(child).Layout.Scripts.Single(s => s.Name == "Units").Ordinal });
+        printed = ReportDocument.Open(printed).SetScript(new("", selection.Name, "Crystal", "Boolean", "{@Units} >= 0") { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => PrintInParent(printed, rows, "East", linked));
+        Assert.Contains("Division by zero", error.Message);
+    }
+
+    private static async Task<string> PrintInParent(byte[] child, JsonArray rows, string area, bool linked)
+    {
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        if (!linked) parent = ReportDocument.Open(parent.SetParameter(new("", "Create", Definition: new() { Name = "Area", Type = "String" })));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] report = parent.InsertControl(new("", details, "Subreport", "Sub", new(0, 0, 11000, 300)) { Report = child, ReportName = "Sub.rpt" });
+        parent = ReportDocument.Open(report);
+        if (linked) report = parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Area", "area.name", "Add"));
+        var pdf = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, string> { ["area.name"] = area } }, ["reportDate"] = "2024-03-01",
+            ["parameters"] = linked ? new Dictionary<string, string>() : new() { ["Area"] = area },
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = rows }
+        }));
+        Assert.Empty(pdf.Warnings);
+        return Regex.Replace(string.Join(" ", RunningTotalPrintTests.Lines(pdf.Pdf)), @"\s+", " ");
+    }
+
     [Fact]
     public async Task GridUsesTheSavedCityUntilOverriddenWithoutLeakingItToTheNextPreview()
     {

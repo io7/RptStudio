@@ -136,7 +136,7 @@ internal static partial class PrintScripts
     }
 
     internal static Dictionary<ReportDefinition, RecordFormulaNames> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
-        Dictionary<ReportDefinition, HashSet<string>>? linkedRecords = null)
+        Dictionary<ReportDefinition, LinkedFormulas>? linkedRecords = null)
     {
         var needsInterpreter = new Dictionary<ReportDefinition, RecordFormulaNames>();
         var visited = new HashSet<ReportDefinition>();
@@ -213,9 +213,13 @@ internal static partial class PrintScripts
                 var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var interpretAfterRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var childParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var linked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var links = definition == report ? [] : PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys)
+                    .Select(k => "?" + k).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
+                    if (checks[i].References.Any(r => links.Contains(r.Name))) linked.Add(fields[i].Name);
                     if (checks[i].NumericText || UsesReportClock(checks[i]) ||
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
@@ -251,11 +255,15 @@ internal static partial class PrintScripts
                 }
                 IncludeCallers(childParameters);
                 // A column of the read pass changes every formula that shares one with it. A comparison alone does not need that:
-                // it stays with the report engine. A cross-tab needs its values as a column before the report engine has them.
-                var inGrids = definition.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>()
-                    .SelectMany(PrintRecordFormulas.Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var bound = interpret.Where(name => childParameters.Contains(name) && (crystalTypes.Contains(name) || inGrids.Contains("@" + name))).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (bound.Count > 0) linkedRecords?.Add(definition, bound);
+                // it stays with the report engine.
+                var bound = interpret.Where(name => childParameters.Contains(name) && crystalTypes.Contains(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                // A cross-tab and a top N need its values as a column before the report engine has them. A parameter without a
+                // link has its value by then.
+                IncludeCallers(linked);
+                var grouping = definition.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().SelectMany(PrintRecordFormulas.Fields)
+                    .Concat(PrintTopN.Sources(definition)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var early = interpret.Where(name => linked.Contains(name) && !bound.Contains(name) && grouping.Contains("@" + name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (bound.Count + early.Count > 0) linkedRecords?.Add(definition, new(bound, early));
                 interpret.ExceptWith(childParameters);
                 foreach (var context in new[] { interpret, printOnly, whileReading, childParameters }) divided.ExceptWith(context);
                 // A formula that nothing prints or reads needs no column of its own.

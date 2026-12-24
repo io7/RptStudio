@@ -610,6 +610,60 @@ public sealed class TopNPrintTests
         await Lines(Rank(Rank(report, 2), 1, level: 1), null, "The totals of Group 1 ({ledger.region}) count" + Rest, "The chart beside a field in the report header or footer counts" + Rest);
     }
 
+    // The header with the chart fills the box, so the groups themselves do not print. The chart still shows only the ranked ones.
+    [Theory]
+    [InlineData("Sum", (byte)0)]
+    [InlineData("Maximum", (byte)4)]
+    public async Task AChartInAHeaderThatFillsAFixedSubreportShowsTheRankedGroups(string function, byte operation)
+    {
+        var child = ReportDocument.Open(Report(false));
+        child = ReportDocument.Open(child.InsertControl(new("", child.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header"), "Chart", "Bars", new(0, 0, 7200, 4320))
+            { Chart = new("Bar", "ledger.region", [new(Amount)]) }));
+        int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Integer)]));
+        parent = ReportDocument.Open(parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Subreport", "Sub", new(0, 0, 9000, height))
+            { Report = Rank(child.SaveDesign(new()), 2, function: function, operation: operation), ReportName = "Sub.rpt" }));
+        byte[] report = parent.SetObjectFormat(new(new("", parent.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Sub").FormatIndex!.Value), [new("CanGrow", "false")]));
+        async Task<byte[]> Bars(IEnumerable<(string? Region, int Id, decimal Amount)> records)
+        {
+            var print = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
+            {
+                ["rows"] = new[] { new Dictionary<string, int> { ["main.id"] = 1 } }, ["parameters"] = new { },
+                ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = Rows(records).GetProperty("rows") }
+            }));
+            Assert.Empty(print.Warnings);
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+            return Assert.Single(pdf.GetPages().SelectMany(p => p.GetImages())).RawBytes.ToArray();
+        }
+        var all = GroupOrderPrintTests.Records;
+        var first = all.GroupBy(r => r.Region).OrderByDescending(g => function == "Sum" ? g.Sum(r => r.Amount) : g.Max(r => r.Amount)).ThenBy(g => g.Key).Take(2).Select(g => g.Key).ToHashSet();
+        Assert.Equal(await Bars(all.Where(r => first.Contains(r.Region))), await Bars(all));
+        Assert.NotEqual(await Bars(all.Where(r => r.Region == first.First())), await Bars(all));
+    }
+
+    // The groups rank on a comparison with the linked value, so another group comes first in each subreport.
+    [Fact]
+    public async Task ATopNInALinkedSubreportRanksOnAFormulaWithTheLinkedValue()
+    {
+        byte[] table = Script(Table(), "Own", "{ledger.amount}");
+        byte[] child = ReportDocument.Open(table).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "String" }));
+        child = Script(ReportDocument.Open(child).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "Own", "If {ledger.region} = {?Key} Then {ledger.amount} Else 0");
+        child = Rank(child, 1, field: "@Own");
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("area", [new("name", TableColumnType.Text)]));
+        int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        parent = ReportDocument.Open(parent.InsertControl(new("", details, "Subreport", "Sub", new(0, 0, 9000, 300)) { Report = child, ReportName = "Sub.rpt" }));
+        byte[] report = parent.SetSubreportLink(new(parent.Layout.Sections[details].Objects.Single(o => o.Name == "Sub").Id, "Key", "area.name", "Add"));
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { "East", "South" }.Select(area => new Dictionary<string, string> { ["area.name"] = area }), ["parameters"] = new { },
+            ["subreports"] = new Dictionary<string, object> { ["Sub.rpt"] = Rows().GetProperty("rows") }
+        });
+        string text = string.Join(' ', await Lines(report, rows));
+        Assert.Contains("East 40.00", text);
+        Assert.Contains("South 10.00", text);
+        Assert.DoesNotContain("Center", text);
+    }
+
     // RptStudio inserts neither in a group, so the test moves them there.
     [Theory]
     [InlineData(true, "The cross-tab in Group 1 ({ledger.region}) counts")]
