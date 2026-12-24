@@ -49,6 +49,7 @@ internal sealed class ControlRecord
     private Location header, placement;
     private Location? textLineLimit;
     private Location paragraphCount;
+    internal int? ParagraphCount { get; private set; }
     internal int? TextMaxLines { get; private set; }
     internal NativeShapeGeometry? Shape { get; private set; }
     internal NativeDrawingStyle? Drawing { get; private set; }
@@ -218,6 +219,7 @@ internal sealed class ControlRecord
                     record.Caption = PlainCaption.Read(bytes, chunks, i, end, id, inner.ReadInt16BE(afterHeader + 8));
                     if (record.Caption == null && !cell) record.TextElements = NativeTextElement.Read(bytes, chunks, record);
                     record.paragraphCount = new(location.Offset + afterHeader + 8, location.Mask);
+                    record.ParagraphCount = inner.ReadInt16BE(afterHeader + 8);
                 }
                 int limit = inner.ReadInt32BE(afterHeader + 4);
                 if (limit >= 0)

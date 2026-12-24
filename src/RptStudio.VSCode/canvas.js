@@ -242,7 +242,7 @@ function extendedFeatures(docs, isDiagonal, showScope) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, insertCrossTab, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, insertCrossTab, deleteControl, properties, editText, formatText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
   notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange, canvasItem, objectLabel = obj => obj.name || obj.kind}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
@@ -275,6 +275,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
   textButton.type = 'button';
   textButton.textContent = 'Edit Text Object';
   textButton.setAttribute('role', 'menuitem');
+  const styledTextButton = document.createElement('button');
+  styledTextButton.type = 'button';
+  styledTextButton.setAttribute('role', 'menuitem');
   const expertButton = document.createElement('button');
   expertButton.type = 'button';
   expertButton.setAttribute('role', 'menuitem');
@@ -298,7 +301,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
   alignButton.type = 'button';
   alignButton.textContent = 'Align with Object…';
   alignButton.setAttribute('role', 'menuitem');
-  menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, linksButton, alignButton, deleteButton);
+  menu.append(formulaButton, textButton, styledTextButton, subreportButton, propertyButton, expertButton, linksButton, alignButton, deleteButton);
   const refreshReportMenu = reportMenu(menu, () => context?.node, hideMenu);
   menu.onkeydown = navigateMenu;
   document.body.append(menu);
@@ -379,6 +382,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
     expertButton.textContent = obj?.crossTab ? 'Cross-Tab Expert…' : 'Chart Expert…';
     formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
     textButton.hidden = previewMode || !obj?.editable || !['Text','Field heading'].includes(obj.kind);
+    // A text with several styles or fields opens in the dialog. A caption can be typed in place, or styled there.
+    styledTextButton.hidden = previewMode || !obj?.canFormatText || !formatText;
+    styledTextButton.textContent = textButton.hidden ? 'Edit Text Object…' : 'Edit Formatted Text…';
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
     // The menu needs only the first possible reference. Build labels when the dialog opens.
     alignButton.hidden = !alignable(obj) ||
@@ -416,6 +422,12 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, ins
     choose('Select');
     if (!previewMode && opener?.obj?.editable && ['Text','Field heading'].includes(opener.obj.kind))
       editText?.(opener.obj, opener.node);
+  };
+  styledTextButton.onclick = () => {
+    const opener = context;
+    hideMenu();
+    choose('Select');
+    if (!previewMode && opener?.obj?.canFormatText) formatText(opener.obj, opener.node);
   };
   linksButton.onclick = () => {
     const opener = context;

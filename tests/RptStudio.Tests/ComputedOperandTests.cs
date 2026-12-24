@@ -98,6 +98,72 @@ public sealed class ComputedOperandTests
         else Assert.Equal(error + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(file, data))).Message);
     }
 
+    // A text shows the value that the formula had when its record was read.
+    [Fact]
+    public async Task ATextShowsAFormulaThatRunsWhileRecordsAreRead()
+    {
+        async Task<string> Text(string formula)
+        {
+            var doc = TextContentTests.Letter();
+            doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "WhileReadingRecords; " + formula)));
+            var font = new ReportFont("Arial", 10, false, false, false, false);
+            byte[] file = TextContentTests.Set(doc, "Letter", new TextContentParagraph([new("Rate ", font) { Color = "#000000" }, new("", font) { FieldKind = "Formula", Field = "@Rate", Color = "#000000" }]));
+            var rows = new[] { 10, 0, 50 }.Select((limit, i) => new Dictionary<string, object> { ["customer.name"] = "N" + i, ["customer.credit_limit"] = limit, ["customer.tier"] = "Gold" });
+            return (await PrintAsync(file, System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text;
+        }
+        string counted = await Text("NumberVar n; n := n + {customer.credit_limit}; n");
+        Assert.Equal(["10", "10", "60"], System.Text.RegularExpressions.Regex.Matches(counted, @"Rate (\d+)").Select(m => m.Groups[1].Value));
+        Assert.Equal("@Rate: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Text("100 / {customer.credit_limit}"))).Message);
+    }
+
+    // A total in a text reads every record, as a placed one does.
+    [Fact]
+    public async Task ATextShowsTheTotalOfAFormula()
+    {
+        async Task<string> Total(string formula, string text, params int[] limits)
+        {
+            var doc = TextContentTests.Letter();
+            doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", formula)));
+            doc = Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Text", "Total", new(0, 0, 4000, 240), "Total " + text)));
+            var rows = limits.Select((limit, i) => new Dictionary<string, object> { ["customer.name"] = "N" + i, ["customer.credit_limit"] = limit, ["customer.tier"] = "Gold" });
+            string print = (await PrintAsync(doc.SaveDesign(new()), System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text;
+            return System.Text.RegularExpressions.Regex.Match(print, @"Total (.*)").Groups[1].Value.Trim();
+        }
+        // The amounts 10 and 20 are 10 and 30 while records are read.
+        const string running = "WhileReadingRecords; NumberVar n; n := n + {customer.credit_limit}; n";
+        Assert.Equal("40", await Total(running, "{Sum of @Rate}", 10, 20));
+        Assert.Equal("40", await Total(running, "{Sum of @Rate }", 10, 20));
+        Assert.Equal("1", await Total("If StrCmp({customer.name}, \"n1\", 1) = 0 Then 1 Else 0", "{Sum of @Rate}", 10, 20));
+        foreach (string stage in new[] { "", "WhileReadingRecords; " })
+            Assert.Contains(Zero, (await Assert.ThrowsAsync<ArgumentException>(() => Total(stage + "100 / {customer.credit_limit}", "{Sum of @Rate}", 10, 0))).Message);
+        // These words are no total.
+        Assert.Equal("{Copy of @Rate}", await Total("WhileReadingRecords; 100 / {customer.credit_limit}", "{Copy of @Rate}", 10, 0));
+    }
+
+    // The words of a text with fields of its own are no fields.
+    [Fact]
+    public async Task ANameInTheWordsOfATextDoesNotRunItsFormula()
+    {
+        var doc = TextContentTests.Letter();
+        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "WhileReadingRecords; 100 / {customer.credit_limit}")));
+        var font = new ReportFont("Arial", 10, false, false, false, false);
+        byte[] file = TextContentTests.Set(doc, "Letter", new TextContentParagraph([new("Type {@Rate} for ", font) { Color = "#FF0000" }, new("", font) { FieldKind = "Database", Field = "customer.name", Color = "#000000" }]));
+        var rows = new[] { new Dictionary<string, object> { ["customer.name"] = "Ada", ["customer.credit_limit"] = 0, ["customer.tier"] = "Gold" } };
+        Assert.Contains("Type {@Rate} for Ada", (await PrintAsync(file, System.Text.Json.JsonSerializer.SerializeToElement(new { rows }))).Text);
+    }
+
+    // Crystal calculates a hidden field too. A formula for its format does not change that.
+    [Theory]
+    [InlineData("Negative", "If {Crew.Low} < 0 Then crBracketed Else crLeadingMinus")]
+    [InlineData("DecimalPlaces", "If {Crew.Low} < 0 Then 1 Else 2")]
+    public async Task AHiddenDivisionWithAFormatFormulaStopsThePrint(string property, string formula)
+    {
+        var doc = Formula(New, "Number", "{Crew.Units} / {Crew.Low}");
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", field), [new("Suppress", "true"), new(property, Formula: formula, Syntax: "Crystal")])));
+        Assert.Equal("@Answer on row 2: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+    }
+
     // The report engine still divides, and catches the processor's fault. Before, the formula engine's library had
     // taken over that fault, and a garbage collection after it could hang or end the process.
     [Fact]

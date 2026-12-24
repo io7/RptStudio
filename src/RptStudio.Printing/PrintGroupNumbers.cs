@@ -27,15 +27,17 @@ internal static class PrintGroupNumbers
     internal static string Expression(XElement[] groups, int level, string tableName)
     {
         XNamespace ns = groups[level].Name.Namespace;
-        var keys = groups.Take(level + 1)
-            .SelectMany(g => g.Element(ns + "Grouping")!.Element(ns + "GroupExpressions")!.Elements(ns + "GroupExpression"))
-            .Select(e => e.Value.TrimStart('='))
-            .Select(key => $"{RdlType}.{nameof(Key)}({key})");
-        return $"RunningValue({string.Join(" & ", keys)}, CountDistinct, \"{tableName}\")";
+        return $"RunningValue({string.Join(" & ", groups.Take(level + 1).Select(g => Key(g.Element(ns + "Grouping")!)))}, CountDistinct, \"{tableName}\")";
     }
 
+    // The part of the counted text that belongs to one group.
+    internal static string Key(XElement grouping) => string.Join(" & ",
+        grouping.Element(grouping.Name.Namespace + "GroupExpressions")!.Elements(grouping.Name.Namespace + "GroupExpression").Select(e => Key(e.Value.TrimStart('='))));
+
+    internal static string Key(string key) => $"{RdlType}.{nameof(Counted)}({key})";
+
     /// <summary>The value of a group as a text that no other value has. The table groups 2.0 and 2.00 as one number.</summary>
-    public static string Key(object? value)
+    public static string Counted(object? value)
     {
         if (value is null or DBNull) return "-1:";
         string text = Convert.ToString(value is decimal number ? number / 1.0000000000000000000000000000m : value, CultureInfo.InvariantCulture) ?? "";

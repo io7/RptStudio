@@ -68,7 +68,18 @@ internal sealed class PrintObjectLooks
     internal void SetVertical(ReportObject obj, string value) => vertical[obj] = value;
 
     private static IEnumerable<(ReportDefinition Report, ReportLayout Layout, ReportObject Object, LayoutObject Design)> Objects(
-        IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes)
+        IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes) => Objects(scopes, design => design.Look is { Prints: true } ||
+            design.AppliedFormatRules.Any(r => r.Property == "VerticalAlignment" || ObjectLook.IsPicture(design.Kind) && FramesPicture(r.Property)));
+
+    /// <summary>Whether a text prints in one box, although the converter would give each of its fonts a box.</summary>
+    internal static bool KeepsOneBox(LayoutObject design) => design.Look is { Rotation: not 0 } or { VerticalAlignment: not null } ||
+        // The result of a formula for the box comes after its runs are chosen, and belongs to all lines together.
+        design.AppliedFormatRules.Any(r => r.Property is "VerticalAlignment" or "BackColor" ||
+            // Without its runs, one box would lose lines that boxes of their own keep.
+            design.LostElements != null && r.Property is "LeftLine" or "RightLine" or "TopLine" or "BottomLine" or "DropShadow");
+
+    private static IEnumerable<(ReportDefinition Report, ReportLayout Layout, ReportObject Object, LayoutObject Design)> Objects(
+        IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes, Func<LayoutObject, bool> included)
     {
         foreach (var (report, layout) in scopes)
             foreach (var band in layout.Sections)
@@ -76,8 +87,7 @@ internal sealed class PrintObjectLooks
                 if (band.FileIndex < 0 || band.FileIndex >= report.Sections.Count) continue;
                 foreach (var design in band.Objects)
                 {
-                    if (design.Look is not { Prints: true } && !design.AppliedFormatRules.Any(r => r.Property == "VerticalAlignment" ||
-                        ObjectLook.IsPicture(design.Kind) && FramesPicture(r.Property))) continue;
+                    if (!included(design)) continue;
                     var matches = report.Sections[band.FileIndex].Objects.Where(o => o.Name == design.Name && o.Bounds == design.Bounds).Take(2).ToArray();
                     if (matches is [var obj]) yield return (report, layout, obj, design);
                 }
@@ -85,7 +95,7 @@ internal sealed class PrintObjectLooks
     }
 
     // Runs before the conditional formats read the model, so a formula's default is the stored value.
-    internal static void Prepare(IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes)
+    internal static void Prepare(IReadOnlyCollection<KeyValuePair<ReportDefinition, ReportLayout>> scopes)
     {
         foreach (var (_, _, obj, design) in Objects(scopes))
         {
@@ -100,12 +110,12 @@ internal sealed class PrintObjectLooks
                 continue;
             }
             if (design.Look is { Rotation: not 0 }) obj.Format = obj.Format with { CanGrow = false, MaxLines = 0 };
-            // The converter splits lines in different fonts into stacked boxes, except for an object with
-            // a highlighting rule. This rule has no colour, so it only keeps the object in one box.
-            if (obj is TextObject { Runs.Count: > 1 } && !obj.Format.CanGrow && obj.Format.Conditions.Count == 0 &&
-                (design.Look is { Rotation: not 0 } or { VerticalAlignment: not null } || design.AppliedFormatRules.Any(r => r.Property == "VerticalAlignment")))
-                obj.Format = obj.Format with { Conditions = [new(ConditionalOperator.LessThan, 0, null, null)] };
         }
+        // The converter splits lines in different fonts into stacked boxes, except for an object with
+        // a highlighting rule. This rule has no colour, so it only keeps the object in one box.
+        foreach (var (_, _, obj, _) in Objects(scopes, KeepsOneBox))
+            if (obj is TextObject { Runs.Count: > 1 } && !obj.Format.CanGrow && obj.Format.Conditions.Count == 0)
+                obj.Format = obj.Format with { Conditions = [new(ConditionalOperator.LessThan, 0, null, null)] };
     }
 
     internal static byte Code(string? line) => line switch { "Solid" => 1, "Double" => 2, "Dashed" => 3, "Dotted" => 4, _ => 0 };
@@ -406,7 +416,8 @@ internal sealed class PrintObjectLooks
             html.Reset();
         }
         else lines = metrics.Lines(text).Length * pitch;
-        if (!text.CanGrow) lines = Math.Min(lines, RdlLines(height, pitch) * pitch);
+        // Of lines in several fonts, each one that fits in the box prints (see PrintTextLines.Fit).
+        if (!text.CanGrow) lines = Math.Min(lines, MixesFonts(mark) ? height : RdlLines(height, pitch) * pitch);
         double room = height - lines;
         if (room <= 0) return;
         float shift = (float)(middle ? room / 2 : room);
@@ -414,6 +425,7 @@ internal sealed class PrintObjectLooks
         style.PaddingBottom -= shift;
     }
 
+    private static bool MixesFonts(Placed mark) => mark.Look.Object is TextObject text && PrintTextLines.MixesFonts(text);
     private static double Pitch(StyleInfo style) => style.LineHeight > 0 ? style.LineHeight : style.FontSize * 1.15;
     private static int RdlLines(double height, double pitch) => PrintFontSize.LinesIn(height, pitch);
 
@@ -449,7 +461,7 @@ internal sealed class PrintObjectLooks
         style.PaddingLeft = (left + Math.Max(0, start)) / 20f;
         style.PaddingRight = (right + (first?.RightIndentTwips ?? mark.Look.Stored.RightIndent)) / 20f;
         style.PaddingTop = drop;
-        style.PaddingBottom = -drop + width - (float)PrintFontSize.LinesHeight(obj.Format, width, pitch, style.FontSize);
+        style.PaddingBottom = MixesFonts(mark) ? -drop : -drop + width - (float)PrintFontSize.LinesHeight(obj.Format, width, pitch, style.FontSize);
         text.SI = style;
         text.CanGrow = false;
         SetNoWrap(text, oneLine);

@@ -49,7 +49,7 @@ internal static class EngineClient
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null, TemplatePrintDateAndTime? printDateAndTime = null,
         TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null, TemplateRunningTotalChange? runningTotalChange = null,
-        TemplateNewCrossTab? crossTab = null, TemplateGroupOrderChange? groupOrder = null)
+        TemplateNewCrossTab? crossTab = null, TemplateGroupOrderChange? groupOrder = null, TemplateTextContent? textContent = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -58,7 +58,7 @@ internal static class EngineClient
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
                 summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null || printDateAndTime != null ||
-                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null || groupOrder != null) ? null : edits,
+                parameter != null || runningTotal != null || runningTotalChange != null || crossTab != null || groupOrder != null || textContent != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             InsertCrossTab = crossTab,
@@ -68,6 +68,7 @@ internal static class EngineClient
             SetDatabasePictureField = pictureBinding,
             SetScript = script,
             SetObjectFormat = format,
+            SetTextContent = textContent,
             SetPrintDateAndTime = printDateAndTime,
             SetParameter = parameter,
             InsertRunningTotal = runningTotal,
@@ -94,6 +95,8 @@ internal static class EngineClient
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
     public static async Task<TemplatePropertySheet> InspectFormatAsync(byte[] report, TemplateFormatTarget target) =>
         Deserialize<TemplatePropertySheet>(await RunAsync(report, "inspect-format", Serialize(target)).ConfigureAwait(false));
+    public static async Task<TemplateTextEditor> InspectTextAsync(byte[] report, TemplateTextTarget target) =>
+        Deserialize<TemplateTextEditor>(await RunAsync(report, "inspect-text", Serialize(target)).ConfigureAwait(false));
     public static async Task<string> CheckObjectFormatAsync(byte[] report, TemplateObjectFormat format) =>
         Deserialize<string>(await RunAsync(report, "check-object-format", Serialize(format)).ConfigureAwait(false));
     public static async Task<string> CheckScriptAsync(byte[] report, TemplateScript script) =>

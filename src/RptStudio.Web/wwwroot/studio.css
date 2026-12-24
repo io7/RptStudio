@@ -415,6 +415,25 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .group-order-formula { display: grid; gap: 9px; }
 .group-order-formula textarea { font-family: var(--vscode-editor-font-family, monospace); }
 .group-order-name { margin: 0; padding-left: 12px; overflow-wrap: anywhere; }
+.format-dialog.text-object-dialog { width: min(48rem, calc(100vw - 24px)); }
+.text-object-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 4px 20px 16px; }
+.text-object-tools, .text-object-insert { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 10px; }
+.text-object-tools label { display: grid; gap: 3px; margin: 0; color: inherit; }
+.text-object-tools label:first-child { flex: 1 1 11rem; }
+.text-object-tools input[type=number] { width: 5.5rem; }
+.text-object-tools input[type=color] { width: 3.2rem; }
+.format-dialog :is(.text-object-tools, .text-object-insert) :is(input, select, button) { box-sizing: border-box; height: 31px; margin: 0; }
+.text-object-tools button { min-width: 31px; padding: 2px 8px; font-size: 1rem; }
+.format-dialog .text-object-tools button[aria-pressed=true] { outline: 1px solid var(--dialog-accent); outline-offset: -1px; box-shadow: inset 0 -2px var(--dialog-accent); }
+.text-object-bold { font-weight: bold; }
+.text-object-italic { font-style: italic; }
+.text-object-underline { text-decoration: underline; }
+.format-dialog .text-object-insert select { flex: 1 1 12rem; width: auto; }
+.text-object-page { box-sizing: border-box; min-height: 9rem; max-height: 45vh; overflow: auto; padding: 8px 10px; border: 1px solid var(--vscode-input-border, var(--dialog-edge));
+  border-radius: 3px; background: #fff; color: #000; line-height: 1.3; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2em; user-select: text; }
+.text-object-field { background: #e4ebf7; border-radius: 2px; box-shadow: 0 0 0 1px #9db1d6; }
+.text-object-body .format-hint { margin: 0; }
+::highlight(text-object-selection) { background: #b9cdf0; }
 .format-dialog.align-dialog { width: min(26rem, calc(100vw - 24px)); }
 .format-dialog.parameter-dialog { width: min(46rem, calc(100vw - 24px)); }
 .format-dialog.parameter-rename, .format-dialog.parameter-confirm { width: min(27rem, calc(100vw - 24px)); }

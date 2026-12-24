@@ -241,6 +241,9 @@ class Report {
   setObjectFormat(format, epoch, token) {
     return this.structuralEdit({setObjectFormat:format}, epoch, token);
   }
+  setTextContent(content, epoch, token) {
+    return this.structuralEdit({setTextContent:content}, epoch, token, content.scope, {scope:content.scope, index:content.index});
+  }
   setScript(script, epoch, token) {
     return this.structuralEdit({setScript:script}, epoch, token);
   }

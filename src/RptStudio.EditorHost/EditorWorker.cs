@@ -28,6 +28,7 @@ internal static class EditorWorker
         { "new-subreport-clock", Query(CaptureClock) },
         { "inspect-format", Query((doc, r) => doc.InspectFormat(r.Read<FormatTarget>())) },
         { "check-object-format", Query(CheckObjectFormat) },
+        { "inspect-text", Query((doc, r) => doc.InspectText(r.Read<TextContentTarget>())) },
         { "check-suppress", Query(CheckSuppress) },
         { "check-format", Query(CheckFormat) },
         { "check-script", Query((doc, r) => doc.CheckScript(r.Read<ScriptChange>())) },

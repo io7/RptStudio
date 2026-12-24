@@ -153,6 +153,51 @@ public sealed class GroupOrderPrintTests
         Assert.Equal(["40.00 14.29 NEAR", "70.00 25.00 NORTH", "170.00 60.71 THE REST"], lines.Where(l => l.Any(char.IsUpper) && l.Contains('.')));
     }
 
+    // The report engine gets a second formula, which looks for the division. It has to read the same total.
+    [Theory]
+    [InlineData("Details", "100 / Sum({ledger.amount}, {ledger.region})")]
+    [InlineData("Details", "WhilePrintingRecords; {ledger.amount} / Sum({ledger.amount}, {ledger.region})")]
+    [InlineData("Group footer", "100 / Sum({ledger.amount}, {ledger.region})")]
+    public async Task ADivisionByTheTotalOfANamedGroupReadsThatTotal(string section, string formula)
+    {
+        var report = Place(Script(SetOrder(Report(), "Specified", Regions), "Share", formula), section, "@Share", "Formula");
+        // The report has a total of zero, and neither of its groups has.
+        Assert.NotEmpty(await Lines(report, Rows([("South", 1, 30m), ("West", 2, 20m), ("North", 3, -50m)])));
+        // The first group has a total of zero, and the report has not.
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Lines(report, Rows([("South", 1, 30m), ("West", 2, -30m), ("North", 3, 50m)])));
+        Assert.Equal("@Share: Division by zero.", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANumberInATextCountsTwoGroupsWithOneName(bool styled)
+    {
+        // The record with the value North keeps its own group beside the named group with that name.
+        var report = Place(Report(), "Group header", "Group Number", "Special", 9000);
+        var doc = ReportDocument.Open(report);
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
+        report = doc.InsertControl(new("", header, "Text", "Label", new(6000, 0, 2000, 240), "No. {Group Number}"));
+        if (styled)
+        {
+            var font = new ReportFont("Arial", 10, false, false, false, false);
+            report = TextContentTests.Set(ReportDocument.Open(report), "Label", new TextContentParagraph([
+                new("No. ", font with { Bold = true }) { Color = "#FF0000" }, new("", font) { FieldKind = "Special", Field = "Group Number", Color = "#000000" }]));
+        }
+        var lines = await Lines(SetOrder(report, "Specified", Named("Separate", Group("North", "Equal", "South"))), Rows([("South", 1, 10m), ("North", 2, 20m)]));
+        Assert.Equal(["North No. 1 1", "North No. 2 2"], lines.Where(l => l.StartsWith("North", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ANumberInATextCountsTwoNumberGroupsWithOneName()
+    {
+        var doc = ReportDocument.Open(Report("ledger.id"));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
+        var report = doc.InsertControl(new("", header, "Text", "Label", new(6000, 0, 2000, 240), "No. {Group Number}"));
+        var lines = await Lines(SetOrder(report, "Specified", Named("Separate", Group("10", "Equal", "20"))), Rows([("a", 20, 1m), ("b", 10, 2m)]));
+        Assert.Equal(["10 No. 1", "10 No. 2"], lines.Where(l => l.Contains("No.", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task RunningTotalsAndGroupSelectionFollowTheNamedGroups()
     {
@@ -875,7 +920,8 @@ public sealed class GroupOrderPrintTests
         var doc = ReportDocument.Open(Script(Report(), "Odd", "{ledger.id} Mod 2"));
         var report = SetOrder(doc.InsertGroup(new("", "@Odd", "Ascending", "ledger.amount")), "Specified", Regions);
         Assert.Equal(["Near", "1.0", "1.00", "3.00", "40.00", "40.00", "The rest", "0.0", "4.00", "6.00", "100.00", "100.00"],
-            await Lines(Select(report, "Count({ledger.id}, {@Odd}) = 2")));
+            // The name of the group has the decimal sign of the computer's language.
+            (await Lines(Select(report, "Count({ledger.id}, {@Odd}) = 2"))).Select(line => line.Replace(',', '.')));
     }
 
     // A number has a column of its own for the groups that are not named, which is empty in the records of a named group.

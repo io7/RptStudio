@@ -6,6 +6,7 @@ import {showGroupOrder, groupOrderText} from "./group-order.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
 import {groupDatabaseFields} from "./database-fields.js";
+import {showTextObjectEditor} from "./text-object.js";
 import {createWebHistory} from "./studio-history.js";
 import {createTextEditor} from "./studio-text-edit.js";
 import {createFormulaWorkshop} from "./studio-workshop.js";
@@ -63,6 +64,11 @@ const objectLabel = obj => outlineText(obj) === obj.name || !obj.name
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const isTextObject = obj => !!obj?.editable && (obj.kind === "Text" || obj.kind === "Field heading");
 const singleLine = obj => boundsOf(obj).height / 15 <= (obj.fontSize || 10) * 2 && !currentText(obj).includes("\n");
+
+function reportFonts(layout) {
+  return [...new Set(["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana",
+    ...layout.sections.flatMap(section => section.objects.map(obj => obj.fontName)).filter(Boolean)])];
+}
 
 function formatCaption(obj) {
   if (obj?.formatCommand) return obj.formatCommand === "Format Object" ? obj.formatCommand : obj.formatCommand + "…";
@@ -190,7 +196,8 @@ const authoring = editorHost?.createCanvas({
   onFieldToolChange(source) {
     for (const [key, item] of databaseFieldItems) item.setAttribute("aria-pressed", String(source !== null && key === source));
   },
-  editText: textEditor.editTextObject
+  editText: textEditor.editTextObject,
+  formatText: openTextObject
 });
 
 const outlineBuilders = createOutlineBuilders({
@@ -220,7 +227,7 @@ const inspector = createInspector({
   renderReport: renderer.renderReport,
   updateActions, updateSave, notify,
   setCaption: textEditor.setCaption,
-  editSubreport, openFormat, openSubreportLinks, openGroupOrder, groupOrderText
+  editSubreport, openFormat, openTextObject, reportFonts, openSubreportLinks, openGroupOrder, groupOrderText
 });
 
 async function openFormat(obj, opener, action, textElement) {
@@ -267,6 +274,38 @@ async function openFormat(obj, opener, action, textElement) {
   } catch (error) { notify(error.message,true); }
 }
 
+// Edit Text Object as a dialog, for text with several styles or with embedded fields.
+async function openTextObject(obj, opener) {
+  if (state.busy || state.preview || !obj.canFormatText || !formatTargets.has(obj)) return;
+  textEditor.endTextEdit("commit", false);
+  const scope = byId("scope").value, revision = docs.get("").revision, target = {scope, index:obj.formatIndex};
+  const fromOutline = opener === outlineItems.get(obj), fromInspector = opener?.id === "open-text-object";
+  // Captions and other edits that wait for the next save do not change the revision.
+  const waiting = JSON.stringify(design());
+  const current = () => {
+    if (docs.get("")?.revision !== revision || JSON.stringify(design()) !== waiting) throw new Error("The report changed. Reopen Edit Text Object.");
+  };
+  try {
+    const model = editorHost ? await editorHost.inspectText(target)
+      : await (await post("/api/inspect-text", state.file, design(), {target:JSON.stringify(target)})).json();
+    current();
+    if (state.selected !== obj || scope !== byId("scope").value || state.preview) return;
+    showTextObjectEditor({
+      model, families:reportFonts(state.layout),
+      apply:async paragraphs => {
+        current();
+        const content = {...target, paragraphs};
+        if (editorHost) await editorHost.setTextContent(content);
+        else await saveStructuralEdit({setTextContent:content}, scope, obj.id, target, current);
+      },
+      restoreFocus:() => {
+        const node = fromInspector ? byId("open-text-object") : fromOutline ? outlineItems.get(state.selected) : canvasItems.get(state.selected);
+        (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
+      }
+    });
+  } catch (error) { notify(error.message, true); }
+}
+
 function openSubreportLinks(obj, opener) {
   if (state.busy || !obj.subreportId) return;
   const scope = byId("scope").value, index = obj.formatIndex, revision = docs.get("").revision;
@@ -299,6 +338,7 @@ function textElementMenu(event, obj, run, opener) {
     const edit = () => openFormat(obj, opener, undefined, run);
     add("Text Formatting…", edit);
     if (run.isField) add("Format Embedded Field…", edit);
+    if (obj.canFormatText) add("Edit Text Object…", () => openTextObject(obj, opener));
   }, run.index);
 }
 
@@ -486,6 +526,7 @@ function webPropertiesMenu(event,obj) {
   showPropertyMenu(event, obj, opener, add => {
     if (!state.preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
     if (!state.preview && isTextObject(obj)) add("Edit Text Object", () => textEditor.editTextObject(obj,opener));
+    if (!state.preview && obj.canFormatText) add(isTextObject(obj) ? "Edit Formatted Text…" : "Edit Text Object…", () => openTextObject(obj,opener));
     if (obj.subreportId) add("Edit Subreport", () => editSubreport(obj));
     add(formatCaption(obj), () => openFormat(obj,opener));
     if (obj.subreportId) add("Change Subreport Links…", () => openSubreportLinks(obj,opener));

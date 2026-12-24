@@ -49,6 +49,8 @@
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
     setSubreportLinks(links,target) { return insert({type:'setSubreportLinks',links,target}); },
     inspectFormat(target) { return insert({type:'inspectFormat', target}); },
+    inspectText(target) { return insert({type:'inspectText', target}); },
+    setTextContent(content) { return insert({type:'setTextContent', content}); },
     checkObjectFormat(format) { return insert({type:'checkObjectFormat', format}); },
     setPrintDateAndTime(setting, selection) { return insert({type:'setPrintDateAndTime', setting, selection}); },
     insertRunningTotal(total, selection) { return insert({type:'insertRunningTotal', total, selection}); },

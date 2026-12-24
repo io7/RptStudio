@@ -166,7 +166,19 @@ internal sealed partial class TemplateView
                 row.Value.AcceptsReturn = row.Comparison == "Formula";
                 row.Value.ToolTip = row.Comparison switch { "OneOf" => "Separate the values with semicolons, for example North; South", "Formula" => "A condition on {" + group.Field + "}", _ => null };
             }
-            row.Operator.SelectionChanged += (_, _) => { status(""); ShowRange(); };
+            // A formula and a value each keep their own text while the user looks at another comparison.
+            string other = "";
+            bool isFormula = row.Comparison == "Formula";
+            row.Operator.SelectionChanged += (_, _) =>
+            {
+                if (isFormula != (row.Comparison == "Formula"))
+                {
+                    isFormula = !isFormula;
+                    (row.Value.Text, other) = (other, row.Value.Text);
+                }
+                status("");
+                ShowRange();
+            };
             foreach (var box in new[] { row.Name, row.Value, row.To }) box.TextChanged += (_, _) => status("");
             ShowRange();
             row.Up.Click += (_, _) => Move(row, -1, row.Up);

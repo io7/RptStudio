@@ -142,6 +142,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange[]? SetSubreportLinks { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateObjectFormat? SetObjectFormat { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateTextContent? SetTextContent { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePrintDateAndTime? SetPrintDateAndTime { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateParameterChange? SetParameter { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateNewRunningTotal? InsertRunningTotal { get; set; }
