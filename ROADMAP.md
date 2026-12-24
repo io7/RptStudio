@@ -4,11 +4,11 @@ An existing Crystal Reports user should be able to edit an invoice in Visual Stu
 
 See [report workflows and print references](docs/workflow-coverage.md) for the invoice handoff, sample inputs and comparison sets.
 
-## Compatibility at 0.3.277
+## Compatibility at 0.3.278
 
-This snapshot covers [the source for 0.3.277](https://github.com/io7/RptStudio/tree/06e4c8f) through [PR #288](https://github.com/io7/RptStudio/pull/288). [The user guide](docs/user-guide.md) covers installation, an example and the known limits. Both desktop editors use the same report engine. The browser offers a subset of the editing commands.
+This snapshot covers [the source for 0.3.278](https://github.com/io7/RptStudio/tree/168fb88) through [PR #291](https://github.com/io7/RptStudio/pull/291). [The user guide](docs/user-guide.md) covers installation, an example and the known limits. Both desktop editors use the same report engine. The browser offers a subset of the editing commands.
 
-The Windows tests for 0.3.277 passed in [Visual Studio](https://github.com/io7/RptStudio/actions/runs/51569893463) and [VS Code](https://github.com/io7/RptStudio/actions/runs/51569893517). These include an invoice edited in Visual Studio, continued in VS Code and reopened in Visual Studio. The table lists the remaining Windows checks.
+The Windows tests for 0.3.278 passed in [Visual Studio](https://github.com/io7/RptStudio/actions/runs/51595371725) and [VS Code](https://github.com/io7/RptStudio/actions/runs/51595371659). These include an invoice edited in Visual Studio, continued in VS Code and reopened in Visual Studio. The table lists the remaining Windows checks.
 
 | Workflow | What both editors can do | What to check on Windows | Print evidence and limits |
 | --- | --- | --- | --- |

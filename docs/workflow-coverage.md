@@ -87,7 +87,7 @@ For each page, record words, positions, font differences and graphics. Record mi
 
 ### Baseline for 0.3.263, with later results
 
-Each result names its version. Results for 0.3.277 are given where a print of that version was scored. The other sets were not scored again.
+Each result names its version. Results for 0.3.278 are given where a print of that version was scored. The other sets were not scored again.
 
 The comparison on 21 December 2026 used the source tree at `dd4eeb23` and archived SP40 pages. The historical results use the fixed clock from the previous build of that tree. The further pairs use a fresh render. Both use substitute fonts on Linux. The visible score accounts for clipping. The strict score retains the original text and shape measurements.
 
@@ -98,7 +98,7 @@ The comparison on 21 December 2026 used the source tree at `dd4eeb23` and archiv
 | Child reports | 40/40 | 40/40 | 40/40 |
 | Further pairs | 398/510 | 1,538/1,744 | 398/510 |
 
-On 0.3.277, the historical set has the same strict result: 577/615 reports and 1,011/1,082 pages. The comparison covers 2,954 prints, of which 682 come from archived SP40 inputs.
+On 0.3.278, the historical set has the same strict result: 577/615 reports and 1,011/1,082 pages. The comparison covers 2,954 prints, of which 682 come from archived SP40 inputs.
 
 On 0.3.263, all 510 pairs agreed on page count and words per page. The 112 differences involved 64 child headings, 36 layouts without explicit margins, four currency positions and eight charts. Repeat the comparison with Tahoma before attributing a difference to font metrics. Since 0.3.269 the 36 layouts without explicit margins print with SP40's 18 pt margins and match 1:1. In the eight charts, on 0.3.268, bars, grid lines and color keys lie within about one SP40 chart pixel (0.75 pt, the largest difference is 0.78 pt). SP40's own two prints of that chart differ by one pixel.
 

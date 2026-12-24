@@ -2,7 +2,7 @@
 
 ## Desktop editor inventory
 
-The [Visual Studio](https://github.com/io7/RptStudio/actions/runs/51569893463) and [VS Code](https://github.com/io7/RptStudio/actions/runs/51569893517) packages for 0.3.277 share a report engine. The tables list its dependencies. [A check](tools/check-package.cjs) compares the NuGet table with both packages in each build. The .NET runtime, ODBC driver and development tools are separate.
+The [Visual Studio](https://github.com/io7/RptStudio/actions/runs/51595371725) and [VS Code](https://github.com/io7/RptStudio/actions/runs/51595371659) packages for 0.3.278 share a report engine. The tables list its dependencies. [A check](tools/check-package.cjs) compares the NuGet table with both packages in each build. The .NET runtime, ODBC driver and development tools are separate.
 
 ### Engine packages
 

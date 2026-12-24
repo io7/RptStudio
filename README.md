@@ -2,7 +2,7 @@
 
 RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
-Start with [the user guide](docs/user-guide.md). It says where the packages are, how to check, install and upgrade them, and what version 0.3.278 can do. See the [compatibility table](ROADMAP.md#compatibility-at-03277) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
+Start with [the user guide](docs/user-guide.md). It says where the packages are, how to check, install and upgrade them, and what version 0.3.278 can do. See the [compatibility table](ROADMAP.md#compatibility-at-03278) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
 
 For a source build, clone with `git clone --branch main --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
 
