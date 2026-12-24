@@ -391,7 +391,7 @@ internal sealed class ReadTimeFormulas
             Type columnType = type switch { "DateTime" => typeof(DateTime), "Boolean" => typeof(bool),
                 "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal" => typeof(decimal), _ => typeof(string) };
             types.Add(column, columnType);
-            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly, TimeOnly = field.Source.ResultKind == 5 });
+            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
             native.FormulaText = "{" + column + "}";
             native.Syntax = FormulaSyntax.Crystal;
             rewritten[field.Name] = new(native.FormulaText) { ResultKind = field.Source.ResultKind };

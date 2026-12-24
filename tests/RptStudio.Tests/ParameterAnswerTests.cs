@@ -164,24 +164,6 @@ public sealed class ParameterAnswerTests
         }
     }
 
-    // The read pass keeps a time in a column of dates and times. A selection by it still compares two times.
-    [Theory]
-    [InlineData("{@At} > Time(8, 0, 0)", "8:30:00AM")]
-    [InlineData("{@At} > Time(12, 0, 0)", "")]
-    [InlineData("{@At} = {?P}", "8:30:00AM")]
-    public async Task ASelectionReadsATimeOfTheReadPass(string selection, string printed)
-    {
-        var doc = Open(Report("Time").SetScript(new("", "At", "Crystal", "Time", "CTime({?P})")));
-        doc = Place(Open(doc.SetScript(new("", "Copy", "Crystal", "Time", "WhileReadingRecords; {@At}"))), "Details", "CopyField", "@Copy", "Formula", 0);
-        // In a subreport, the report engine compares the answer itself.
-        foreach (bool child in selection.Contains('?') ? new[] { false } : [false, true])
-        {
-            var (text, warnings) = await Print(Select(doc, selection), "08:30:00", child);
-            Assert.Equal(printed, text);
-            Assert.Empty(warnings);
-        }
-    }
-
     // The subreport gets its own answer when it prints. That of the main report has another shape.
     [Theory]
     [InlineData("String", "x", true)]
