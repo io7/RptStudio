@@ -38,6 +38,16 @@ internal static class SelectionProbe
             ? report.Groups.Select((g, index) => (Group: g, Index: index)).Where(g => g.Group.FieldName.StartsWith('@')).ToList()
             : [];
         var (selected, formulaValues) = await SelectedRowsAsync(rdl, data, parms, formulaGroups);
+        // Two groups in a specified order can have one name. Their ranks and values tell them apart.
+        var named = report.Groups.Select(g => (g.Level, Group: g, Named: PrintGroupOrders.For(g))).Where(g => g.Named != null).ToArray();
+        if (named.Length > 0)
+        {
+            var keys = formulaValues?.ToDictionary() ?? [];
+            foreach (var group in named)
+                if (data.Columns[group.Named!.Rank] is { } rank && data.Columns[group.Named.Value ?? group.Group.FieldName] is { } value)
+                    keys[group.Level] = data.Rows.Cast<DataRow>().Select(r => (object?)(r[rank] + "\u001e" + PrintGroupSelection.FormatKeyPart(r[value], group.Named.Condition))).ToArray();
+            formulaValues = keys;
+        }
         return TableJoiner.AddGroupRuns(report, TableJoiner.AddTopNRanks(report, data, selected), selected, formulaValues);
     }
 

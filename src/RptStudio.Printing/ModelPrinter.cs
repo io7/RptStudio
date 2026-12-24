@@ -239,7 +239,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
-                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null) && child.Fields.OfType<ParameterField>().Any())
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
                         totals, warnings);

@@ -430,7 +430,7 @@ internal static class PrintGroupSelection
         return false;
     }
 
-    private static string FormatKeyPart(object? value, GroupCondition condition)
+    internal static string FormatKeyPart(object? value, GroupCondition condition)
     {
         if (value == null || value == DBNull.Value) return "\u0000";
         if (condition != GroupCondition.EachValue && TryToDateTime(value, out var dt))
