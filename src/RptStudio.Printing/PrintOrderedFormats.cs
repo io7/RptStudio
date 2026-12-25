@@ -32,8 +32,8 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Title">The object or section, the property and the formula, for a message.</param>
     /// <param name="Problem">What is wrong with an answer, or null.</param>
     /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
-    /// <param name="Footer">The level of a group footer, which reads only the last record of its group.</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, int? Footer, Closure Reads);
+    /// <param name="Edge">A group header reads only the first record of its group, which has another group before it, and a footer only the last one.</param>
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, (int Level, int Step)? Edge, Closure Reads);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -90,7 +90,8 @@ internal sealed partial class PrintOrderedFormats
         return new(found.Order, found.Print, found.Direct);
     }
 
-    internal bool ReadsNeighbor(ReportFormula formula) => Close(formula, null).Neighbors.Length > 0;
+    internal bool ReportEngineDecides(ReportFormula formula, ReportDefinition report) =>
+        Close(formula, null) is var reads && reads.Neighbors.Length == 0 && reads.Names.All(name => PrintGroupNames.Matching(name, report).Length == 1);
 
     private Closure Close(ReportFormula formula, string? current)
     {
@@ -128,9 +129,9 @@ internal sealed partial class PrintOrderedFormats
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, int? footer)
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, (int Level, int Step)? edge)
     {
-        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, footer, Close(rule.Formula, rule.Current)));
+        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, edge, Close(rule.Formula, rule.Current)));
     }
 
     // The columns of the rules and of the formulas that they name, by their last name.
@@ -191,6 +192,10 @@ internal sealed partial class PrintOrderedFormats
         // A record can have long texts that no rule reads.
         reads ??= Reads(targets);
         var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && reads.Contains(Column(c.ColumnName))).ToArray();
+        // A saved field can have the name of its table where a formula has the alias.
+        var aliases = columns.SelectMany(column => report.DataSources.SelectMany(s => s.Tables).Select(table => (Column: column, Name: table.Alias + "." + Column(column.ColumnName))))
+            .Where(a => !data.Columns.Contains(a.Name) && PlacedFieldBindings.PhysicalField(report, a.Name) is { } field &&
+                a.Column.ColumnName.Equals(field.TableName + "." + field.ColumnName, StringComparison.OrdinalIgnoreCase)).ToArray();
         var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
         answered = asked.Inputs?.Bind(answered) ?? answered;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
@@ -221,17 +226,23 @@ internal sealed partial class PrintOrderedFormats
                     {
                         var answer = answers[target.Rule.Id];
                         string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
-                        if (problem != null && (target.Footer is not { } footer || pos == order.Length - 1 || Group(pos, footer) != Group(pos + 1, footer))) Warn(target, problem);
+                        if (problem != null && (target.Edge is not { } edge || Group(pos, edge.Level) != Group(pos + edge.Step, edge.Level))) Warn(target, problem);
                     }
                     if (place.Key == Place.Record) Write(result.Rows[places?[order[pos]] ?? order[pos]], answers);
                     // The report engine takes the first row of the data for these, which can be another record.
                     else foreach (DataRow row in result.Rows) Write(row, answers);
                 }
             }
-            foreach (var row in inputs)
-                foreach (string name in computed.Except(totals, StringComparer.OrdinalIgnoreCase)) row.Remove(name);
+            // The next level can number its groups in another way.
+            foreach (string name in computed.Except(totals, StringComparer.OrdinalIgnoreCase).Concat(resolved.Select(Input)))
+                for (int i = 0; i < inputs.Length; ++i)
+                {
+                    inputs[i].Remove(name);
+                    missing.Remove((name, i));
+                }
 
-            int? Group(int position, int group) => groups[order[position]]!.Levels.ElementAtOrDefault(group);
+            // Null beside the first and the last record.
+            int? Group(int position, int group) => position >= 0 && position < order.Length ? groups[order[position]]!.Levels.ElementAtOrDefault(group) : null;
 
             void BindNeighbor(FormulaEngine.AdjacentField neighbor)
             {
@@ -339,6 +350,7 @@ internal sealed partial class PrintOrderedFormats
                 // Only a picture's presence can be used by a format formula.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
+            foreach (var (column, name) in aliases) fields[name] = fields[column.ColumnName];
             var raw = JsonSerializer.SerializeToElement(fields);
             return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);

@@ -164,9 +164,22 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 
+    // The rows have the name of the table, and the formula has the alias.
+    [Theory]
+    [InlineData("NextIsNull({Orders.Sign})", true, false)]
+    [InlineData("{Orders.Sign} = \"CC\" And Previous({Orders.Sign}) = \"AA\"", true, false)]
+    [InlineData("{Orders.Sign} = Previous({Orders.Sign})", true, true)]
+    public async Task ASuppressionReadsTheNeighborOfAnAliasedField(string suppress, bool first, bool second)
+    {
+        var print = await Print(true, false, physical: true, suppress: suppress);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal((first, second), (text.Contains("12,34", StringComparison.Ordinal), text.Contains("56,78", StringComparison.Ordinal)));
+        Assert.Empty(print.Warnings);
+    }
+
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -178,6 +191,8 @@ public sealed class QualifiedCurrencyTests
             new("DecimalPlaces", "2"), new("DecimalSymbol", ","), new("ThousandsSymbol", "."),
             new("CurrencySymbol", Formula: basic ? "Formula = {orders.sign}" : "{Orders." + sign + "}", Syntax: basic ? "Basic" : "Crystal")
         ]));
+        if (suppress != null)
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: 2), [new("SectionSuppress", Formula: suppress, Syntax: "Crystal")]));
         var layout = ReportDocument.OpenForPrint(bytes);
         // An imported format can contain references the authoring UI would reject.
         if (imported != null)

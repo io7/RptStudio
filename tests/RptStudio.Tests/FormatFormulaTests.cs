@@ -605,13 +605,16 @@ public sealed class FormatFormulaTests
     // Crystal has no value for the name of a group that the report does not have. The records stay, with a warning.
     [Theory]
     [InlineData("", false)]
+    [InlineData("", false, false)]
     [InlineData(" Or Average({ledger.amount}) > 100", false)]
     [InlineData(" Or Average({ledger.amount}) > 100", true)]
-    public async Task ASuppressionWithTheNameOfAnotherGroupIsNamed(string more, bool onObject)
+    [InlineData(" Or Average({ledger.amount}) > 100", true, false)]
+    public async Task ASuppressionWithTheNameOfAnotherGroupIsNamed(string more, bool onObject, bool other = true)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
         // The other formula has its answer on every record.
-        doc = Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "FontColor", "If {ledger.amount} > Average({ledger.amount}) Then crRed Else crBlack");
+        doc = Place(doc, "Details", "Id", "ledger.id", null, 1500);
+        if (other) doc = Format(doc, "Id", "FontColor", "If {ledger.amount} > Average({ledger.amount}) Then crRed Else crBlack");
         string rule = "GroupName({ledger.region}) = \"South\"" + more;
         doc = onObject ? Format(doc, "Id", "Suppress", rule) : FormatSection(doc, "Details", "SectionSuppress", rule);
         foreach (bool nulls in new[] { false, true })
@@ -745,13 +748,65 @@ public sealed class FormatFormulaTests
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
         var rows = new (string? Region, int? Amount)[] { ("A", 1), ("A", 2), ("B", null), (null, 0), (null, 5), ("C", 6) }
             .Select((row, i) => new Dictionary<string, object?> { ["ledger.id"] = i + 1, ["ledger.region"] = row.Region, ["ledger.amount"] = row.Amount }).ToArray();
-        foreach (string total in new[] { "Count({ledger.id}) = 6 And ", "PageNumber > 0 And Count({ledger.id}) = 6 And " })
-            Same(marked, (await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(Marked(doc, "Details", total + condition).SaveDesign(new())), JsonSerializer.SerializeToElement(new { rows }))).Pdf);
+        var marks = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(Marked(doc, "Details", "Count({ledger.id}) = 6 And " + condition).SaveDesign(new())), JsonSerializer.SerializeToElement(new { rows }));
+        Same(marked, marks.Pdf);
         // A section reads its neighbors in the same way.
         doc = FormatSection(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Details", "SectionSuppress", condition);
         var print = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())), JsonSerializer.SerializeToElement(new { rows }));
         Assert.Equal(string.Join(" ", Enumerable.Range(1, 6).Where(id => !marked.Split(' ').Contains(id.ToString(CultureInfo.InvariantCulture)))),
             string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+    }
+
+    // The first record has none before it, and the last one has none after it. The comparison is false then, and the formula goes on.
+    [Theory]
+    [InlineData("If PageNumber > 0 And Count({ledger.id}) = 6 And Previous({@Twice}) > -999 Then \"yes\" Else \"no\"", "no yes yes yes yes yes")]
+    [InlineData("If PageNumber > 0 And Next({@Twice}) > -999 Then \"yes\" Else \"no\"", "yes yes yes yes yes no")]
+    [InlineData("If PageNumber > 0 And Previous({@Money}) > -999 Then \"yes\" Else \"no\"", "no yes yes yes yes yes")]
+    [InlineData("If PageNumber > 0 And Previous({@Day}) > Date(2000, 1, 1) Then \"yes\" Else \"no\"", "no yes yes yes yes yes")]
+    [InlineData("If PageNumber > 0 And Previous({@Word}) = \"w\" Then \"yes\" Else \"no\"", "no yes yes yes yes yes")]
+    [InlineData("If PageNumber > 0 And (PreviousIsNull({@Twice}) Or NextIsNull({@Money})) Then \"yes\" Else \"no\"", "yes no no no no yes")]
+    [InlineData("WhilePrintingRecords; NumberVar n; If Previous({@Twice}) = -999 Then n := 100; n := n + 1; \"n\" + ToText(n, 0)", "n1 n2 n3 n4 n5 n6")]
+    public async Task ARecordWithoutANeighborReadsTheRestOfTheFormula(string formula, string printed)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Money", "Crystal", "Currency", "CCur({@Total})")));
+        doc = Open(doc.SetScript(new("", "Day", "Crystal", "Date", "Date(2026, 1, 1) + {@Total}")));
+        doc = Open(doc.SetScript(new("", "Word", "Crystal", "String", "Left(\"word\", 1)")));
+        var print = await Print(Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "DisplayString", formula));
+        Assert.Equal(printed, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w is "yes" or "no" || w[0] == 'n')));
+        Assert.Empty(print.Warnings);
+    }
+
+    // The formula of several statements stays in the print pass, and so does the rule that calls it. It hides every second region.
+    [Fact]
+    public async Task ASuppressionCanCallAFormulaThatCounts()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text)]));
+        doc = Open(doc.SetScript(new("", "Even", "Crystal", "Boolean",
+            "WhilePrintingRecords; NumberVar n; If PreviousIsNull({ledger.region}) Or Previous({ledger.region}) <> {ledger.region} Then n := n + 1; n Mod 2 = 0")));
+        var print = await Print(Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "Suppress", "{@Even} Or Previous({ledger.id}) = {ledger.id}"));
+        Assert.Equal("1 2 4 5", string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+        Assert.Empty(print.Warnings);
+    }
+
+    // The outer groups are A with the records 1 and 2, and B with 3. The inner ones are x, y and z. The rate is -10 on record 1,
+    // where both are group 1. In Details, record 2 is in inner group 2, so its rate divides by zero.
+    [Fact]
+    public async Task ANeighborHasTheGroupNumberOfItsOwnSection()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("id", TableColumnType.Number), new("outer", TableColumnType.Text), new("inner", TableColumnType.Text)]));
+        doc = Open(Open(doc.InsertGroup(new("", "t.outer", "Ascending"))).InsertGroup(new("", "t.inner", "Ascending")));
+        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "10 / (GroupNumber - 2)")));
+        const string Rule = "If PageNumber > 0 And Previous({@Rate}) = -10 Then crRed Else crBlack";
+        doc = Format(Place(doc, "Group header 0", "First", "t.id", null, 6500), "First", "FontColor", Rule);
+        doc = Format(Place(doc, "Details", "Id", "t.id", null, 1500), "Id", "FontColor", Rule);
+        var rows = new[] { ("A", "x"), ("A", "y"), ("B", "z") }.Select((row, i) => new Dictionary<string, object> { ["t.id"] = i + 1, ["t.outer"] = row.Item1, ["t.inner"] = row.Item2 }).ToArray();
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().Where(w => char.IsDigit(w.Text[0])).ToArray();
+        Assert.Equal("1 2 3", string.Join(" ", words.Where(w => w.BoundingBox.Left < 250).OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text.Split('.')[0])));
+        Assert.Equal("2", string.Join(" ", words.Where(w => w.BoundingBox.Left < 250 && Red(w)).Select(w => w.Text.Split('.')[0])));
+        Assert.Equal("3", string.Join(" ", words.Where(w => w.BoundingBox.Left >= 250 && Red(w)).Select(w => w.Text.Split('.')[0])));
+        Assert.StartsWith("Id.FontColor (", Assert.Single(print.Warnings));
     }
 
     // The second record divides by zero, so its rule has no answer there.
@@ -772,17 +827,19 @@ public sealed class FormatFormulaTests
         }
     }
 
-    // The footer reads the last record of its group, and the one that divides by zero stands before it.
+    // The header reads the first record of its group and the footer the last one, and another record divides by zero.
     [Theory]
-    [InlineData("Sum({ledger.amount}, {ledger.region}) > 5 And {@Unit} > 1", 1, 0, 5)]
-    [InlineData("PageNumber > 0 And Previous({@Unit}) = 2", 0, 5, 1)]
-    public async Task AGroupFooterGivesNoWarningForARecordThatItDoesNotRead(string condition, params int[] amounts)
+    [InlineData("Group footer 0", "Sum({ledger.amount}, {ledger.region}) > 5 And {@Unit} > 1", "3", 1, 0, 5)]
+    [InlineData("Group footer 0", "PageNumber > 0 And Previous({@Unit}) = 2", "3", 0, 5, 1)]
+    [InlineData("Group header 0", "Sum({ledger.amount}, {ledger.region}) > 5 And {@Unit} > 1", "1", 5, 0, 1)]
+    [InlineData("Group header 0", "PageNumber > 0 And Previous({@Unit}) = 2", "4", 1, 0, 5)]
+    public async Task AGroupSectionGivesNoWarningForARecordThatItDoesNotRead(string section, string condition, string marked, params int[] amounts)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
         doc = Open(Open(doc.InsertGroup(new("", "ledger.region", "Ascending"))).SetScript(new("", "Unit", "Crystal", "Number", "10 / {ledger.amount}")));
         var rows = amounts.Append(3).Select((amount, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = i < 3 ? "A" : "B", ["ledger.amount"] = amount }).ToArray();
-        var print = await PrintedReport.RenderAsync(Marked(doc, "Group footer 0", condition).SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
-        Same("3", print.Pdf);
+        var print = await PrintedReport.RenderAsync(Marked(doc, section, condition).SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        Same(marked, print.Pdf);
         Assert.Empty(print.Warnings);
     }
 

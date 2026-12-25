@@ -139,6 +139,7 @@ internal sealed partial class PrintVariables
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
     private readonly Dictionary<int, (ReadTimeFormulas Plan, int ScriptOffset)> readingScopes = [];
     private IReadOnlyDictionary<string, object?>? rangeParameters;
+    private HashSet<string>? neighborColumns;
     private string? pageLabel;
     // The number format and language of each total page count that stands alone.
     private readonly List<(string? Format, string? Language)> pageCounts = [];
@@ -320,7 +321,7 @@ internal sealed partial class PrintVariables
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
-        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters };
+        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters, neighborColumns = formats?.NeighborColumns };
         int Register(Scope scope)
         {
             int index = plan.layouts.Count;
@@ -1043,7 +1044,7 @@ internal sealed partial class PrintVariables
             var input = BindInput(report, fields, ns, doc, neighbor.Name, allowCalculated: true, neighbor: true);
             string table = (string?)cell.Ancestors(ns + "Table").FirstOrDefault()?.Attribute("Name") ?? "DataSet1";
             string direction = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? "Previous" : "Next";
-            string expression = $"{direction}({input.Expression}, \"{table}\")";
+            string expression = neighborColumns?.Contains(neighbor.Name) == true ? input.Expression : $"{direction}({input.Expression}, \"{table}\")";
             string key = "\u0001" + neighbor.Operation + ":" + neighbor.Name;
             return neighbor.Operation.EndsWith("IsNull", StringComparison.Ordinal)
                 ? new(key, $"IsNothing({expression})", "Boolean", "4:True") : new(key, expression, input.Type, "-1:");
