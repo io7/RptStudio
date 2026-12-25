@@ -243,7 +243,7 @@ internal static partial class PrintScripts
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
             // WhilePrintingRecords alone changes no value: the formula reads the record that it stands beside. The print has the clock, and a formula
-            // that the report engine does not know, or one with the text of a number, has its call there.
+            // that the report engine does not know, or one with the text of a number, has its call there. A test for a date stays with the report engine.
             bool IsForItsRecord(FormulaEngine.Check check) => !UsesReportClock(check) && check.Identifiers.Contains("whileprintingrecords") &&
                 !NeedsPrintContext(check with { Identifiers = check.Identifiers.Where(t => t != "whileprintingrecords").ToArray() });
 
@@ -285,7 +285,8 @@ internal static partial class PrintScripts
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
-                    else if (NeedsPrintContext(checks[i]) && (unknown.Contains(fields[i].Name) || checks[i].NumericText || !IsForItsRecord(checks[i]))) printOnly.Add(fields[i].Name);
+                    else if (NeedsPrintContext(checks[i]) && (unknown.Contains(fields[i].Name) || checks[i].NumericText || !IsForItsRecord(checks[i]) ||
+                        ReadsADate(scope.Formulas[fields[i].Name], new(StringComparer.OrdinalIgnoreCase)))) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]) || HasDateLiteral(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);

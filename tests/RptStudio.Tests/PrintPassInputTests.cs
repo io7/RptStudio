@@ -154,6 +154,13 @@ public sealed class PrintPassInputTests
     [InlineData("Previous({t.name}) = \"\"", "a - c", "- c")]
     [InlineData("Next({t.name}) = \"\" And RecordNumber > 0", "- b c", "- b")]
     [InlineData("{t.name} = \"\" And RecordNumber > 0", "a b c", "a b c")]
+    [InlineData("\"\" = Previous({t.name})", "a - c", "- c")]
+    [InlineData("Not (Previous({t.name}) <> \"\")", "a - c", "- c")]
+    [InlineData("Not ({t.name} = Previous({t.name}))", "a", "")]
+    [InlineData("If {t.name} = Previous({t.name}) Then False Else True", "a", "")]
+    [InlineData("Previous({t.name}) = \"a\" Or RecordNumber = 1", "a b c", "b c")]
+    [InlineData("RecordNumber = 1 Or Previous({t.name}) = \"a\"", "b c", "b c")]
+    [InlineData("PreviousIsNull({t.name}) Or Previous({t.name}) = \"a\"", "b c", "b c")]
     public async Task ASectionHasNoTextOfARecordThatIsNotThere(string condition, string expected, string ofObject)
     {
         var doc = New(new("id", TableColumnType.Number), new("name", TableColumnType.Text));
@@ -194,12 +201,16 @@ public sealed class PrintPassInputTests
     [InlineData("{@Position} < 25 And {@First}")]
     [InlineData("OnLastRecord")]
     [InlineData("{@Nested}")]
+    [InlineData("{@Alone}")]
+    [InlineData("{@First} And PreviousIsNull({t.id})")]
+    [InlineData("Count({t.id}) = RecordNumber")]
     public async Task ASuppressionWithoutARecordReadsThePositionOfAField(string condition)
     {
         var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
         doc = Open(doc.SetScript(new("", "First", "Crystal", "Boolean", "OnFirstRecord // \"RecordNumber\"")));
         doc = Open(doc.SetScript(new("", "Position", "Crystal", "Number", "RecordNumber * 10")));
         doc = Open(doc.SetScript(new("", "Nested", "Crystal", "Boolean", "{@Position} = 10 And \"RecordNumber\" <> \"\"")));
+        doc = Open(doc.SetScript(new("", "Alone", "Crystal", "Boolean", "Not (Not PreviousIsNull({t.id}) Or Not NextIsNull({t.id}))")));
         doc = Open(doc.SetScript(new("", "Shown", "Crystal", "String", $"If {condition} Then \"<y>\" Else \"<n>\"")));
         int top = 0;
         foreach (string section in new[] { "Page header", "Report header", "Report footer" })
@@ -331,9 +342,8 @@ public sealed class PrintPassInputTests
         string[] expected = amount switch { "{@Grand}" => ["<1 $17.50>", "<1 $17.50>"], "{@Fixed}" => ["<1 $7.00>"], _ => ["<1 $12.50>", "<1 $5.00>"] };
         Assert.Equal(["#1", "#2"], Regex.Matches(text2, @"#\d").Select(m => m.Value));
         Assert.Equal(expected.SelectMany(e => Enumerable.Repeat(e, twice ? 2 : 1)), Regex.Matches(text2, "<[^>]*>").Select(m => m.Value));
-        // The print pass writes no field that can grow. The report engine prints it.
-        if (grows) Assert.StartsWith("Print variables: @Paged: print preview needs one f", Assert.Single(warnings));
-        else Assert.Empty(warnings);
+        // The print pass writes no field that can grow. The report engine prints it, and the formula engine gives it the value.
+        Assert.Empty(warnings);
     }
 
     // A formula with a parameter goes before the subreport opens, and so does the one that it reads.

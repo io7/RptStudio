@@ -1293,7 +1293,9 @@ internal static class PrintConditionalFormats
         // The same rule for a print without a record, when it reads the position of the record. The report engine decides the other objects and the
         // sections with a position of its own, as it does without this pass.
         var fieldLike = placedRules.Where(t => PrintPassSets(t.Obj, t.Rule)).Select(t => t.Key).ToHashSet(StringComparer.Ordinal);
-        var withoutRecord = native.Where(r => fieldLike.Contains(r.Key)).Select(r => (r.Key, Text: ordered.WithoutRecord(r.Value))).Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Key, r => r.Text!);
+        var withoutRecord = rules.Where(r => orderedRules.Contains(r.Id) && fieldLike.Contains(r.Id) && ruleSites[r.Id].Rule.Property == "Suppress" && !ReadsList(r.Formula))
+            .Select(r => (r.Id, Text: ordered.WithoutRecord(r.Formula)))
+            .Where(r => r.Text != null && ordered.ReportEngineDecides(new(r.Text), report) && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
         string? answered = withoutRecord.Count > 0 || native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
         foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, neighbors.Contains(column));
@@ -1324,15 +1326,17 @@ internal static class PrintConditionalFormats
         {
             var (level, place) = At(site);
             plan.Ordered[report] = ordered;
-            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor, section: !fieldLike.Contains(site));
+            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor,
+                ofReportEngine: !fieldLike.Contains(site) && property is "Suppress" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter");
         }
 
         // The answer of a suppression, with the report engine's own one where there is none.
         string Suppression(string key, string column)
         {
-            if (!native.TryGetValue(key, out var own)) return "{" + column + "}";
-            string both = $"If IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")} Then ({own}\n) Else {{{column}}}";
+            string both = "{" + column + "}";
+            if (native.TryGetValue(key, out var own)) both = $"If IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")} Then ({own}\n) Else {both}";
             if (withoutRecord.TryGetValue(key, out var first)) both = $"If IsNull({{{answered}}}) Or {{{answered}}} <> 1 Then ({first}\n) Else ({both})";
+            if (both[0] == '{') return both;
             return Converted(both)?.Contains("Fields!" + column, StringComparison.Ordinal) == true ? both : "{" + column + "}";
         }
         string? Converted(string formula) => PrintFieldNames.Convert(report, () => RdlCulture.Convert(() =>
@@ -1810,7 +1814,7 @@ internal static class PrintConditionalFormats
                         {
                             // Crystal evaluates numeric formatting hooks before applying the object's Suppress.
                             obj.SuppressOverride = null; obj.SuppressFormula = null;
-                            plan.AddSuppressedColumn(obj, native.ContainsKey(ruleKey) ? Converted(Suppression(ruleKey, primary))!.TrimStart('=') : $"Fields!{primary}.Value");
+                            plan.AddSuppressedColumn(obj, native.ContainsKey(ruleKey) || withoutRecord.ContainsKey(ruleKey) ? Converted(Suppression(ruleKey, primary))!.TrimStart('=') : $"Fields!{primary}.Value");
                             break;
                         }
                         obj.SuppressOverride = null; obj.SuppressFormula = Suppression(ruleKey, primary);

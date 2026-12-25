@@ -82,13 +82,25 @@ internal sealed partial class PrintOrderedFormats
     /// <summary>The formula with a reference to the helper of each total.</summary>
     internal ReportFormula Written(ReportFormula formula) => PrintedTotals.FromHelpers(layout, formula);
 
-    // The engine takes a null for an empty text in Previous({field}) = "". For a section the report engine finds no text where there is no record.
-    private static ReportFormula WithoutText(ReportFormula formula) => formula.DefaultValuesForNulls ? formula
-        : formula with { Text = NeighborBesideEmptyText().Replace(formula.Text, match => match.Groups["read"].Success ? $"({match.Value} + \"\")" : match.Value) };
+    // The neighbors that a condition of the report engine reads, each with the name of a formula that stands for it.
+    private readonly Dictionary<FormulaEngine.AdjacentField, string> standIns = [];
 
-    // The other parts are quoted texts and comments.
-    [GeneratedRegex(@"\b(?<read>(?:Previous|Next)(?:Value)?\s*\(\s*\{[^{}]*\}\s*\))(?=\s*(?:=|<>)\s*(?:""""(?!"")|''(?!')))|""[^""]*""|'[^']*'|//[^\n]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex NeighborBesideEmptyText();
+    // A condition of a section, a line or a box has no value where there is no record before or after, also in Not or beside an empty text. The formula
+    // engine ends a formula at a null of another formula, but not at a missing neighbor.
+    private ReportFormula EndedByNeighbors(ReportFormula formula, FormulaEngine.AdjacentField[] neighbors) => formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call =>
+    {
+        if (call.Name.ToLowerInvariant() is not ("previous" or "previousvalue" or "next" or "nextvalue") || call.Arguments.Length != 1 || FormulaCalls.Field(call.Arguments[0]) is not { } field) return null;
+        var read = neighbors.FirstOrDefault(n => !n.Operation.EndsWith("IsNull", StringComparison.Ordinal) && n.Operation[0] == char.ToUpperInvariant(call.Name[0]) && n.Name.Equals(field, StringComparison.OrdinalIgnoreCase));
+        if (read == null) return null;
+        if (!standIns.TryGetValue(read, out var name))
+        {
+            standIns.Add(read, name = "RptStudioNeighbor" + standIns.Count);
+            var own = new ReportFormula(call.Text, formula.Basic);
+            formulas.Add(name, own with { ResultKind = FormulaEngine.CheckFormulas([new("{" + field + "}")], layout.Inputs?.Types, layout.Functions)[0].ResultKind is not 0 and var kind ? kind
+                : field[0] == '@' ? formulas.GetValueOrDefault(field[1..])?.ResultKind ?? 0 : 0 });
+        }
+        return "{@" + name + "}";
+    }) };
 
     // The field of CurrentFieldValue. A running total has its value in a helper.
     private string? Current(string? field) => field is ['#', ..] && Written(new("{" + field + "}")).Text is ['{', .. var helper, '}'] ? helper : field;
@@ -136,18 +148,22 @@ internal sealed partial class PrintOrderedFormats
     }
 
     /// <summary>The expression for a print without a record, where the report engine has position 0: a heading prints there as for record 1, as a field does.
-    /// Null for one that reads no position.</summary>
-    internal string? WithoutRecord(string text)
+    /// No record stands before or after that one. Null for a formula that reads no position, and for one with a total: a field reads position 0 beside that.</summary>
+    internal string? WithoutRecord(ReportFormula formula)
     {
+        if (formula.Basic || Close(formula, null).Totals.Length > 0 || OneExpression(formula.Text) is not { } text) return null;
         var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int found = 0, read = 0;
+        bool edge = false;
         string result = Read(text);
         // Formulas that name each other many times would give a text without end.
-        return found == 0 || read > 1000 ? null : result;
+        // A row can miss its answers too, when the order could not be followed, and that one can have a record before it.
+        return found == 0 || read > 1000 ? null : edge ? $"RecordNumber < 1 And ({result})" : result;
 
         string Read(string part) => PositionOrField().Replace(part, match =>
         {
             if (read > 1000) return match.Value;
+            if (match.Groups["edge"].Success && ++found > 0 && (edge = true)) return "True";
             if (match.Groups["position"].Success && ++read > 0 && ++found > 0) return match.Value.StartsWith("on", StringComparison.OrdinalIgnoreCase) ? "(RecordNumber <= 1)" : "IIF(RecordNumber < 1, 1, RecordNumber)";
             // The report engine writes the text of a formula in the place of its name.
             if (match.Groups["formula"].Value.Trim() is not { Length: > 0 } name || !formulas.TryGetValue(name, out var called) || called.Basic || OneExpression(called.Text) is not { } inner || !open.Add(name)) return match.Value;
@@ -159,15 +175,18 @@ internal sealed partial class PrintOrderedFormats
     }
 
     // A text in quotes and a field stay as they are.
-    [GeneratedRegex(@"""[^""]*""|'[^']*'|\{@(?<formula>[^{}]+)\}|\{[^{}]*\}|\b(?<position>OnFirstRecord|RecordNumber)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"""[^""]*""|'[^']*'|\{@(?<formula>[^{}]+)\}|\{[^{}]*\}|\b(?<edge>(?:Previous|Next)IsNull\s*\(\s*\{[^{}]*\}\s*\))|\b(?<position>OnFirstRecord|RecordNumber)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PositionOrField();
 
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, (int Level, int Step)? edge, bool neighbor, bool section)
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, (int Level, int Step)? edge, bool neighbor, bool ofReportEngine)
     {
-        targets.Add(new(rule with { Formula = section ? WithoutText(Written(rule.Formula)) : Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, edge, neighbor, Close(rule.Formula, rule.Current)));
+        var reads = Close(rule.Formula, rule.Current);
+        var formula = Written(rule.Formula);
+        if (ofReportEngine && reads.Neighbors.Length > 0) formula = EndedByNeighbors(formula, reads.Neighbors);
+        targets.Add(new(rule with { Formula = formula, Current = Current(rule.Current) }, level, place, title, problem, native, edge, neighbor, reads));
     }
 
     // The fields of the rules and of the formulas that they name.
@@ -235,8 +254,7 @@ internal sealed partial class PrintOrderedFormats
             .Where(field => field.Name.Contains('.') ? field.Own.Contains(field.Name) : field.Own.Count > 0 && !shared.Contains(field.Name)).Select(field => (field.Name, Column:
             !field.Name.Contains('.') ? columns.FirstOrDefault(c => field.Own.Contains(c.ColumnName)) : PlacedFieldBindings.PhysicalField(report, field.Name) is { } physical
                 ? columns.FirstOrDefault(c => c.ColumnName.Equals(physical.TableName + "." + physical.ColumnName, StringComparison.OrdinalIgnoreCase)) : null)).ToArray();
-        var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
-        answered = asked.Inputs?.Bind(answered) ?? answered;
+        var answered = SubreportAnswers.Bind(report, asked, parameters);
         var types = layout.Inputs?.Types;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
         // What stops the value of a total or of a neighbor on a record. That input stays away, so only a formula that comes to it fails.
@@ -274,7 +292,7 @@ internal sealed partial class PrintOrderedFormats
                 }
             }
             // The next level can number its groups in another way.
-            foreach (string name in computed.Except(totals, StringComparer.OrdinalIgnoreCase).Concat(resolved.Select(Input)))
+            foreach (string name in computed.Except(totals, StringComparer.OrdinalIgnoreCase).Concat(resolved.Select(Input)).Concat(standIns.Values.Select(name => "@" + name)))
                 for (int i = 0; i < inputs.Length; ++i)
                 {
                     inputs[i].Remove(name);
@@ -323,6 +341,7 @@ internal sealed partial class PrintOrderedFormats
                     var value = other >= 0 && other < inputs.Length ? inputs[other].GetValueOrDefault(name) is var own && Null(own) ? converted : own : null;
                     if (missing.TryGetValue(At(name, other), out var stopped)) missing[At(Input(neighbor), i)] = stopped;
                     else inputs[i][Input(neighbor)] = nullCheck ? Null(value) : value;
+                    if (standIns.TryGetValue(neighbor, out var standIn) && stopped == null) inputs[i]["@" + standIn] = value;
                 }
                 resolved.Add(neighbor);
             }
@@ -390,7 +409,7 @@ internal sealed partial class PrintOrderedFormats
                 var value = row[column];
                 // Only a picture's presence can be used by a format formula. The data can have a number as a text, as for a running total.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true
-                    : value is string text && types?.GetValueOrDefault(column.ColumnName) is 1 or 2 && PrintRunningTotals.ReadNumber(text) is { } number ? number : value;
+                    : value is string text && column.ColumnName[0] != '?' && types?.GetValueOrDefault(column.ColumnName) is 1 or 2 && PrintRunningTotals.ReadNumber(text) is { } number ? number : value;
             }
             foreach (var (name, column) in renamed)
                 if (column != null) fields[name] = fields.GetValueOrDefault(column.ColumnName);

@@ -231,9 +231,12 @@ internal sealed partial class PrintVariables
         (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
-    // An amount beside a page number or a total prints in the report engine too, only without its currency, unless the report engine calls the formula engine for it.
+    // The report engine calls the formula engine for this formula, so an amount has its currency there.
+    private static bool HasCall(Formula formula) => formula.Scope.Definition.Fields.OfType<FormulaField>()
+        .Any(f => f.Name.TrimStart('@').Equals(formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase) && PrintEngineCalls.Has(f.FormulaText));
+
+    // An amount beside a page number or a total prints in the report engine too, only without its currency.
     private static bool JoinsForCurrency(Formula formula) => formula.CallError == null && formula.Condition == null && formula.Tab == null && ReadsCurrency(formula) &&
-        !formula.Scope.Definition.Fields.OfType<FormulaField>().Any(f => f.Name.TrimStart('@').Equals(formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase) && PrintEngineCalls.Has(f.FormulaText)) &&
         formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
@@ -319,7 +322,7 @@ internal sealed partial class PrintVariables
             f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) && (f.Condition != null ||
                 WithoutTotals(f) && (f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") ||
                     footerFields.Contains("@" + f.Name)) ||
-                ReadsCurrency(f) || f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
+                ReadsCurrency(f) && (f.Condition != null || !HasCall(f)) || f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
