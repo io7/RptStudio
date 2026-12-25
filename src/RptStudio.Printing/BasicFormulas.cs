@@ -266,10 +266,8 @@ internal static class BasicFormulas
         // other If. A date has none.
         string? unset = type switch { "Number" => "0", "Currency" => "CCur(0)", "Boolean" => "False", "String" => "\"\"", _ => null };
         var times = new StringBuilder();
-        var asked = Tests(steps).SelectMany(AskedForNull).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // A null field ends the formula, also where a later statement gives another value. The report engine calculates with
-        // it in a branch of an If and printed -79,228,162,514,264,337,593,543,950,335. A statement of its own reads a field
-        // first, unless the formula asks whether it is null.
+        // A null field ends the formula, also where a later statement gives another value. A statement of its own reads such a
+        // field first. PrintNullGuards tests those that stand in the value, also in a branch.
         var read = new List<string>();
         var last = new List<string>();
         string value = Value(steps, null, inBranch: false) ?? "";
@@ -286,11 +284,11 @@ internal static class BasicFormulas
                 {
                     case EvaluationTime time when !inBranch: times.Append(Write(time.Text)).Append("; "); break;
                     case Result result:
-                        Read(result.Value, inBranch);
+                        if (!inBranch) Read(result.Value);
                         value = InCrystal(result.Value, value);
                         break;
                     case Choice choice:
-                        Read(choice.Test, inBranch);
+                        if (!inBranch) Read(choice.Test);
                         string test = InCrystal(choice.Test, value);
                         value = (Value(choice.Then, value, inBranch: true), Value(choice.Else, value, inBranch: true)) switch
                         {
@@ -307,11 +305,11 @@ internal static class BasicFormulas
             return value;
         }
 
-        void Read(List<Token> tokens, bool inBranch)
+        void Read(List<Token> tokens)
         {
-            var fields = Fields(tokens).Where(field => !inBranch || !asked.Contains(field)).ToArray();
+            var fields = Fields(tokens);
             read.AddRange(fields);
-            if (!inBranch) last.AddRange(fields);
+            last.AddRange(fields);
         }
 
         // The Else after it belongs to the outer If.
@@ -321,12 +319,6 @@ internal static class BasicFormulas
 
         static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
     }
-
-    private static IEnumerable<List<Token>> Tests(List<Statement> steps) =>
-        steps.OfType<Choice>().SelectMany(choice => Tests(choice.Then).Concat(Tests(choice.Else)).Prepend(choice.Test));
-
-    private static IEnumerable<string> AskedForNull(List<Token> test) =>
-        test.Where((token, i) => token.Text[0] == '{' && i > 1 && test[i - 1].Text == "(" && test[i - 2].Is("IsNull")).Select(token => token.Text);
 
     // The functions that read no value of this record, as the converter has them.
     private static readonly HashSet<string> WithoutValue = new(StringComparer.OrdinalIgnoreCase)

@@ -14,7 +14,7 @@ internal static partial class PrintNullAverages
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         // The end of a formula that stops at a null, as the converter writes it.
-        var formulas = doc.Descendants(ns + "Field").Where(f => f.Element(ns + "Value")?.Value.EndsWith(", False, Nothing)", StringComparison.Ordinal) == true)
+        var formulas = doc.Descendants(ns + "Field").Where(f => f.Element(ns + "Value")?.Value is { } value && (value.EndsWith(", False, Nothing)", StringComparison.Ordinal) || PrintEngineCalls.Has(value)))
             .Select(f => (string?)f.Attribute("Name") ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (formulas.Count == 0) return rdl;
         bool changed = false;

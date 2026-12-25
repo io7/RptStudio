@@ -108,6 +108,52 @@ internal static partial class ReportEngineFormulas
         LackingWord().Matches(formula.Basic ? FormulaCalls.WithoutComments(formula.Text, basic: true) : formula.Text)
             .Any(m => m.Groups[1].Success && (!formula.Basic || m.Value != "%"));
 
+    // The functions that the report engine calculates as Crystal does, or for which it gets a call of its own (PrintText,
+    // PrintTimeFunctions). Each was measured with nulls, negative numbers and dates. A function that is not here goes to the
+    // formula engine, so a new one in the editor prints right from the start.
+    private static readonly HashSet<string> Alike = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Abs", "Asc", "AscW", "Ceiling", "Fix", "Floor", "Int", "Remainder", "Round", "Sgn", "Truncate",
+        "CBool", "CCur", "CDbl", "CInt", "CLng", "CStr", "ToNumber", "ToText", "ToWords", "Val",
+        "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
+        "Space", "StrCmp", "StrReverse", "Trim", "TrimLeft", "TrimRight", "UCase", "UpperCase",
+        "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateSerial", "DateTime", "DateTimeValue", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
+        "Month", "MonthName", "Second", "Time", "TimeSerial", "TimeValue", "WeekDay", "WeekdayName", "Year",
+        "Choose", "IIf", "Switch", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NumericText",
+        "EvaluateAfter", "GroupName", "Next", "NextIsNull", "NextValue", "Previous", "PreviousIsNull", "PreviousValue",
+        // Words that can stand before a bracket.
+        "And", "Array", "Case", "Default", "Else", "ElseIf", "Formula", "If", "In", "Is", "Like", "Mod", "Not", "Or", "Select", "StartsWith", "Then", "To", "To_", "UpFrom", "UpFrom_", "UpTo",
+        "UpTo_", "_To", "_To_"
+    };
+    private static readonly HashSet<string> Summaries = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Average", "Count", "DistinctCount", "Maximum", "Median", "Minimum", "Mode", "NthLargest", "NthMostFrequent", "NthSmallest", "PercentOfAverage", "PercentOfCount", "PercentOfDistinctCount",
+        "PercentOfMaximum", "PercentOfMinimum", "PercentOfSum", "PopulationStdDev", "PopulationVariance", "StdDev", "Sum", "Variance"
+    };
+    private static readonly HashSet<string> Steps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Do", "Exit", "For", "ReDim", "While", "Eqv", "Imp", "Xor",
+        "BooleanVar", "CurrencyVar", "DateTimeVar", "DateVar", "Dim", "Global", "Local", "NumberVar", "Shared", "StringVar", "TimeVar"
+    };
+
+    /// <summary>Whether the report engine is known to calculate the formula as Crystal does. The converter restates a formula
+    /// with variables by rules of its own, which know no null, percentage or part of a text.</summary>
+    internal static bool Knows(ReportFormula formula)
+    {
+        bool known = true;
+        FormulaCalls.Replace(formula.Text, formula.Basic, call =>
+        {
+            known &= Summaries.Contains(call.Name) ? FormulaCalls.Field(call.Arguments[0]) is { } field && !field.StartsWith('?')
+                : Alike.Contains(call.Name) && !(call.Name.Equals("WeekdayName", StringComparison.OrdinalIgnoreCase) && call.Arguments.Length > 2);
+            return null;
+        }, word: word =>
+        {
+            known &= !Steps.Contains(word);
+            return null;
+        });
+        return known;
+    }
+
     // Skip quoted literals, comments and field references.
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LackingWord();

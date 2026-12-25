@@ -72,7 +72,7 @@ internal sealed partial class PrintNullGuards
     /// <summary>A condition that is false where it reads a null.</summary>
     internal string? Condition(string? text)
     {
-        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || !text.Contains('{') || BasicResult().IsMatch(text) || Script.Parse(text) is not { } script ||
+        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || BasicResult().IsMatch(text) || Script.Parse(text) is not { } script ||
             // The report engine takes a null for false itself.
             Reference(Unwrap(script.Root)) != null || Reaches(script, script.Root, []) is not { } reached) return text;
         // The converter looks for a comparison outside brackets, and in a section's condition for each Next and Previous.
@@ -88,7 +88,7 @@ internal sealed partial class PrintNullGuards
         // A formula that reads itself does not get here twice.
         formula.Done = true;
         // The parser keeps an SQL expression as a formula. Its value comes with the record.
-        if (formula.Field.Name.TrimStart('@').StartsWith('%')) formula.Nullable = true;
+        if (formula.Field.Name.TrimStart('@').StartsWith('%') || PrintEngineCalls.Has(formula.Text)) formula.Nullable = true;
         if (formula.Nullable || formula.Field.Syntax == FormulaSyntax.Basic || BasicResult().IsMatch(formula.Text) || Script.Parse(formula.Text) is not { } script) return formula;
         string complete = script.WithDefaults(formula.Field.ResultType);
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
