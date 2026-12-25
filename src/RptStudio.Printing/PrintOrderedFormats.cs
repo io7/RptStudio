@@ -32,9 +32,8 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Title">The object or section, the property and the formula, for a message.</param>
     /// <param name="Problem">What is wrong with an answer, or null.</param>
     /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
-    /// <param name="Step">Which record the rule's readers take: their own (0), the one before them (-1) or the one after them (1).</param>
-    /// <param name="Reader">The record of the section that reads the answer.</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, int Step, Place Reader, Closure Reads);
+    /// <param name="Footer">The level of a group footer, which reads only the last record of its group.</param>
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, int? Footer, Closure Reads);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -93,9 +92,6 @@ internal sealed partial class PrintOrderedFormats
 
     internal bool ReadsNeighbor(ReportFormula formula) => Close(formula, null).Neighbors.Length > 0;
 
-    /// <summary>The formula reads the name of a group that the report does not have.</summary>
-    internal bool ReadsLostGroup(ReportFormula formula, ReportDefinition report) => Close(formula, null).Names.Any(name => PrintGroupNames.Matching(name, report).Length != 1);
-
     private Closure Close(ReportFormula formula, string? current)
     {
         formula = Written(formula);
@@ -132,9 +128,9 @@ internal sealed partial class PrintOrderedFormats
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native = false, int step = 0, Place? reader = null)
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, int? footer)
     {
-        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, step, reader ?? place, Close(rule.Formula, rule.Current)));
+        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, footer, Close(rule.Formula, rule.Current)));
     }
 
     // The columns of the rules and of the formulas that they name, by their last name.
@@ -225,9 +221,7 @@ internal sealed partial class PrintOrderedFormats
                     {
                         var answer = answers[target.Rule.Id];
                         string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
-                        int reader = pos - target.Step;
-                        // No record reads the last one with Previous, or the first one with Next.
-                        if (problem != null && reader >= 0 && reader < order.Length && target.Reader switch { Place.First => reader == 0, Place.Last => reader == order.Length - 1, _ => true }) Warn(target, problem);
+                        if (problem != null && (target.Footer is not { } footer || pos == order.Length - 1 || Group(pos, footer) != Group(pos + 1, footer))) Warn(target, problem);
                     }
                     if (place.Key == Place.Record) Write(result.Rows[places?[order[pos]] ?? order[pos]], answers);
                     // The report engine takes the first row of the data for these, which can be another record.
@@ -236,6 +230,8 @@ internal sealed partial class PrintOrderedFormats
             }
             foreach (var row in inputs)
                 foreach (string name in computed.Except(totals, StringComparer.OrdinalIgnoreCase)) row.Remove(name);
+
+            int? Group(int position, int group) => groups[order[position]]!.Levels.ElementAtOrDefault(group);
 
             void BindNeighbor(FormulaEngine.AdjacentField neighbor)
             {
@@ -260,20 +256,29 @@ internal sealed partial class PrintOrderedFormats
                     active.Remove(name);
                     computed.Add(name);
                 }
+                // The formula engine gives a null its default value where a formula names the field, but not where it reads a neighbor.
+                object? converted = null;
+                if (report.ConvertDatabaseNulls && name[0] is not ('@' or '#' or '?') && Array.FindIndex(inputs, row => Null(row.GetValueOrDefault(name))) is >= 0 and var at)
+                {
+                    var field = new ReportFormula("{" + name + "}");
+                    if (Evaluate([new(name, field)], [at]).First().Answers[name] is { Error: null } answer)
+                        converted = Typed(answer, FormulaEngine.CheckFormulas([field], layout.Inputs?.Types, layout.Functions)[0].ResultKind);
+                }
                 int step = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? -1 : 1;
                 bool nullCheck = neighbor.Operation.EndsWith("IsNull", StringComparison.Ordinal);
                 for (int i = 0; i < inputs.Length; ++i)
                 {
                     int other = i + step;
-                    var value = other >= 0 && other < inputs.Length ? inputs[other].GetValueOrDefault(name) : null;
+                    var value = other >= 0 && other < inputs.Length ? inputs[other].GetValueOrDefault(name) is var own && Null(own) ? converted : own : null;
                     if (missing.TryGetValue((name, other), out var stopped)) missing[(Input(neighbor), i)] = stopped;
-                    else inputs[i][Input(neighbor)] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
+                    else inputs[i][Input(neighbor)] = nullCheck ? Null(value) : value;
                 }
                 resolved.Add(neighbor);
             }
         }
         return result;
 
+        static bool Null(object? value) => value is null or JsonElement { ValueKind: JsonValueKind.Null };
         static string Input(FormulaEngine.AdjacentField neighbor) => "\u0001" + neighbor.Operation + ":" + neighbor.Name;
 
         string? Missing(Closure reads, int pos) =>

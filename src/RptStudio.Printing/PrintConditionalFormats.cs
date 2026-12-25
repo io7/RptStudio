@@ -129,8 +129,6 @@ internal static class PrintConditionalFormats
             internal bool RecordErrorSuppressed { get; set; }
             internal bool Suppressed { get; set; }
             internal string? SuppressedExpression { get; set; }
-            // The report engine's own condition, in the place of the column.
-            internal string? SuppressWhen { get; init; }
             internal bool StaticDropShadow { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
@@ -263,6 +261,8 @@ internal static class PrintConditionalFormats
 
         // Two placements of a subreport can share a layout, and each has its own columns.
         internal Dictionary<ReportDefinition, PrintOrderedFormats> Ordered { get; } = new(ReferenceEqualityComparer.Instance);
+        // The columns that are empty where a rule has no answer.
+        internal HashSet<string> EmptyColumns { get; } = new(StringComparer.Ordinal);
 
         // Two placements of one subreport share its layout, and each has pictures and format columns of its own.
         private readonly Dictionary<ReportObject, List<PrintCondition>> imageConditions = [];
@@ -419,6 +419,14 @@ internal static class PrintConditionalFormats
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
             bool changed = false;
+            // A report that converts nulls gives a column the default value of its type, but a rule without an answer keeps the stored setting.
+            foreach (var stored in doc.Descendants(ns + "Field").ToArray())
+                if ((string)stored.Attribute("Name")! is var read && read.IndexOf("_Stored", StringComparison.Ordinal) is > 0 and var end && EmptyColumns.Contains(read[..end]))
+                {
+                    stored.Parent!.Elements(ns + "Field").Single(f => (string?)f.Attribute("Name") == read[..end]).Remove();
+                    stored.SetAttributeValue("Name", read[..end]);
+                    changed = true;
+                }
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
             {
                 if (color.Parent is not { Name.LocalName: "Style" } style) continue;
@@ -470,7 +478,7 @@ internal static class PrintConditionalFormats
                         if (key == "Suppress")
                         {
                             if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
-                                SuppressTextbox(item, target.SuppressWhen ?? expr[1..]);
+                                SuppressTextbox(item, expr[1..]);
                         }
                         else if (key is "CanGrow" or "KeepTogether" && style.Parent is { Name.LocalName: "Textbox" } flow)
                         {
@@ -905,8 +913,8 @@ internal static class PrintConditionalFormats
         bool records = tables.Any(t => t.Rows.Count > 0);
         // A rule or a formula that one names, the rule whose section it stands in, the property that it sets, and whether each record has its
         // own value also in a report header or footer.
-        var answerColumns = new List<(FormulaEngine.Rule Rule, string Site, string Property, string Column, int Step)>();
-        var parts = new Dictionary<(string Name, int Level, PrintOrderedFormats.Place Place, bool Nulls, int Step), string>();
+        var answerColumns = new List<(FormulaEngine.Rule Rule, string Site, string Property, string Column)>();
+        var parts = new Dictionary<(string Name, (int Level, PrintOrderedFormats.Place Place) At, int? Footer, bool Nulls), string>();
         // A number, date or font format cannot call a formula in the print pass, so the ordered pass calculates it.
         bool NamesFormula(ReportFormula formula) => formula.Text.Contains("{@", StringComparison.Ordinal) &&
             FormulaCalls.Fields(formula.Text, formula.Basic).Any(field => field.StartsWith('@') && Calls().CanCall(field[1..]));
@@ -930,7 +938,7 @@ internal static class PrintConditionalFormats
             else if (printed || rule.Property == "SuppressDuplicate")
             {
                 string column = AddAnswer(AnswerType(rule.Property));
-                answerColumns.Add((script, key, rule.Property, column, 0));
+                answerColumns.Add((script, key, rule.Property, column));
                 // Nothing in the column keeps the stored setting.
                 byKey[key] = script with { Formula = new("{" + column + "}") };
             }
@@ -949,14 +957,15 @@ internal static class PrintConditionalFormats
         rendererSuppression.ExceptWith(orderedRules);
         comparedSuppression.ExceptWith(orderedRules);
 
-        string AddAnswer(string type)
+        string AddAnswer(string type, string prefix = "RptStudioFormatValue")
         {
             string name;
             int n = 0;
-            do { name = "RptStudioFormatValue" + (++n).ToString(CultureInfo.InvariantCulture); } while (report.Fields.Any(f => f.Name.TrimStart('@', '?', '#').Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)));
+            do { name = prefix + (++n).ToString(CultureInfo.InvariantCulture); } while (report.Fields.Any(f => f.Name.TrimStart('@', '?', '#').Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)));
             reserve(tables.Sum(t => (long)t.Rows.Count));
             foreach (var table in tables) table.Columns.Add(name, type switch { "Boolean" => typeof(bool), "Double" => typeof(double), "DateTime" => typeof(DateTime), _ => typeof(string) });
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
+            if (prefix == "RptStudioFormatValue") plan.EmptyColumns.Add(name);
             return name;
         }
 
@@ -970,33 +979,34 @@ internal static class PrintConditionalFormats
             ReportFormula Parts(ReportFormula source)
             {
                 source = ordered.Written(source);
-                return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, Neighbor, field => Part(field[1..^1].Trim(), 0, source.DefaultValuesForNulls)) };
+                return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, Call, field => Part(field[1..^1].Trim(), source.DefaultValuesForNulls)) };
 
-                // Previous and Next take the value of another record, and only a field. A conversion stands outside the call.
-                // IsNull finds a null that has a default value elsewhere in the formula. The name of a group and EvaluateAfter need the formula itself.
-                string? Neighbor(FormulaCalls.Call call)
+                string? Call(FormulaCalls.Call call)
                 {
                     string operation = call.Name.ToLowerInvariant();
+                    // The name of a group and EvaluateAfter need the formula itself.
                     if (operation is "groupname" or "evaluateafter") return call.Text;
-                    if (operation is not ("previous" or "next" or "previousvalue" or "nextvalue" or "previousisnull" or "nextisnull" or "isnull") ||
-                        call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } name) return null;
-                    int step = operation == "isnull" ? 0 : operation.StartsWith("previous", StringComparison.Ordinal) ? -1 : 1;
-                    if (Part(name, step, source.DefaultValuesForNulls && !operation.EndsWith("isnull", StringComparison.Ordinal)) is not { } part) return step != 0 ? call.Text : null;
+                    if (call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } name) return null;
+                    if (operation is "previous" or "next" or "previousvalue" or "nextvalue" or "previousisnull" or "nextisnull")
+                        return Neighbor(name, operation.EndsWith("value", StringComparison.Ordinal) ? operation[..^5] : operation) ?? call.Text;
+                    // IsNull finds a null that has a default value elsewhere in the formula, and takes a column without a conversion.
+                    if (operation != "isnull" || Part(name, nulls: false) is not { } part) return null;
                     int bracket = part.IndexOf('(');
-                    if (bracket < 0) return $"{call.Name}({part})";
-                    string column = part[(bracket + 1)..^1];
-                    return operation.EndsWith("isnull", StringComparison.Ordinal) ? $"{call.Name}({column})" : $"{part[..bracket]}({call.Name}({column}))";
+                    return $"{call.Name}({(bracket < 0 ? part : part[(bracket + 1)..^1])})";
                 }
 
-                string? Part(string name, int step, bool nulls)
+                // The value of the record before or after, in the order of the print.
+                string? Neighbor(string name, string operation)
                 {
-                    // A neighbor has its value on every record, also when only a footer reads it.
-                    var (level, _) = At(site, step != 0);
-                    var place = At(site).Place;
-                    if (parts.TryGetValue((name.ToUpperInvariant(), level, place, nulls, step), out var known)) return known;
+                    ReportFormula? called = null;
+                    if (name[0] is '#' or '?' || name[0] == '@' && (!layout.Formulas.TryGetValue(name[1..], out called) || ordered.Of(called, null).Print)) return null;
+                    return Column($"{operation}({{{name}}})", new($"{operation}({{{name}}})"), operation.EndsWith("isnull", StringComparison.Ordinal) ? 3 : Kind(called ?? new("{" + name + "}")), false);
+                }
+
+                string? Part(string name, bool nulls)
+                {
                     if (!name.StartsWith('@') || PrintedTotals.Is(layout, name) || !layout.Formulas.TryGetValue(name[1..], out var called)) return null;
                     var needs = ordered.Of(called, null);
-                    if (step != 0 && needs.Print) return null;
                     if (needs.Print)
                     {
                         if (!needs.Order && !every || called.Basic || source.Basic || called.DefaultValuesForNulls != source.DefaultValuesForNulls ||
@@ -1005,15 +1015,22 @@ internal static class PrintConditionalFormats
                         open.Remove(name);
                         return text;
                     }
-                    // The print pass can call a formula for a suppression, but not one of the record before or after.
-                    if (!needs.Order && (!every && step == 0 || !Calls().CanCall(name[1..]))) return null;
-                    int kind = called.ResultKind != 0 ? called.ResultKind : FormulaEngine.CheckFormulas([ordered.Written(called)], layout.Inputs?.Types, layout.Functions)[0].ResultKind;
+                    if (!needs.Order && (!every || !Calls().CanCall(name[1..]))) return null;
+                    // The formula that reads a null decides whether it counts as the default value of its type.
+                    return Column(name, nulls && !called.DefaultValuesForNulls ? new("{" + name + "}") { DefaultValuesForNulls = true } : called, Kind(called), nulls);
+                }
+
+                int Kind(ReportFormula called) => called.ResultKind != 0 ? called.ResultKind : FormulaEngine.CheckFormulas([ordered.Written(called)], layout.Inputs?.Types, layout.Functions)[0].ResultKind;
+
+                string? Column(string name, ReportFormula value, int kind, bool nulls)
+                {
+                    var key = (name.ToUpperInvariant(), At(site), Footer(site), nulls);
+                    if (parts.TryGetValue(key, out var known)) return known;
                     if (kind is < 1 or > 7) return null;
                     string column = AddAnswer(kind switch { 1 or 2 => "Double", 3 => "Boolean", 7 => "String", _ => "DateTime" });
-                    // The formula that reads a null decides whether it counts as the default value of its type.
-                    answerColumns.Add((new(site + " " + column, nulls && !called.DefaultValuesForNulls ? new("{" + name + "}") { DefaultValuesForNulls = true } : called), site, "", column, step));
+                    answerColumns.Add((new(site + " " + column, value), site, "", column));
                     // The column has no currency and no type of a date.
-                    return parts[(name.ToUpperInvariant(), level, place, nulls, step)] = kind switch { 2 => $"CCur({{{column}}})", 4 => $"CDate({{{column}}})", 5 => $"CTime({{{column}}})", _ => "{" + column + "}" };
+                    return parts[key] = kind switch { 2 => $"CCur({{{column}}})", 4 => $"CDate({{{column}}})", 5 => $"CTime({{{column}}})", _ => "{" + column + "}" };
                 }
             }
         }
@@ -1143,22 +1160,21 @@ internal static class PrintConditionalFormats
         var native = rules.Where(r => orderedRules.Contains(r.Id) && ruleSites[r.Id].Rule.Property is "Suppress" or "SectionSuppress")
             .Select(r => (r.Id, Text: r.Formula.Basic || ReadsList(r.Formula) || ordered.ReadsNeighbor(r.Formula) ? null : PrintOrderedFormats.OneExpression(r.Formula.Text)))
             .Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
-        // The name of a group that the report does not have has no value here, so the report engine decides that suppression on every record.
-        var lost = rules.Where(r => native.ContainsKey(r.Id) && ordered.ReadsLostGroup(r.Formula, report)).Select(r => r.Id).ToHashSet();
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
-        string? answered = native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double") : null;
-        foreach (var (rule, site, property, _, step) in answerColumns) AddOrdered(rule, site, property, step);
-        foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id) && !lost.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
+        string? answered = native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", "RptStudioAnswered") : null;
+        foreach (var (rule, site, property, _) in answerColumns) AddOrdered(rule, site, property);
+        foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
         rules.RemoveAll(rule => orderedRules.Contains(rule.Id));
 
         // The group and the record of the section that a rule stands in.
-        (int Level, PrintOrderedFormats.Place Place) At(string site, bool eachRecord = false)
+        (int Level, PrintOrderedFormats.Place Place) At(string site)
         {
-            if (eachRecord) return (report.Groups.Count - 1, PrintOrderedFormats.Place.Record);
             var section = ruleSites[site].Section;
             return (section.Type is SectionType.GroupHeader or SectionType.GroupFooter ? section.GroupLevel : report.Groups.Count - 1,
                 section.Type switch { SectionType.ReportHeader => PrintOrderedFormats.Place.First, SectionType.ReportFooter => PrintOrderedFormats.Place.Last, _ => PrintOrderedFormats.Place.Record });
         }
+
+        int? Footer(string site) => ruleSites[site].Section is { Type: SectionType.GroupFooter } section ? section.GroupLevel : null;
 
         // The rule in a message.
         string Title(string site, string formula)
@@ -1167,15 +1183,15 @@ internal static class PrintConditionalFormats
             return $"{(format.Property.StartsWith("Section", StringComparison.Ordinal) || format.Property.StartsWith("NewPage", StringComparison.Ordinal) ? $"{name} {format.Label}" : $"{name}.{format.Property}")} ({formula.ReplaceLineEndings(" ")})";
         }
 
-        void AddOrdered(FormulaEngine.Rule rule, string site, string property, int step = 0)
+        void AddOrdered(FormulaEngine.Rule rule, string site, string property)
         {
-            var (level, place) = At(site, step != 0);
+            var (level, place) = At(site);
             plan.Ordered[report] = ordered;
-            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), step, At(site).Place);
+            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Footer(site));
         }
 
         // The answer of a suppression, with the report engine's own one where there is none.
-        string Suppression(string key, string column) => lost.Contains(key) ? native[key] : native.TryGetValue(key, out var own) &&
+        string Suppression(string key, string column) => native.TryGetValue(key, out var own) &&
             $"{{{column}}} Or ((IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")}) And ({own}\n))" is var both && Converted(both)?.Contains("Fields!" + column, StringComparison.Ordinal) == true ? both : "{" + column + "}";
         string? Converted(string formula) => PrintFieldNames.Convert(report, () => RdlCulture.Convert(() =>
             FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(report, QuotedText.Protect(formula, false)) })));
@@ -1201,6 +1217,7 @@ internal static class PrintConditionalFormats
             foreach (var table in tables)
                 table.Columns.Add(new DataColumn(name, dataType) { DefaultValue = defaultValue });
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
+            if (defaultValue is DBNull) plan.EmptyColumns.Add(name);
             return name;
         }
 
@@ -1305,7 +1322,7 @@ internal static class PrintConditionalFormats
         {
             Write(row, answers);
             foreach (var combine in combinations) combine(row);
-            foreach (var (rule, _, property, column, _) in answerColumns)
+            foreach (var (rule, _, property, column) in answerColumns)
             {
                 if (!answers.TryGetValue(rule.Id, out var answer) || answer.Error != null || property.Length > 0 && FormatResult.Problem(property, answer) != null) continue;
                 // This one hides the text, as it does in the print pass.
@@ -1536,7 +1553,7 @@ internal static class PrintConditionalFormats
             if (staticDropShadow) obj.Format = obj.Format with { DropShadow = false };
             string token = plan.NextToken();
             plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
-                { SuppressWhen = group.Select(c => c.Key).FirstOrDefault(lost.Contains) is { } left ? Converted(native[left])!.TrimStart('=') : null, GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
+                { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
             obj.Format = obj.Format with { ForeColor = token };
         }
         MarkStaticDetailsShadows();

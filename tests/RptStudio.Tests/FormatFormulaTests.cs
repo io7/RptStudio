@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -601,12 +602,12 @@ public sealed class FormatFormulaTests
         Assert.StartsWith("Lost.FontColor (", Assert.Single(print.Warnings));
     }
 
-    // The report engine reads the name of a group as the field, also when the report has no such group.
+    // Crystal has no value for the name of a group that the report does not have. The records stay, with a warning.
     [Theory]
-    [InlineData("", "3 4 5 6", false)]
-    [InlineData(" Or Average({ledger.amount}) > 100", "3 4 5 6", false)]
-    [InlineData(" Or Average({ledger.amount}) > 100", "3 4 5 6", true)]
-    public async Task ASuppressionWithTheNameOfAnotherGroupIsLeftToTheReportEngine(string more, string pages, bool onObject)
+    [InlineData("", false)]
+    [InlineData(" Or Average({ledger.amount}) > 100", false)]
+    [InlineData(" Or Average({ledger.amount}) > 100", true)]
+    public async Task ASuppressionWithTheNameOfAnotherGroupIsNamed(string more, bool onObject)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
         // The other formula has its answer on every record.
@@ -616,8 +617,8 @@ public sealed class FormatFormulaTests
         foreach (bool nulls in new[] { false, true })
         {
             var print = await Print(nulls ? Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))) : doc);
-            Assert.Equal(pages, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
-            Assert.Empty(print.Warnings);
+            Assert.Equal("1 2 3 4 5 6", string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+            Assert.Contains($"({rule}): GroupName needs one report group matching {{ledger.region}}.", Assert.Single(print.Warnings));
         }
     }
 
@@ -665,6 +666,8 @@ public sealed class FormatFormulaTests
     [InlineData("Report footer", "Previous({@Twice}) = 4", "3")]
     [InlineData("Details", "Previous({@Total}) = 35", "2 3")]
     [InlineData("Report footer", "Previous({@Total}) = 35", "3")]
+    // The first record of the print is 6, and the one after it is 4. A field in the report header prints the first record of the data, which is 1.
+    [InlineData("Report header", "Next({@Twice}) = 8", "1")]
     [InlineData("Details", "{@Twice} > Previous({@Twice})", "5 2 3")]
     [InlineData("Report footer", "{@Twice} > Previous({@Twice})", "3")]
     [InlineData("Details", "{@Total} <> Previous({@Total})", "4 1 3")]
@@ -732,6 +735,57 @@ public sealed class FormatFormulaTests
         Assert.Empty(print.Warnings);
     }
 
+    // A report that converts nulls has an empty text or 0 in the record beside this one too.
+    [Theory]
+    [InlineData("NextIsNull({ledger.region})", "6")]
+    [InlineData("{ledger.region} = Previous({ledger.region})", "2 5")]
+    [InlineData("(PreviousIsNull({ledger.amount}) Or Previous({ledger.amount}) = 0)", "1 4 5")]
+    public async Task ANeighborWithANullHasItsDefaultValue(string condition, string marked)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        var rows = new (string? Region, int? Amount)[] { ("A", 1), ("A", 2), ("B", null), (null, 0), (null, 5), ("C", 6) }
+            .Select((row, i) => new Dictionary<string, object?> { ["ledger.id"] = i + 1, ["ledger.region"] = row.Region, ["ledger.amount"] = row.Amount }).ToArray();
+        foreach (string total in new[] { "Count({ledger.id}) = 6 And ", "PageNumber > 0 And Count({ledger.id}) = 6 And " })
+            Same(marked, (await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(Marked(doc, "Details", total + condition).SaveDesign(new())), JsonSerializer.SerializeToElement(new { rows }))).Pdf);
+        // A section reads its neighbors in the same way.
+        doc = FormatSection(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Details", "SectionSuppress", condition);
+        var print = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Equal(string.Join(" ", Enumerable.Range(1, 6).Where(id => !marked.Split(' ').Contains(id.ToString(CultureInfo.InvariantCulture)))),
+            string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+    }
+
+    // The second record divides by zero, so its rule has no answer there.
+    [Theory]
+    [InlineData("DisplayString", "\"yes\"", "\"no\"", "yes 7.00 yes")]
+    [InlineData("DecimalPlaces", "0", "1", "7 7.00 7")]
+    public async Task ARuleWithoutAnAnswerKeepsTheStoredSetting(string property, string yes, string no, string printed)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("amount", TableColumnType.Number), new("seven", TableColumnType.Number)]));
+        doc = Format(Place(doc, "Details", "Seven", "t.seven", null, 1500), "Seven", property, $"If Sum({{t.amount}}) / {{t.amount}} > 1 Then {yes} Else {no}");
+        foreach (bool nulls in new[] { false, true })
+        {
+            var rows = new[] { 1, 0, 2 }.Select(amount => new Dictionary<string, object> { ["t.amount"] = amount, ["t.seven"] = 7 }).ToArray();
+            var report = doc.SaveDesign(new());
+            var print = await PrintedReport.RenderAsync(nulls ? GroupOrderPrintTests.ConvertNulls(report) : report, JsonSerializer.SerializeToElement(new { rows }));
+            Assert.Equal(printed, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries)));
+            Assert.Contains($"Seven.{property} (", Assert.Single(print.Warnings));
+        }
+    }
+
+    // The footer reads the last record of its group, and the one that divides by zero stands before it.
+    [Theory]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) > 5 And {@Unit} > 1", 1, 0, 5)]
+    [InlineData("PageNumber > 0 And Previous({@Unit}) = 2", 0, 5, 1)]
+    public async Task AGroupFooterGivesNoWarningForARecordThatItDoesNotRead(string condition, params int[] amounts)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Open(Open(doc.InsertGroup(new("", "ledger.region", "Ascending"))).SetScript(new("", "Unit", "Crystal", "Number", "10 / {ledger.amount}")));
+        var rows = amounts.Append(3).Select((amount, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = i < 3 ? "A" : "B", ["ledger.amount"] = amount }).ToArray();
+        var print = await PrintedReport.RenderAsync(Marked(doc, "Group footer 0", condition).SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        Same("3", print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
     // The condition decides what a null counts as, not the formula that it reads.
     [Theory]
     [InlineData(true, "{@Amount} = 0", "2")]
@@ -782,6 +836,8 @@ public sealed class FormatFormulaTests
     [InlineData("Group header 0", "PageNumber > 0 And {@Place} = 2", "1")]
     [InlineData("Group header 1", "PageNumber > 0 And {@Place} = 2", "4")]
     [InlineData("Group header 0", "PageNumber > 0 And {@Place} = 2 And Previous({@Place}) > 0", "1")]
+    [InlineData("Group header 0", "Previous({@Place}) = 1", "1")]
+    [InlineData("Group header 0", "PageNumber > 0 And Previous({@Place}) = 1", "1")]
     [InlineData("Group footer 0", "PageNumber > 0 And {@Place} = 2", "3")]
     [InlineData("Report footer", "PageNumber > 0 And {@Before} = 2", "3")]
     public async Task APartOfAConditionHasTheGroupAndTheRecordOfItsSection(string section, string condition, string marked)
