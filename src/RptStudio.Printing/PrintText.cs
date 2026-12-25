@@ -40,10 +40,9 @@ internal static class PrintText
             case ("instr", 4): return Wrapped(0, 3);
             case ("instrrev", 3 or 4): return Wrapped(2, 3);
             case ("replace", 4 or 5 or 6): return Wrapped(3, 4, 5);
-            // The number is the start or, after two texts, the way to compare. A literal tells which.
+            // The number is the start or, after two texts, the way to compare. A literal text at the end tells which.
             case ("instr", 3) when arguments[2].StartsWith('"'): return Wrapped(0);
-            case ("instr", 3) when arguments[0].StartsWith('"'): return Wrapped(2);
-            case ("instr", 3) when IsComputed(arguments[0]) && IsComputed(arguments[2]): return Own(nameof(InStr), arguments);
+            case ("instr", 3) when IsComputed(arguments[2]): return Own(nameof(InStr), arguments);
             // The converter writes the places of the author second, and after them the way to round.
             case ("round", 3) when IsComputed(arguments[1]): return Own(nameof(Round), arguments[..2]);
             default: return null;

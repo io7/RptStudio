@@ -361,7 +361,7 @@ internal static partial class PrintScripts
                             interpret.Compared.Add(name);
                             // Without an answer to a parameter, a lost selection lets every record through.
                             if (lost) interpret.LostSelection = name;
-                            if (applied) interpret.ComparedSelection = name;
+                            if (applied || !lost) interpret.ComparedSelection = name;
                         }
                     }
                     else

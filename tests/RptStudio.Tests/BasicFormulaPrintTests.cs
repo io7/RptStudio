@@ -227,8 +227,10 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal("Oslo 6 200", await Print(Select(rounds, "Round({sales.amount}, {@F}) > 5 And NumericText({sales.note})"), [("Oslo", 10, "42"), ("Bergen", 200, "x")]));
         // A main report is rewritten twice.
         string once = PrintTimeFunctions.Expression("=InStrRev(\"a, a\", \"a\", Fields!F.Value, 0) & Chr(InStr(\"b\", \"b\", Fields!F.Value)) & Space(Fields!F.Value)");
-        Assert.Equal("=InStrRev(\"a, a\", \"a\", RptStudio.Printing.PrintText.Whole(Fields!F.Value), 0) & Chr(RptStudio.Printing.PrintText.Whole(InStr(\"b\", \"b\", RptStudio.Printing.PrintText.Whole(Fields!F.Value)))) & Space(RptStudio.Printing.PrintText.Whole(Fields!F.Value))", once);
+        Assert.Equal("=InStrRev(\"a, a\", \"a\", RptStudio.Printing.PrintText.Whole(Fields!F.Value), 0) & Chr(RptStudio.Printing.PrintText.Whole(RptStudio.Printing.PrintText.InStr(\"b\", \"b\", Fields!F.Value))) & Space(RptStudio.Printing.PrintText.Whole(Fields!F.Value))", once);
         Assert.Equal(once, PrintTimeFunctions.Expression(once));
+        var tab = Shown("Number", "formula = InStr({sales.city}, \"|\")\nIf formula = 0 Then formula = InStr(1, {sales.city}, Chr(114))");
+        foreach (var report in new[] { tab, Inside(tab) }) Assert.Equal("Oslo 0.00 Bergen 3.00 Rome 0.00", await Print(report));
         // A null ends the formula there.
         (string, int?, string?)[] sales = [("Oslo", 1, null), ("Bergen", null, "erg"), ("Rome", 2, "me")];
         Assert.Equal("Bergen Rome", await Print(Select(Plain.Value, "InStr(1, {sales.city}, {sales.note}) > 0"), sales));
@@ -273,6 +275,8 @@ public sealed class BasicFormulaPrintTests
         }
         var asked = Shown("Number", "formula = 0\nIf {sales.city} = \"Oslo\" Then formula = 1\nformula = IIf(IsNull({sales.amount}), 0, {sales.amount})");
         foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 10.00 Bergen 0.00 Rome 40.00", await Print(report, sales));
+        asked = Shown("Number", "formula = 10\nIf {sales.city} <> \"x\" Then formula = formula + IIf((Not (IsNull({sales.amount}))), {sales.amount}, 0)");
+        foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 20.00 Bergen 10.00 Rome 50.00", await Print(report, sales));
         asked = Shown("Number", "formula = 0\nIf {sales.city} = \"Bergen\" Then formula = IIf(IsNull({sales.amount}), 0, 1) * {sales.amount}");
         foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 0.00 Bergen Rome 0.00", await Print(report, sales));
     }

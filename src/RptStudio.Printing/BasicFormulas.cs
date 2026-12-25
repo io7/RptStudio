@@ -536,14 +536,21 @@ internal static class BasicFormulas
     {
         var fields = new List<string>();
         var asked = new List<(string Field, int Depth)>();
+        // The depth inside the bracket of each call around a token. Other brackets only group.
+        var calls = new Stack<int>();
         int depth = 0, skipped = int.MaxValue;
         bool decided = false;
         for (int i = 0; i < tokens.Count; i++)
         {
             string text = tokens[i].Text;
-            if (text == "(") depth++;
+            if (text == "(")
+            {
+                depth++;
+                if (i > 0 && char.IsLetter(tokens[i - 1].Text[0]) && !Loose.Contains(tokens[i - 1].Text) && !tokens[i - 1].Is("Mod")) calls.Push(depth);
+            }
             else if (text == ")")
             {
+                if (calls.TryPeek(out int inner) && inner == depth) calls.Pop();
                 if (--depth < skipped) skipped = int.MaxValue;
                 asked.RemoveAll(a => a.Depth > depth);
             }
@@ -552,7 +559,7 @@ internal static class BasicFormulas
             else if (depth >= skipped)
             {
                 // For the rest of the call that IsNull is an argument of.
-                if (depth > 1 && tokens[i - 2].Is("IsNull")) asked.Add((text, depth - 1));
+                if (calls.Count > 1 && tokens[i - 2].Is("IsNull")) asked.Add((text, calls.ElementAt(1)));
             }
             else if (tokens[i].Is("And") || tokens[i].Is("Or")) (skipped, decided) = (depth, true);
             else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") (skipped, decided) = (depth + 1, false);
