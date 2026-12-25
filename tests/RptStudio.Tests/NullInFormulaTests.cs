@@ -316,31 +316,15 @@ public sealed class NullInFormulaTests
         Assert.Equal("5.00 | 2.00 | 5.00", await Values(Formula(doc, "Number", "If IsNull({Crew.Name}) Then 2 Else If {@Inner} > 0 Then 5 Else 6")));
     }
 
-    // Each value of IIf and Choose counts, also beside a total and in a text.
+    // Where the formula engine calculates the formula, IIf and Choose take the value that they return, also beside a total. The report engine
+    // leaves the field empty. Crystal is not measured. Low is null for Moss.
     [Theory, Culture("en-US")]
-    [InlineData("Number", "IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units})")]
-    [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units}), 2)")]
-    [InlineData("String", "ToText(Choose(1, 96.5, {Crew.Units}) + Count({Crew.Key}), 2)")]
-    [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3 And {Crew.Key} <> \"\", 99.5, {Crew.Units}), 2)")]
-    [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {@Less}), 2)")]
-    public async Task ANullInAValueThatIsNotReturnedLeavesTheFieldEmpty(string type, string formula) =>
-        Assert.Equal("99.50 |  | 99.50", await Values(Formula(Open(New.SetScript(new("", "Less", "Crystal", "Number", "{Crew.Units} - 1"))), type, formula)));
-
-    // Mixed always reads Key alone, and is a column of the record pass. Part always reads Units, and is a call itself.
-    [Theory, Culture("en-US")]
-    [InlineData("If {Crew.Key} = \"K0\" Then Length({Crew.Key}) Else {Crew.Units}", "99.50 | 99.50 | 99.50")]
-    [InlineData("If {Crew.Units} > 0 Then Count({Crew.Key}) Else {Crew.Low}", "99.50 |  | 99.50")]
-    public async Task OnlyWhatAnotherFormulaAlwaysReadsCounts(string other, string expected) => Assert.Equal(expected,
-        await Values(Formula(Open(New.SetScript(new("", "Other", "Crystal", "Number", other))), "String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {@Other}), 2)")));
-
-    // The converter does not test what stands after And, and neither does a call. Low is null for Moss.
-    [Fact, Culture("en-US")]
-    public async Task ANullAfterAndEndsOnlyWhatReadsIt() => Assert.Equal("1.50 | 1.50 | 1.50",
-        await Values(Formula(New, "String", "ToText(IIf(Count({Crew.Key}) = 9 And {Crew.Low} > 0, 99.5, 1.5), 2)")));
-
-    [Fact, Culture("en-US")]
-    public async Task ANullTextIsEmptyInAValueBesideATotal() => Assert.Equal("Name: 8.00 | No name: 8.00 | Name: 8.00",
-        await Values(Formula(New, "String", "IIf({Crew.Name} = \"\", \"No name: \", \"Name: \") & ToText(Sum({Crew.Low}), 2)")));
+    [InlineData("ToText(IIf({Crew.Key} <> \"\", 99.5, {Crew.Units}), 2)", "99.50 | 99.50 | 99.50")]
+    [InlineData("ToText(IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units}), 2)", "99.50 | 99.50 | 99.50")]
+    [InlineData("ToText(Choose(1, 96.5, {Crew.Units}) + Count({Crew.Key}), 2)", "99.50 | 99.50 | 99.50")]
+    [InlineData("ToText(IIf(Count({Crew.Key}) = 9 And {Crew.Low} > 0, 99.5, 1.5), 2)", "1.50 | 1.50 | 1.50")]
+    [InlineData("IIf({Crew.Name} = \"\", \"No name: \", \"Name: \") & ToText(Sum({Crew.Low}), 2)", "Name: 8.00 | No name: 8.00 | Name: 8.00")]
+    public async Task ANullInAValueThatIsNotReturnedDoesNotCount(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
 
     // An If without an Else inside an expression has the default of its type too.
     [Theory]

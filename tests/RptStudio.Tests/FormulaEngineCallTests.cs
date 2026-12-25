@@ -210,6 +210,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("{@Dated}", "1.00 | 1.00", "{@Dated} = 1 And Length({Crew.Key}) <= {Crew.Units} + 1.5")]
     [InlineData("{@Dated}", "1.00 | 1.00", "{@Dated} = 1 And {@Open} > 0")]
     [InlineData("{@Dated}", "1.00 | 1.00", "5 < {@Long}")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "IsDate({Crew.Name}) And {@Open} > 0")]
     public async Task AFormulaReadsThatATextWithPeriodsIsADate(string formula, string expected, string? selection = null)
     {
         var rows = Rows().Take(3).ToArray();
@@ -404,6 +405,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", 3, "4.00 | 4.00 | 4.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", null, "5.00 | 5.00 | 5.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", 3, "1.00 | 1.00 | 1.00")]
+    [InlineData("If HasValue({?Least}) And IsDate(\"05.03.2026\") Then Length({Crew.Key}) Else 0", 3, "2.00 | 2.00 | 2.00")]
     [InlineData("Sqr(Count({Crew.Key}) + 1) * IIf(HasValue({?Least}), {Crew.Units}, 7.5)", null, "15.00 | 15.00 | 15.00")]
     [InlineData("Sqr(Count({Crew.Key}) + 1) * IIf(HasValue({?Least}), {Crew.Units}, 7.5)", 3, "0.00 |  | 8.00")]
     public async Task AFormulaAsksWhetherAParameterHasAnAnswer(string formula, int? answer, string expected)

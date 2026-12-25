@@ -262,10 +262,6 @@ internal sealed partial class PrintNullGuards
     [GeneratedRegex(@"\bformula\s*=|\bend\s+(?:if|select)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BasicResult();
 
-    /// <summary>The columns that the converter tests for a null in a formula, whatever value it takes. None where a null has its default or
-    /// answers {field} = "".</summary>
-    internal string[] Tested(string name) => Named("@" + name) is { } formula ? [.. formula.Tested.Where(field => field[0] is not ('@' or '?' or '#') && CanBeNull(field))] : [];
-
     private Formula? Named(string reference) => formulas.GetValueOrDefault(reference[1..]) is { } formula ? Read(formula) : null;
 
     private bool CanBeNull(string name) => name[0] switch

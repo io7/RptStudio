@@ -60,9 +60,6 @@ internal static partial class PrintEngineCalls
         return $"IIf({RdlType}.{nameof(Never)}(), {example}, {call})";
     }
 
-    [GeneratedRegex(@"\b(?:iif|choose)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ValueCall();
-
     /// <summary>False, which the report engine cannot know before the print.</summary>
     public static bool Never() => false;
 
@@ -80,19 +77,13 @@ internal static partial class PrintEngineCalls
         type switch { "Float64" => 1, "Currency" => 2, "Boolean" => 3, "String" => 7, "DateTime" when check.ResultKind == 0 => 6, _ => check.ResultKind };
 
     /// <summary>The formula as a call, in the converter's syntax, or null for one that needs more than its values.</summary>
-    /// <param name="tested">The columns that the converter would test for a null in the formula itself.</param>
-    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false, IReadOnlyCollection<string>? tested = null)
+    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false)
     {
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
         bool complete = true;
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
-        // IIf and Choose return one value, and the converter tests the columns of the others too, also those that another formula reads. Not
-        // one that HasValue rules out: the print takes that away before. A Basic formula gets here with the columns of a skipped statement.
-        string words = FormulaCalls.Words(formula.Text, formula.Basic);
-        if (convertResult || formula.Basic || !ValueCall().IsMatch(words) || words.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) tested = null;
-        foreach (string name in tested ?? []) Add("{" + name + "}", Kind(name), column: true);
         var kinds = read.Select(r => r.Kind).ToArray();
         var types = kinds.Select((kind, i) => (Name: "v." + i.ToString(CultureInfo.InvariantCulture), kind)).Where(t => t.kind != 0).ToDictionary(t => t.Name, t => t.kind);
         var check = FormulaEngine.CheckFormulas([new(text, formula.Basic)], types, layout.Functions)[0];
@@ -111,10 +102,8 @@ internal static partial class PrintEngineCalls
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
             ReportEngineFormulas.Compiles(formula) && (ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) && !IsTested(value.Text) ? Always + value.Text + ")" : value.Text)})");
+        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
-
-        bool IsTested(string text) => tested != null && FormulaCalls.Field(text) is { } field && tested.Contains(field, StringComparer.OrdinalIgnoreCase);
 
         // A call in a branch that the examples do not take.
         bool HoldsOtherTypes()
