@@ -58,10 +58,14 @@ internal sealed partial class SubreportCompilation
     // definition, so the next use of the report throws it.
     internal InvalidDataException? Explain(Exception exception)
     {
-        if (exception is not NullReferenceException || _failures.Count == 0) return null;
+        var stopped = exception as SubreportMessages.Stopped;
+        // A missing definition is the only reason for this error.
+        if (_failures.Count == 0 || exception is not NullReferenceException && stopped?.Message != new NullReferenceException().Message)
+            return stopped == null ? null : new InvalidDataException(SubreportMessages.Prefix(Placements.GetValueOrDefault(stopped.Stem ?? "")) +
+                "The print engine stopped before the end of the report. " + stopped.Message, exception);
         var failure = _failures[0];
         var placement = Placements.GetValueOrDefault(failure.Name);
-        string subreport = placement == null ? failure.Name : placement.ReportName.Length > 0 ? placement.ReportName : placement.SubreportName;
+        string subreport = placement == null ? failure.Name : SubreportMessages.Name(placement);
         string? formula = placement?.Report?.Fields.OfType<FormulaField>()
             .FirstOrDefault(f => failure.Field != null && (PrintFieldNames.Own(placement.Report, "@" + f.Name) ?? RdlConverter.SubreportRdlName("", f.Name)) == failure.Field)?.Name;
         string what = formula != null ? $"its formula @{formula}" : failure.Field != null ? $"its field {failure.Field}"

@@ -136,7 +136,9 @@ internal sealed class ReadTimeFormulas
             if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) scope = scope with { Subreports = children };
             var tables = placements.Length == 1 ? scopes[definition].Tables : placements.SelectMany(p => scopes[p].Tables).ToHashSet();
             var linked = placements.SelectMany(p => linkedRecords.GetValueOrDefault(p) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linked.Count == 0 ? null : linked);
+            string subreport = SubreportMessages.Prefix(report, definition);
+            var hasRows = tables.Any(t => t.Rows.Count != 0);
+            var schedule = SubreportMessages.Run(subreport, () => Order(definition, scope, hasRows, linked.Count == 0 ? null : linked));
             if (schedule is { } active)
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
@@ -151,7 +153,7 @@ internal sealed class ReadTimeFormulas
                     // Parent-linked parameter values are supplied when the renderer opens the child.
                     if (!ReadsPerChildInvocation(report, definition))
                     {
-                        var events = await plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, clock);
+                        var events = await SubreportMessages.RunAsync(subreport, () => plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, clock));
                         if (definition == report) plan.Invocations[0] = events;
                         else plan.fixedTables.Add(table, events);
                     }

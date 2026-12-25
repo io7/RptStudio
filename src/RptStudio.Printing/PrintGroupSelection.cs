@@ -60,7 +60,7 @@ internal static class PrintGroupSelection
                 return RunningTotals == null ? prepared :
                     await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
             }
-            catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
+            catch (Exception error) when (RecordError != null)
             {
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);

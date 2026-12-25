@@ -53,6 +53,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.
+        catch (Exception e) when (childError != null && e is SubreportMessages.Stopped or NullReferenceException) { throw new ArgumentException(childError, e); }
         catch (Exception e) when (compilation.Explain(e) is { } error) { throw error; }
         finally { directory.Delete(recursive: true); }
     }
@@ -191,7 +192,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
-                        divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
+                        divisions.Mark(definition, scope.Layout, SubreportMessages.Prefix(printModel, definition), totalNames.GetValueOrDefault(definition), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = divisions.Convert(printModel, () => PrintFieldNames.ConvertReport(printModel,
@@ -240,6 +241,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             foreach (var (stem, placement) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions, parms))
             {
                 var child = placement.Report!;
+                string prefix = SubreportMessages.Prefix(placement);
                 subreportRdls[stem] = PrintSubreportParameters.RequireParentKeys(placement, subreportRdls[stem]);
                 string? cut = null;
                 string childRdl = subreportRdls[stem];
@@ -266,14 +268,16 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
+                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
                         totals, warnings, cut, opening);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
-                    availableCells: availableCells, warnings: warnings, cut: cut);
-                if (totals != null)
-                    subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
+                subreportData[stem] = await SubreportMessages.RunAsync(prefix, async () =>
+                {
+                    var prepared = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
+                        availableCells: availableCells, warnings: warnings, cut: cut);
+                    return totals == null ? prepared : await totals.FillAsync(child, subreportRdls[stem], prepared, staticValues, childValues, printClock, warnings);
+                });
             }
         }
 
@@ -372,18 +376,24 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 int instance = 0;
                 engineReport.SubreportDataRetrieval += (_, e) =>
                 {
-                    if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
+                    // The report engine leaves the rest of the report out after an error here.
+                    try { Supply(e.Report); }
+                    catch (Exception error) { RecordError(SubreportMessages.Add(SubreportMessages.Prefix(compilation.Placements.GetValueOrDefault(e.Report.Description ?? "")), error.Message)); }
+                };
+                void Supply(Report child)
+                {
+                    if (child.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
                         sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
-                    if (e.Report.Description is not string stem) return;
+                    if (child.Description is not string stem) return;
                     if (missingByStem.TryGetValue(stem, out var message)) missingData.Add(message);
                     if (subreportData.TryGetValue(stem, out var table)
-                        && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                        && child.DataSets?["DataSet1"] is { } dataSet)
                     {
                         if (linkedSelections.TryGetValue(stem, out var selection))
-                            table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
+                            table = selection.RowsAsync(child, instance).GetAwaiter().GetResult();
                         dataSet.SetData(table).GetAwaiter().GetResult();
                     }
-                };
+                }
             }
 
             await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());

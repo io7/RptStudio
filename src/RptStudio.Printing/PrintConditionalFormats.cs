@@ -650,7 +650,10 @@ internal static class PrintConditionalFormats
         long remaining = PrintData.AvailableCells(data);
         var lines = PrintTextLines.For(report);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
+        {
+            string prefix = SubreportMessages.Prefix(report, definition);
+            SubreportMessages.Run(prefix, () => Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, prefix, reading?.GetValueOrDefault(scope.Layout)));
+        }
         plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
 
@@ -663,8 +666,9 @@ internal static class PrintConditionalFormats
 
     private static void Bind(ReportDefinition report, ReportLayout layout, PrintTextLines lines, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        PrintClock printClock, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading)
+        PrintClock printClock, Plan plan, Action<long> reserve, string subreport, ReadTimeFormulas? reading)
     {
+        bool mainReport = subreport.Length == 0;
         var childReading = mainReport ? null : reading;
         PrintFormulaCalls? formulaCalls = null;
         PrintFormulaCalls Calls() => formulaCalls ??= new(layout, PrintFormulaCalls.PlacedSources(report), reading?.Columns);
@@ -1077,7 +1081,7 @@ internal static class PrintConditionalFormats
                 plan.MarkRecordError(marker, column);
             }
             if (row.IsNull(column))
-                row[column] = $"{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
+                row[column] = $"{subreport}{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
         }
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);

@@ -43,7 +43,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // at its first numerical cutoff; the renderer otherwise retries the whole group.
             VisibleRecords.BeginNaturalPages();
             using (initial)
-            using (await initial.BuildPages()) { }
+            using (await SubreportMessages.BuildAsync(initial)) { }
             VisibleRecords.EndNaturalPages();
             initial = await load(measure: true);
             bool unsettled = false;
@@ -51,7 +51,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             {
                 VisibleRecords.BeginPhysicalKeepPass();
                 using (initial)
-                using (await initial.BuildPages()) { }
+                using (await SubreportMessages.BuildAsync(initial)) { }
                 bool changed = VisibleRecords.EndPhysicalKeepPass();
                 initial = await load(measure: true);
                 if (!changed) { unsettled = false; break; }
@@ -66,7 +66,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     {
         using (initial)
         using (var metrics = new PrintLineLimits(initial))
-        using (var pages = await initial.BuildPages())
+        using (var pages = await SubreportMessages.BuildAsync(initial))
         {
             Continuation.Complete(pages);
             FooterRecords.Complete(pages);
@@ -107,7 +107,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             using var lineLimits = looks != null || formats?.HasLineLimits == true || Flow.NeedsMeasurement && plan.Variables != null
                 ? new PrintLineLimits(result) : null;
             // Even sheets with no custom objects need the printable area when painted.
-            using var pages = await result.BuildPages();
+            using var pages = await SubreportMessages.BuildAsync(result);
             if (recordErrors?.HasRecordErrors != true && CanSkipPageEdits(plan, formats, fontSizes))
             {
                 await PdfCulture.Write(() => Edges.Render(result, output, pages));

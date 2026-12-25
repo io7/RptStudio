@@ -31,10 +31,13 @@ internal static class PrintRecordFormulas
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
+        {
+            string prefix = SubreportMessages.Prefix(report, definition);
+            SubreportMessages.Run(prefix, () => Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
                 scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
                 ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null, Unanswered(definition),
-                openings == null ? null : open => openings.Add(definition, open));
+                openings == null ? null : open => openings.Add(definition, open), prefix));
+        }
         return errors;
 
         // The parameters of a subreport that a link or the data gives a value of its own, or that have no answer in the main report.
@@ -53,7 +56,7 @@ internal static class PrintRecordFormulas
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, PrintScripts.RecordFormulaNames names,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText,
-        bool opens, ReadTimeFormulas? reading, IReadOnlyDictionary<string, string>? readColumns, HashSet<string> unanswered, Action<Opening>? opening)
+        bool opens, ReadTimeFormulas? reading, IReadOnlyDictionary<string, string>? readColumns, HashSet<string> unanswered, Action<Opening>? opening, string subreport)
     {
         var scripts = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         var helpers = report.Fields.OfType<FormulaField>().Where(f => (scripts.Contains(f.Name) || names.Divided.Contains(f.Name)) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
@@ -75,7 +78,7 @@ internal static class PrintRecordFormulas
         {
             // A division among constants fails without a record too.
             scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
-            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors, subreport: subreport);
             return;
         }
         // The saved clock and selection text still print in a heading when selection removes every row.
@@ -178,7 +181,7 @@ internal static class PrintRecordFormulas
                 {
                     // The same formula may appear in Details or just a header. Carry the
                     // diagnostic with the record until its actual placement has been paginated.
-                    string message = $"{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
+                    string message = $"{subreport}{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
                     if (UsedForEverySelectedRow(field))
                     {
                         // Group keys, sorts and summaries read every selected record before formatting.
