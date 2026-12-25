@@ -39,7 +39,18 @@ async function readReport(file) {
     return bytes;
   } finally { await handle.close(); }
 }
+// The rule of EditorFile.Settle: when another editor replaces the file during the question, Windows answers with
+// the new place of the old file. A path counts when it is the one asked for, or when two answers in a row agree.
 async function resolveTarget(file) {
+  let known = path.resolve(file);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const answer = await finalPath(file);
+    if (answer === known) return answer;
+    known = answer;
+  }
+  throw new Error('Another editor is saving this file.');
+}
+async function finalPath(file) {
   try { return await fs.realpath(file); }
   catch (err) {
     // A readable network share or virtual disk may not implement final-path lookup.
@@ -472,4 +483,4 @@ class Report {
   }
   dispose() { this.panel = undefined; }
 }
-module.exports = {Report, groups, writeReport, subreportRequest};
+module.exports = {Report, groups, writeReport, resolveTarget, subreportRequest};

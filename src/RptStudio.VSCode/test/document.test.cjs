@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), os = require('node:os'), path = require('node:path');
-const {Report, subreportRequest} = require('../document');
+const {Report, resolveTarget, subreportRequest} = require('../document');
 const {run} = require('../engine');
 const sample = path.resolve(__dirname, '../../../samples/ReportCustomer.rpt');
 async function assertOnlyClockChanged(file, original) {
@@ -1027,6 +1027,22 @@ test('revert invalidates stale undo and edit messages', async t => {
   await doc.revert(); change.redo();
   assert.equal(doc.change(patch,previous),undefined);
   assert.equal(Object.keys(doc.edits.labels).length,0);
+});
+test('the path of a report that another editor replaces is not used', async t => {
+  const {uri} = await fixture(t);
+  const file = await fs.realpath(uri.fsPath), link = path.join(path.dirname(file),'link.rpt'), old = 'C:\\$Extend\\$Deleted\\0015';
+  // Windows names the file that was opened, which can have been replaced since.
+  for (const [asked, answers] of [[file,[file]],[link,[file,file]],[file,[old,file,file]],[link,[file,old,file,file]]]) {
+    const left = [...answers];
+    const realpath = t.mock.method(fs,'realpath',async () => left.shift());
+    assert.equal(await resolveTarget(asked),file);
+    assert.deepEqual(left,[]);
+    realpath.mock.restore();
+  }
+  let count = 0;
+  const realpath = t.mock.method(fs,'realpath',async () => old+count++);
+  await assert.rejects(resolveTarget(file),/Another editor is saving this file\./);
+  realpath.mock.restore();
 });
 test('a readable share without final-path lookup can open, save and recover a backup', async t => {
   const {uri} = await fixture(t);
