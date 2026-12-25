@@ -283,10 +283,10 @@ internal static class PrintRecordFormulas
             if (fallbackFlags.TryGetValue(field, out var flag))
             {
                 string fallback = formula.FormulaText;
-                if (formula.Syntax == FormulaSyntax.Basic)
+                if (formula.Syntax == FormulaSyntax.Basic || fallback.Contains(';'))
                 {
-                    // The renderer can still interpret Basic functions the row interpreter
-                    // does not implement. Keep the original statements in their own formula.
+                    // The renderer can still interpret functions the row interpreter does
+                    // not implement. Keep the original statements in their own formula.
                     string name = "RptStudioOriginal" + formula.Name;
                     while (!used.Add(name)) name += "_";
                     report.Fields.Add(new FormulaField { Name = name, FormulaText = fallback, Syntax = formula.Syntax,

@@ -105,7 +105,8 @@ internal static class PrintPageFooter
             var source = section.SuppressFormula;
             var layoutSection = layout?.Sections.FirstOrDefault(s => s.FileIndex == index);
             var storedRule = layoutSection?.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
-            bool basic = storedRule?.Syntax == "Basic";
+            // A condition in Basic syntax is restated in Crystal syntax for the print where that can be done.
+            bool basic = storedRule?.Syntax == "Basic" && layout!.BasicConditions.Contains(source ?? "");
             bool defaultNulls = storedRule?.DefaultValuesForNulls == true;
             if (string.IsNullOrWhiteSpace(source) || NativeFormula.IsCommentsOnly(source.ReplaceLineEndings("\n"), basic: basic))
                 continue;

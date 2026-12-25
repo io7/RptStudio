@@ -71,28 +71,74 @@ internal static partial class ReportEngineFormulas
         """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex BasicStatement();
 
-    internal static bool CanRead(string formula) => !Parse(formula, out _).HasErrors();
+    internal static bool CanRead(string formula) => !Parse(formula, out var lacking).HasErrors() && lacking.Values.All(word => word == "%");
 
-    // The converter's grammar has no percent operator. It binds as tightly as a product, so parse it as one.
-    private static ParseTree Parse(string formula, out HashSet<int> percents)
+    // The converter's grammar has no percent operator, no StartsWith and no range without one of its ends. They bind as tightly
+    // as a product, Like and To, so parse each as that one, in the same place. UpTo and UpFrom have one end, which a plain In
+    // reads. A range that begins with a bracket is a list there, so parse it without the brackets.
+    private static ParseTree Parse(string formula, out Dictionary<int, string> lacking)
     {
-        var signs = percents = PrintScripts.PercentSigns(formula).ToHashSet();
-        return CrystalExpressions.Parse(signs.Count == 0 ? formula : string.Concat(formula.Select((c, i) => signs.Contains(i) ? '*' : c)));
+        lacking = LackingWord().Matches(formula).Where(m => m.Groups[1].Success).ToDictionary(m => m.Index, m => m.Value.ToLowerInvariant());
+        var text = new StringBuilder(formula);
+        foreach (var (at, word) in lacking)
+            text.Remove(at, word.Length).Insert(at, word[0] == 'u' ? new(' ', word.Length)
+                : word switch { "%" => "*", "startswith" => "Like      ", _ => word.Replace('_', ' ') });
+        foreach (var open in OpenedRange().Matches(formula).Select(m => m.Groups[1]).Where(g => g.Success))
+        {
+            int close = Close(formula, open.Index);
+            if (close < 0 || RangeWord().Match(formula, close + 1) is not { Success: true } range) continue;
+            lacking.TryAdd(range.Groups[1].Index, range.Groups[1].Value.ToLowerInvariant());
+            text[open.Index] = text[close] = ' ';
+        }
+        return CrystalExpressions.Parse(text.ToString());
     }
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()]""", RegexOptions.CultureInvariant)]
+    // The bracket that closes the one at a position, or -1.
+    private static int Close(string formula, int open)
+    {
+        int depth = 0;
+        foreach (Match bracket in Bracket().Matches(formula, open))
+            if (bracket.Value is "(" or "[") depth++;
+            else if (bracket.Value is ")" or "]" && --depth == 0) return bracket.Index;
+        return -1;
+    }
+
+    /// <summary>Whether a formula has a word that the converter cannot read, so that only the text from Write prints.</summary>
+    internal static bool Lacks(ReportFormula formula) =>
+        LackingWord().Matches(formula.Basic ? FormulaCalls.WithoutComments(formula.Text, basic: true) : formula.Text)
+            .Any(m => m.Groups[1].Success && (!formula.Basic || m.Value != "%"));
+
+    // Skip quoted literals, comments and field references.
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LackingWord();
+
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\bin\s*(\()""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OpenedRange();
+
+    [GeneratedRegex("""\G\s*(_?to_?)\b""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex RangeWord();
+
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()\[\],]""", RegexOptions.CultureInvariant)]
     private static partial Regex Bracket();
+
+    // Functions with a text for an answer.
+    private static readonly HashSet<string> TextFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "UCase", "UpperCase", "LCase", "LowerCase", "ProperCase", "Trim", "TrimLeft", "TrimRight", "LTrim", "RTrim", "Left", "Right", "Mid", "ToText", "CStr",
+        "Replace", "StrReverse", "ReplicateString", "Space", "Chr", "ChrW", "Join", "MonthName", "WeekdayName", "GroupName"
+    };
 
     internal static string Write(string formula, FormulaInputs? inputs)
     {
         if (inputs == null || !PrintScripts.MayNeedOperations(formula)) return formula;
-        var tree = Parse(formula, out var percents);
+        var tree = Parse(formula, out var lacking);
         if (tree.Root == null || tree.HasErrors()) return formula;
+        string ignoresCase = inputs.IgnoreTextCase ? "True" : "False";
         var before = new SortedDictionary<int, string>();
         var after = new SortedDictionary<int, string>();
         var replaced = new Dictionary<int, (int Length, string Text)>();
         Visit(tree.Root);
-        if (before.Count == 0) return formula;
+        if (before.Count + replaced.Count == 0) return formula;
         var result = new StringBuilder();
         for (int i = 0; i <= formula.Length; i++)
         {
@@ -102,62 +148,153 @@ internal static partial class ReportEngineFormulas
         }
         return result.ToString();
 
+        // Outer brackets open before inner ones and close after them.
         void Visit(ParseTreeNode node)
+        {
+            if (OpenList(node) is var (start, end, tests))
+            {
+                replaced[start] = (end - start, tests);
+                return;
+            }
+            var closing = new List<(int At, string Text)>();
+            Edit(node, (from, open, to, close) =>
+            {
+                before[from] = before.GetValueOrDefault(from) + open;
+                closing.Add((to, close));
+            });
+            foreach (var child in node.ChildNodes) Visit(child);
+            foreach (var (at, text) in Enumerable.Reverse(closing)) after[at] = after.GetValueOrDefault(at) + text;
+        }
+
+        // The converter reads no open range in a list either. Test the value for each part of such a list on its own.
+        (int Start, int End, string Tests)? OpenList(ParseTreeNode node)
+        {
+            var children = node.ChildNodes;
+            if (node.Term.Name != CrystalFormulaGrammar.ExprRule || children.Count != 3 || children[2].Term.Name != CrystalFormulaGrammar.CaseValueListRule) return null;
+            int sign = children[1].Span.Location.Position, open = formula.IndexOfAny(['[', '('], sign), close = open < 0 ? -1 : Close(formula, open);
+            if (close < 0 || !lacking.Any(word => word.Key > open && word.Key < close && word.Value is not ("%" or "startswith"))) return null;
+            int start = Balanced(children[0].Span.Location.Position, sign).Start, from = open + 1, depth = 0;
+            var tests = new List<string>();
+            foreach (var mark in Bracket().Matches(formula[..(close + 1)], open).ToArray())
+            {
+                if (mark.Value is "(" or "[") depth++;
+                else if (mark.Value is ")" or "]") depth--;
+                if (depth > 1 || mark.Index < close && (depth != 1 || mark.Value != ",")) continue;
+                string part = formula[from..mark.Index];
+                bool range = lacking.Keys.Any(at => at >= from && at < mark.Index && lacking[at] is not ("%" or "startswith"));
+                tests.Add(Write($"{formula[start..sign]} In {(range ? part : $"[{part}]")}", inputs));
+                from = mark.Index + 1;
+            }
+            return (start, close + 1, $"({string.Join(" Or ", tests)})");
+        }
+
+        void Edit(ParseTreeNode node, Action<int, string, int, string> enclose)
         {
             var children = node.ChildNodes;
             if (node.Term.Name == CrystalFormulaGrammar.ExprRule && children.Count >= 3)
             {
                 string op = children[1].FindTokenAndGetText()?.ToLowerInvariant() ?? "";
-                if (op is "<" or ">" or "<=" or ">=" || op is "=" or "<>" && !IsLiteral(children[0]) && !IsLiteral(children[2])) Compare([children[0], children[2]]);
-                // Text In text looks for a part of it, and there a space counts.
-                else if (op == "in" && (children.Count > 3 || children[2].Term.Name == CrystalFormulaGrammar.CaseValueListRule || Unwrap(children[2]).Term.Name == CrystalFormulaGrammar.ArrayLitRule))
-                    Compare([children[0], .. children.Skip(2).SelectMany(Values)]);
-                else if (op == "*" && percents.Contains(children[1].Span.Location.Position))
+                int sign = children[1].Span.Location.Position;
+                string? word = lacking.GetValueOrDefault(sign);
+                if (word == "%")
                 {
-                    // Outer brackets open before inner ones and close after them.
-                    int start = Opening(children[0].Span.Location.Position, children[1].Span.Location.Position), end = children[2].Span.EndPosition;
-                    before[start] = before.GetValueOrDefault(start) + "(100 * (";
-                    replaced[children[1].Span.Location.Position] = (children[1].Span.Length, ") / (");
-                    foreach (var child in children) Visit(child);
-                    after[end] = after.GetValueOrDefault(end) + "))";
-                    return;
+                    Around(sign, "(100 * (", sign + 1, "))");
+                    replaced[sign] = (1, ") / (");
                 }
+                else if (word != null)
+                {
+                    Around(sign, PrintText.Start + "(", sign + word.Length, $" & \"\", {ignoresCase})");
+                    replaced[sign] = (word.Length, " & \"\", ");
+                }
+                else if (op is "<" or ">" or "<=" or ">=") Order([children[0], children[2]]);
+                else if (op is "=" or "<>" && !IsLiteral(children[0]) && !IsLiteral(children[2])) Compare([children[0], children[2]]);
+                else if (op == "in" && children.Count > 3)
+                {
+                    int to = Lacking(children[2].Span.EndPosition, children[3].Span.Location.Position);
+                    if (to < 0) Order([children[0], children[2], children[3]]);
+                    else
+                    {
+                        string range = lacking[to];
+                        Around(sign, PrintText.Range + "(", to + range.Length, $", {!range.StartsWith('_')}, {!range.EndsWith('_')}, {ignoresCase})");
+                        replaced[sign] = (2, ", ");
+                        replaced[to] = (range.Length, ", ");
+                    }
+                }
+                else if (op == "in" && Lacking(sign, children[2].Span.Location.Position) is >= 0 and var from)
+                {
+                    string end = lacking[from];
+                    Around(sign, "(", from + end.Length, ")");
+                    replaced[sign] = (2, (end[2] == 't' ? "<" : ">") + (end.EndsWith('_') ? "" : "="));
+                    replaced[from] = (end.Length, "");
+                    Order([children[0], children[2]]);
+                }
+                // Text In text looks for a part of it, and there a space counts.
+                else if (op == "in" && (children[2].Term.Name == CrystalFormulaGrammar.CaseValueListRule || Unwrap(children[2]).Term.Name == CrystalFormulaGrammar.ArrayLitRule))
+                    Values([children[0], children[2]]);
             }
             else if (node.Term.Name == CrystalFormulaGrammar.SelectExprRule && children.Count >= 2)
-                Compare([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1)).SelectMany(Values)]);
-            foreach (var child in children) Visit(child);
-        }
+                Values([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1))]);
+            // It counts the spaces at the end of a text.
+            else if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule && children.Count == 2 && children[0].Token?.Text.Equals("StrCmp", StringComparison.OrdinalIgnoreCase) == true)
+                foreach (var argument in children[1].ChildNodes.Select(Unwrap).Where(IsText))
+                    enclose(argument.Span.Location.Position, "(", argument.Span.EndPosition, " & \"\")");
 
-        static IEnumerable<ParseTreeNode> Values(ParseTreeNode node) =>
-            node.Term.Name is CrystalFormulaGrammar.CaseValueListRule or CrystalFormulaGrammar.CaseValueRule ? node.ChildNodes.SelectMany(Values) : [node];
+            int Lacking(int from, int to) => lacking.Keys.Where(at => at >= from && at < to).DefaultIfEmpty(-1).Min();
 
-        // The converter ignores case and trailing spaces once it knows that a side is text. It cannot tell that a field
-        // or a parameter is, and RTrim shows it. In a formula that calculates, it reads every text field as a number unless
-        // the formula joins a text. It handles equality with a literal, and its rule for a null, itself.
-        void Compare(ParseTreeNode[] operands)
-        {
-            var sides = operands.Select(Unwrap).ToArray();
-            var references = sides.Where(s => s.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm).Select(s => s.Token)
-                .Select(t => (Token: t, Kind: inputs.Types.GetValueOrDefault(t.Text[1..^1].ToLowerInvariant()))).ToArray();
-            // A list or a range parameter is bound later, and its comparison is written then.
-            if (references.Any(r => r.Token.Text.StartsWith("{?", StringComparison.Ordinal) && r.Kind is not (0 or 7))) return;
-            foreach (var (token, _) in references.Where(r => r.Kind == 7))
+            // The brackets of the first and the last operand belong inside.
+            void Around(int firstEnd, string open, int lastStart, string close) =>
+                enclose(Balanced(children[0].Span.Location.Position, firstEnd).Start, open, Balanced(lastStart, children[^1].Span.EndPosition).End, close);
+
+            void Values(ParseTreeNode[] operands)
             {
-                int start = token.Location.Position, end = start + token.Length;
-                before[start] = before.GetValueOrDefault(start) + "RTrim(";
-                after[end] = " & \"\")" + after.GetValueOrDefault(end);
+                var values = operands.SelectMany(Single).ToArray();
+                if (operands.Any(HasRange)) Order(values);
+                else Compare(values);
+            }
+
+            // The report engine orders text in the computer's language.
+            void Order(ParseTreeNode[] operands)
+            {
+                if (!operands.Select(Unwrap).Any(IsText) || IsBoundLater(operands)) return;
+                foreach (var (start, end) in operands.Select(o => Balanced(o.Span.Location.Position, o.Span.EndPosition))) enclose(start, PrintText.Key + "(", end, $" & \"\", {ignoresCase})");
+            }
+
+            // The converter ignores case and trailing spaces once it knows that a side is text. It cannot tell that a field
+            // or a parameter is, and RTrim shows it. In a formula that calculates, it reads every text field as a number unless
+            // the formula joins a text. It handles equality with a literal, and its rule for a null, itself.
+            void Compare(ParseTreeNode[] operands)
+            {
+                if (IsBoundLater(operands)) return;
+                foreach (var token in operands.Select(Unwrap).Where(s => Kind(s) == 7).Select(s => s.Token))
+                    enclose(token.Location.Position, "RTrim(", token.Location.Position + token.Length, " & \"\")");
             }
         }
 
-        // A node starts after its own opening brackets. Go back to those that close before the operator.
-        int Opening(int start, int sign)
+        static IEnumerable<ParseTreeNode> Single(ParseTreeNode node) =>
+            node.Term.Name is CrystalFormulaGrammar.CaseValueListRule or CrystalFormulaGrammar.CaseValueRule ? node.ChildNodes.SelectMany(Single) : [node];
+
+        static bool HasRange(ParseTreeNode node) => node.Term.Name == CrystalFormulaGrammar.CaseValueRule ? node.ChildNodes.Count > 1
+            : node.Term.Name == CrystalFormulaGrammar.CaseValueListRule && node.ChildNodes.Any(HasRange);
+
+        // A list or a range parameter is bound later, and its comparison is written then.
+        bool IsBoundLater(ParseTreeNode[] operands) => operands.Select(Unwrap).Any(s => s.Token?.Text.StartsWith("{?", StringComparison.Ordinal) == true && Kind(s) is not (0 or 7));
+
+        int Kind(ParseTreeNode node) => node.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm ? inputs.Types.GetValueOrDefault(node.Token.Text[1..^1].ToLowerInvariant()) : 0;
+
+        bool IsText(ParseTreeNode node) => Kind(node) == 7 || IsLiteral(node) ||
+            node.Term.Name == CrystalFormulaGrammar.FuncCallRule && TextFunctions.Contains(node.ChildNodes[0].Token?.Text ?? "") ||
+            node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 3 && node.ChildNodes[1].FindTokenAndGetText() == "&";
+
+        // A node starts after its own opening brackets and ends before its closing ones. Take in those that the part lacks.
+        (int Start, int End) Balanced(int start, int end)
         {
             int open = 0;
-            foreach (var bracket in Bracket().Matches(formula[start..sign]).Where(m => m.Value is "(" or ")"))
+            foreach (var bracket in Bracket().Matches(formula[start..end]).Where(m => m.Value is "(" or ")"))
                 if (bracket.Value == "(") open++;
                 else if (open > 0) open--;
                 else start = formula.LastIndexOf('(', start - 1);
-            return start;
+            for (; open > 0; open--) end = formula.IndexOf(')', end) + 1;
+            return (start, end);
         }
 
         static bool IsLiteral(ParseTreeNode node) => Unwrap(node).Token?.Terminal.Name is CrystalFormulaGrammar.StringDqTerm or CrystalFormulaGrammar.StringSqTerm;

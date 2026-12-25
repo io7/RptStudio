@@ -45,6 +45,9 @@ internal static partial class PrintScripts
     internal static string? RecordSelection(ReportLayout layout)
     {
         string? selection = Written(layout.Selections.Record);
+        // Some files store the selection as a formula field, which can have Basic syntax.
+        if (selection != null && layout.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == selection.Trim()))
+            selection = BasicFormulas.ForConverter(new(selection, true), "Boolean").Text;
         if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
         var match = NumericComparison().Match(selection);
         if (!match.Success) return selection;
@@ -159,7 +162,8 @@ internal static partial class PrintScripts
             foreach (var field in fields)
             {
                 var formula = scope.Formulas[field.Name];
-                field.Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
+                var converted = BasicFormulas.ForConverter(new(field.FormulaText, formula.Basic), scripts[field.Name].FirstOrDefault()?.ResultType);
+                (field.FormulaText, field.Syntax) = (converted.Text, converted.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal);
                 if (!definition.ConvertDatabaseNulls && !formula.DefaultValuesForNulls && scope.Inputs?.Nulls is { } nulls)
                     PreserveNullGuard(field, nulls);
                 if (scripts[field.Name].FirstOrDefault() is { } script)
@@ -170,11 +174,14 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            // Some files store the selection as a formula field, which can have Basic syntax. The report engine reads that itself.
+            // The report engine reads a selection in Basic syntax itself, where it could not be restated.
             string selection = scope.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == definition.RecordSelectionFormula?.Trim())
                 ? "" : definition.RecordSelectionFormula ?? "";
+            string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.ForConverter(new(text, true), "Boolean").Text : text;
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
-            var sources = fields.Select(f => f.FormulaText).Append(selection);
+            // The converter gets the value of a Basic formula in Crystal syntax. Which engine calculates it depends on the author's words.
+            string Source(FormulaField field) => scope.Formulas[field.Name] is { Basic: true } formula ? FormulaCalls.WithoutComments(formula.Text, basic: true) : field.FormulaText;
+            var sources = fields.Select(Source).Append(selection).ToArray();
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
@@ -202,7 +209,7 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            if (checkScripts || checkCurrencyText || checkOperations || lost || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkCurrencyText || checkOperations || lost || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -326,7 +333,10 @@ internal static partial class PrintScripts
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
             foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
-                obj.SuppressFormula = ReportEngineFormulas.Write(obj.SuppressFormula!, scope.Inputs);
+                obj.SuppressFormula = ReportEngineFormulas.Write(Condition(obj.SuppressFormula!), scope.Inputs);
+            for (int i = 0; i < definition.Sections.Count; i++)
+                if (definition.Sections[i].SuppressFormula is { } condition && Condition(condition) is var restated && restated != condition)
+                    PrintConditionalFormats.ReplaceSection(definition, i, definition.Sections[i].Suppress, restated, definition.Sections[i].BackColorFormula);
             foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
                 if (sub.Report != null && scope.Subreports.FirstOrDefault(s => s.Id.Split('/')[^1] ==
                     sub.SubdocumentIndex.ToString(CultureInfo.InvariantCulture)) is { } child) Visit(sub.Report, child.Layout);
