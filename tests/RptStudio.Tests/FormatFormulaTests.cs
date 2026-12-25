@@ -670,7 +670,7 @@ public sealed class FormatFormulaTests
     [InlineData("Details", "Previous({@Total}) = 35", "2 3")]
     [InlineData("Report footer", "Previous({@Total}) = 35", "3")]
     // The first record of the print is 6, and the one after it is 4. A field in the report header prints the first record of the data, which is 1.
-    [InlineData("Report header", "Next({@Twice}) = 8", "1")]
+    [InlineData("Report header", "Next({@Total}) = 30", "1")]
     [InlineData("Details", "{@Twice} > Previous({@Twice})", "5 2 3")]
     [InlineData("Report footer", "{@Twice} > Previous({@Twice})", "3")]
     [InlineData("Details", "{@Total} <> Previous({@Total})", "4 1 3")]
@@ -793,26 +793,27 @@ public sealed class FormatFormulaTests
     [Fact]
     public async Task ANeighborHasTheGroupNumberOfItsOwnSection()
     {
-        var doc = Open(ReportDocument.CreateFromTable("t", [new("id", TableColumnType.Number), new("outer", TableColumnType.Text), new("inner", TableColumnType.Text)]));
-        doc = Open(Open(doc.InsertGroup(new("", "t.outer", "Ascending"))).InsertGroup(new("", "t.inner", "Ascending")));
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("id", TableColumnType.Number), new("outer", TableColumnType.Text), new("inner", TableColumnType.Text)]));
+        doc = Open(Open(doc.InsertGroup(new("", "line.outer", "Ascending"))).InsertGroup(new("", "line.inner", "Ascending")));
         doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "10 / (GroupNumber - 2)")));
         const string Rule = "If PageNumber > 0 And Previous({@Rate}) = -10 Then crRed Else crBlack";
-        doc = Format(Place(doc, "Group header 0", "First", "t.id", null, 6500), "First", "FontColor", Rule);
-        doc = Format(Place(doc, "Details", "Id", "t.id", null, 1500), "Id", "FontColor", Rule);
-        var rows = new[] { ("A", "x"), ("A", "y"), ("B", "z") }.Select((row, i) => new Dictionary<string, object> { ["t.id"] = i + 1, ["t.outer"] = row.Item1, ["t.inner"] = row.Item2 }).ToArray();
+        doc = Format(Place(doc, "Group header 0", "First", "line.id", null, 6500), "First", "FontColor", Rule);
+        doc = Format(Place(doc, "Details", "Id", "line.id", null, 1500), "Id", "FontColor", Rule);
+        var rows = new[] { ("A", "x"), ("A", "y"), ("B", "z") }.Select((row, i) => new Dictionary<string, object> { ["line.id"] = i + 1, ["line.outer"] = row.Item1, ["line.inner"] = row.Item2 }).ToArray();
         var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
         using var pdf = PdfDocument.Open(print.Pdf);
-        var words = pdf.GetPage(1).GetWords().Where(w => char.IsDigit(w.Text[0])).ToArray();
-        Assert.Equal("1 2 3", string.Join(" ", words.Where(w => w.BoundingBox.Left < 250).OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text.Split('.')[0])));
-        Assert.Equal("2", string.Join(" ", words.Where(w => w.BoundingBox.Left < 250 && Red(w)).Select(w => w.Text.Split('.')[0])));
-        Assert.Equal("3", string.Join(" ", words.Where(w => w.BoundingBox.Left >= 250 && Red(w)).Select(w => w.Text.Split('.')[0])));
-        Assert.StartsWith("Id.FontColor (", Assert.Single(print.Warnings));
+        // The red ones have a star, and the ones of the header stand to the right.
+        string words = string.Join(" ", pdf.GetPage(1).GetWords().Where(w => char.IsDigit(w.Text[0])).OrderByDescending(w => w.BoundingBox.Bottom)
+            .Select(w => (w.BoundingBox.Left > 250 ? "header " : "") + w.Text.Split('.')[0] + (Red(w) ? "*" : "")));
+        Assert.Equal("header 1 1 2* header 3* 3", words);
+        Assert.Equal("Id.FontColor (Previous({@Rate})): @Rate: Division by zero. The formula reads no value there.", Assert.Single(print.Warnings));
     }
 
     // The second record divides by zero, so its rule has no answer there.
     [Theory]
     [InlineData("DisplayString", "\"yes\"", "\"no\"", "yes 7.00 yes")]
     [InlineData("DecimalPlaces", "0", "1", "7 7.00 7")]
+    [InlineData("Suppress", "true", "false", "7.00")]
     public async Task ARuleWithoutAnAnswerKeepsTheStoredSetting(string property, string yes, string no, string printed)
     {
         var doc = Open(ReportDocument.CreateFromTable("t", [new("amount", TableColumnType.Number), new("seven", TableColumnType.Number)]));
@@ -1005,6 +1006,28 @@ public sealed class FormatFormulaTests
                     Assert.Equal(text, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w is "Heading" or "Empty" or "Always")));
                     Assert.Empty(print.Warnings);
                 }
+    }
+
+    // The heading stands outside the table, where the report engine has no record. Its own sum would divide by zero.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHeadingReadsTheSumOfTheRecords(bool nulls)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Open(Open(doc.InsertGroup(new("", "ledger.region", "Ascending"))).SetScript(new("", "Per", "Crystal", "Number", "100 / Sum({ledger.amount}, {ledger.region})")));
+        foreach (var (section, name, limit) in new[] { ("Page header", "Hidden", 14), ("Page header", "Shown", 15), ("Report header", "Hidden2", 14), ("Report header", "Shown2", 15) })
+        {
+            doc = Open(doc.InsertControl(new("", Section(doc, section), "Text", name, new(limit == 14 ? 0 : 4000, 0, 1900, 240)) { Text = name }));
+            doc = Format(doc, name, "Suppress", $"GroupNumber < 1 Or {{@Per}} >= {limit}");
+        }
+        foreach (bool child in new[] { false, true })
+        {
+            var print = await Print(nulls ? Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))) : doc, child);
+            Assert.DoesNotContain("Hidden", PrintedReport.ReadPage(print.Pdf, 1).Text);
+            Assert.Contains("Shown2", PrintedReport.ReadPage(print.Pdf, 1).Text);
+            Assert.Empty(print.Warnings);
+        }
     }
 
     // The formula engine takes 4 MB at a time, and 64 records with a long text are more than that.

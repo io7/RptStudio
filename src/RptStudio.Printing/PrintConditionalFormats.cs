@@ -959,15 +959,15 @@ internal static class PrintConditionalFormats
         rendererSuppression.ExceptWith(orderedRules);
         comparedSuppression.ExceptWith(orderedRules);
 
-        string AddAnswer(string type, string prefix = "RptStudioFormatValue")
+        string AddAnswer(string type, bool empty = true)
         {
             string name;
             int n = 0;
-            do { name = prefix + (++n).ToString(CultureInfo.InvariantCulture); } while (report.Fields.Any(f => f.Name.TrimStart('@', '?', '#').Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)));
+            do { name = "RptStudioFormatValue" + (++n).ToString(CultureInfo.InvariantCulture); } while (report.Fields.Any(f => f.Name.TrimStart('@', '?', '#').Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)));
             reserve(tables.Sum(t => (long)t.Rows.Count));
             foreach (var table in tables) table.Columns.Add(name, type switch { "Boolean" => typeof(bool), "Double" => typeof(double), "DateTime" => typeof(DateTime), _ => typeof(string) });
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
-            if (prefix == "RptStudioFormatValue") plan.EmptyColumns.Add(name);
+            if (empty) plan.EmptyColumns.Add(name);
             return name;
         }
 
@@ -1000,10 +1000,10 @@ internal static class PrintConditionalFormats
                     return operation.EndsWith("isnull", StringComparison.Ordinal) ? $"{call.Name}({column})" : $"{part[..bracket]}({call.Name}({column}))";
                 }
 
-                // The value of a formula on the record before or after, in the order of the print. The print pass has that of a field itself.
+                // The value on the record before or after of a formula that needs the order of the print or a time of its own. The print pass has the others itself, as in a field.
                 string? Neighbor(string name, string operation)
                 {
-                    if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null).Print) return null;
+                    if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Print: false } needs || !needs.Order && !FormulaDependencies.MayUsePrintState(called.Text)) return null;
                     string text = $"{operation}({{{name}}})";
                     return Column(text, new(text), Kind(called), false, plan.NeighborColumns);
                 }
@@ -1167,8 +1167,8 @@ internal static class PrintConditionalFormats
             .Select(r => (r.Id, Text: r.Formula.Basic || ReadsList(r.Formula) || !ordered.ReportEngineDecides(r.Formula, report) ? null : PrintOrderedFormats.OneExpression(r.Formula.Text)))
             .Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
-        string? answered = native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", "RptStudioAnswered") : null;
-        foreach (var (rule, site, property, _) in answerColumns) AddOrdered(rule, site, property);
+        string? answered = native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
+        foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, plan.NeighborColumns.Contains(column));
         foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
         rules.RemoveAll(rule => orderedRules.Contains(rule.Id));
 
@@ -1191,11 +1191,11 @@ internal static class PrintConditionalFormats
             return $"{(format.Property.StartsWith("Section", StringComparison.Ordinal) || format.Property.StartsWith("NewPage", StringComparison.Ordinal) ? $"{name} {format.Label}" : $"{name}.{format.Property}")} ({formula.ReplaceLineEndings(" ")})";
         }
 
-        void AddOrdered(FormulaEngine.Rule rule, string site, string property)
+        void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false)
         {
             var (level, place) = At(site);
             plan.Ordered[report] = ordered;
-            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site));
+            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor);
         }
 
         // The answer of a suppression, with the report engine's own one where there is none.

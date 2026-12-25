@@ -33,7 +33,8 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Problem">What is wrong with an answer, or null.</param>
     /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
     /// <param name="Edge">A group header reads only the first record of its group, which has another group before it, and a footer only the last one.</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, (int Level, int Step)? Edge, Closure Reads);
+    /// <param name="Neighbor">The value of the record before or after, which a formula of the print pass reads.</param>
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, (int Level, int Step)? Edge, bool Neighbor, Closure Reads);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -129,12 +130,12 @@ internal sealed partial class PrintOrderedFormats
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, (int Level, int Step)? edge)
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native, (int Level, int Step)? edge, bool neighbor)
     {
-        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, edge, Close(rule.Formula, rule.Current)));
+        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, edge, neighbor, Close(rule.Formula, rule.Current)));
     }
 
-    // The columns of the rules and of the formulas that they name, by their last name.
+    // The fields of the rules and of the formulas that they name.
     private HashSet<string> Reads(List<Target> targets)
     {
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -145,7 +146,7 @@ internal sealed partial class PrintOrderedFormats
             if (!visited.Add(formula)) continue;
             foreach (var check in PrintGroupSelection.Dependencies(formula, formulas, layout.Functions))
                 foreach (string name in check.References.Select(r => r.Name).Concat(check.Adjacent.Select(n => n.Name)))
-                    if (!name.StartsWith('@')) found.Add(Column(name));
+                    if (!name.StartsWith('@')) found.Add(name);
                     else if (formulas.TryGetValue(name[1..], out var called)) pending.Push(called);
         }
         return found;
@@ -191,21 +192,23 @@ internal sealed partial class PrintOrderedFormats
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
         // A record can have long texts that no rule reads.
         reads ??= Reads(targets);
-        var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && reads.Contains(Column(c.ColumnName))).ToArray();
-        // A saved field can have the name of its table where a formula has the alias.
-        var aliases = columns.SelectMany(column => report.DataSources.SelectMany(s => s.Tables).Select(table => (Column: column, Name: table.Alias + "." + Column(column.ColumnName))))
-            .Where(a => !data.Columns.Contains(a.Name) && PlacedFieldBindings.PhysicalField(report, a.Name) is { } field &&
-                a.Column.ColumnName.Equals(field.TableName + "." + field.ColumnName, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var last = reads.Select(Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && last.Contains(Column(c.ColumnName))).ToArray();
+        // A formula can name a field without its table, or with an alias where the column has the name of the table.
+        var shared = PlacedFieldBindings.SharedColumns(report, bareInput: true);
+        var renamed = reads.Where(name => !data.Columns.Contains(name)).Select(name => (Name: name, Column:
+            name.Contains('.') ? PlacedFieldBindings.PhysicalField(report, name) is { } field ? columns.FirstOrDefault(c => c.ColumnName.Equals(field.TableName + "." + field.ColumnName, StringComparison.OrdinalIgnoreCase)) : null
+            : !shared.Contains(name) && columns.Where(c => Column(c.ColumnName).Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray() is [var only] ? only : null)).ToArray();
         var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
         answered = asked.Inputs?.Bind(answered) ?? answered;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
         // What stops the value of a total or of a neighbor on a record. That input stays away, so only a formula that comes to it fails.
-        var missing = new Dictionary<(string Input, int Position), string>();
+        var missing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < inputs.Length; ++i)
         {
             foreach (var (name, value) in groups[order[i]]!.Names) inputs[i][name] = value;
             for (int t = 0; t < totals.Length; ++t)
-                if (failed.TryGetValue(totals[t], out var error) || !Read(groups[order[i]]!.Values[t], formulas[totals[t][1..]].ResultKind, out object? value, out error)) missing.Add((totals[t], i), error);
+                if (failed.TryGetValue(totals[t], out var error) || !Read(groups[order[i]]!.Values[t], formulas[totals[t][1..]].ResultKind, out object? value, out error)) missing.Add(At(totals[t], i), error);
                 else inputs[i][totals[t]] = value;
         }
         foreach (var level in targets.GroupBy(t => t.Level))
@@ -238,7 +241,7 @@ internal sealed partial class PrintOrderedFormats
                 for (int i = 0; i < inputs.Length; ++i)
                 {
                     inputs[i].Remove(name);
-                    missing.Remove((name, i));
+                    missing.Remove(At(name, i));
                 }
 
             // Null beside the first and the last record.
@@ -252,7 +255,7 @@ internal sealed partial class PrintOrderedFormats
                 {
                     if (!active.Add(name))
                     {
-                        for (int i = 0; i < inputs.Length; ++i) missing.TryAdd((Input(neighbor), i), $"Circular adjacent-record formula {name}.");
+                        for (int i = 0; i < inputs.Length; ++i) missing.TryAdd(At(Input(neighbor), i), $"Circular adjacent-record formula {name}.");
                         return;
                     }
                     var closure = Close(formula, null);
@@ -261,7 +264,7 @@ internal sealed partial class PrintOrderedFormats
                     foreach (var (pos, answers) in Evaluate([new(name, formula)], Enumerable.Range(0, order.Length)).ToArray())
                     {
                         var answer = answers[name];
-                        if (answer.Error != null) missing.TryAdd((name, pos), Missing(closure, pos) ?? $"{name}: {answer.Error}");
+                        if (answer.Error != null) missing.TryAdd(At(name, pos), Missing(closure, pos) ?? $"{name}: {answer.Error}");
                         else inputs[pos][name] = Typed(answer, kind);
                     }
                     active.Remove(name);
@@ -281,7 +284,7 @@ internal sealed partial class PrintOrderedFormats
                 {
                     int other = i + step;
                     var value = other >= 0 && other < inputs.Length ? inputs[other].GetValueOrDefault(name) is var own && Null(own) ? converted : own : null;
-                    if (missing.TryGetValue((name, other), out var stopped)) missing[(Input(neighbor), i)] = stopped;
+                    if (missing.TryGetValue(At(name, other), out var stopped)) missing[At(Input(neighbor), i)] = stopped;
                     else inputs[i][Input(neighbor)] = nullCheck ? Null(value) : value;
                 }
                 resolved.Add(neighbor);
@@ -290,14 +293,15 @@ internal sealed partial class PrintOrderedFormats
         return result;
 
         static bool Null(object? value) => value is null or JsonElement { ValueKind: JsonValueKind.Null };
+        static string At(string input, int position) => position.ToString(CultureInfo.InvariantCulture) + " " + input;
         static string Input(FormulaEngine.AdjacentField neighbor) => "\u0001" + neighbor.Operation + ":" + neighbor.Name;
 
         string? Missing(Closure reads, int pos) =>
-            reads.Totals.Concat(reads.Neighbors.Select(Input)).Select(input => missing.GetValueOrDefault((input, pos))).FirstOrDefault(m => m != null);
+            reads.Totals.Concat(reads.Neighbors.Select(Input)).Select(input => missing.GetValueOrDefault(At(input, pos))).FirstOrDefault(m => m != null);
 
         void Warn(Target target, string problem)
         {
-            string warning = $"{target.Title}: {problem.TrimEnd('.')}. Print preview uses the stored setting.";
+            string warning = $"{target.Title}: {problem.TrimEnd('.')}. {(target.Neighbor ? "The formula reads no value there." : "Print preview uses the stored setting.")}";
             lock (warnings)
                 if (!warnings.Contains(warning) && !warnings.Any(w => w.StartsWith(target.Title + ": ", StringComparison.Ordinal))) warnings.Add(warning);
         }
@@ -350,7 +354,8 @@ internal sealed partial class PrintOrderedFormats
                 // Only a picture's presence can be used by a format formula.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
-            foreach (var (column, name) in aliases) fields[name] = fields[column.ColumnName];
+            foreach (var (name, column) in renamed)
+                if (column != null) fields[name] = fields[column.ColumnName];
             var raw = JsonSerializer.SerializeToElement(fields);
             return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);

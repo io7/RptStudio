@@ -164,14 +164,16 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 
-    // The rows have the name of the table, and the formula has the alias.
+    // The rows have the name of the table, and the formula has the alias or no table.
     [Theory]
+    [InlineData("NextIsNull({Sign})", true, false)]
+    [InlineData("{Sign} = \"CC\" And Previous({Sign}) = \"AA\"", true, false)]
     [InlineData("NextIsNull({Orders.Sign})", true, false)]
     [InlineData("{Orders.Sign} = \"CC\" And Previous({Orders.Sign}) = \"AA\"", true, false)]
     [InlineData("{Orders.Sign} = Previous({Orders.Sign})", true, true)]
     public async Task ASuppressionReadsTheNeighborOfAnAliasedField(string suppress, bool first, bool second)
     {
-        var print = await Print(true, false, physical: true, suppress: suppress);
+        var print = await Print(true, false, physical: true, otherSign: "Other", suppress: suppress);
         string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
         Assert.Equal((first, second), (text.Contains("12,34", StringComparison.Ordinal), text.Contains("56,78", StringComparison.Ordinal)));
         Assert.Empty(print.Warnings);
@@ -192,9 +194,11 @@ public sealed class QualifiedCurrencyTests
             new("CurrencySymbol", Formula: basic ? "Formula = {orders.sign}" : "{Orders." + sign + "}", Syntax: basic ? "Basic" : "Crystal")
         ]));
         if (suppress != null)
-            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: 2), [new("SectionSuppress", Formula: suppress, Syntax: "Crystal")]));
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: 2), [new("SectionSuppress", Formula: suppress.Replace("{Sign}", "{Orders.Sign}", StringComparison.Ordinal), Syntax: "Crystal")]));
         var layout = ReportDocument.OpenForPrint(bytes);
         // An imported format can contain references the authoring UI would reject.
+        if (suppress?.Contains("{Sign}", StringComparison.Ordinal) == true)
+            layout = layout with { Sections = layout.Sections.Select((s, i) => i == 2 ? s with { StoredFormatRules = s.StoredFormatRules!.Select(r => r with { Formula = suppress }).ToArray() } : s).ToArray() };
         if (imported != null)
         {
             var cost = layout.Sections[2].Objects.Single() with
