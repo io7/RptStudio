@@ -1028,6 +1028,16 @@ test('revert invalidates stale undo and edit messages', async t => {
   assert.equal(doc.change(patch,previous),undefined);
   assert.equal(Object.keys(doc.edits.labels).length,0);
 });
+test('undo gives an OLE object its stored bytes again, also when another edit has written its new size', async t => {
+  const {doc} = await fixture(t, path.resolve(__dirname,'../../../tests/fixtures/OleObjects.rpt'));
+  const original = await doc.previewBytes(), object = doc.layout.sections.flatMap(s => s.objects).find(o => o.name === 'Budget');
+  const {left, top} = object.bounds;
+  const small = doc.change([{group:'bounds',id:object.id,value:{left,top,width:1000,height:777}}],doc.epoch);
+  const text = await doc.insert({kind:'Text', name:'Note', scope:'', section:0, bounds:{left:360, top:4000, width:2000, height:300}, text:'Note'},doc.epoch);
+  assert.equal(doc.layout.sections.flatMap(s => s.objects).find(o => o.name === 'Budget').bounds.width,1000);
+  await text.undo(); small.undo();
+  assert.ok(original.equals(await doc.previewBytes()));
+});
 test('the path of a report that another editor replaces is not used', async t => {
   const {uri} = await fixture(t);
   const file = await fs.realpath(uri.fsPath), link = path.join(path.dirname(file),'link.rpt'), old = 'C:\\$Extend\\$Deleted\\0015';

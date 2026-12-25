@@ -96,16 +96,23 @@ internal sealed class NativePictureFormat
             !rec.Data.AsSpan(16).ContainsAnyExcept((byte)0));
     }
 
-    // The scale of an OLE object is its size divided by the extent of its presentation, so it follows the size in proportion.
+    // The scale of an OLE object is its size divided by the extent of the presentation that it shows. Crystal cuts some scales
+    // off where it rounds others. That difference stays, so a return to a size returns its scale. When no stored extent fits,
+    // the scale follows the size in proportion. A return can then be a few units off, because each scale is rounded.
     internal static void ResizeObject(ReportDefinitionPart part, ControlRecord control, byte[] payload, ObjectBounds after)
     {
         if (control.Embedding is not int slot || part.Pictures.GetValueOrDefault(slot)?.IsOle != true ||
             !FindScale(part, control, out var rec) || rec == null) return;
+        var shown = part.Pictures[slot].Ole?.Extents;
+        while (shown != null && !(Along(shown.Width, 8).Matches(control.Bounds.Width) && Along(shown.Height, 12).Matches(control.Bounds.Height))) shown = shown.Next;
+        Axis Along(int extent, int at) => new(extent * 1440m / 2540, rec.ReadInt32BE(at)); // In 0.01 mm
         void ResizeAxis(int at, int previous, int next)
         {
             int scale = rec.ReadInt32BE(at);
             if (scale <= 0 || previous <= 0 || next <= 0 || next == previous) return;
-            decimal changed = decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero);
+            var natural = shown == null ? null : Along(at == 8 ? shown.Width : shown.Height, at);
+            decimal changed = natural != null ? (decimal)scale + natural.ScaleFor(next) - natural.ScaleFor(previous)
+                : decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero);
             BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(rec.StreamOffset + 8 + at), (int)Math.Clamp(changed, 1, int.MaxValue) ^ 0x09090909);
         }
         ResizeAxis(8, control.Bounds.Width, after.Width);
