@@ -76,14 +76,13 @@ internal static partial class ConvertedSelection
     /// <summary>A selection without the comments and semicolons that can end it, so that more can follow.</summary>
     internal static string Operand(string selection) => FormulaCalls.WithoutComments(selection, false).Trim(';', ' ', '\t', '\r', '\n');
 
-    /// <summary>Whether the report engine surely has every function in a condition. One that it lacks would stop the whole report.</summary>
-    internal static bool Knows(ReportDefinition report, string condition) => Expression(report, condition) is var expression && expression != Untranslated &&
-        Name().Matches(expression).All(m => !m.Groups[1].Success || Known.Contains(m.Groups[1].Value) || m.Groups[1].Value.ToLowerInvariant() is
-            "sum" or "count" or "countdistinct" or "avg" or "max" or "min" or "first" or "last" or "dateserial" or "today" or "now");
+    /// <summary>Whether the report engine can calculate the condition of a suppression, with the formulas in it. One that it cannot compile would stop the whole report.</summary>
+    internal static bool Knows(ReportDefinition report, string condition) =>
+        Expression(report, condition) != Untranslated && Unknown(report, condition, formulas: true, suppression: true) == null;
 
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
-    private static string? Unknown(ReportDefinition report, string selection, bool formulas)
+    private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool suppression = false)
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
         var expressions = new List<string> { Expression(report, selection) };
@@ -101,23 +100,25 @@ internal static partial class ConvertedSelection
                 }
         bool calls = false;
         foreach (string expression in expressions)
-            foreach (Match name in Name().Matches(expression).Where(m => m.Groups[1].Success && !Known.Contains(m.Groups[1].Value)))
+            foreach (Match name in Name().Matches(expression).Where(m => m.Groups[1].Success && !Known.Contains(m.Groups[1].Value) &&
+                !(suppression && m.Groups[1].Value.ToLowerInvariant() is "sum" or "count" or "countdistinct" or "avg" or "max" or "min")))
                 if (name.Groups[2].Success) calls = true;
                 else return $"{name.Groups[1].Value} is not known there.";
-        return calls ? Compile(report, selection, read.Values) : null;
+        return calls ? Compile(report, selection, read.Values, suppression) : null;
     }
 
     // The report engine looks a function up by its name and the types of its arguments, so let it compile the selection.
-    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas)
+    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool suppression)
     {
         var detail = new Section { Type = SectionType.Details, HeightTwips = 240 };
         if (report.Fields.OfType<DatabaseField>().FirstOrDefault() is { } field)
             detail.Objects.Add(new FieldObject { Name = "Selected", FieldName = field.TableName.Length == 0 ? field.ColumnName : field.TableName + "." + field.ColumnName, Bounds = new(0, 0, 1200, 240) });
+        if (suppression) detail.Objects.Add(new TextObject { Name = "Hidden", Text = "Hidden", Bounds = new(1400, 0, 1200, 240), SuppressFormula = selection });
         var model = new ReportDefinition
         {
             Page = report.Page, DataSources = report.DataSources, Language = report.Language, ConvertDatabaseNulls = report.ConvertDatabaseNulls,
             ConvertOtherNulls = report.ConvertOtherNulls, CaseInsensitiveStrings = report.CaseInsensitiveStrings,
-            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. formulas], Sections = [detail], RecordSelectionFormula = selection
+            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. formulas], Sections = [detail], RecordSelectionFormula = suppression ? null : selection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));

@@ -394,6 +394,26 @@ fn null_propagation() {
     assert_eq!(run_ctx(r#""a" & {t.x}"#, &ctx), Ok(Value::Null));
 }
 
+#[test]
+fn a_null_condition_takes_no_branch() {
+    let ctx = MapContext::default().with_field(RefKind::Field, "t.x", Value::Null);
+    for (text, value) in [
+        ("If IsNumeric({t.x}) Then 1 Else 2", Value::Null),
+        ("If IsNumeric({t.x}) Then 1 Else If 1 = 1 Then 2", Value::Number(2.0)),
+        // The null of an inner condition says nothing about the outer one.
+        (
+            "If (If IsNumeric({t.x}) Then 1 Else 2) = 2 Then 3 Else 4",
+            Value::Number(4.0),
+        ),
+        (
+            "If 1 = 1 And (If IsNumeric({t.x}) Then 1 Else 2) = 2 Then 3 Else 4",
+            Value::Number(4.0),
+        ),
+    ] {
+        assert_eq!(run_ctx(text, &ctx), Ok(value), "{text}");
+    }
+}
+
 // ---- failure modes ----
 
 #[test]

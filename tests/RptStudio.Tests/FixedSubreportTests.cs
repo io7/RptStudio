@@ -177,9 +177,13 @@ public sealed class FixedSubreportTests
             return Format(child, "Mark", property, result);
         });
         report = Format(report, "DetName", "Suppress", "{customer.name} = \"M2\"");
-        if (shares) Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+        if (shares) LeavesOut((await PrintedReport.RenderAsync(report, Data(6))).Warnings, "@Mark.Suppress", "DetName.Suppress");
         else Assert.Equal(["Customer", "M1", "Customer"], await Words(report, 6));
     }
+
+    // The formula of the picture has a warning, and so has the one that reads its variable.
+    private static void LeavesOut(IEnumerable<string> warnings, string cut, string reader) =>
+        Assert.Collection(warnings, w => Assert.Contains(cut, w, StringComparison.Ordinal), w => Assert.StartsWith($"Print variables: {reader} (", w, StringComparison.Ordinal));
 
     // The picture would set one variable and only read the other, which the main report keeps on its own.
     [Fact]
@@ -203,7 +207,7 @@ public sealed class FixedSubreportTests
         report = Suppress(report, "Total", "Shared NumberVar total; total > 5");
         report = Suppress(report, "DetName", "Shared NumberVar rate; rate := 1; {customer.name} = \"M2\"");
         var printed = await PrintedReport.RenderAsync(report, Data(6));
-        Assert.Contains("@Mark.Suppress", Assert.Single(printed.Warnings));
+        LeavesOut(printed.Warnings, "@Mark.Suppress", "Total.Suppress");
         using var pdf = PdfDocument.Open(printed.Pdf);
         var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
         Assert.Contains("M1", words);
@@ -250,7 +254,7 @@ public sealed class FixedSubreportTests
             return Namesake(Rule(child, "Text", "Hyperlink", "{@Writer}"), "Text", "Mark");
         });
         report = Rule(report, "DetName", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n > 99");
-        Assert.Contains("@Mark.Hyperlink", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+        LeavesOut((await PrintedReport.RenderAsync(report, Data(6))).Warnings, "@Mark.Hyperlink", "DetName.Suppress");
     }
 
     // The header prints its picture. The one with the same name and place in Details is cut, and would set a variable.
@@ -265,7 +269,7 @@ public sealed class FixedSubreportTests
             return Namesake(child, "Cut", "Mark");
         });
         report = Rule(report, "DetName", "Suppress", "WhilePrintingRecords; Shared NumberVar n; n > 99");
-        Assert.Contains("@Mark.Suppress", Assert.Single((await PrintedReport.RenderAsync(report, Data(6))).Warnings));
+        LeavesOut((await PrintedReport.RenderAsync(report, Data(6))).Warnings, "@Mark.Suppress", "DetName.Suppress");
     }
 
     // A box that reaches past the subreport has the child converted again, at its full width.

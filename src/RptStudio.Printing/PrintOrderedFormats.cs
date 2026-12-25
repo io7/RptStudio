@@ -155,6 +155,14 @@ internal sealed partial class PrintOrderedFormats
     {
         if (data.Rows.Count == 0) return data;
         var failed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // A formula with the name of a group that the report does not have has no value. The others still have theirs.
+        var targets = this.targets;
+        foreach (var name in targets.SelectMany(t => t.Reads.Names).Distinct().Where(name => PrintGroupNames.Matching(name, report).Length != 1).ToArray())
+        {
+            foreach (var target in targets.Where(t => !t.Native && t.Reads.Names.Contains(name))) Warn(target, $"GroupName needs one report group matching {{{name.Name}}}.");
+            targets = targets.Where(t => !t.Reads.Names.Contains(name)).ToList();
+        }
+        if (targets.Count == 0) return data;
         var names = targets.SelectMany(t => t.Reads.Names).Distinct().ToArray();
         var totals = targets.SelectMany(t => t.Reads.Totals).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         SelectionProbe.GroupRow?[] groups;

@@ -968,13 +968,25 @@ internal static class PrintConditionalFormats
             ReportFormula Parts(ReportFormula source)
             {
                 source = ordered.Written(source);
-                // Previous and Next take the value of another record.
-                var neighbors = !source.Text.Contains("previous", StringComparison.OrdinalIgnoreCase) && !source.Text.Contains("next", StringComparison.OrdinalIgnoreCase) ? []
-                    : FormulaEngine.CheckFormulas([source], layout.Inputs?.Types, layout.Functions)[0].Adjacent.Select(n => n.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, _ => null, field =>
+                return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, Neighbor, field => Part(field[1..^1].Trim(), neighbor: false, source.DefaultValuesForNulls)) };
+
+                // Previous and Next take the value of another record, and only a field. A conversion stands outside the call.
+                // IsNull finds a null that has a default value elsewhere in the formula.
+                string? Neighbor(FormulaCalls.Call call)
                 {
-                    string name = field[1..^1].Trim();
-                    bool neighbor = neighbors.Contains(name), nulls = source.DefaultValuesForNulls;
+                    string operation = call.Name.ToLowerInvariant();
+                    if (operation is not ("previous" or "next" or "previousvalue" or "nextvalue" or "previousisnull" or "nextisnull" or "isnull") ||
+                        call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } name) return null;
+                    bool neighbor = operation != "isnull";
+                    if (Part(name, neighbor, source.DefaultValuesForNulls && !operation.EndsWith("isnull", StringComparison.Ordinal)) is not { } part) return neighbor ? call.Text : null;
+                    int bracket = part.IndexOf('(');
+                    if (bracket < 0) return $"{call.Name}({part})";
+                    string column = part[(bracket + 1)..^1];
+                    return operation.EndsWith("isnull", StringComparison.Ordinal) ? $"{call.Name}({column})" : $"{part[..bracket]}({call.Name}({column}))";
+                }
+
+                string? Part(string name, bool neighbor, bool nulls)
+                {
                     var (level, place) = At(site, neighbor);
                     if (parts.TryGetValue((name.ToUpperInvariant(), level, place, nulls), out var known)) return known;
                     if (!name.StartsWith('@') || PrintedTotals.Is(layout, name) || !layout.Formulas.TryGetValue(name[1..], out var called)) return null;
@@ -996,7 +1008,7 @@ internal static class PrintConditionalFormats
                     answerColumns.Add((new(site + " " + column, nulls && !called.DefaultValuesForNulls ? new("{" + name + "}") { DefaultValuesForNulls = true } : called), site, "", column, neighbor));
                     // The column has no currency and no type of a date.
                     return parts[(name.ToUpperInvariant(), level, place, nulls)] = kind switch { 2 => $"CCur({{{column}}})", 4 => $"CDate({{{column}}})", 5 => $"CTime({{{column}}})", _ => "{" + column + "}" };
-                }) };
+                }
             }
         }
 
@@ -1421,7 +1433,11 @@ internal static class PrintConditionalFormats
                     foreach (var (key, answer) in answers)
                     {
                         NoteError(row, offset + r + 1, key, answer);
-                        if (answer.Error == null) evaluatedOnce.Add(key);
+                        if (answer.Error == null)
+                        {
+                            // A null field gives no answer, and no reason for a message.
+                            if (answer.Default || answer.Value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) evaluatedOnce.Add(key);
+                        }
                         else if (!answer.NativeError) unanswered.TryAdd(key, answer.Error);
                     }
                     comparedSuppression.RemoveWhere(key => answers.GetValueOrDefault(key) is null or { Error: not null, NativeError: false });
@@ -1432,8 +1448,9 @@ internal static class PrintConditionalFormats
         }
 
         rendererSuppression.ExceptWith(comparedSuppression);
-        // The report engine can still decide a suppression. Nothing else gives the others a value.
-        foreach (var (key, problem) in unanswered.Where(u => !evaluatedOnce.Contains(u.Key) && ruleSites[u.Key].Rule.Property != "Suppress" && (byKey.ContainsKey(u.Key) && !sectionTargets.Any(t => t.Key == u.Key) || ruleSites[u.Key].Rule.Property == "SectionBackColor")))
+        // The report engine can still decide a suppression, and a link has its own messages. Nothing else gives the others a value.
+        bool ReadsPage(string key) => !mainReport && FormulaDependencies.UsesPage(IncludingCalls(FormulaEngine.CheckFormulas([ruleSites[key].Rule.Expression], functions: layout.Functions)[0]));
+        foreach (var (key, problem) in unanswered.Where(u => (!evaluatedOnce.Contains(u.Key) || ReadsPage(u.Key)) && ruleSites[u.Key].Rule.Property is not ("Suppress" or "Hyperlink") && (byKey.ContainsKey(u.Key) && !sectionTargets.Any(t => t.Key == u.Key) || ruleSites[u.Key].Rule.Property == "SectionBackColor")))
             plan.Warnings.Add($"{Title(key, ruleSites[key].Rule.Formula)}: {problem.TrimEnd('.')}. Print preview uses the stored setting.");
         // Preserve the converter's own print-time handling if no row supplied a usable result.
         objectColumns.RemoveAll(column => !resolved.Contains(column.Key));

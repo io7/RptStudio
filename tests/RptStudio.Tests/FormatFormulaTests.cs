@@ -476,6 +476,7 @@ public sealed class FormatFormulaTests
     [InlineData("total", "If CurrentFieldValue > 25 And PageNumber = 1 Then crRed Else crBlack")]
     [InlineData("region", "If {@FirstPage} Then crRed Else crBlack")]
     [InlineData("region", "If PageNumber = 1 Then crRed Else crBlack")]
+    [InlineData("region", "WhilePrintingRecords; NumberVar c; If c Mod 2 = 0 Then crRed Else crBlack")]
     public async Task AConditionOnAFieldThatCanGrowLeavesTheOtherFormulasAlone(string on, string rule)
     {
         var doc = Open(Grouped.Value.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
@@ -489,6 +490,22 @@ public sealed class FormatFormulaTests
         string warning = Assert.Single(print.Warnings);
         Assert.Contains(mark.Name + ".FontColor", warning);
         Assert.Contains(rule, warning);
+    }
+
+    // The counter has other values without the condition that counts too, so it has a message. The text prints on every page.
+    [Theory]
+    [InlineData("FontColor", "WhilePrintingRecords; NumberVar c; c := c + 1; If c > 2 Then crRed Else crBlack", "Print preview uses the stored setting.")]
+    [InlineData("Suppress", "WhilePrintingRecords; NumberVar c; c := c + 1; c > 2", "Print preview prints without this formula.")]
+    public async Task AFormulaThatNeedsAConditionWithoutAValueIsNamed(string property, string rule, string then)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Place(Place(doc, "Details", "CountField", "@Count", "Formula", 1500), "Details", "Mark", "ledger.region", null, 4000);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        var print = await Print(Format(Open(doc.SetObjectFormat(new(new("", at), [new("CanGrow", "true")]))), "Mark", property, rule));
+        Assert.Collection(print.Warnings, w => Assert.StartsWith($"Print variables: Mark.{property} (", w), w => Assert.Equal($"Print variables: @Count: It needs Mark.{property}.", w));
+        Assert.EndsWith(then, print.Warnings[0]);
+        // The group header has the name too.
+        Assert.Equal(3, PrintedReport.ReadPage(print.Pdf, 1).Text.Split("South").Length - 1);
     }
 
     // The South has 35 of 92. The other regions are not printed, but the percentage of the report counts them.
@@ -530,6 +547,16 @@ public sealed class FormatFormulaTests
         Assert.Empty(warnings);
     }
 
+    // The report has no group on the amount, so this condition has no value. The others still have theirs.
+    [Fact]
+    public async Task AConditionWithTheNameOfAnotherGroupLeavesTheOthersAlone()
+    {
+        var doc = Place(Marked(Grouped.Value, "Details", "{@Total} > 25"), "Details", "Lost", "ledger.region", null, 0);
+        var print = await Print(Format(doc, "Lost", "FontColor", "If GroupName({ledger.amount}) = \"5\" And {@Twice} > Average({ledger.id}) Then crRed Else crBlack"));
+        Same("4 5 1 2", print.Pdf);
+        Assert.StartsWith("Lost.FontColor (", Assert.Single(print.Warnings));
+    }
+
     // A condition that reads the printed order itself and names a formula too.
     [Theory]
     [InlineData("Previous({ledger.id}) > 3 And {@Twice} < 8", "1")]
@@ -565,23 +592,39 @@ public sealed class FormatFormulaTests
     [InlineData("Report footer", "Previous({@Twice}) = 4", "3")]
     [InlineData("Details", "Previous({@Total}) = 35", "2 3")]
     [InlineData("Report footer", "Previous({@Total}) = 35", "3")]
+    [InlineData("Details", "{@Twice} > Previous({@Twice})", "5 2 3")]
+    [InlineData("Report footer", "{@Twice} > Previous({@Twice})", "3")]
+    [InlineData("Details", "{@Total} <> Previous({@Total})", "4 1 3")]
+    [InlineData("Report footer", "{@Total} < Previous ( {@Total} )", "3")]
+    [InlineData("Details", "Previous({@Money}) = 35 And {@Money} > 0", "2 3")]
+    [InlineData("Details", "Next({@Money}) = {@Money}", "4 1")]
+    [InlineData("Details", "PreviousIsNull({@Money}) And {@Money} = 7", "6")]
+    [InlineData("Details", "Previous({@Day}) = Date(2026, 2, 5)", "2 3")]
+    [InlineData("Details", "Previous({@Clock}) = Time(9, 0, 0)", "2 3")]
+    [InlineData("Details", "{@Money} = 35 And Previous({@Money}) = 35", "2")]
     public async Task ANeighborHasTheValueOfItsOwnRecord(string section, string condition, string marked)
     {
-        var print = await Print(Marked(Grouped.Value, section, "PageNumber > 0 And Count({ledger.id}) = 6 And " + condition));
+        var doc = Open(Grouped.Value.SetScript(new("", "Money", "Crystal", "Currency", "CCur({@Total})")));
+        doc = Open(doc.SetScript(new("", "Day", "Crystal", "Date", "Date(2026, 1, 1) + {@Total}")));
+        doc = Open(doc.SetScript(new("", "Clock", "Crystal", "Time", "If {@Total} > 30 Then Time(9, 0, 0) Else Time(8, 0, 0)")));
+        var print = await Print(Marked(doc, section, "PageNumber > 0 And Count({ledger.id}) = 6 And " + condition));
         Same(marked, print.Pdf);
         Assert.Empty(print.Warnings);
     }
 
     // The condition decides what a null counts as, not the formula that it reads.
     [Theory]
-    [InlineData(true, "2")]
-    [InlineData(false, "")]
-    public async Task ANullFormulaCountsAsZeroForAConditionWithThatSetting(bool defaults, string marked)
+    [InlineData(true, "{@Amount} = 0", "2")]
+    [InlineData(false, "{@Amount} = 0", "")]
+    [InlineData(true, "IsNull({@Amount})", "2")]
+    [InlineData(false, "IsNull({@Amount})", "2")]
+    [InlineData(true, "(IsNull({@Amount}) Or {@Amount} = 5)", "1 2")]
+    public async Task ANullFormulaCountsAsZeroForAConditionWithThatSetting(bool defaults, string condition, string marked)
     {
         var doc = Open(ReportDocument.CreateFromTable("t", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
         doc = Place(Open(doc.SetScript(new("", "Amount", "Crystal", "Number", "{t.amount}"))), "Details", "Id", "t.id", null, 0);
         int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Id").FormatIndex!.Value;
-        doc = Open(doc.SetObjectFormat(new(new("", at), [new("FontColor", Formula: "If PageNumber = 1 And {@Amount} = 0 Then crRed Else crBlack", Syntax: "Crystal") { DefaultValuesForNulls = defaults }])));
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("FontColor", Formula: "If PageNumber = 1 And " + condition + " Then crRed Else crBlack", Syntax: "Crystal") { DefaultValuesForNulls = defaults }])));
         var rows = new[] { 5, (int?)null }.Select((a, i) => new Dictionary<string, object?> { ["t.id"] = i + 1, ["t.amount"] = a });
         var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
         using var pdf = PdfDocument.Open(print.Pdf);
@@ -618,6 +661,7 @@ public sealed class FormatFormulaTests
     [Theory]
     [InlineData("Group header 0", "PageNumber > 0 And {@Place} = 2", "1")]
     [InlineData("Group header 1", "PageNumber > 0 And {@Place} = 2", "4")]
+    [InlineData("Group header 0", "PageNumber > 0 And {@Place} = 2 And Previous({@Place}) > 0", "1")]
     [InlineData("Group footer 0", "PageNumber > 0 And {@Place} = 2", "3")]
     [InlineData("Report footer", "PageNumber > 0 And {@Before} = 2", "3")]
     public async Task APartOfAConditionHasTheGroupAndTheRecordOfItsSection(string section, string condition, string marked)
@@ -640,6 +684,7 @@ public sealed class FormatFormulaTests
     [Theory]
     [InlineData("PageNumber = 1")]
     [InlineData("WhilePrintingRecords; PageNumber = 1 And {ledger.id} > 2")]
+    [InlineData("{ledger.id} <> 6 And PageNumber = 1")]
     public async Task AConditionOnThePageInASubreportGivesAWarning(string condition)
     {
         foreach (var (property, yes, no) in Properties.Where(p => p.Property != "Suppress"))
@@ -651,12 +696,27 @@ public sealed class FormatFormulaTests
         }
     }
 
+    [Theory]
+    [InlineData("Hide", "")]
+    [InlineData("Show", "Heading")]
+    public async Task ASuppressionReadsTheCountOfNoRecordsAndAnAnswer(string mode, string text)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Parameter(Open(doc.InsertControl(new("", Section(doc, "Report header"), "Text", "Heading", new(0, 0, 1900, 240)) { Text = "Heading" })), new() { Name = "Mode", Type = "String" });
+        doc = Select(Format(doc, "Heading", "Suppress", "Count({ledger.id}) = 0 And {?Mode} = \"Hide\""), "{ledger.id} > 100");
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Ledger, parameters = new { Mode = mode } }));
+        Assert.Equal(text, PrintedReport.ReadPage(print.Pdf, 1).Text.Trim());
+        Assert.Empty(print.Warnings);
+    }
+
     // The heading of an empty report or subreport hides, and the one that says so prints.
     [Theory]
     [InlineData("Report header", "")]
     [InlineData("Report footer", "")]
     [InlineData("Report footer", " And CurrentDate > Date(2000, 1, 1)")]
     [InlineData("Report header", "; // none; no heading")]
+    [InlineData("Report header", " And Left(\"Stop\", 1) = \"S\" And Right(\"Stop\", 1) = \"p\"")]
+    [InlineData("Report header", " And Mid(\"Stop\", 2, 1) = \"t\" And InStr(\"Stop\", \"o\") = 3")]
     public async Task ASuppressionReadsTheCountOfNoRecords(string section, string more)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));

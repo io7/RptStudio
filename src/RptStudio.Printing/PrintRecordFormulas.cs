@@ -84,7 +84,11 @@ internal static class PrintRecordFormulas
             // A record can bring its own answer to a parameter, and the selection reads that one.
             var compared = names.Compared.Where(name => "@" + name != selectionField).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var answered = tables.SelectMany(t => t.Columns.Cast<DataColumn>()).Select(c => c.ColumnName).Where(name => name.StartsWith('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var headings = scripts.Where(name => "@" + name != selectionField && layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.IsHeading(formula, layout, answered))
+            // Details and the groups print once without a record, and their formulas are blank there.
+            bool Prints(Section section) => section.Type is not (SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter);
+            var withRecords = report.Sections.Where(s => !Prints(s)).SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName.TrimStart('@'))
+                .Concat(PrintDivisions.InText(report, layout).Where(p => !Prints(p.Section)).Select(p => p.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var headings = scripts.Where(name => "@" + name != selectionField && !withRecords.Contains(name) && layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.IsHeading(formula, layout, answered))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: compared, headings: headings);
         }

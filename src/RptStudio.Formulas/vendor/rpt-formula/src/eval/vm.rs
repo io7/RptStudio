@@ -429,6 +429,7 @@ impl Compiler {
         let over_null = self.emit(Op::Jump(0));
         let null_at = self.here();
         self.emit(Op::Push(Value::Null));
+        let after_null = self.emit(Op::Jump(0));
         // Bodies: taken branches pop the guard, then jump to end.
         let mut body_ends: Vec<usize> = Vec::new();
         let mut body_starts: Vec<usize> = Vec::new();
@@ -441,6 +442,7 @@ impl Compiler {
         let end = self.here();
         self.patch(gj, null_at);
         self.patch(over_null, end);
+        self.patch(after_null, end);
         for (i, (cj, _)) in then_jumps.iter().enumerate() {
             self.patch(*cj, body_starts[i]);
         }

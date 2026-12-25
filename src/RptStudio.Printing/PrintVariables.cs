@@ -242,11 +242,14 @@ internal sealed partial class PrintVariables
     private static bool ReadsCurrency(Formula f) => WithoutTotals(f) && (f.Check.Calls.Contains("ccur") || f.Check.References.Any(r => r.Name.StartsWith('@')
         ? f.Scope.Layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2 : f.Scope.Layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2));
 
-    // Why a formula leaves the print pass on its own. The report engine still decides a Suppress formula.
+    // The name of a formula in a message. An object can have another name inside the print.
+    private static string Name(Formula formula) => formula.Condition is { Title: { Length: > 0 } title } ? title[..title.IndexOf(" (", StringComparison.Ordinal)] : "@" + formula.Name;
+
+    // Why a formula leaves the print pass on its own. The report engine no longer has one of the first three.
     private static string LeftOut(Formula formula, string reason)
     {
         if (formula.Condition is { Title: { Length: > 0 } title, Property: var property })
-            return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property == "Suppress" ? "" : " Print preview uses the stored setting.")}";
+            return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property is "Suppress" or "SuppressDuplicate" or "DropShadow" ? " Print preview prints without this formula." : " Print preview uses the stored setting.")}";
         if (JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
             return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
         return JoinsForCurrency(formula) || PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name) ? $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}"
@@ -358,11 +361,14 @@ internal sealed partial class PrintVariables
             // share its variables, evaluation order or printed value. The rest of the report keeps its values.
             var blocked = participants.Where(f => f.CallError != null).ToList();
             foreach (var formula in blocked) warnings.Add("Print variables: " + formula.CallError);
+            var refusedHere = blocked.Where(f => refused.ContainsKey(Key(f))).ToHashSet();
             for (int i = 0; i < blocked.Count; i++)
-                foreach (var other in participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray())
+                foreach (var other in participants.Where(other => !blocked.Contains(other) && Needs(other, blocked[i])).ToArray())
                 {
                     blocked.Add(other);
-                    if (JoinsAlone(other)) warnings.Add("Print variables: " + LeftOut(other, $"It needs @{blocked[i].Name}."));
+                    if (refusedHere.Contains(blocked[i])) refusedHere.Add(other);
+                    else if (!JoinsAlone(other)) continue;
+                    warnings.Add("Print variables: " + LeftOut(other, $"It needs {Name(blocked[i])}."));
                 }
             participants.ExceptWith(blocked);
             if (participants.Count == 0) return null;
@@ -533,9 +539,10 @@ internal sealed partial class PrintVariables
     private static bool Pure(Formula formula) => !formula.Check.Variables.Any(v => v.Assigned) &&
         !formula.Check.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
 
-    // Two formulas that share a variable, an evaluation order or a printed value give one print result together.
-    private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
-        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameDisplayFormat(a, b));
+    // Whether a formula has another value when the missing one does not run: that one sets a variable of it, comes before
+    // it, or has a part in the same printed value.
+    private static bool Needs(Formula formula, Formula missing) => Variables(missing, assignedOnly: true).Intersect(Variables(formula)).Any() ||
+        formula.Scope == missing.Scope && (Uses(formula, missing) || SameDisplayFormat(formula, missing));
 
     private static bool SameDisplayFormat(Formula a, Formula b) =>
         a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
@@ -707,7 +714,10 @@ internal sealed partial class PrintVariables
         {
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
             foreach (string parameter in earlyParameters)
+            {
+                marking = early.First(f => f.Check.References.Any(r => r.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase)));
                 bindings.Add(parameter, BindInput(sources[0].Scope, fields, ns, doc, parameter));
+            }
             var ordered = sources.OrderBy(f => f.Tab != null).ThenBy(f => f.Condition != null && !f.EmbeddedValue).ToArray();
             var ids = new List<int>();
             foreach (var formula in ordered)
