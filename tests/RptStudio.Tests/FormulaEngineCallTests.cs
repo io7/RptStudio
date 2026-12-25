@@ -205,11 +205,19 @@ public sealed class FormulaEngineCallTests
     [InlineData("5 + (If {@Dated} = 1 Then 2)", "7.00 | 5.00 | 7.00")]
     [InlineData("If {@Dated} = 1 Then Length({Crew.Name}) Else 2.6", "10.00 | 2.60 | 10.00")]
     [InlineData("If {@Dated} = 1 Then Count({Crew.Units}) Else 2.6", "3.00 | 2.60 | 3.00")]
-    public async Task AFormulaReadsThatATextWithPeriodsIsADate(string formula, string expected)
+    [InlineData("If IsDate({Crew.Name}) Then {@Open} Else 0", "2.00 | 0.00 | 5.00")]
+    [InlineData("{@Dated} * {@Open}", "2.00 | 0.00 | 5.00")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "{@Dated} = 1 And Length({Crew.Key}) <= {Crew.Units} + 1.5")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "{@Dated} = 1 And {@Open} > 0")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "5 < {@Long}")]
+    public async Task AFormulaReadsThatATextWithPeriodsIsADate(string formula, string expected, string? selection = null)
     {
         var rows = Rows().Take(3).ToArray();
         foreach (var (row, name) in rows.Zip(["05.03.2026", "x", "2026-03-05"])) row["Crew.Name"] = name;
-        Assert.Equal(expected, await Values(Formula(Open(New.SetScript(new("", "Dated", "Crystal", "Number", "If IsDate({Crew.Name}) Then 1 Else 0"))), "Number", formula), rows));
+        var doc = Open(New.SetScript(new("", "Dated", "Crystal", "Number", "If IsDate({Crew.Name}) Then 1 Else 0")));
+        doc = Open(doc.SetScript(new("", "Long", "Crystal", "Number", "If {@Dated} = 1 Then Length({Crew.Name}) Else 2.6")));
+        doc = Formula(Open(doc.SetScript(new("", "Open", "Crystal", "Number", "If Length({Crew.Key}) <= {Crew.Units} Then 5 Else 2"))), "Number", formula);
+        Assert.Equal(expected, await Values(selection == null ? doc : Select(doc, selection), rows));
     }
 
     [Theory, Culture("en-US")]
@@ -396,6 +404,8 @@ public sealed class FormulaEngineCallTests
     [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", 3, "4.00 | 4.00 | 4.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", null, "5.00 | 5.00 | 5.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", 3, "1.00 | 1.00 | 1.00")]
+    [InlineData("Sqr(Count({Crew.Key}) + 1) * IIf(HasValue({?Least}), {Crew.Units}, 7.5)", null, "15.00 | 15.00 | 15.00")]
+    [InlineData("Sqr(Count({Crew.Key}) + 1) * IIf(HasValue({?Least}), {Crew.Units}, 7.5)", 3, "0.00 |  | 8.00")]
     public async Task AFormulaAsksWhetherAParameterHasAnAnswer(string formula, int? answer, string expected)
     {
         var rows = Rows().Take(3).ToArray();

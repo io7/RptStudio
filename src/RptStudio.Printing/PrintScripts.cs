@@ -208,9 +208,8 @@ internal static partial class PrintScripts
             var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name]) ||
                 f.Syntax != FormulaSyntax.Basic && guards.NeedsBothForms(ReportEngineFormulas.Write(f.FormulaText, scope.Inputs))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // The report engine keeps a formula that asks for a date. One that reads it gets a call, and the answer of the report engine.
-            bool ReadsADate(string name, HashSet<string> seen) => seen.Add(name) && scope.Formulas.TryGetValue(name, out var formula) &&
-                FormulaCalls.Fields(formula.Text, formula.Basic).Any(f => f.StartsWith('@') && scope.Formulas.TryGetValue(f[1..], out var read) &&
-                    (ReportEngineFormulas.AsksForADate(read) && ReportEngineFormulas.Compiles(read) || ReadsADate(f[1..], seen)));
+            bool ReadsADate(ReportFormula formula, HashSet<string> seen) => FormulaCalls.Fields(formula.Text, formula.Basic).Any(f => f.StartsWith('@') && seen.Add(f) &&
+                scope.Formulas.TryGetValue(f[1..], out var read) && (ReportEngineFormulas.AsksForADate(read) && ReportEngineFormulas.Compiles(read) || ReadsADate(read, seen)));
             bool knownSelection = ReportEngineFormulas.KnowsSelection(selection, numbers);
             // The formula engine has the types and the nulls of the author's text. It applies the selections that the report engine
             // would lose as they are written, also where that has a value now.
@@ -270,7 +269,7 @@ internal static partial class PrintScripts
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
-                    else if (unknown.Contains(fields[i].Name) && !ReadsADate(fields[i].Name, new(StringComparer.OrdinalIgnoreCase))) added.Add(fields[i].Name);
+                    else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
                     // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
                     // formula engine writes the text of a number in English only. A null still counts more than a comma.
                     if (checks[i].NumericText && FormulaCulture.Current?.Decimal == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
@@ -286,6 +285,8 @@ internal static partial class PrintScripts
                 // A caller needs every callee's context. Linked parameters are bound for each child invocation.
                 IncludeCallers(interpret);
                 IncludeCallers(added);
+                added.RemoveWhere(name => scope.Formulas.TryGetValue(name, out var formula) &&
+                    (!unknown.Contains(name) && ReportEngineFormulas.AsksForADate(formula) || ReadsADate(formula, new(StringComparer.OrdinalIgnoreCase))));
                 added.ExceptWith(interpret);
                 interpret.UnionWith(added);
                 IncludeCallers(crystalTypes);
@@ -348,7 +349,7 @@ internal static partial class PrintScripts
                         definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains));
                     if (lost && Opened(definition) && PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).All(ForOneRecord) ||
                         !NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
-                        (interpreted || !knownSelection || references.Any(added.Contains)))
+                        (interpreted || (!knownSelection || references.Any(added.Contains)) && !ReadsADate(new(selection), new(StringComparer.OrdinalIgnoreCase))))
                     {
                         bool typed = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
                         string name = typed ? "RptStudioRecordSelection"

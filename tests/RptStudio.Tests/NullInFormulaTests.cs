@@ -326,6 +326,13 @@ public sealed class NullInFormulaTests
     public async Task ANullInAValueThatIsNotReturnedLeavesTheFieldEmpty(string type, string formula) =>
         Assert.Equal("99.50 |  | 99.50", await Values(Formula(Open(New.SetScript(new("", "Less", "Crystal", "Number", "{Crew.Units} - 1"))), type, formula)));
 
+    // Mixed always reads Key alone, and is a column of the record pass. Part always reads Units, and is a call itself.
+    [Theory, Culture("en-US")]
+    [InlineData("If {Crew.Key} = \"K0\" Then Length({Crew.Key}) Else {Crew.Units}", "99.50 | 99.50 | 99.50")]
+    [InlineData("If {Crew.Units} > 0 Then Count({Crew.Key}) Else {Crew.Low}", "99.50 |  | 99.50")]
+    public async Task OnlyWhatAnotherFormulaAlwaysReadsCounts(string other, string expected) => Assert.Equal(expected,
+        await Values(Formula(Open(New.SetScript(new("", "Other", "Crystal", "Number", other))), "String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {@Other}), 2)")));
+
     // The converter does not test what stands after And, and neither does a call. Low is null for Moss.
     [Fact, Culture("en-US")]
     public async Task ANullAfterAndEndsOnlyWhatReadsIt() => Assert.Equal("1.50 | 1.50 | 1.50",
