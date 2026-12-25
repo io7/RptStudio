@@ -145,7 +145,7 @@ internal static partial class FormulaEngine
         /// <summary>The variables and parameters that the formula declares itself, in lower case.</summary>
         public IReadOnlyList<string> Declared { get; init; } = [];
 
-        /// <summary>The type of each parameter of a custom function.</summary>
+        /// <summary>The type of each parameter of a custom function, and 128 more for one that a call can leave out.</summary>
         public IReadOnlyList<int>? ParameterKinds { get; init; }
 
         /// <summary>The first problem that the formula did not have before the edit.</summary>

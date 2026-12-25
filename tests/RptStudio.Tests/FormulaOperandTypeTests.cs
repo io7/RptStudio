@@ -162,6 +162,8 @@ public sealed class FormulaOperandTypeTests
         Assert.NotEmpty(doc.SetScript(Label(doc, "Function (NumberVar n) \"abc\"")));
         doc = Set(Open(doc.SetScript(Label(doc, "// The label (short)\nFunction () \"abc\""))), "Uses", "Label() & \"!\"");
         Assert.NotEmpty(doc.SetScript(Label(doc, "// The label (short)\nFunction (NumberVar n) \"abc\"")));
+        doc = Open(doc.SetScript(Label(doc, "Function (optional NumberVar n := 1) \"abc\"")));
+        Assert.NotEmpty(doc.SetScript(Label(doc, "Function (NumberVar n) \"abc\"")));
     }
 
     // An operand can have a type that RptStudio does not know. A number of days makes a date right.
