@@ -632,7 +632,7 @@ internal static class PrintConditionalFormats
                 value.Value = $"=IIF({condition}, Nothing, {ValueExpression(value)})";
         }
 
-        private static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
+        internal static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
 
         private static void SetStyleElement(XElement style, XNamespace ns, string name, string value)
         {

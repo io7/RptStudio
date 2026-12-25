@@ -167,15 +167,18 @@ public sealed class OleObjectTests
     }
 
     // Crystal cut this scale off: 1441 of 1440 twips is 1001. At 160 twips the same difference would fit the other presentation, 0.7 % wider.
-    [Fact]
-    public void ACutOffScaleDoesNotGoToAnotherPresentation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACutOffScaleDoesNotGoToAnotherPresentation(bool wideFirst)
     {
         static int[] Scale(byte[] file) => TslvReader.ReadAll(NativeReportFixture.Payload(file)).Where(r => r.Tag == 9).SelectMany(r => new[] { r.ReadInt32BE(8), r.ReadInt32BE(12) }).ToArray();
         byte[] original = Resize(Create(("Object", s =>
         {
-            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40)), width: 2540, height: 1270));
-            Add(s, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4, width: 2558, height: 1270));
-        })), 1441, 720);
+            var (first, second) = wideFirst ? ((2558, 2542), (2540, 2540)) : ((2540, 2540), (2558, 2542));
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40)), width: first.Item1, height: first.Item2));
+            Add(s, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4, width: second.Item1, height: second.Item2));
+        })), 1441, 1441);
         original = NativeReportFixture.ReplaceContents(original, "", contents =>
         {
             byte[] payload = ContentsCodec.Decode(contents);
@@ -184,10 +187,10 @@ public sealed class OleObjectTests
             return ContentsCodec.Encode(payload, contents);
         });
         Assert.Equal([1000, 1000], Scale(original));
-        Assert.Equal([111, 1000], Scale(Resize(original, 160, 720)));
+        Assert.Equal([111, 1001], Scale(Resize(original, 160, 1441)));
         // One unit is the rounding, and not another presentation.
-        Assert.Equal([1001, 1000], Scale(Resize(Resize(original, 160, 720), 1441, 720)));
-        Assert.Equal([1000, 1000], Scale(Resize(Resize(original, 2000, 720), 1441, 720)));
+        Assert.Equal([1001, 1001], Scale(Resize(Resize(original, 160, 1441), 1441, 1441)));
+        Assert.Equal([1000, 1000], Scale(Resize(Resize(original, 2000, 1441), 1441, 1441)));
     }
 
     // Only a new size reads the presentations that are not shown.

@@ -182,6 +182,30 @@ public sealed partial class ObjectLookPrintTests
         Assert.Equal(await Places(new("BottomLine", "1")), await Places(Formula("BottomLine", rule) with { Value = stored }));
     }
 
+    // When the selection keeps no record, the section prints without one and has the stored frame.
+    [Theory]
+    [InlineData("Report header")]
+    [InlineData("Report footer")]
+    public async Task AFrameWithoutAPrintedRecordHasItsStoredSettings(string section)
+    {
+        async Task<string> Print(params PropertyEdit[] edits)
+        {
+            var (pdf, warnings) = await PrintFramed(CrewReport.Select(Framed(section, edits), "{sales.amount} < 0"));
+            Assert.Empty(warnings);
+            return Drawn(pdf);
+        }
+        PropertyEdit[] stored = [new("LeftLine", "1"), new("BorderColor", "#FF0000"), new("BackColor", "#FFFF00"), new("DropShadow", "true")];
+        string plain = await Print(), framed = await Print(stored);
+        Assert.NotEqual(plain, framed);
+        foreach (string rule in new[] { "{sales.amount} > 0", "{sales.amount} > 2" })
+        {
+            PropertyEdit[] rules = [Formula("LeftLine", $"If {rule} Then crNoLine Else crDoubleLine"), Formula("BottomLine", $"If {rule} Then crSingleLine Else crNoLine"),
+                Formula("BorderColor", $"If {rule} Then crBlue Else crGreen"), Formula("BackColor", $"If {rule} Then crSilver Else crAqua"), Formula("DropShadow", $"Not ({rule})")];
+            Assert.Equal(plain, await Print(rules));
+            Assert.Equal(framed, await Print([.. rules.Select(r => r with { Value = stored.SingleOrDefault(s => s.Key == r.Key)?.Value })]));
+        }
+    }
+
     [Theory]
     [InlineData("If {sales.amount} > 0 Then crSingleLine Else crNoLine")]
     [InlineData("If PageNumber > 0 Then crSingleLine Else crNoLine")]

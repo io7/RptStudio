@@ -240,7 +240,13 @@ internal sealed class PrintObjectLooks
                 };
                 var style = Child(frame, "Style");
                 if (part == "BorderStyle" && style.Element(ns + "BorderWidth") == null) Child(Child(style, "BorderWidth"), "Default").Value = "1pt";
-                (side == null ? Child(style, part) : Child(Child(style, part), side)).Value = $"=Fields!{column}.Value";
+                var setting = side == null ? Child(style, part) : Child(Child(style, part), side);
+                // A section prints also when the selection keeps no record, and then the stored setting stands in for the formula.
+                string stored = setting.Value.Length > 0 ? PrintConditionalFormats.Plan.ValueExpression(setting) : part switch
+                {
+                    "BorderColor" => "\"#000000\"", "BackgroundColor" => "Nothing", _ => $"\"{style.Element(ns + part)!.Element(ns + "Default")?.Value ?? "None"}\""
+                };
+                setting.Value = $"=IIf(IsNothing(Fields!{column}.Value), {stored}, Fields!{column}.Value)";
             }
         frame.SetAttributeValue(Site, $"{index},0,0,0");
 
@@ -261,21 +267,14 @@ internal sealed class PrintObjectLooks
         var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         bool changed = false;
-        var printed = Enumerable.Range(0, rows.Rows.Count);
-        bool selected = false;
+        IEnumerable<int>? printed = null;
         var roomy = new HashSet<string>();
         foreach (var side in doc.Descendants(ns + "Rectangle").Where(frame => frame.Attribute(Site) != null)
             .SelectMany(frame => frame.Elements(ns + "Style").Elements(ns + "BorderStyle").Elements()).ToArray())
         {
-            if (!side.Value.StartsWith("=Fields!", StringComparison.Ordinal) || rows.Columns[side.Value["=Fields!".Length..^".Value".Length]] is not { } column) continue;
-            string?[] Lines() => [.. printed.Select(row => rows.Rows[row][column] as string).Distinct().Take(2)];
-            var lines = Lines();
-            if (lines.Length > 1 && !selected)
-            {
-                selected = true;
-                printed = await select() ?? printed;
-                lines = Lines();
-            }
+            if (Regex.Match(side.Value, @"^=IIf\(IsNothing\(Fields!(\w+)\.Value\)") is not { Success: true } formula || rows.Columns[formula.Groups[1].Value] is not { } column) continue;
+            printed ??= await select() ?? Enumerable.Range(0, rows.Rows.Count);
+            var lines = printed.Select(row => rows.Rows[row][column] as string).Distinct().Take(2).ToArray();
             if (lines is not [{ Length: > 0 } line]) continue;
             side.Value = line;
             changed = true;
@@ -296,7 +295,7 @@ internal sealed class PrintObjectLooks
         if (footer == null) (table.Element(ns + "Details") ?? table.Element(ns + "TableGroups") ?? table.Elements().Last()).AddAfterSelf(footer = new XElement(ns + "Footer"));
         var last = footer.Element(ns + "TableRows");
         if (last == null) footer.AddFirst(last = new XElement(ns + "TableRows"));
-        if (last.Elements().Any(row => row.Descendants(ns + "Textbox").Any(t => ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true))) return child;
+        if (last.Elements().Any(row => row.Descendants(ns + "Textbox").Any(t => t.Element(ns + "Value")?.Value == "" && ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true))) return child;
         int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1;
         last.Add(new XElement(ns + "TableRow", new XElement(ns + "Height", "2pt"), new XElement(ns + "TableCells", new XElement(ns + "TableCell",
             columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
@@ -384,7 +383,7 @@ internal sealed class PrintObjectLooks
                 else IndentFirstLine(item, style, look);
             }
             bool withoutRecords = WithoutRecords(item);
-            string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value") : fallback;
+            string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? $"IIf(IsNothing(Fields!{column}.Value), {fallback}, {string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value")})" : fallback;
             PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", (withoutRecords && look.Object is ImageObject && look.Columns.ContainsKey("DropShadow") ? look.Stored.Frame?.Shadow == true : look.Shadow) ? "\"1\"" : "\"0\"") +
                 " & \",\" & " + Column("DeltaX", "CStr({0})", "\"0\"") + " & \",\" & " + Column("DeltaWidth", "CStr({0})", "\"0\""));
         }

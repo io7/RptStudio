@@ -106,7 +106,7 @@ internal sealed class NativePictureFormat
         var (before, scale) = (control.Bounds, (Width: rec.ReadInt32BE(8), Height: rec.ReadInt32BE(12)));
         var shown = Shown(scale, before);
         var resized = (Width: Resized(scale.Width, shown?.Width, before.Width, after.Width, keep: true), Height: Resized(scale.Height, shown?.Height, before.Height, after.Height, keep: true));
-        // At a small size, a scale that was cut off can fit another presentation better. A return would follow that one, so it is rounded.
+        // At a small size, a scale that was cut off can fit another presentation better. A return would follow that one, so both are rounded.
         if (shown != null && !ReferenceEquals(Shown(resized, after), shown))
             resized = (Resized(scale.Width, shown.Width, before.Width, after.Width, keep: false), Resized(scale.Height, shown.Height, before.Height, after.Height, keep: false));
         Write(8, resized.Width);
@@ -128,7 +128,7 @@ internal sealed class NativePictureFormat
         static Axis Along(int extent, int scale) => new(extent * 1440m / 2540, scale); // In 0.01 mm
         static int Resized(int scale, int? extent, int previous, int next, bool keep)
         {
-            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous) return scale;
+            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous && keep) return scale;
             var natural = extent is int length ? Along(length, scale) : null;
             decimal changed = natural == null ? decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero)
                 : keep ? (decimal)scale + natural.ScaleFor(next) - natural.ScaleFor(previous) : natural.ScaleFor(next);
