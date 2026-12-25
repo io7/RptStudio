@@ -206,10 +206,10 @@ internal static partial class PrintScripts
             // The formulas that the report engine is not known to calculate as Crystal does.
             var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name])).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             bool knownSelection = ReportEngineFormulas.KnowsSelection(selection, numbers);
-            bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
-            // The formula engine has the types and the nulls of the author's text. It keeps the selections that read a formula which
-            // the converter has a value of only after the text was restated.
-            bool misread = !lost && authored.Count > 0 && !string.IsNullOrWhiteSpace(selection) && LostAsWritten() && !PrintLateSelections.IsLate(scope, selection);
+            // The formula engine has the types and the nulls of the author's text. It applies the selections that the report engine
+            // would lose as they are written, also where that has a value now.
+            bool applied = string.IsNullOrWhiteSpace(selection) || !ConvertedSelection.Lost(definition, selection, asWritten: false);
+            bool lost = !string.IsNullOrWhiteSpace(selection) && (!applied || LostAsWritten()) && !PrintLateSelections.IsLate(scope, selection);
             bool LostAsWritten()
             {
                 var converted = authored.Select(a => (a.Field, a.Field.FormulaText, a.Field.Syntax)).ToArray();
@@ -239,7 +239,7 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            if (checkScripts || checkCurrencyText || checkOperations || lost || misread || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkCurrencyText || checkOperations || lost || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -340,7 +340,7 @@ internal static partial class PrintScripts
                         // Only the main report's own filter can be checked beside the report engine. An error in an
                         // on-demand subreport waits until someone opens it.
                         definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains));
-                    if ((lost || misread) && Opened(definition) && PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).All(ForOneRecord) ||
+                    if (lost && Opened(definition) && PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).All(ForOneRecord) ||
                         !NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (interpreted || !knownSelection || references.Any(added.Contains)))
                     {
@@ -356,8 +356,9 @@ internal static partial class PrintScripts
                         if (!typed)
                         {
                             interpret.Compared.Add(name);
+                            // Without an answer to a parameter, a lost selection lets every record through.
                             if (lost) interpret.LostSelection = name;
-                            else interpret.ComparedSelection = name;
+                            if (applied) interpret.ComparedSelection = name;
                         }
                     }
                     else

@@ -18,7 +18,7 @@ internal static class BasicFormulas
     private const int LongestExpression = 64 * 1024;
 
     // The converter reads the start of such a text, so it gets one that prints nothing.
-    private const string NoValue = "formula = \"\"";
+    internal const string NoValue = "formula = \"\"";
 
     private sealed class Unread : Exception;
     private sealed class TooLong : Exception;
@@ -72,14 +72,11 @@ internal static class BasicFormulas
     internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout)
     {
         var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, layout, f.Name)).ToArray();
-        // The formula engine had no value of these for some record, and the converter has none either.
-        var fallbacks = report.Fields.OfType<FormulaField>().Where(f => f is { Syntax: FormulaSyntax.Basic, FormulaText: NoValue } &&
-            f.Name.StartsWith(PrintRecordFormulas.Fallback, StringComparison.Ordinal)).Select(f => f.Name[PrintRecordFormulas.Fallback.Length..]).ToArray();
-        if (fields.Length + fallbacks.Length == 0) return [];
+        if (fields.Length == 0) return [];
         var used = PrintScripts.Used(report, layout);
-        return fields.Where(f => PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
-                checks.Any(PrintScripts.NeedsPrintContext)).Select(f => f.Name).Concat(fallbacks).Where(used.Contains)
-            .Select(name => $"@{name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
+        return fields.Where(f => used.Contains(f.Name) && PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
+                checks.Any(PrintScripts.NeedsPrintContext))
+            .Select(f => $"@{f.Name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
     }
 
     // Null: text that is no valid Basic, or too long an expression.
@@ -537,23 +534,29 @@ internal static class BasicFormulas
     // IIf(IsNull({a}), 0, {a}) has a value for a null.
     private static List<string> Fields(List<Token> tokens)
     {
-        List<string> fields = [], asked = [];
+        var fields = new List<string>();
+        var asked = new List<(string Field, int Depth)>();
         int depth = 0, skipped = int.MaxValue;
         bool decided = false;
         for (int i = 0; i < tokens.Count; i++)
         {
             string text = tokens[i].Text;
             if (text == "(") depth++;
-            else if (text == ")" && --depth < skipped) skipped = int.MaxValue;
+            else if (text == ")")
+            {
+                if (--depth < skipped) skipped = int.MaxValue;
+                asked.RemoveAll(a => a.Depth > depth);
+            }
             // The next argument has a value of its own.
             else if (text == "," && decided && depth == skipped) skipped = int.MaxValue;
             else if (depth >= skipped)
             {
-                if (i > 1 && tokens[i - 2].Is("IsNull")) asked.Add(text);
+                // For the rest of the call that IsNull is an argument of.
+                if (depth > 1 && tokens[i - 2].Is("IsNull")) asked.Add((text, depth - 1));
             }
             else if (tokens[i].Is("And") || tokens[i].Is("Or")) (skipped, decided) = (depth, true);
             else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") (skipped, decided) = (depth + 1, false);
-            else if (text[0] == '{' && text[1] is not ('?' or '#') && !asked.Contains(text, StringComparer.OrdinalIgnoreCase)) fields.Add(text);
+            else if (text[0] == '{' && text[1] is not ('?' or '#') && !asked.Any(a => tokens[i].Is(a.Field))) fields.Add(text);
         }
         return fields;
     }
