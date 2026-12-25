@@ -76,8 +76,8 @@ internal static partial class ReportEngineFormulas
         var formula = new ReportFormula(ForFormulaEngine(field.FormulaText, basic), basic);
         if (layout?.Formulas.GetValueOrDefault(field.Name) is { } own)
         {
-            own = BasicFormulas.ForConverter(own, layout.Scripts.FirstOrDefault(s => s.Kind == "Formula field" && s.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase))?.ResultType);
-            if (own.Basic == basic && field.FormulaText == (basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs))) formula = new(own.Text, basic);
+            var read = BasicFormulas.ForConverter(own, BasicFormulas.ResultType(layout, field.Name));
+            if (read.Basic == basic && field.FormulaText == (basic ? WriteBasic(read.Text, layout.Inputs) : Write(read.Text, layout.Inputs))) formula = new(own.Text, own.Basic);
         }
         return formula with { DefaultValuesForNulls = field.DefaultValuesForNulls };
     }

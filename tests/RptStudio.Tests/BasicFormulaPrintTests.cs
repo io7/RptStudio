@@ -123,6 +123,9 @@ public sealed class BasicFormulaPrintTests
     [InlineData("Number", "formula = 10\nIf {sales.amount} > 20 Then formula = formula + 2 Else formula = formula + {sales.amount} / 4", "12.50", "12.00", "12.00")]
     [InlineData("Number", "formula = Count({sales.amount})\nIf {sales.amount} > 20 Then formula = formula * 2 Else formula = formula / 2", "1.50", "6.00", "6.00")]
     [InlineData("Number", "If {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = Len({sales.city}) Else formula = 3\nElse\n formula = 0.5\nEnd If", "0.50", "6.00", "3.00")]
+    [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 5.0\nElse\n formula = formula + 7.5\nEnd If", "17.50", "205.00", "40.00")]
+    [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then formula = formula + 7 \\ 2 Else formula = formula + 7.5", "17.50", "203.00", "43.00")]
+    [InlineData("Number", "formula = 1\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = 7 \\ 2 Else formula = Weekday(CDate(2026, 12, 25))\nElse\n formula = 2.5\nEnd If", "2.50", "3.00", "6.00")]
     [InlineData("Number", "formula = 2\nIf {sales.amount} > 20 Then formula = formula + 0.5 - 1.25 Else formula = formula + Count({sales.amount})", "5.00", "1.25", "1.25")]
     [InlineData("Number", "formula = 2\nIf {sales.amount} > 100 Then\n formula = formula + Count({sales.amount})\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "2.00", "5.00", "9.50")]
     public async Task AStepAddsToTheValue(string type, string text, string oslo, string bergen, string rome)
@@ -143,6 +146,10 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal("", await Print(before, []));
         var score = Shown("Number", "formula = Sum({sales.amount})\n" + Steps("formula = formula + # * 2 Else formula = formula + 1"));
         foreach (var doc in new[] { score, Inside(score) }) Assert.Equal("Oslo 266.00 Bergen 382.00 Rome 275.00", await Print(doc));
+        string points = string.Join("\n", Enumerable.Range(1, 140).Select(i => $"If {{sales.amount}} > {i} Then formula = formula + 1"));
+        Assert.Equal("Oslo 259.00 Bergen 390.00 Rome 289.00", await Print(Shown("Number", "formula = Sum({sales.amount})\n" + points)));
+        var best = Open(Shown("Number", "formula = 0\n" + points).InsertGroup(new("", "sales.city", "Ascending", null)));
+        Assert.Equal("Bergen Bergen 140.00", await Print(Select(best, "Maximum({@F}, {sales.city}) > 100", "Group selection")));
         // One that also reads a total has no value there, and a warning names it.
         var lost = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
         Assert.Equal("Oslo Bergen Rome", await Print(lost, warning: "@F: print preview cannot read this formula in Basic syntax. Its field is empty."));

@@ -616,14 +616,19 @@ fn is_result(name: &str) -> bool {
     name.eq_ignore_ascii_case("formula")
 }
 
-// Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
-// Crystal syntax. Give it that value first where the statements can leave it unassigned. Without the type of the result
-// nothing changes, unless this is the last chance to give it a value.
-fn start_result(
-    ast: &mut Node,
+// The type of what a Basic formula assigns to Formula.
+fn result_type(
+    ast: &Node,
     lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
-    last: bool,
-) {
+) -> Option<ResultKind> {
+    let mut variables = HashMap::new();
+    script_result_type(ast, lookup, &mut variables);
+    variables.get("formula").copied()
+}
+
+// Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
+// Crystal syntax. Give it that value first where the statements can leave it unassigned.
+fn start_result(ast: &mut Node, kind: Option<ResultKind>) {
     let span = ast.span;
     let NodeKind::Seq(parts) = &mut ast.kind else {
         return;
@@ -634,9 +639,7 @@ fn start_result(
     if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) || always_assigned(body) {
         return;
     }
-    let mut variables = HashMap::new();
-    script_result_type(body, lookup, &mut variables);
-    let value = match variables.get("formula") {
+    let value = match kind {
         Some(ResultKind::Number) => NodeKind::Number("0".into()),
         Some(ResultKind::Currency) => NodeKind::Call {
             name: "CCur".into(),
@@ -644,7 +647,6 @@ fn start_result(
         },
         Some(ResultKind::Boolean) => NodeKind::Bool(false),
         Some(ResultKind::String) => NodeKind::Str(String::new()),
-        _ if !last => return,
         _ => NodeKind::Empty,
     };
     let start = NodeKind::Assign {
@@ -691,18 +693,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
             }
-            // A custom function has a type once its body stands in its place, and it can have the name of a function of Crystal.
-            let custom = |token: &rpt_formula::Token| {
-                token.kind == TokenKind::Ident
-                    && row.functions.contains_key(&token.text.to_lowercase())
-            };
-            if formula.basic
-                && !tokenize(&formula.text, syntax(formula))
-                    .iter()
-                    .any(custom)
-            {
-                start_result(&mut ast, &lookup, false);
-            }
+            let named = result_type(&ast, &lookup);
             let mut ast = functions::compile(
                 ast,
                 row.functions,
@@ -713,8 +704,11 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &lookup,
                 row.culture.is_some(),
             )?;
+            // A custom function has a type once its body stands in its place, and it can have the name of a function of Crystal.
+            // What stands in the place of some functions of Crystal has none.
             if formula.basic {
-                start_result(&mut ast, &lookup, true);
+                let kind = result_type(&ast, &lookup).or(named);
+                start_result(&mut ast, kind);
             }
             Ok(ast)
         });
@@ -1496,11 +1490,13 @@ mod array_tests {
             "rules": [
                 {"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}},
                 {"id": "own", "formula": {"text": "If 1 > 2 Then formula = Space(5)", "basic": true}},
+                {"id": "test", "formula": {"text": "If IsBig(5) Then formula = HasLowerBound(2 To 8)", "basic": true}},
             ],
         });
         let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
         assert_eq!(answer["results"][0]["case"]["value"], json!(false));
         assert_eq!(answer["results"][0]["own"]["value"], json!(0.0));
+        assert_eq!(answer["results"][0]["test"]["value"], json!(false));
         let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
         assert_eq!(record(text)["value"], json!(2.0));
     }
