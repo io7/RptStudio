@@ -1,7 +1,7 @@
 use super::functions::empty_text_test;
 use super::{Formula, basic};
 use rpt_formula::eval::is_summary_func;
-use rpt_formula::{Node, NodeKind, RefKind, op, tokenize};
+use rpt_formula::{Node, NodeKind, RefKind, TokenKind, op, tokenize};
 
 // The report engine prints a formula that reads a summary, and it prints a division by zero as the
 // infinity sign or as nothing. Write a Crystal condition that holds when the formula reaches such a
@@ -32,11 +32,23 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
-    // A Basic comment or continued line has no place in the condition.
-    fn text(&self, node: &Node) -> Option<&str> {
-        self.text
+    // A Basic comment or continued line has no place in the condition. The text of a node leaves out
+    // the brackets around it, also where they are around a part of it alone, as in (a) Or (b).
+    fn text(&self, node: &Node) -> Option<String> {
+        let text = self
+            .text
             .get(self.offsets.original(node.span.start)..self.offsets.original(node.span.end))
-            .filter(|text| !self.basic || !text.contains(['\'', '\n']))
+            .filter(|text| !self.basic || !text.contains(['\'', '\n']))?;
+        let (mut before, mut open) = (0, 0);
+        for token in tokenize(text, super::dialect(self.basic)) {
+            match token.kind {
+                TokenKind::Op(op::LPAREN) => open += 1,
+                TokenKind::Op(op::RPAREN) if open > 0 => open -= 1,
+                TokenKind::Op(op::RPAREN) => before += 1,
+                _ => {}
+            }
+        }
+        Some(format!("{}{text}{}", "(".repeat(before), ")".repeat(open)))
     }
 
     // The conditions of nodes that are evaluated one after the other, and then of `last`. A null
@@ -66,8 +78,8 @@ impl Source<'_> {
                 ..
             } => {
                 let field = self.text(node)?;
-                if !fields.iter().any(|f| f == field) {
-                    fields.push(field.into());
+                if !fields.contains(&field) {
+                    fields.push(field);
                 }
             }
             // A null field counts as an empty text here.

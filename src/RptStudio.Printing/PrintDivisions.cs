@@ -29,8 +29,9 @@ internal sealed partial class PrintDivisions : IDisposable
 
         // A null field ends a formula, unless the formula or the report takes it as zero or an empty text.
         // A running total has another name in the print when a column or a formula shares its own.
-        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
-            DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }, StringComparer.OrdinalIgnoreCase);
+        // A condition has no place for a Basic comment or a joined line, so it comes from the restated formula.
+        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => BasicFormulas.ForConverter(p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
+            DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }), StringComparer.OrdinalIgnoreCase);
         var names = formulas.Keys.ToArray();
         var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);

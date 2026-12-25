@@ -38,12 +38,22 @@ public sealed class ComputedOperandTests
     [InlineData("Choose(Count({Crew.Key}) - 4, 7, 1 / Sum({Crew.Low}))")]
     [InlineData("RecordNumber / (RecordNumber - 6)")]
     [InlineData("PageNumber / (PageNumber - 1)")]
+    [InlineData("If ({Crew.Units} > 0) Or ({Crew.Low} = 5) Then 100 / Sum({Crew.Low}) Else 5")]
     [InlineData("Formula = Sum({Crew.Units}) / Sum({Crew.Low})", "Basic")]
+    [InlineData("Formula = 1 ' It's a start\r\nIf Sum({Crew.Units}) _\r\n > 0 Then\r\n Formula = 1 _\r\n / Sum({Crew.Low})\r\nEnd If", "Basic")]
     public async Task ASummaryThatIsZeroCannotDivide(string formula, string syntax = "Crystal")
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, syntax, "Report footer")));
         Assert.Equal("@Answer: " + Zero, error.Message);
     }
+
+    // Only the branch that the formula takes divides, also when its condition has brackets around each part.
+    [Theory]
+    [InlineData("If ({Crew.Units} > 0) Or ({Crew.Low} = 5) Then 100 / Sum({Crew.Units}) Else 5", "1.59")]
+    [InlineData("If ({Crew.Units} < 0) Or ({Crew.Low} = 5) Then 100 / Sum({Crew.Low}) Else 5", "5.00")]
+    [InlineData("If (StrCmp({Crew.Key}, \"K\") > 0) Or ({Crew.Key} StartsWith \"K\") Then 100 / Sum({Crew.Units}) Else 5", "1.59")]
+    public async Task ADivisionThatIsNoZeroPrints(string formula, string expected) =>
+        Assert.EndsWith(expected, (await PrintAsync(Formula(New, "Number", formula, section: "Report footer"))).Text);
 
     // The converter gets a hidden field that looks for the zero. It has no place in the layout: 63 is the sum of the units.
     [Theory]
@@ -331,11 +341,11 @@ public sealed class ComputedOperandTests
         }
     }
 
-    // The report engine lacks StrCmp and says so in the field, as before. That is no division.
+    // The report engine lacks Log and says so in the field, as before. That is no division.
     [Fact]
     public async Task AFunctionThatTheReportEngineLacksIsNoDivision() =>
-        Assert.EndsWith("Function StrCmp is not known.", (await PrintAsync(Formula(New, "Number",
-            "If StrCmp({Crew.Name}, \"I\") <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
+        Assert.EndsWith("Function Log is not known.", (await PrintAsync(Formula(New, "Number",
+            "If Log({Crew.Units}) <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
 
     // The page count is known only when the pages are done.
     [Fact]

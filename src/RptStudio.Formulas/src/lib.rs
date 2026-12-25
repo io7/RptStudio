@@ -825,7 +825,11 @@ fn print_result(value: Value) -> Result<Json, String> {
 }
 
 fn syntax(formula: &Formula) -> Syntax {
-    if formula.basic {
+    dialect(formula.basic)
+}
+
+fn dialect(basic: bool) -> Syntax {
+    if basic {
         Syntax::Basic
     } else {
         Syntax::Crystal
@@ -2371,6 +2375,9 @@ mod operation_tests {
             ("Switch({t.a} = 0, 7, True, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And ((True) And {})))", zero("{t.a}")))),
             ("Choose({t.b}, 1, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}}) = 2 And {}))", zero("{t.a}")))),
             ("If {t.b} = \"\" Then 1 / {t.a} Else 0", false, json!(format!("(({{t.b}} = \"\") And {})", zero("{t.a}")))),
+            // The brackets of a part stay with it.
+            ("If ({t.a} > 0) Or ({t.b} = \"\") Then 1 / {t.a}", false, json!(format!("(Not IsNull({{t.a}}) And ((({{t.a}} > 0) Or ({{t.b}} = \"\")) And {}))", zero("{t.a}")))),
+            ("1 / ((Sum({t.a}) - 1) * (2))", false, json!("(Not IsNull((Sum({t.a}) - 1) * (2)) And ((Sum({t.a}) - 1) * (2)) = 0)")),
             ("Previous({t.b}) / {t.a}", false, Json::Null),
             ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
         ] {
