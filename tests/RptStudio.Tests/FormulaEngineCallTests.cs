@@ -190,9 +190,16 @@ public sealed class FormulaEngineCallTests
         Assert.Equal(expected, await Values(Formula(New, "Number", formula), rows));
     }
 
-    [Fact]
-    public async Task ToNumberOfAWordLeavesTheFieldEmptyBesideATotal() =>
-        Assert.Equal(" |  | ", await Values(Formula(New, "String", "ToText(ToNumber({Crew.Name}) * Count({Crew.Units}), 0)")));
+    [Theory, Culture("en-US")]
+    [InlineData("ToText(ToNumber({Crew.Name}) * Count({Crew.Units}), 0)", "3,704 |  | 8")]
+    [InlineData("WhilePrintingRecords; ToText(ToNumber({Crew.Name}), 2)", "1,234.50 |  | 2.50")]
+    [InlineData("WhilePrintingRecords; ToText(Sqr(ToNumber({Crew.Name})), 2)", " |  | 1.58")]
+    public async Task ANumberInATextPrintsBesideATotal(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["1,234.50", "x", "2.5"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(New, "String", formula), rows));
+    }
 
     [Theory]
     [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, {Crew.Units})), 0)", "570 | 570 | 570")]
@@ -200,13 +207,16 @@ public sealed class FormulaEngineCallTests
     [InlineData("If Sum({Crew.Units}) > 1 Then ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, 0)), 0) Else \"\"", "570 | 570 | 570")]
     public async Task ATimeInDateDiffPrintsBesideATotal(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
 
-    // A total keeps this from the records. The date is in a branch, so an example does not reach it.
-    [Fact]
-    public async Task ATextWithADateStaysWithTheFormulaEngine()
+    // The formula engine does not know this form of a date.
+    [Theory, Culture("nb-NO")]
+    [InlineData("If Count({Crew.Units}) = 3 Then Day(CDate({Crew.Name})) Else 2.6")]
+    [InlineData("If Count({Crew.Units}) = 3 And IsDate({Crew.Name}) Then Day(CDate({Crew.Name})) Else 2.6")]
+    [InlineData("WhilePrintingRecords; Val(ToText(CDate({Crew.Name}), \"dd\"))")]
+    public async Task ADateInATextKeepsTheFormOfTheLanguage(string formula)
     {
         var rows = Rows().Take(3).ToArray();
-        foreach (var (row, name) in rows.Zip(["2026-03-05", "x", "2026-03-07"])) row["Crew.Name"] = name;
-        Assert.Equal("5.00 | 2.60 | 7.00", await Values(Formula(New, "Number", "If Count({Crew.Units}) = 3 And IsDate({Crew.Name}) Then Day(CDate({Crew.Name})) Else 2.6"), rows));
+        foreach (var (row, name) in rows.Zip(["05.03.2026", "06.03.2026", "07.03.2026"])) row["Crew.Name"] = name;
+        Assert.Equal("5.00 | 6.00 | 7.00", await Values(Formula(New, "Number", formula), rows));
     }
 
     // The converter puts Val around a text field beside a minus, a product or a quotient, and the text printed as 0.
