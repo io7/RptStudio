@@ -114,10 +114,13 @@ public sealed class SubreportValueTests
     private static string Text(PrintedReport print)
     {
         using var pdf = PdfDocument.Open(print.Pdf);
-        return string.Join(" | ", pdf.GetPages().Select(page => string.Join(" ", page.GetWords().Where(w => !decimal.TryParse(w.Text, out _))
+        return string.Join(" | ", pdf.GetPages().Select(page => string.Join(" ", page.GetWords().Where(w => !decimal.TryParse(Number(w.Text), System.Globalization.CultureInfo.InvariantCulture, out _))
             .OrderByDescending(w => Math.Round(w.Letters[0].StartBaseLine.Y)).ThenBy(w => w.BoundingBox.Left)
             .Select(w => w.Text + (w.Letters[0].Color.ToRGBValues() is (1, 0, 0) ? "*" : "")))));
     }
+
+    // A print has the numbers of its locale, such as a comma and another minus sign in Norwegian.
+    private static string Number(string text) => text.Replace(',', '.').Replace('\u2212', '-');
 
     // R or Y for each filled band, from the top of the first page to the end of the last.
     private static string Fills(PrintedReport print)
@@ -351,7 +354,7 @@ public sealed class SubreportValueTests
         var print = await PrintRows(Select(child, "{line.city} = {?Word} And {line.amount} <> 0"), rows, own: new { Word = "Oslo", Limit = 1 });
         using var pdf = PdfDocument.Open(print.Pdf);
         // 149 halves.
-        Assert.Equal(2, pdf.GetPages().SelectMany(p => p.GetWords()).Count(w => w.Text.StartsWith("74.5", StringComparison.Ordinal)));
+        Assert.Equal(2, pdf.GetPages().SelectMany(p => p.GetWords()).Count(w => Number(w.Text).StartsWith("74.5", StringComparison.Ordinal)));
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(Select(child, "{line.city} = {?Word}"), rows, own: new { Word = "Oslo", Limit = 1 }));
         Assert.Equal("Subreport Lines: @Part on row 3: Division by zero.", error.Message);
     }
