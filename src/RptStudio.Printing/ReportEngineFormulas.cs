@@ -190,13 +190,23 @@ internal static partial class ReportEngineFormulas
 
     /// <summary>Whether the report engine is known to calculate the formula as Crystal does. The converter restates a formula
     /// with variables by rules of its own, which know no null, percentage or part of a text.</summary>
-    internal static bool Knows(ReportFormula formula)
+    internal static bool Knows(ReportFormula formula, WholeNumbers numbers)
     {
-        if (!Known(formula, steps: false) || RoundsComparison(formula.Text, formula.Basic)) return false;
+        if (!Known(formula, steps: false) || RoundsComparison(formula.Text, formula.Basic, numbers) || numbers.Rounds(formula) || formula.Basic && BasicFormulas.LeavesOutARead(formula)) return false;
         string words = FormulaCalls.Words(formula.Text, formula.Basic);
         // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
         return formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text);
     }
+
+    /// <summary>
+    /// Whether the print can leave out a field that the formula reads. It takes HasValue out once it has the answers, and what
+    /// stands beside it with And or Or goes with it. A null there ends the formula. In a selection it ends only its own part.
+    /// </summary>
+    internal static bool LosesARead(ReportFormula formula) => FormulaCalls.Words(formula.Text, formula.Basic) is var words &&
+        words.Contains("HasValue", StringComparison.OrdinalIgnoreCase) && AndOr().IsMatch(words);
+
+    [GeneratedRegex(@"\b(?:and|or)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AndOr();
 
     // Whether the report engine has every function and word of the formula.
     private static bool Known(ReportFormula formula, bool steps)
@@ -226,15 +236,15 @@ internal static partial class ReportEngineFormulas
     internal static bool Summarizes(string function) => Summaries.Contains(function);
 
     // With a whole number on the left, the report engine rounds the other side: 2 = 2.4 is true there, and 2 < 10000000000 fails.
-    private static bool RoundsComparison(string text, bool basic)
+    private static bool RoundsComparison(string text, bool basic, WholeNumbers formulas)
     {
         bool rounds = false;
         string numbers = FormulaCalls.Replace(text, basic, call =>
         {
             if (Joining.Contains(call.Name)) return null;
-            rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic));
+            rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic, formulas));
             return Whole.Contains(call.Name) ? "0" : "{}";
-        }, word: word => Whole.Contains(word) ? "0" : null);
+        }, field => field[1..^1].Trim() is ['@', .. var name] && formulas.Has(name) ? "0" : null, word => Whole.Contains(word) ? "0" : null);
         return rounds || WholeCompared().IsMatch(FormulaCalls.Words(numbers, basic));
     }
 

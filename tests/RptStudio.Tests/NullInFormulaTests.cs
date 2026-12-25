@@ -35,6 +35,8 @@ public sealed class NullInFormulaTests
     // The value of a Case can be null too, and it counts only where no Case before it holds.
     [InlineData("Number", "Select Length({Crew.Key}) Case {Crew.Units}: 5 Default: Count({Crew.Key})", "3.00 |  | 3.00")]
     [InlineData("Number", "Select {Crew.Key} Case \"K1\": 5 Case {Crew.Name}: 6 Default: Count({Crew.Key})", "3.00 | 5.00 | 3.00")]
+    [InlineData("Number", "Select {Crew.Key} Case \"K1\", {Crew.Name}: 6 Default: Count({Crew.Key})", "3.00 | 6.00 | 3.00")]
+    [InlineData("Number", "Select {Crew.Key} Case \"K0\", {Crew.Name}: 6 Default: Count({Crew.Key})", "6.00 |  | 3.00")]
     [InlineData("Number", "If {Crew.Key} <> \"\" Then IIf({Crew.Key} = \"K1\", 5, -{Crew.Units}) Else 0", "-10.00 | 5.00 | 3.00")]
     // SP40 takes a null for an empty text in this test alone.
     [InlineData("String", "If {Crew.Name} = \"\" Then \"none\" Else {Crew.Name}", "Ada | none | Moss")]
@@ -60,6 +62,18 @@ public sealed class NullInFormulaTests
     [InlineData("If {Crew.Key} = \"K1\" Then Formula = 1 Else Formula = {Crew.Units}\nIf {Crew.Key} = \"K0\" Then Formula = 3", "3.00 | 1.00 | -3.00")]
     [InlineData("If {Crew.Name} = \"\" Then Formula = 1 Else Formula = 2\nFormula = Formula + 4", "6.00 | 5.00 | 6.00")]
     [InlineData("Formula = {Crew.Units}\nIf {Crew.Key} = \"K1\" Then Formula = 4", "10.00 |  | -3.00")]
+    // Formula has its value from the statements before, also in one that a later statement replaces.
+    [InlineData("Formula = {Crew.Low}\nIf Formula < 3 Then Formula = {Crew.Units}\nIf {Crew.Key} = \"K9\" Then Formula = 0", "4.00 | 4.00 | ")]
+    [InlineData("Formula = {Crew.Low}\nIf Formula > 3 Then Formula = {Crew.Units}\nFormula = 7", "7.00 |  | ")]
+    [InlineData("Formula = 1\nIf Formula = 1 Then Formula = {Crew.Units}\nFormula = 7", "7.00 |  | 7.00")]
+    [InlineData("Formula = 1\nIf Formula = 0 Then Formula = {Crew.Units}\nFormula = 7", "7.00 | 7.00 | 7.00")]
+    [InlineData("If {Crew.Key} <> \"K0\" Then\nFormula = {Crew.Units}\nFormula = 7\nEnd If", "0.00 |  | 7.00")]
+    [InlineData("If {Crew.Key} = \"k1\" Then Formula = {Crew.Units}\nIf {Crew.Key} = \"K1\" Then Formula = {Crew.Units}\nFormula = 7", "7.00 |  | 7.00")]
+    [InlineData("Formula = {Crew.Units}\nIf ({Crew.Units}) = 10 Then Formula = 8", "8.00 |  | -3.00")]
+    [InlineData("Formula = Sum({Crew.Units})\nFormula = 100 * Count({Crew.Key}) / Formula\nIf {Crew.Key} = \"K9\" Then Formula = 0", "42.86 | 42.86 | 42.86")]
+    // The formula engine knows Xor. Formula is 0 where the first statement does not set it.
+    [InlineData("If ({Crew.Key} = \"K0\") Xor False Then Formula = 1\nFormula = Formula + {Crew.Units}", "11.00 |  | -3.00")]
+    [InlineData("If ({Crew.Key} = \"K0\") Xor False Then Formula = 1\nIf {Crew.Low} = 4 Then Formula = Formula + 2 Else Formula = 5", "3.00 | 2.00 | ")]
     [InlineData("Formula = {Crew.Low}\nIf {Crew.Key} = \"K1\" Then Formula = Formula + {Crew.Low}", "4.00 | 8.00 | ")]
     public async Task ABasicFormulaStopsAtTheStatementThatReadsTheNull(string formula, string expected) =>
         Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
@@ -204,6 +218,47 @@ public sealed class NullInFormulaTests
 
         Assert.Equal(expected.Split(' '), (await Inside(selected)).Split('\n'));
     }
+
+    // The converter reads neither of these formulas, and each has no value in the second record.
+    [Theory]
+    [InlineData("Local NumberVar x := {Crew.Units}; x")]
+    [InlineData("If {Crew.Name} StartsWith \"A\" Then 10 Else 0")]
+    [InlineData("{Crew.Units} % 50")]
+    public async Task ASelectionAsksEachFormulaForItsNull(string formula)
+    {
+        var doc = Select(Open(New.SetScript(new("", "F", "Crystal", "Number", formula))), "{@F} > 5 Or {Crew.Low} = 4");
+        Assert.Equal(["K0", "K1"], (await PrintAsync(doc, rows: Some)).Text.Split('\n'));
+        Assert.Equal(["K0", "K1"], (await Inside(doc)).Split('\n'));
+    }
+
+    // Choose reads only the value that it returns.
+    [Theory]
+    [InlineData("Choose(2, {Crew.Name}, \"kept\") <> \"drop\"", "K0 K1 K2")]
+    [InlineData("Choose(1, {Crew.Name}, \"kept\") <> \"drop\"", "K0 K2")]
+    [InlineData("Choose(2, {Crew.Name}, \"kept\") <> \"drop\" Or {Crew.Low} = 9", "K0 K1 K2")]
+    [InlineData("Choose(1, {Crew.Name}, \"kept\") <> \"drop\" Or {Crew.Low} = 4", "K0 K1 K2")]
+    public async Task ASelectionReadsWhatChooseReturns(string selection, string expected) =>
+        Assert.Equal(expected.Split(' '), (await PrintAsync(Select(New, selection), rows: Some)).Text.Split('\n'));
+
+    // A record can bring the value of a formula with it.
+    [Theory]
+    [InlineData("CCur({@F}) > 0")]
+    [InlineData("CCur({@F}) > 0 Or {Crew.Low} = 9")]
+    public async Task ASelectionTakesTheValueThatARecordBrings(string selection)
+    {
+        var doc = Select(Open(New.SetScript(new("", "F", "Crystal", "Number", "{Crew.Units}"))), selection);
+        double?[] given = [10, 50, -3];
+        var rows = Some.Zip(given, (row, value) => new Dictionary<string, object?>(row) { ["@F"] = value });
+        Assert.Equal(["K0", "K1"], (await PrintAsync(doc, rows: rows)).Text.Split('\n'));
+    }
+
+    // The read pass reads the records that the print has.
+    [Theory]
+    [InlineData("{Crew.Units} > Sqr(25) Or {Crew.Low} = 4")]
+    [InlineData("{Crew.Name} StartsWith \"A\" Or {Crew.Low} = 4")]
+    [InlineData("HasValue({?One}) And ({Crew.Units} > 5 Or {Crew.Low} = 4)")]
+    public async Task TheReadPassKeepsARecordThatAnotherPartOfOrTakes(string selection) =>
+        Assert.Equal("1.00 | 2.00", await Values(Select(Formula(New, "Number", "WhileReadingRecords; Global NumberVar n; n := n + 1; n"), selection)));
 
     [Theory]
     [InlineData("{Crew.Units} < 5", "K0 K1")]

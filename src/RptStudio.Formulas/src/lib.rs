@@ -630,16 +630,19 @@ fn result_type(
 }
 
 // Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
-// Crystal syntax. Give it that value first where the statements can leave it unassigned.
-fn start_result(ast: &mut Node, kind: Option<ResultKind>) {
+// Crystal syntax. Give it that value first where a statement can read it, or the end can, before every path sets it.
+fn start_result(ast: &mut Node, kind: Option<ResultKind>, scopes: &HashMap<usize, VarScope>) {
+    if !earlier_values::read(ast, scopes).iter().any(|name| is_result(name)) {
+        return;
+    }
     let span = ast.span;
     let NodeKind::Seq(parts) = &mut ast.kind else {
         return;
     };
-    let [body, result] = parts.as_slice() else {
+    let [_, result] = parts.as_slice() else {
         return;
     };
-    if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) || always_assigned(body) {
+    if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) {
         return;
     }
     let value = match kind {
@@ -657,24 +660,6 @@ fn start_result(ast: &mut Node, kind: Option<ResultKind>) {
         value: Box::new(Node::new(value, span)),
     };
     parts.insert(0, Node::new(start, span));
-}
-
-fn always_assigned(node: &Node) -> bool {
-    match &node.kind {
-        NodeKind::Assign { name, .. } => is_result(name),
-        NodeKind::Seq(parts) => parts.iter().any(always_assigned),
-        NodeKind::If {
-            then,
-            elifs,
-            els: Some(other),
-            ..
-        } => {
-            always_assigned(then)
-                && elifs.iter().all(|(_, body)| always_assigned(body))
-                && always_assigned(other)
-        }
-        _ => false,
-    }
 }
 
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
@@ -711,7 +696,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             // What stands in the place of some functions of Crystal has none.
             if formula.basic {
                 let kind = result_type(&ast, &lookup).or(named);
-                start_result(&mut ast, kind);
+                start_result(&mut ast, kind, &scopes);
             }
             Ok(ast)
         });

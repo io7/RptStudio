@@ -69,7 +69,7 @@ internal static class PrintEngineCalls
         type switch { "Float64" => 1, "Currency" => 2, "Boolean" => 3, "String" => 7, "DateTime" when check.ResultKind == 0 => 6, _ => check.ResultKind };
 
     /// <summary>The formula as a call, in the converter's syntax, or null for one that needs more than its values.</summary>
-    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false)
+    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false)
     {
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
@@ -116,8 +116,13 @@ internal static class PrintEngineCalls
 
         string? OnCall(FormulaCalls.Call call)
         {
-            // RewriteSubreportOptionalParameters reads HasValue in the text that the report engine gets.
-            if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase) || call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase)) complete = false;
+            if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase)) complete = false;
+            if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
+            {
+                // The print takes this out of the text of a selection once it has the answers. A call has the answer as a value.
+                if (selects || FormulaCalls.Field(call.Arguments[0]) is not ['?', .. var answer] || inputs.Prompts.GetValueOrDefault(answer) is not { Multiple: false, Range: false }) complete = false;
+                else return $"(Not IsNull({Add(call.Arguments[0].Trim(), Kind("?" + answer))}))";
+            }
             bool number = Numbers.Contains(call.Name);
             if (!number && !Read.Contains(call.Name) || FormulaCalls.Field(call.Arguments[0]) is not { } field || field.StartsWith('?'))
             {

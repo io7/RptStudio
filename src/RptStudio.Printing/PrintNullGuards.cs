@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Irony.Parsing;
 using Majorsilence.Crystal.Converter;
@@ -40,6 +41,8 @@ internal sealed partial class PrintNullGuards
     // The formulas whose tests are being written into another one.
     private readonly HashSet<string> open = [];
     private int copied;
+    // A selection is being written, for the report engine or for the formula engine.
+    private bool selecting, asking;
 
     private sealed class Formula(FormulaField field)
     {
@@ -49,6 +52,8 @@ internal sealed partial class PrintNullGuards
         internal Script? Script { get; set; }
         // It can have no value.
         internal bool Nullable { get; set; }
+        // The converter's grammar does not read it, so nobody knows here whether it can.
+        internal bool Unread { get; set; }
         // What it always reads, itself and through other formulas, and what the converter tests for it.
         internal HashSet<string> Always { get; set; } = [];
         internal HashSet<string> Tested { get; set; } = [];
@@ -83,13 +88,17 @@ internal sealed partial class PrintNullGuards
     /// A selection that takes no record because of a null. In Crystal's own evaluation, a null also ends the parts of an Or
     /// after it. A database that gets the condition has true for "null &gt; 5 Or true". A report does not tell which one it
     /// was, so each part of And and Or stands alone here, and a null in one loses no record that another part takes.
+    /// The formula engine ends at a null itself (<paramref name="asks"/>). There the test goes around a part, and it asks a
+    /// formula for its own value, which a record can bring with it.
     /// </summary>
-    internal string? Selection(string? text)
+    internal string? Selection(string? text, bool asks = false)
     {
         if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || LooksBasic(text) || Script.Parse(text, ReportEngineFormulas.ParseForEither(text)) is not { } script ||
-            Operator(Unwrap(script.Root)) is not ("and" or "or" or "not") || Reaches(script, script.Root, []) == null) return Condition(text);
-        string taken = Taken(script.Root, false, []);
-        return taken[0] == '(' ? taken[1..^1] : taken;
+            Operator(Unwrap(script.Root)) is not ("and" or "or" or "not")) return asks ? text : Condition(text);
+        (selecting, asking) = (true, asks);
+        string taken = Reaches(script, script.Root, []) == null ? text : Taken(script.Root, false, []);
+        (selecting, asking) = (false, false);
+        return taken != text && taken[0] == '(' ? taken[1..^1] : taken;
 
         // The part is true, or false where it stands after Not, and reads no null for it.
         string Taken(ParseTreeNode node, bool negated, HashSet<string> known)
@@ -110,7 +119,14 @@ internal sealed partial class PrintNullGuards
         }
     }
 
-    internal static bool ReadsNeighbor(string text) => NeighborCall().IsMatch(text);
+    /// <summary>Whether a reset is {field} <> Previous({field}), or some of these with Or.</summary>
+    internal static bool ChangesOfFields(string text) => OrWord().Split(text).All(FieldChange().IsMatch);
+
+    [GeneratedRegex(@"\bor\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OrWord();
+
+    [GeneratedRegex(@"^\s*\(?\s*(?:(\{[^{}]+\})\s*<>\s*Previous\s*\(\s*\1\s*\)|Previous\s*\(\s*(\{[^{}]+\})\s*\)\s*<>\s*\2)\s*\)?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FieldChange();
 
     [GeneratedRegex(@"\b(?:Next|Previous)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NeighborCall();
@@ -122,7 +138,12 @@ internal sealed partial class PrintNullGuards
         formula.Done = true;
         // The parser keeps an SQL expression as a formula. Its value comes with the record.
         if (formula.Field.Name.TrimStart('@').StartsWith('%') || PrintEngineCalls.Has(formula.Text)) formula.Nullable = true;
-        if (formula.Nullable || formula.Field.Syntax == FormulaSyntax.Basic || LooksBasic(formula.Text) || Script.Parse(formula.Text) is not { } script) return formula;
+        if (formula.Nullable) return formula;
+        if (formula.Field.Syntax == FormulaSyntax.Basic || LooksBasic(formula.Text) || Script.Parse(formula.Text) is not { } script)
+        {
+            formula.Unread = true;
+            return formula;
+        }
         string complete = script.WithDefaults(formula.Field.ResultType);
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
         bool converts = report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls;
@@ -222,7 +243,8 @@ internal sealed partial class PrintNullGuards
 
     private bool CanBeNull(string name) => name[0] switch
     {
-        '@' => !report.ConvertOtherNulls && Named(name) is { Nullable: true },
+        // A selection has no value of the print, so it can ask each formula.
+        '@' => !report.ConvertOtherNulls && Named(name) is { } formula && (formula.Nullable || selecting && formula.Unread),
         '%' => true,
         // A parameter and a running total are never null.
         '?' or '#' => false,
@@ -235,7 +257,7 @@ internal sealed partial class PrintNullGuards
     // IsNull of a formula calculates it once more, and so on through each formula that it reads. Test what it reads instead.
     private string? Test(string name, string isNull, HashSet<string> known)
     {
-        if (name[0] != '@' || Named(name)?.Script is not { } script || ++copied > 200 || !open.Add(name)) return isNull;
+        if (name[0] != '@' || asking || Named(name)?.Script is not { } script || ++copied > 200 || !open.Add(name)) return isNull;
         string? test = Reaches(script, script.Root, known);
         open.Remove(name);
         return test?.Length > 2000 ? isNull : test;
@@ -257,6 +279,16 @@ internal sealed partial class PrintNullGuards
                 // The first test that holds gives the value. IIf has no test before its last value.
                 string? Choice(int i) => i >= arguments.Count ? null : i == arguments.Count - 1 ? Reaches(script, arguments[i], known)
                     : Branch(arguments[i], arguments[i + 1], () => Choice(i + 2));
+            // Choose evaluates its number and the value that it returns.
+            case CrystalFormulaGrammar.FuncCallRule when Choices(children) is { } choices:
+            {
+                HashSet<string> after = [.. known, .. Facts(choices[0], null)];
+                var values = choices.Skip(1).Select(value => Reaches(script, value, after)).ToArray();
+                string? chosen = values.All(value => value == null) ? null
+                    : Number(choices[0]) is { } fixedOne ? values.ElementAtOrDefault(fixedOne - 1)
+                    : $"(Select ({script.Text(choices[0])}) {string.Concat(values.Select((value, i) => $"Case {i + 1}: {value ?? "False"} "))}Default: False)";
+                return Either(Reaches(script, choices[0], known), chosen);
+            }
             case CrystalFormulaGrammar.IfExprRule:
                 return Branch(children[0], children[1], () => children.Count > 2 ? Reaches(script, children[2], known) : null);
             case CrystalFormulaGrammar.SelectExprRule:
@@ -267,12 +299,20 @@ internal sealed partial class PrintNullGuards
                 var tests = clauses.Select(c => c.Clause.ChildNodes.SkipLast(1).Aggregate((string?)null, (read, test) => Either(read, Reaches(script, test, after)))).ToArray();
                 if (tests.Any(test => test != null))
                 {
-                    // A null in a Case ends the formula where no Case before it holds.
+                    // A null in a Case ends the formula where no value before it is the right one.
                     string? rest = other;
                     for (int i = clauses.Length - 1; i >= 0; i--)
-                        rest = clauses[i].Clause.ChildNodes.Count == 1 ? clauses[i].Null : Either(tests[i], clauses[i].Null == null && rest == null ? null
-                            : $"(Select ({script.Text(children[0])}) {script.Before(clauses[i].Clause, clauses[i].Result)} {clauses[i].Null ?? "False"} Default: {rest ?? "False"})");
+                    {
+                        var (clause, result, value) = clauses[i];
+                        if (clause.ChildNodes.Count == 1) rest = value;
+                        else if (tests[i] != null && clause.ChildNodes[0] is { Term.Name: CrystalFormulaGrammar.CaseValueListRule } list)
+                            foreach (var one in list.ChildNodes.Reverse<ParseTreeNode>()) rest = Either(Reaches(script, one, after), Selected($"Case {script.Text(one)}:", value, rest));
+                        else rest = Either(tests[i], Selected(script.Before(clause, result), value, rest));
+                    }
                     return Either(Reaches(script, children[0], known), rest);
+
+                    string? Selected(string start, string? value, string? rest) =>
+                        value == null && rest == null ? null : $"(Select ({script.Text(children[0])}) {start} {value ?? "False"} Default: {rest ?? "False"})";
                 }
                 string? taken = other == null && clauses.All(c => c.Null == null) ? null
                     : $"(Select ({script.Text(children[0])}) {string.Concat(clauses.Select(c => $"{script.Before(c.Clause, c.Result)} {c.Null ?? "False"} "))}" +
@@ -343,6 +383,12 @@ internal sealed partial class PrintNullGuards
         };
     }
 
+    private static List<ParseTreeNode>? Choices(ParseTreeNodeList call) =>
+        call.Count == 2 && call[1].Term.Name == CrystalFormulaGrammar.ArgListRule && call[1].ChildNodes.Count > 1 &&
+        "Choose".Equals(call[0].FindTokenAndGetText(), StringComparison.OrdinalIgnoreCase) ? call[1].ChildNodes : null;
+
+    private static int? Number(ParseTreeNode node) => int.TryParse(Unwrap(node).Token?.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : null;
+
     // The fields that have a value once the node has one, or has this one. The converter counts every argument of IIf, and
     // the column of {field} = "" too.
     private HashSet<string> Facts(ParseTreeNode node, bool? outcome, bool converter = false)
@@ -370,6 +416,11 @@ internal sealed partial class PrintNullGuards
                 }
             }
             else if (!converter && node.Term.Name == CrystalFormulaGrammar.FuncCallRule && Lazy(children) is { } arguments) Add(arguments[0], null);
+            else if (!converter && node.Term.Name == CrystalFormulaGrammar.FuncCallRule && Choices(children) is { } choices)
+            {
+                Add(choices[0], null);
+                if (Number(choices[0]) is { } fixedOne && fixedOne > 0 && fixedOne < choices.Count) Add(choices[fixedOne], outcome);
+            }
             else if (Operator(node) is "and" or "or")
             {
                 Add(children[0], outcome == (Operator(node) == "and") ? outcome : null);
@@ -387,7 +438,7 @@ internal sealed partial class PrintNullGuards
     }
 
     // The name that a reference has between its braces, in lower case, with @ for a formula.
-    private static string? Reference(ParseTreeNode node) => (node.Term.Name switch
+    internal static string? Reference(ParseTreeNode node) => (node.Term.Name switch
     {
         CrystalFormulaGrammar.FieldRefTerm => node.Token.Text[1..^1].Trim() is { Length: > 0 } name ? name : null,
         CrystalFormulaGrammar.AtRefRule => "@" + node.ChildNodes[0].FindTokenAndGetText(),
@@ -396,7 +447,7 @@ internal sealed partial class PrintNullGuards
     })?.ToLowerInvariant();
 
     // The operator of an expression in lower case.
-    private static string? Operator(ParseTreeNode node) => node.Term.Name != CrystalFormulaGrammar.ExprRule ? null : node.ChildNodes.Count switch
+    internal static string? Operator(ParseTreeNode node) => node.Term.Name != CrystalFormulaGrammar.ExprRule ? null : node.ChildNodes.Count switch
     {
         2 => node.ChildNodes[0].FindTokenAndGetText()?.ToLowerInvariant(),
         > 2 => node.ChildNodes[1].FindTokenAndGetText()?.ToLowerInvariant(),
@@ -414,7 +465,7 @@ internal sealed partial class PrintNullGuards
         static bool IsEmpty(ParseTreeNode node) => node.Token?.Text is "\"\"" or "''";
     }
 
-    private static ParseTreeNode Unwrap(ParseTreeNode node)
+    internal static ParseTreeNode Unwrap(ParseTreeNode node)
     {
         while (node.Token == null && node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.ExprRule or CrystalFormulaGrammar.StmtListRule) node = node.ChildNodes[0];
         return node;

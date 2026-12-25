@@ -11,9 +11,9 @@ public sealed class FormulaEngineCallTests
 {
     private const string Printing = "WhilePrintingRecords; ";
 
-    private static async Task<string> Values(ReportDocument doc)
+    private static async Task<string> Values(ReportDocument doc, IEnumerable<Dictionary<string, object?>>? rows = null)
     {
-        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        var (text, warnings) = await PrintAsync(doc, rows: rows ?? Rows().Take(3));
         Assert.Empty(warnings);
         return string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim()));
     }
@@ -125,6 +125,59 @@ public sealed class FormulaEngineCallTests
     {
         var child = Select(Parameter(New, new() { Name = "Least", Type = "Number", Optional = true }), "HasValue({?Least}) Or 2 < {Crew.Units}");
         Assert.Equal("K2", (await InSubreport(child, [.. Rows().Take(3)])).Text);
+    }
+
+    // The report engine gives a choice the type of its first value, and a comparison the type of its left side. Units is 0.4, 2.4 and 3,
+    // and the formula Two has a whole number.
+    [Theory]
+    [InlineData("If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {Crew.Units}", "0.40 | 2.40 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then Count({Crew.Key}) Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
+    [InlineData("1 + (If {Crew.Key} = \"K2\" Then PageNumber Else {Crew.Units})", "1.40 | 3.40 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then -Length({Crew.Key}) Else If {Crew.Key} = \"K1\" Then 5 Else {Crew.Units}", "0.40 | 5.00 | -2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then (If {Crew.Units} > 1 Then 3 Else 4) Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
+    [InlineData("IIf({Crew.Key} = \"K2\", InStr({Crew.Key}, \"2\"), {Crew.Units})", "0.40 | 2.40 | 2.00")]
+    [InlineData("Switch({Crew.Key} = \"K2\", 1 + 1, True, {Crew.Units})", "0.40 | 2.40 | 2.00")]
+    [InlineData("Select {Crew.Key} Case \"K2\": Asc(\"A\") Default: {Crew.Units}", "0.40 | 2.40 | 65.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then {@Two} Else {Crew.Units}", "0.40 | 2.40 | 2.00")]
+    [InlineData("If {@Two} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If {@Two} < {Crew.Units} And Count({Crew.Key}) > 0 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    public async Task AFractionBesideAWholeNumberStays(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, units) in rows.Zip([0.4, 2.4, 3.0])) row["Crew.Units"] = units;
+        Assert.Equal(expected, await Values(Formula(Open(New.SetScript(new("", "Two", "Crystal", "Number", "Length({Crew.Key})"))), "Number", formula), rows));
+    }
+
+    // Units is null in the second record and ends the formula there, also where the answer decides the rest.
+    [Theory]
+    [InlineData("If 2 < {Crew.Units} Or HasValue({?Least}) Then Sum({Crew.Units}) Else 0", null, "0.00 |  | 4.00")]
+    [InlineData("If 2 < {Crew.Units} Or HasValue({?Least}) Then Sum({Crew.Units}) Else 0", 3, "4.00 |  | 4.00")]
+    [InlineData("If {Crew.Units} > 2 Or HasValue({?Least}) Then Length({Crew.Key}) Else 0", null, "0.00 |  | 2.00")]
+    [InlineData("If {Crew.Units} > 2 Or HasValue({?Least}) Then Length({Crew.Key}) Else 0", 3, "2.00 |  | 2.00")]
+    [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", null, "5.00 | 5.00 | 5.00")]
+    [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", 3, "1.00 | 1.00 | 1.00")]
+    public async Task AFormulaAsksWhetherAParameterHasAnAnswer(string formula, int? answer, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[0]["Crew.Units"] = 0;
+        rows[1]["Crew.Units"] = null;
+        rows[2]["Crew.Units"] = 4;
+        var doc = Formula(Parameter(New, new() { Name = "Least", Type = "Number", Optional = true }), "Number", formula);
+        var answers = new Dictionary<string, object?> { ["One"] = "", ["List"] = new[] { "" }, ["Range"] = new { lower = "", upper = "" }, ["Mix"] = new[] { "" } };
+        if (answer != null) answers["Least"] = answer;
+        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(doc, answers, rows)).Text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+    }
+
+    // The null ends the condition, so its section shows.
+    [Fact]
+    public async Task AnAnswerDoesNotHideTheSectionOfANull()
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[1]["Crew.Units"] = null;
+        var doc = Parameter(New, new() { Name = "Least", Type = "Number", Optional = true });
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "false", Formula: "{Crew.Units} > 2 Or HasValue({?Least})", Syntax: "Crystal")])));
+        var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Least = 3 };
+        Assert.Equal("K1", (await PrintAsync(doc, answers, rows)).Text);
     }
 
     // Units is null in the second record. The selection reads the parameter One.

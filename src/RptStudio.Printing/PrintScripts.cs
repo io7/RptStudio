@@ -189,7 +189,9 @@ internal static partial class PrintScripts
                 kept.Text.Trim() == definition.RecordSelectionFormula?.Trim())
                 ? "" : definition.RecordSelectionFormula ?? "";
             string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.Condition(text) : text;
-            string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition && !ReportEngineFormulas.Knows(condition)
+            var numbers = new WholeNumbers(scope.Formulas);
+            string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition &&
+                (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition))
                 ? PrintEngineCalls.Write(condition, "Boolean", scope) : null;
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
             // The converter gets the value of a Basic formula in Crystal syntax. Which engine calculates it depends on the author's words.
@@ -200,8 +202,8 @@ internal static partial class PrintScripts
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
             // The formulas that the report engine is not known to calculate as Crystal does.
-            var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name])).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            bool knownSelection = ReportEngineFormulas.Knows(new(selection));
+            var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name])).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            bool knownSelection = ReportEngineFormulas.Knows(new(selection), numbers);
             bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
             bool Opened(ReportDefinition part) => part == report || Opens(report, part);
             // Steps with local variables need no other record, and a selection always runs while the records are read.
@@ -334,7 +336,7 @@ internal static partial class PrintScripts
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
                         // The formula engine stops at a null. In one part of an Or that loses no record.
-                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = new PrintNullGuards(definition).Selection(selection)!, ResultType = "Boolean" });
+                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = new PrintNullGuards(definition).Selection(selection, asks: true)!, ResultType = "Boolean" });
                         string helper = "{@" + name + "}";
                         definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
@@ -355,7 +357,7 @@ internal static partial class PrintScripts
                             divided.Add(name);
                         }
                         // The report engine tests the link first, so it makes no call for the records of the other parents.
-                        string? call = !knownSelection ? PrintEngineCalls.Write(new(new PrintNullGuards(definition).Selection(selection)!), "Boolean", scope) : null;
+                        string? call = !knownSelection ? PrintEngineCalls.Write(new(new PrintNullGuards(definition).Selection(selection, asks: true)!), "Boolean", scope, selects: true) : null;
                         definition.RecordSelectionFormula = call == null ? ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs)
                             : link == null ? call : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + call;
                     }

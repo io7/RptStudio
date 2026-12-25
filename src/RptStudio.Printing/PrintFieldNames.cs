@@ -237,13 +237,13 @@ internal sealed class PrintFieldNames
                 case RunningTotalField total:
                     Name(total.SummarizedFieldName, v => SetSummarized(total, v));
                     Condition(total.EvaluateOn, total.EvaluateCondition, v => total.EvaluateCondition = v);
-                    Condition(total.ResetOn, total.ResetCondition, v => total.ResetCondition = v);
+                    Condition(total.ResetOn, total.ResetCondition, v => total.ResetCondition = v, resets: true);
                     break;
             }
-        void Condition(RunningTotalCondition kind, string? old, Action<string?> set)
+        void Condition(RunningTotalCondition kind, string? old, Action<string?> set, bool resets = false)
         {
             // The converter finds the group of {field} <> Previous({field}) by that text.
-            if (kind == RunningTotalCondition.OnFormula && old != null && PrintNullGuards.ReadsNeighbor(old)) Text(old, set);
+            if (kind == RunningTotalCondition.OnFormula && old != null && resets && PrintNullGuards.ChangesOfFields(old)) Text(old, set);
             else if (kind == RunningTotalCondition.OnFormula) Test(old, set);
             else if (old != null) Name(old, set);
         }

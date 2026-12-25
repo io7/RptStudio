@@ -74,6 +74,43 @@ internal static class BasicFormulas
         catch (Unread) { return null; }
     }
 
+    /// <summary>
+    /// Whether a statement can give Formula another value after an earlier one read a field. A null there ends the formula, but
+    /// the one expression for the converter no longer reads it.
+    /// </summary>
+    internal static bool LeavesOutARead(ReportFormula formula)
+    {
+        try { return Leaves(new Reader(Tokens(FormulaCalls.WithoutComments(formula.Text, basic: true))).Formula()); }
+        catch (Unread) { return false; }
+
+        static bool Leaves(List<Statement> steps)
+        {
+            bool read = false;
+            foreach (var step in steps.Where(s => s is not EvaluationTime))
+            {
+                if (read && !Extends(step) || step is Choice choice && (Leaves(choice.Then) || Leaves(choice.Else))) return true;
+                read |= Contents(step).Any(t => t.Text[0] == '{' && t.Text[1] is not ('?' or '#'));
+            }
+            return false;
+        }
+
+        // Formula = Formula + 1, also in each branch of an If.
+        static bool Extends(Statement step) => step switch
+        {
+            Result { Value: [var first, { Text: "+" or "-" or "*" or "/" or "&" }, _, ..] } => first.Is("Formula"),
+            Choice choice => choice.Then.Concat(choice.Else).All(Extends),
+            _ => false
+        };
+
+        static IEnumerable<Token> Contents(Statement step) => step switch
+        {
+            Result result => result.Value,
+            Step other => other.Text,
+            Choice choice => choice.Test.Concat(choice.Then.Concat(choice.Else).SelectMany(Contents)),
+            _ => []
+        };
+    }
+
     private static bool HasVariables(List<Statement> steps) => steps.Any(step => step is Step || step is Choice choice && (HasVariables(choice.Then) || HasVariables(choice.Else)));
 
     private static List<Token> Tokens(string text)
@@ -298,51 +335,11 @@ internal static class BasicFormulas
         // The value where it is a sum or a text of parts already. One bracket around each step would nest too deeply.
         string? joined = null;
         var times = new StringBuilder();
-        // A null field ends the formula at the statement that reads it, also where a later statement gives another value.
-        // PrintNullGuards tests the fields that stand in the value. The statements that the value leaves out go before it.
-        var before = new List<(Statement Step, string? Value)>();
-        var kept = new List<(Statement Step, string? Value)>();
         string? value = null;
         foreach (var step in steps)
-        {
-            if (step is EvaluationTime time) { times.Append(Write(time.Text)).Append("; "); continue; }
-            if (!Keeps(step, value))
-            {
-                before.AddRange(kept);
-                kept.Clear();
-            }
-            kept.Add((step, value));
-            value = Value([step], value);
-        }
-        if (string.IsNullOrEmpty(value)) return "";
-        var last = kept.SelectMany(part => Fields(part.Step is Choice choice ? choice.Test : Contents(part.Step))).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string first = string.Concat(before.SelectMany(part => Reads(part.Step, part.Value)).Distinct(StringComparer.OrdinalIgnoreCase).Select(text => text + "; "));
-        if (first.Length > LongestExpression) throw new Unread();
-        return times + (first.Length == 0 ? value : "(" + first + value + ")");
-
-        // Whether the value after the statement always calculates the one before it.
-        bool Keeps(Statement step, string? value) => step switch
-        {
-            Result result => AlwaysRead(result.Value).Any(t => t.Is("Formula")),
-            Choice choice => value != null && Added(value, choice) != null || AlwaysRead(choice.Test).Any(t => t.Is("Formula")),
-            _ => false
-        };
-
-        // The fields that the statement always reads, or its own text where it reads one only at times.
-        IEnumerable<string> Reads(Statement step, string? value)
-        {
-            var tokens = Contents(step);
-            var fields = Fields(step is Choice choice ? choice.Test : tokens);
-            if (fields.Count == tokens.Count(IsField)) return fields.Where(field => !last.Contains(field));
-            return Value([step], unset ?? value) is { } text ? ["(" + text + ")"] : [];
-        }
-
-        static List<Token> Contents(Statement step) => step switch
-        {
-            Result result => result.Value,
-            Choice choice => [.. choice.Test, .. choice.Then.Concat(choice.Else).SelectMany(Contents)],
-            _ => []
-        };
+            if (step is EvaluationTime time) times.Append(Write(time.Text)).Append("; ");
+            else value = Value([step], value);
+        return string.IsNullOrEmpty(value) ? "" : times + value;
 
         string? Value(List<Statement> block, string? value)
         {
@@ -440,49 +437,6 @@ internal static class BasicFormulas
 
     private static readonly HashSet<string> Loose = new(StringComparer.OrdinalIgnoreCase)
         { "And", "Or", "Not", "Xor", "Eqv", "Imp", "In", "Like", "StartsWith", "To", "_To", "To_", "_To_", "UpTo", "UpTo_", "UpFrom", "UpFrom_" };
-
-    // The functions that read no value of this record, as the converter has them.
-    private static readonly HashSet<string> WithoutValue = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "IsNull", "HasValue", "PreviousIsNull", "NextIsNull", "Previous", "PreviousValue", "Next", "NextValue", "Sum", "Count", "DistinctCount", "Average",
-        "Maximum", "Minimum", "StdDev", "PopulationStdDev", "Variance", "PopulationVariance", "Median", "Mode", "NthLargest", "NthSmallest", "NthMostFrequent",
-        "PercentOfSum", "PercentOfCount", "PercentOfAverage", "PercentOfMaximum", "PercentOfMinimum", "PercentOfDistinctCount", "GroupName"
-    };
-
-    private static bool IsField(Token token) => token.Text[0] == '{' && token.Text[1] is not ('?' or '#');
-
-    // The fields that an expression always reads. SP40 takes a null for an empty text in {field} = "".
-    private static List<string> Fields(List<Token> tokens) => [.. AlwaysRead(tokens).Where(IsField).Select(t => t.Text)];
-
-    // The fields and the Formula that an expression always reads. Crystal skips the right side of And and Or once the left
-    // side decides.
-    private static List<Token> AlwaysRead(List<Token> tokens)
-    {
-        var read = new List<Token>();
-        int depth = 0, skipped = int.MaxValue;
-        bool decided = false;
-        for (int i = 0; i < tokens.Count; i++)
-        {
-            string text = tokens[i].Text;
-            if (text == "(") depth++;
-            else if (text == ")" && --depth < skipped) skipped = int.MaxValue;
-            // The next argument has a value of its own.
-            else if (text == "," && decided && depth == skipped) skipped = int.MaxValue;
-            else if (depth >= skipped) continue;
-            else if (tokens[i].Is("And") || tokens[i].Is("Or")) (skipped, decided) = (depth, true);
-            else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") (skipped, decided) = (depth + 1, false);
-            else if (IsField(tokens[i]) && !ComparesWithEmpty(i) || tokens[i].Is("Formula")) read.Add(tokens[i]);
-        }
-        return read;
-
-        bool ComparesWithEmpty(int at)
-        {
-            int after = at + 1, before = at - 1;
-            while (after < tokens.Count && tokens[after].Text is "=" or "<" or ">" or "<>") after++;
-            while (before >= 0 && tokens[before].Text is "=" or "<" or ">" or "<>") before--;
-            return after > at + 1 && after < tokens.Count && tokens[after].Text == "\"\"" || before < at - 1 && before >= 0 && tokens[before].Text == "\"\"";
-        }
-    }
 
     // Crystal has square brackets around an element and around the values of a list: Array(1, 2) is [1, 2].
     private static string InCrystal(List<Token> tokens, string? value)
