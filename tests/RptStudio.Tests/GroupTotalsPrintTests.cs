@@ -123,7 +123,7 @@ public sealed class GroupTotalsPrintTests
         report = Whole(report, "Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "Balance");
         const string North = "North 2 25.00 3 40.00 75.00";
         Assert.Equal($"{North} South 4 50.00 53.00 135.00", await Print(Selected(report)));
-        Assert.Equal($"{North} The rest 4 50.00 60.00 135.00", await Print(Rank(Selected(report), 1, others: "The rest")));
+        Assert.Equal($"{North} The rest 4 50.00 53.00 135.00", await Print(Rank(Selected(report), 1, others: "The rest")));
 
         static async Task<string> Print(byte[] file)
         {
@@ -211,6 +211,9 @@ public sealed class GroupTotalsPrintTests
         var field = doc.Layout.Sections.Single(s => s.Name == "Page footer").Objects.Last();
         byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) > 1000"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
         Assert.Equal("North 2 25.00 3 40.00 South 4 50.00 135.0", await Text(Selected(report)));
+        // The rule finds a named group in another way.
+        report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("North", "Equal", "North")));
+        Assert.Equal("North 1 10.00 2 25.00 3 40.00 The rest 4 50.00 5 3.00 6 7.00 135.0", await Text(report));
     }
 
     // The total of a group is 75 in North and 53 in South, and the report has 135.

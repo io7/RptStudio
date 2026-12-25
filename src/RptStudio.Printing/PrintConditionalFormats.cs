@@ -69,14 +69,13 @@ internal static class PrintConditionalFormats
 
     internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
-    /// <param name="page">The object is in a page header or footer. The engine takes no group there.</param>
-    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report, bool page = false)
+    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report)
     {
         string? source = obj.SuppressFormula;
         // The converter puts the field's name in for CurrentFieldValue. A field with a print name of its own needs that one.
         string? own = source != null && obj is FieldObject { SummaryFunction: null } field && PrintFieldNames.Own(report, field.FieldName) != null
             ? CurrentFieldValue.Replace(source, _ => "{" + field.FieldName + "}") : source;
-        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, report == null ? own : PrintSummaryGroups.Bind(report, own, false, every: !page));
+        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, report == null ? own : PrintSummaryGroups.Bind(report, own, false, every: true));
         try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)) is { } written ? QuotedText.Restore(written) : null; }
         finally { obj.SuppressFormula = source; }
     }
@@ -348,16 +347,30 @@ internal static class PrintConditionalFormats
         private string? SuppressRule(string token, string scope, XElement? box) => StyleTokens[token].SuppressedExpression is not { } rule ? null :
             boundSuppress.GetValueOrDefault((scope, (string?)box?.Attribute("Name") ?? "", token), rule);
 
+        /// <summary>Places the rules of every report. Those of a report with records are bound to its totals later.</summary>
+        internal void PlaceSuppress(string main, IReadOnlyDictionary<string, string> children)
+        {
+            foreach (var (scope, rdl) in children.Prepend(new("Report", main))) ReleaseSuppress(HoldSuppress(rdl), scope);
+        }
+
         internal string HoldSuppress(string rdl)
         {
             var rules = StyleTokens.Where(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal)).ToArray();
             if (rules.Length == 0) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
-            // The rule names the group of each total but that of the whole report.
+            var groups = doc.Descendants(ns + "Grouping").Select(g => (string?)g.Attribute("Name")).ToHashSet();
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
                 foreach (var (token, target) in rules.Where(r => color.Value.Contains(r.Key, StringComparison.Ordinal)))
-                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", token), "=" + PrintTopN.OverAllRecords(target.SuppressedExpression!, "DataSet1")));
+                {
+                    // The rule names the group of each total but that of the whole report. The engine takes no group in a page header or
+                    // footer, or one that a fixed subreport has cut away.
+                    string rule = target.SuppressedExpression!;
+                    bool page = color.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter");
+                    foreach (var (_, end, second, group) in PrintTopN.Calls(rule).Reverse())
+                        if (group != null && PrintSummaryGroups.GroupName().IsMatch(group) && (page || !groups.Contains(group))) rule = rule[..(second - 1)] + rule[(end - 1)..];
+                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", token), "=" + PrintTopN.OverAllRecords(rule, "DataSet1")));
+                }
             return doc.ToString(SaveOptions.DisableFormatting);
         }
 
