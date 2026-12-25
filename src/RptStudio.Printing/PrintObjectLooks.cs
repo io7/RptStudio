@@ -57,7 +57,7 @@ internal sealed class PrintObjectLooks
     private readonly Dictionary<ReportObject, int> pictures = [];
     private readonly Dictionary<ReportObject, Dictionary<string, string>> pictureColumns = [];
     private readonly Dictionary<ReportObject, string> vertical = [];
-    private readonly Dictionary<string, string?> withoutRecord = [];
+    private readonly Dictionary<(ReportObject, string), string?> withoutRecord = [];
     private readonly Dictionary<PageItem, Placed> placed = [];
     private readonly Dictionary<PageItem, Turn> turns = [];
 
@@ -79,13 +79,14 @@ internal sealed class PrintObjectLooks
     // The result of a formula when the report has no rows to carry it.
     internal void SetVertical(ReportObject obj, string value) => vertical[obj] = value;
 
-    // What a column of a subreport's frame stands for without a record: the result of a formula that reads none, or the stored setting.
-    internal void SetWithoutRecord(string column, string property, ObjectFormat stored, FormulaEngine.Answer? answer)
+    // What a formula for a subreport's frame gives without a record: its result when it reads none, or else the stored setting.
+    internal void SetWithoutRecord(ReportObject subreport, string property, FormulaEngine.Answer? answer)
     {
+        var stored = subreport.Format;
         string? result = null;
         try { if (answer is { Error: null }) result = FormatResult.Value(property, answer); }
         catch (ArgumentException) { }
-        withoutRecord[column] = result ?? property switch
+        withoutRecord[(subreport, property)] = result ?? property switch
         {
             "LeftLine" => Line(stored.BorderLeft), "RightLine" => Line(stored.BorderRight), "TopLine" => Line(stored.BorderTop), "BottomLine" => Line(stored.BorderBottom),
             "BorderColor" => stored.BorderColor ?? "#000000", "DropShadow" => stored.DropShadow ? "true" : "false", _ => stored.BackColor
@@ -246,7 +247,7 @@ internal sealed class PrintObjectLooks
         foreach (var (property, column) in looks[index].Columns)
         {
             if (property == "DropShadow" || !FramesSubreport(property)) continue;
-            string? stands = withoutRecord[column];
+            string? stands = withoutRecord[(looks[index].Object, property)];
             if (stands == null && WithoutRecords(frame)) continue;
             var (part, side) = property switch
             {
@@ -272,42 +273,57 @@ internal sealed class PrintObjectLooks
 
     // A formula that gives a side of a subreport the same line for every record that prints is the fixed setting. Below a fixed
     // bottom line the converter leaves 2 points in the child, which every record has. So a line that only some
-    // have adds none, and neither does one that waits for the print.
+    // have changes nothing there, and neither does one that waits for the print.
     internal static async Task<string> SettleFramesAsync(string main, Dictionary<string, string> children, System.Data.DataTable? rows, Func<Task<ISet<int>?>> select)
     {
-        if (rows is not { Rows.Count: > 0 } || !main.Contains(Site.LocalName, StringComparison.Ordinal)) return main;
+        if (rows == null || !main.Contains(Site.LocalName, StringComparison.Ordinal)) return main;
         var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
+        IEnumerable<int>? printed = rows.Rows.Count == 0 ? [] : null; // A group selection has taken them out.
         bool changed = false;
-        IEnumerable<int>? printed = null;
-        var roomy = new HashSet<string>();
-        foreach (var side in doc.Descendants(ns + "Rectangle").Where(frame => frame.Attribute(Site) != null)
-            .SelectMany(frame => frame.Elements(ns + "Style").Elements(ns + "BorderStyle").Elements()).ToArray())
+        var settled = new HashSet<string>();
+        var frames = doc.Descendants(ns + "Rectangle").Where(frame => frame.Attribute(Site) != null && !WithoutRecords(frame)).ToArray();
+        foreach (var frame in frames)
+            foreach (var side in frame.Elements(ns + "Style").Elements(ns + "BorderStyle").Elements())
+            {
+                if (Regex.Match(side.Value, """^=IIf\(IsNothing\(Fields!(\w+)\.Value\), "(\w+)",""") is not { Success: true } formula || rows.Columns[formula.Groups[1].Value] is not { } column) continue;
+                printed ??= await select() ?? Enumerable.Range(0, rows.Rows.Count);
+                var lines = printed.Select(row => rows.Rows[row][column] as string).DefaultIfEmpty(formula.Groups[2].Value).Distinct().Take(2).ToArray();
+                if (lines is not [{ Length: > 0 } line]) continue;
+                side.Value = line;
+                changed = true;
+                if (side.Name.LocalName == "Bottom") settled.UnionWith(Children(frame));
+            }
+        foreach (string name in settled.Where(children.ContainsKey))
         {
-            if (Regex.Match(side.Value, """^=IIf\(IsNothing\(Fields!(\w+)\.Value\), "(\w+)",""") is not { Success: true } formula || rows.Columns[formula.Groups[1].Value] is not { } column) continue;
-            printed ??= await select() ?? Enumerable.Range(0, rows.Rows.Count);
-            var lines = printed.Select(row => rows.Rows[row][column] as string).DefaultIfEmpty(formula.Groups[2].Value).Distinct().Take(2).ToArray();
-            if (lines is not [{ Length: > 0 } line]) continue;
-            side.Value = line;
-            changed = true;
-            if (side.Name.LocalName != "Bottom" || line == "None") continue;
-            foreach (string name in side.Ancestors(ns + "Rectangle").First().Descendants(ns + "ReportName").Select(n => n.Value).Where(n => children.ContainsKey(n) && roomy.Add(n)).ToArray())
-                children[name] = AddRoom(children[name]);
+            var bottoms = frames.Where(frame => Children(frame).Contains(name)).Select(frame => frame.Element(ns + "Style")?.Element(ns + "BorderStyle")?.Element(ns + "Bottom")?.Value ?? "None").ToArray();
+            if (bottoms.All(line => line == "None")) children[name] = SetRoom(children[name], false);
+            else if (bottoms.Any(line => line != "None" && !line.StartsWith('='))) children[name] = SetRoom(children[name], true);
         }
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : main;
+
+        IEnumerable<string> Children(XElement frame) => frame.Descendants(ns + "ReportName").Select(n => n.Value);
     }
 
-    // As the converter does it for a stored line, where it has not done so: an empty last row of the last table.
-    private static string AddRoom(string child)
+    // The converter gives a child under a stored bottom line an empty last row in its last table.
+    private static string SetRoom(string child, bool wanted)
     {
         var doc = XDocument.Parse(child, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         if (doc.Root.Element(ns + "Body")?.Element(ns + "ReportItems")?.Elements(ns + "Table").LastOrDefault() is not { } table) return child;
         var footer = table.Element(ns + "Footer");
+        var last = footer?.Element(ns + "TableRows");
+        var room = last?.Elements().FirstOrDefault(row => row.Descendants(ns + "Textbox")
+            .Any(t => t.Element(ns + "Value")?.Value == "" && Regex.IsMatch((string?)t.Attribute("Name") ?? "", "^Textbox_[0-9]+_Room$")));
+        if (wanted == (room != null)) return child;
+        if (room != null)
+        {
+            room.Remove();
+            if (!last!.HasElements) footer!.Remove();
+            return doc.ToString(SaveOptions.DisableFormatting);
+        }
         if (footer == null) (table.Element(ns + "Details") ?? table.Element(ns + "TableGroups") ?? table.Elements().Last()).AddAfterSelf(footer = new XElement(ns + "Footer"));
-        var last = footer.Element(ns + "TableRows");
         if (last == null) footer.AddFirst(last = new XElement(ns + "TableRows"));
-        if (last.Elements().Any(row => row.Descendants(ns + "Textbox").Any(t => Regex.IsMatch((string?)t.Attribute("Name") ?? "", "^Textbox_[0-9]+_Room$")))) return child;
         int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1;
         last.Add(new XElement(ns + "TableRow", new XElement(ns + "Height", "2pt"), new XElement(ns + "TableCells", new XElement(ns + "TableCell",
             columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
@@ -397,7 +413,7 @@ internal sealed class PrintObjectLooks
             bool withoutRecords = WithoutRecords(item);
             string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? $"IIf(IsNothing(Fields!{column}.Value), {fallback}, {string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value")})" : fallback;
             bool shadow = look.Shadow;
-            if (look.Object is SubreportObject && look.Columns.TryGetValue("DropShadow", out var shadows)) shadow = withoutRecord[shadows] == "true";
+            if (look.Object is SubreportObject && look.Columns.ContainsKey("DropShadow")) shadow = withoutRecord[(look.Object, "DropShadow")] == "true";
             else if (withoutRecords && look.Object is ImageObject && look.Columns.ContainsKey("DropShadow")) shadow = look.Stored.Frame?.Shadow == true;
             PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", shadow ? "\"1\"" : "\"0\"") +
                 " & \",\" & " + Column("DeltaX", "CStr({0})", "\"0\"") + " & \",\" & " + Column("DeltaWidth", "CStr({0})", "\"0\""));

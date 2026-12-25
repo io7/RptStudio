@@ -174,7 +174,8 @@ public sealed class OleObjectTests
     [InlineData(new[] { 2558, 2542, 2540, 2540 }, 1441, 1441, 1000, 2000, 1388, 1000, 1000, 1000)]
     [InlineData(new[] { 2558, 2540, 2540, 2540 }, 1440, 1441, 1000, 72, 50, 1000, 1000, 1000)]
     // With one presentation, a new width leaves the height.
-    [InlineData(new[] { 381, 2540 }, 216, 1441, 998, 223, 1030, 1000, 998, 1000)]
+    [InlineData(new[] { 381, 2540 }, 216, 1441, 998, 223, 1031, 1000, 999, 1000)]
+    [InlineData(new[] { 381, 2540 }, 216, 1441, 998, 7, 31, 1000, 999, 1000)]
     public void ACutOffScaleDoesNotGoToAnotherPresentation(int[] extents, int width, int height, int scale, int next, int nextScale, int nextHeight, int back, int backHeight)
     {
         static int[] Scale(byte[] file) => TslvReader.ReadAll(NativeReportFixture.Payload(file)).Where(r => r.Tag == 9).SelectMany(r => new[] { r.ReadInt32BE(8), r.ReadInt32BE(12) }).ToArray();

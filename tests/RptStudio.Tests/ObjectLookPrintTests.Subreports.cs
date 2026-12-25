@@ -167,34 +167,40 @@ public sealed partial class ObjectLookPrintTests
         Assert.NotEqual(await Places(), await Places(new PropertyEdit("BottomLine", "1")));
     }
 
-    // The stored line has its room already. A record that the selection leaves out does not count.
+    // The stored line has its room already, and loses it with its line. A record that the selection leaves out does not count.
     [Theory]
+    [InlineData("crNoLine", "1", null, "0")]
+    [InlineData("If {sales.amount} > 2 Then crNoLine Else crSingleLine", "1", "{sales.amount} > 2", "0")]
     [InlineData("crSingleLine", "1", null)]
     [InlineData("If {sales.amount} > 1000 Then crDoubleLine Else crSingleLine", "1", null)]
     [InlineData("If {sales.amount} > 2 Then crSingleLine Else crNoLine", null, "{sales.amount} > 2")]
-    public async Task ABottomLineOfEveryPrintedRecordHasTheRoomOfTheFixedSetting(string rule, string? stored, string? selection)
+    public async Task ABottomLineOfEveryPrintedRecordHasTheRoomOfTheFixedSetting(string rule, string? stored, string? selection, string same = "1")
     {
         async Task<string[]> Places(PropertyEdit edit)
         {
             var doc = Framed("Details", edit);
             return Lines((await PrintFramed(selection == null ? doc : CrewReport.Select(doc, selection))).Pdf).Select(l => $"{l.Page} {l.Text} {l.Y:0.00}").ToArray();
         }
-        Assert.Equal(await Places(new("BottomLine", "1")), await Places(Formula("BottomLine", rule) with { Value = stored }));
+        Assert.Equal(await Places(new("BottomLine", same)), await Places(Formula("BottomLine", rule) with { Value = stored }));
     }
 
-    // When the selection keeps no record, the section prints without one. Then a formula that reads a record leaves the stored
+    // When a selection keeps no record, the section prints without one. Then a formula that reads a record leaves the stored
     // setting, and one that reads none has its result all the same.
     [Theory]
     [InlineData("Report header", false)]
     [InlineData("Report footer", false)]
     [InlineData("Report footer", true)]
-    public async Task AFrameWithoutAPrintedRecordHasItsStoredSettings(string section, bool onDemand)
+    [InlineData("Report footer", false, "Sum({sales.amount}, {sales.city}) < 0", "Group selection")]
+    public async Task AFrameWithoutAPrintedRecordHasItsStoredSettings(string section, bool onDemand, string selection = "{sales.amount} < 0", string kind = "Record selection")
     {
         async Task<string> Print(params PropertyEdit[] edits)
         {
             if (onDemand) edits = [.. edits, new("OnDemand", "true")];
-            var (pdf, warnings) = await PrintFramed(CrewReport.Select(Framed(section, edits), "{sales.amount} < 0"));
+            var doc = Framed(section, edits);
+            if (kind == "Group selection") doc = CrewReport.Open(doc.InsertGroup(new("", "sales.city", "Ascending")));
+            var (pdf, warnings) = await PrintFramed(CrewReport.Select(doc, selection, kind));
             Assert.Empty(warnings);
+            Assert.DoesNotContain(Lines(pdf), l => l.Text.StartsWith('R'));
             return string.Join('\n', Drawn(pdf).Split('\n').Order()); // A shadow beside its frame can be drawn before or after it.
         }
         PropertyEdit[] stored = [new("LeftLine", "1"), new("BorderColor", "#FF0000"), new("BackColor", "#FFFF00"), new("DropShadow", "true")];
@@ -213,6 +219,7 @@ public sealed partial class ObjectLookPrintTests
         string fixedSettings = await Print(new("BottomLine", "1"), new("BorderColor", "#0000FF"), new("BackColor", "#00FFFF"));
         Assert.Equal(fixedSettings, await Print(constants));
         Assert.Equal(fixedSettings, await Print(Stored(constants)));
+        Assert.Equal(plain, await Print(Formula("BottomLine", "crNoLine") with { Value = "1" }));
     }
 
     [Theory]

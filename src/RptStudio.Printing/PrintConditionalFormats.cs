@@ -1231,7 +1231,7 @@ internal static class PrintConditionalFormats
         if (frameColumns.Length > 0)
         {
             var answers = WithoutRecord(frameColumns.Select(c => byKey[c.Key]).Distinct().ToList());
-            foreach (var (obj, rule, key, primary, _) in frameColumns) plan.Looks.SetWithoutRecord(primary, rule.Property, obj.Format, answers.GetValueOrDefault(key));
+            foreach (var (obj, rule, key, _, _) in frameColumns) plan.Looks.SetWithoutRecord(obj, rule.Property, answers.GetValueOrDefault(key));
         }
         // Bind synthetic columns onto model objects (apply colors first, then style tokens).
         foreach (var (obj, rule, _, primary, _) in objectColumns)
