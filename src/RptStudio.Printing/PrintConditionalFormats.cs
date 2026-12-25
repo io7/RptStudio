@@ -129,6 +129,8 @@ internal static class PrintConditionalFormats
         }
         internal List<string> Warnings { get; } = [];
         internal PrintObjectLooks Looks { get; } = new();
+        // The format columns of the page header and the page footer whose formula reads no record. They have their value without one too.
+        internal HashSet<string> Constants { get; } = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
         private readonly Dictionary<ReportObject, string> suppressedColumns = [];
         private string? recordErrorPrefix;
@@ -652,7 +654,7 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Constants.Count > 0 || plan.Warnings.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -1189,6 +1191,15 @@ internal static class PrintConditionalFormats
             }
         }
 
+        bool Constant(string key) => ruleSites[key].Section.Type is SectionType.PageHeader or SectionType.PageFooter &&
+            PrintGroupSelection.Dependencies(byKey[key].Formula, layout.Formulas, layout.Functions)
+                .All(c => c.Error == null && !FormulaDependencies.UsesRecord(c) && c.References.All(r => r.Name is ['?' or '@', ..]));
+        if (mainReport)
+        {
+            plan.Constants.UnionWith(objectColumns.Where(c => Constant(c.Key)).SelectMany(c => new[] { c.Primary, c.Secondary }).OfType<string>());
+            plan.Constants.UnionWith(sectionColumns.Where(c => Constant(c.Key)).Select(c => c.Column));
+            plan.Constants.UnionWith(elementTargets.Where(e => e.Keys.Keys.All(k => !byKey.ContainsKey(k) || Constant(k))).Select(e => e.Column!));
+        }
         rendererSuppression.ExceptWith(comparedSuppression);
         // Preserve the converter's own print-time handling if no row supplied a usable result.
         objectColumns.RemoveAll(column => !resolved.Contains(column.Key));
@@ -1243,6 +1254,7 @@ internal static class PrintConditionalFormats
                 string? underline = decorations.FirstOrDefault(c => c.Rule.Property == "Underline").Primary;
                 string? strike = decorations.FirstOrDefault(c => c.Rule.Property == "Strikeout").Primary;
                 string combined = AddColumn("String", obj.Format.Underline ? "Underline" : "None");
+                if (decorations.All(c => plan.Constants.Contains(c.Primary))) plan.Constants.Add(combined);
                 foreach (var table in tables)
                     foreach (DataRow row in table.Rows)
                     {
@@ -1304,13 +1316,18 @@ internal static class PrintConditionalFormats
             var oldSection = report.Sections[idx];
             string? backFormula = oldSection.BackColorFormula;
             string? suppressFormula = oldSection.SuppressFormula;
-            string? before = null, after = null;
+            string? before = null, after = null, pageColor = null;
             bool? keepSec = null, suppressBlank = null, resetPage = null, printAtBottom = null, underlay = null;
             foreach (var item in group)
             {
                 string field = "{" + item.Column + "}";
                 if (rendererSuppression.Contains(item.Key)) suppressFormula = suppressFormula == null ? null : ReportEngineFormulas.Write(suppressFormula, layout.Inputs);
-                else if (item.Rule.Property == "SectionBackColor") backFormula = field;
+                else if (item.Rule.Property == "SectionBackColor")
+                {
+                    backFormula = field;
+                    // The converter reads the formula only where it writes the section in the table.
+                    if (oldSection.Type == SectionType.PageFooter) pageColor = $"=Fields!{item.Column}.Value";
+                }
                 else if (item.Rule.Property == "SectionSuppress")
                 {
                     if (unresolvedSectionHooks.Contains(item.Key))
@@ -1343,7 +1360,7 @@ internal static class PrintConditionalFormats
                     if (item.Rule.Property == "NewPageAfter") after = field;
                 }
             }
-            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after,
+            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after, pageColor,
                 keepTogether: keepSec, suppressBlank: suppressBlank, resetPageNumber: resetPage, printAtBottom: printAtBottom, underlay: underlay);
         }
     }

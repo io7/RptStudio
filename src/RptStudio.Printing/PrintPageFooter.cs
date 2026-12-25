@@ -16,9 +16,40 @@ internal static class PrintPageFooter
     internal static string? Apply(ReportDefinition report, ref string rdl, List<string>? warnings = null, ReportLayout? layout = null)
     {
         string? hidden = ApplySingleFooter(report, ref rdl, out var handledFooter);
+        rdl = PaintBands(rdl);
         if (warnings != null)
             WarnUnsupportedPageSections(report, rdl, layout, handledFooter, warnings);
         return hidden;
+    }
+
+    // The engine reads the background of a page header and a page footer and does not paint it. A box behind the
+    // items takes the colour, fixed or by formula. The converter writes the same box when there are two footers.
+    private static string PaintBands(string rdl)
+    {
+        if (!rdl.Contains("<PageHeader", StringComparison.Ordinal) && !rdl.Contains("<PageFooter", StringComparison.Ordinal)) return rdl;
+        var doc = XElement.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Name.Namespace;
+        var names = new Lazy<HashSet<string>>(() => doc.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        bool changed = false;
+        foreach (var band in new[] { "PageHeader", "PageFooter" }.Select(name => doc.Element(ns + name)).OfType<XElement>())
+        {
+            if (band.Element(ns + "Style")?.Element(ns + "BackgroundColor") is not { } color || Points("PageWidth") is not (> 0 and var width)) continue;
+            width -= Points("LeftMargin") + Points("RightMargin");
+            var items = band.Element(ns + "ReportItems");
+            if (items == null) band.Add(items = new XElement(ns + "ReportItems"));
+            string name;
+            int number = 0;
+            do { name = FormattableString.Invariant($"Backdrop_{band.Name.LocalName}_{number++}"); } while (!names.Value.Add(name));
+            items.AddFirst(new XElement(ns + "Rectangle", new XAttribute("Name", name), new XElement(ns + "Top", "0pt"), new XElement(ns + "Left", "0pt"),
+                new XElement(ns + "Width", FormattableString.Invariant($"{width:0.###}pt")), new XElement(ns + "Height", band.Element(ns + "Height")!.Value),
+                new XElement(ns + "Style", new XElement(color))));
+            color.Remove();
+            changed = true;
+        }
+        return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+
+        double Points(string name) => doc.Element(ns + name)?.Value is { } value && value.EndsWith("pt", StringComparison.Ordinal) &&
+            double.TryParse(value.AsSpan(0, value.Length - 2), NumberStyles.Float, CultureInfo.InvariantCulture, out double points) ? points : 0;
     }
 
     private static string? ApplySingleFooter(ReportDefinition report, ref string rdl, out Section? handledFooter)

@@ -71,7 +71,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
         Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations,
-        PrintReportFooterBreaks footers, DateTime printed, List<string> warnings)
+        PrintReportFooterBreaks footers, DateTime printed)
     {
         var footerReports = report.Sections.Where(s => s.Type == SectionType.PageFooter).SelectMany(s => s.Objects)
             .OfType<SubreportObject>().Select(s => s.Report).OfType<ReportDefinition>().ToHashSet();
@@ -81,7 +81,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             rdl = PrintGroupOrders.Rewrite(definition, rdl);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated, formats);
-            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated, warnings);
+            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
             updated = PrintTopN.Rewrite(definition, updated);
             updated = PrintGroupNames.DateCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
@@ -201,7 +201,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 fields.Rewrite(ref mainRdl, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }
-            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment, warnings);
+            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);
             mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.
@@ -353,7 +353,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             }
 
             // The continuation's markers go on last, so they are the first read after pagination.
-            string main = HtmlFontSize.Rewrite(pagination.Continuation.Rewrite(pagination.FooterRecords.Rewrite(pagination.Flow.Rewrite("Report", pagination.VisibleRecords.ApplyGroupLayout("Report", printRdl), measure), variables)));
+            string main = HtmlFontSize.Rewrite(pagination.Continuation.Rewrite(pagination.FooterRecords.Rewrite(pagination.Flow.Rewrite("Report", pagination.VisibleRecords.ApplyGroupLayout("Report", printRdl), measure), variables, rows, formats?.Constants, warnings)));
             var engineReport = await compilation.ParseAsync(main, tempDir, (printSubreports ?? subreportRdls).Keys);
             pagination.Continuation.Attach(engineReport);
             if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);
