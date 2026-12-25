@@ -94,7 +94,8 @@ internal static class PrintRecordFormulas
         var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@') && !IsRead(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
-                layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f) &&
+                // A Basic formula has the value in the report engine too, which needs no column more.
+                layout.Formulas.TryGetValue(f.Name, out var source) && !source.Basic && CrystalExpressions.IsNumericRecordGroup(f) &&
                 // The columns of a subreport with a parameter have their values when it opens. The group reads them then.
                 reading?.WaitsForOpening(layout.Formulas[f.Name], layout) != true).ToArray() : [];
         var computed = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name)).Concat(groups).Distinct().ToArray();

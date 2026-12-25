@@ -55,6 +55,18 @@ public sealed class ComputedOperandTests
     public async Task ADivisionThatIsNoZeroPrints(string formula, string expected) =>
         Assert.EndsWith(expected, (await PrintAsync(Formula(New, "Number", formula, section: "Report footer"))).Text);
 
+    // The restated formula reads {@Rate} first and keeps the last value alone. The check follows the author's statements.
+    [Theory]
+    [InlineData("If Sum({Crew.Low}) <> 0 Then\n Formula = {@Rate}\nElse\n Formula = 7\nEnd If", "7.00")]
+    [InlineData("If Sum({Crew.Low}) <> 0 Then ' It's safe\n Formula = {@Rate}\nElse\n Formula = 7\nEnd If", "7.00")]
+    [InlineData("If Sum({Crew.Low}) = 0 Then\n Formula = 100 / Sum({Crew.Low})\nElse\n Formula = 1\nEnd If\nFormula = 7", null)]
+    public async Task ABasicDivisionStopsOnlyWhereItRuns(string formula, string? expected)
+    {
+        var doc = Formula(Open(New.SetScript(new("", "Rate", "Crystal", "Number", "100 / Sum({Crew.Low})"))), "Number", formula, "Basic", "Report footer");
+        if (expected != null) Assert.EndsWith(expected, (await PrintAsync(doc)).Text);
+        else Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+    }
+
     // The converter gets a hidden field that looks for the zero. It has no place in the layout: 63 is the sum of the units.
     [Theory]
     [InlineData("100 * {Crew.Units} / Sum({Crew.Units})", false)]

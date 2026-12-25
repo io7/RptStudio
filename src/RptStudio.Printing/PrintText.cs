@@ -46,10 +46,13 @@ internal static class PrintText
     }
 
     // The order of the characters, where case and trailing spaces count.
-    public static double StrCmp(object? left, object? right) => Math.Sign(string.CompareOrdinal(Text(left), Text(right)));
+    public static double StrCmp(object? left, object? right) => Order(Text(left), Text(right));
 
     public static double StrCmp(object? left, object? right, object? ignoreCase) => Convert.ToDouble(ignoreCase, CultureInfo.InvariantCulture) == 0
-        ? StrCmp(left, right) : Math.Sign(string.CompareOrdinal(Text(left).ToLowerInvariant(), Text(right).ToLowerInvariant()));
+        ? StrCmp(left, right) : Order(Text(left).ToLowerInvariant(), Text(right).ToLowerInvariant());
+
+    // The formula engine compares UTF-8, which has the characters above U+FFFF last.
+    private static double Order(string left, string right) => Math.Sign(Encoding.UTF8.GetBytes(left).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right)));
 
     // The report engine has a null number as NaN.
     public static double Sgn(object? value) => Convert.ToDouble(value, CultureInfo.InvariantCulture) is var number && double.IsNaN(number) ? number : Math.Sign(number);

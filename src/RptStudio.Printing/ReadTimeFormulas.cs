@@ -77,7 +77,7 @@ internal sealed class ReadTimeFormulas
         string? filter = PrintScripts.RecordSelection(layout);
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
         // The print folds HasValue with the answers that it gets. Here only the formula engine knows them.
-        if (orderModel?.RecordSelectionFormula is { } written && (written.Contains("HasValue", StringComparison.OrdinalIgnoreCase) || ConvertedSelection.Lost(orderModel, written)))
+        if (orderModel?.RecordSelectionFormula is { } written && (FormulaCalls.Words(filter!, basic: false).Contains("HasValue", StringComparison.OrdinalIgnoreCase) || ConvertedSelection.Lost(orderModel, written)))
         {
             selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
             orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);

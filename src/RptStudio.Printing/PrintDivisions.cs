@@ -29,12 +29,16 @@ internal sealed partial class PrintDivisions : IDisposable
 
         // A null field ends a formula, unless the formula or the report takes it as zero or an empty text.
         // A running total has another name in the print when a column or a formula shares its own.
-        // A condition has no place for a Basic comment or a joined line, so it comes from the restated formula.
-        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => BasicFormulas.ForConverter(p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
-            DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }), StringComparer.OrdinalIgnoreCase);
+        var formulas = layout.Formulas.ToDictionary(p => p.Key, p => p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
+            DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }, StringComparer.OrdinalIgnoreCase);
         var names = formulas.Keys.ToArray();
-        var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
+        var checks = Check(names).ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
+        // A condition has no place for a Basic comment or a joined line. The restated formula has none of them.
+        var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null, ZeroDivision: null }).ToArray();
+        foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], readsBranches: false);
+        foreach (var (name, check) in Check(unread)) checks[name] = check;
+        IEnumerable<(string First, FormulaEngine.Check Second)> Check(string[] some) =>
+            some.Zip(FormulaEngine.CheckFormulas(some.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions));
         // The print pass has the value of these when it evaluates the formula that reads them.
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);

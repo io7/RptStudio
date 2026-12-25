@@ -728,7 +728,7 @@ internal static class PrintConditionalFormats
                 // It gets such an expression of a Basic condition in Crystal syntax (PrintScripts).
                 if (rule.Property == "SectionSuppress" && !source.DefaultValuesForNulls &&
                     (!source.Basic || !layout.BasicConditions.Contains(section.SuppressFormula ?? "") && (!mainReport && ReadsParameter(source) ||
-                        PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).Any(PrintScripts.NeedsPrintContext))) &&
+                        PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).Any(PrintScripts.NeedsOtherRecords))) &&
                     !groupInputs.ContainsKey(key) && !PrintScripts.UsesReportClock(source, layout))
                     rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));

@@ -52,6 +52,14 @@ internal static partial class ReportEngineFormulas
         }
     }
 
+    /// <summary>The text of a formula for the formula engine. It does not know every function that <see cref="Write"/> can put in one.</summary>
+    internal static string Authored(FormulaField field, ReportLayout? layout)
+    {
+        if (layout?.Formulas.GetValueOrDefault(field.Name) is not { } own) return field.FormulaText;
+        own = BasicFormulas.ForConverter(own, layout.Scripts.FirstOrDefault(s => s.Kind == "Formula field" && s.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase))?.ResultType);
+        return own.Basic == (field.Syntax == FormulaSyntax.Basic) && field.FormulaText == (own.Basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs)) ? own.Text : field.FormulaText;
+    }
+
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
     {

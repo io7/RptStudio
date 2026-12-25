@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -336,6 +337,17 @@ public sealed class LostSelectionTests
         doc = Script(Select(doc, selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
         Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
+    }
+
+    // A column can have the word in its name. The selection is then no other one than before.
+    [Fact]
+    public async Task ANameIsNoCallOfHasValue()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("sales", [new("HasValueFlag", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Script(Select(Place(doc, "Details", "Amount", "sales.amount", null, 0), "{sales.HasValueFlag} > 0 Or {sales.amount} = 1"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        var rows = new[] { new Dictionary<string, object?> { ["sales.HasValueFlag"] = null, ["sales.amount"] = 1 }, new Dictionary<string, object?> { ["sales.HasValueFlag"] = 1, ["sales.amount"] = 2 } };
+        Assert.Equal("1 1 2 2", Regex.Replace((await Print(doc, new { rows })).Text, @"\.00\b", ""));
     }
 
     // The print of a subreport leaves out what HasValue turns off, also when the main report has a parameter with that name.

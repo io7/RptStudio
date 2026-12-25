@@ -228,6 +228,7 @@ public sealed class SubreportComparisonTests
     [InlineData("Number", "If UpperCase({sales.city}) >= {?Word} Then 1 - 1 Else 1 + 1", "0.00", "0.00", "2.00")]
     [InlineData("String", "If (({sales.city}) & \"\") > ({?Word}) And ({sales.amount} > 5) Then \"after\" Else \"before\"", "after", "before", "before")]
     [InlineData("Number", "Select {sales.city} Case \"A\" To \"B\": 1 Case {?Word}, \"x\": 2 Default: 3", "3.00", "2.00", "1.00")]
+    [InlineData("Number", "Select {sales.city} Case Is > {?Word}: 1 Case \"A\" To \"B\": 2 Default: 3", "1.00", "3.00", "2.00")]
     [InlineData("Number", "' It's a remark\nIf {sales.city} StartsWith _\n {?Word} Then\n formula = 1\nElse\n formula = 2\nEnd If", "2.00", "1.00", "2.00")]
     [InlineData("String", "WhilePrintingRecords\nIf {sales.amount} In 10 _\r\n _To_ {?Limit} * 10 Then formula = \"in\" Else formula = \"out\"", "out", "out", "in")]
     [InlineData("Number", "Dim n As Number\nIf {sales.city} StartsWith {?Word} Then n = 1 Else n = 2\nformula = n", "2.00", "1.00", "2.00")]
@@ -273,11 +274,42 @@ public sealed class SubreportComparisonTests
         });
     }
 
+    // The formula engine applies a group selection. The report engine has its own words in the formulas that it reads.
+    [Theory]
+    [InlineData("Crystal", "If {sales.city} > {?Word} Then 1 Else 2")]
+    [InlineData("Crystal", "If {sales.city} StartsWith \"O\" And {?Limit} > 0 Then 1 Else 2")]
+    [InlineData("Basic", "If {sales.city} > {?Word} Then ' it's later\n formula = 1\nElse\n formula = 2\nEnd If")]
+    public async Task AGroupSelectionReadsAFormulaOfTheReportEngine(string syntax, string text)
+    {
+        var doc = Open(Report().SetScript(new("", "Part", syntax, "Number", text)));
+        doc = Place(Open(doc.InsertGroup(new("", "sales.city", "Ascending", "sales.amount"))), "Details", "Part", "@Part", "Formula", 4000);
+        doc = Select(doc, "Minimum({@Part}, {sales.city}) = 1", "Group selection");
+        await InEachLanguage(async () =>
+        {
+            Assert.Equal("Oslo Oslo 1.00 10.00", await Print(doc, Bergen, Towns));
+            Assert.Equal("Oslo Oslo 1.00 10.00 7.00", await Print(Inside(doc), Bergen, Towns));
+        });
+    }
+
+    // Without a record the report engine still reads each formula, and one that it does not know stops the print.
+    [Theory]
+    [InlineData("If {sales.city} StartsWith \"B\" Then 1 Else 2")]
+    [InlineData("If {sales.city} StartsWith {?Word} Then 1 Else 2")]
+    [InlineData("If {sales.amount} In 10 _To_ 200 Then 1 Else 2")]
+    [InlineData("Sgn({sales.amount}) + StrCmp({sales.city}, \"M\")")]
+    public async Task ASubreportWithoutRecordsPrints(string text)
+    {
+        var doc = Place(Report(("Part", "Number", text)), "Details", "Part", "@Part", "Formula", 4000);
+        Assert.Equal("7.00", await Print(Inside(doc), Bergen, []));
+        Assert.Equal("", await Print(doc, Bergen, []));
+    }
+
     // A main report also leaves a formula to the report engine when it reads a summary.
     [Theory]
     [InlineData("If {sales.city} StartsWith \"B\" Then Sum({sales.amount}) Else 0", "0.00", "250.00", "0.00")]
     [InlineData("If {sales.city} > \"B\" Then Sum({sales.amount}) Else Sgn(-{sales.amount})", "250.00", "250.00", "-1.00")]
     [InlineData("If {sales.amount} In 10 _To_ Sum({sales.amount}) Then 1 Else 2", "2.00", "1.00", "1.00")]
+    [InlineData("Select {sales.city}\n Case \"A\" To \"C\": Sum({sales.amount})\n Default: 1", "1.00", "250.00", "250.00")]
     public async Task AComparisonBesideATotalHasTheSameRule(string text, string oslo, string bergen, string aardal)
     {
         var doc = Place(Report(("Part", "Number", text)), "Details", "Part", "@Part", "Formula", 4000);
@@ -302,6 +334,28 @@ public sealed class SubreportComparisonTests
                         Math.Sign(PrintText.SortKey(left, ignoreCase).CompareTo(PrintText.SortKey(right, ignoreCase))), $"'{left}' and '{right}'");
             return Task.CompletedTask;
         });
+    }
+
+    // The formula engine compares the bytes of UTF-8 text.
+    [Theory]
+    [InlineData("\U0001F600", "\uFF21", 1)]
+    [InlineData("a", "B", 1)]
+    [InlineData("a ", "a", 1)]
+    [InlineData("", "a", -1)]
+    public void ACharacterOrderIsThatOfTheFormulaEngine(string left, string right, int expected)
+    {
+        Assert.Equal(expected, PrintText.StrCmp(left, right));
+        var row = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["t.a"] = left, ["t.b"] = right });
+        Assert.Equal(expected, FormulaEngine.Evaluate(row, new Dictionary<string, ReportFormula>(), [new("v", new("StrCmp({t.a}, {t.b})"))])["v"].Value.GetDouble());
+    }
+
+    // The work of the last rewrite doubled with each If in another one, so that this print never ended.
+    [Fact]
+    public async Task ManyBranchesPrintInTime()
+    {
+        string text = "If {sales.city} > {?Word} Then 1 " + string.Concat(Enumerable.Range(1, 40).Select(n => $"Else If {{sales.amount}} = {n} Then {n + 1} ")) + "Else 0";
+        var doc = Place(Report(("Part", "Number", text)), "Details", "Part", "@Part", "Formula", 4000);
+        Assert.Equal("Oslo 1.00 Bergen 0.00 Aardal 41.00 7.00", await Print(Inside(doc), Bergen, Towns).WaitAsync(TimeSpan.FromMinutes(1)));
     }
 
     private static async Task InEachLanguage(Func<Task> check)

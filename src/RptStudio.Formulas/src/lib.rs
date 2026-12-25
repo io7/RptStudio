@@ -681,14 +681,12 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             result
         };
         let (mut ast, diagnostics, scopes, _) = parse_script(&formula.text, syntax(formula));
-        if formula.basic {
-            start_result(&mut ast, &lookup);
-        }
         let compiled = order_directives(&mut ast, row.globals.is_some()).and_then(|()| {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
             }
-            functions::compile(
+            // A custom function has a type once its body stands in its place.
+            let mut ast = functions::compile(
                 ast,
                 row.functions,
                 syntax(formula),
@@ -697,7 +695,11 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &scopes,
                 &lookup,
                 row.culture.is_some(),
-            )
+            )?;
+            if formula.basic {
+                start_result(&mut ast, &lookup);
+            }
+            Ok(ast)
         });
         formula.parsed.replace(Some(CompiledFormula {
             ast: compiled,
@@ -1470,6 +1472,13 @@ mod array_tests {
         }
         let text = "Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i";
         assert_eq!(record(text)["value"], json!(0.0));
+        let request = json!({
+            "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
+            "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}},
+            "rules": [{"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}}],
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        assert_eq!(answer["results"][0]["case"]["value"], json!(false));
         let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
         assert_eq!(record(text)["value"], json!(2.0));
     }

@@ -193,7 +193,7 @@ internal static partial class PrintGroupOrders
                 pending.Add(new(definition, scope.Layout, scope.Tables, i, group, name, rank, value, conditions.Count, details.Others == "Discard", separate));
                 // The group's formula can also be placed. It is computed for each record, as for an ordinary group.
                 if (!definition.ConvertDatabaseNulls && definition.Fields.OfType<FormulaField>().FirstOrDefault(f => "@" + f.Name == group.FieldName) is { } source &&
-                    scope.Layout.Formulas.ContainsKey(source.Name) && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
+                    scope.Layout.Formulas.GetValueOrDefault(source.Name) is { Basic: false } && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
                 definition.Groups[i] = Copy(group, "", "@" + name, GroupSortOrder.Specified, GroupCondition.EachValue);
 
                 string Add(string part, string result, string formula)

@@ -1,4 +1,6 @@
 using System.Text;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
@@ -34,18 +36,39 @@ internal static class BasicFormulas
     // A declaration, a loop or an assignment to a variable.
     private sealed record Step(List<Token> Text) : Statement;
 
+    /// <summary>A record selection or a condition in Crystal syntax, or as it is where it has variables of its own. A null in a
+    /// branch that is not taken loses no record.</summary>
+    internal static string Condition(string text) => ForConverter(new(text, true), "Boolean", readsBranches: false) is { Basic: false } restated ? restated.Text : text;
+
     /// <summary>The formula as the converter reads it: in Crystal syntax, unless it has variables of its own. The type is that of
     /// the script, such as Number.</summary>
-    internal static ReportFormula ForConverter(ReportFormula formula, string? type = null)
+    internal static ReportFormula ForConverter(ReportFormula formula, string? type = null, bool readsBranches = true) =>
+        formula.Basic ? Restated(formula, type, readsBranches) ?? formula : formula;
+
+    /// <summary>Whether the converter gets no expression of a Basic formula. It then prints an empty field.</summary>
+    internal static bool Unreadable(ReportFormula formula, string? type) => formula.Basic && Restated(formula, type, readsBranches: true) == null;
+
+    /// <summary>The formulas that would print an empty field for that reason, because they read a total or a page and the formula
+    /// engine has no value for them.</summary>
+    internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout)
     {
-        if (!formula.Basic) return formula;
+        var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, null)).ToArray();
+        if (fields.Length == 0) return [];
+        var used = PrintScripts.Used(report, layout);
+        return fields.Zip(FormulaEngine.CheckFormulas(fields.Select(f => layout.Formulas[f.Name]).ToArray(), layout.Inputs?.Types, layout.Functions))
+            .Where(p => p.Second.Error == null && p.Second.Variables.Count == 0 && used.Contains(p.First.Name))
+            .Select(p => $"@{p.First.Name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
+    }
+
+    // Null: text that is no valid Basic, or too long an expression.
+    private static ReportFormula? Restated(ReportFormula formula, string? type, bool readsBranches)
+    {
         try
         {
             var steps = new Reader(Tokens(FormulaCalls.WithoutComments(formula.Text, basic: true))).Formula();
-            return HasVariables(steps) ? formula with { Text = Lines(steps) } : formula with { Text = Expression(steps, type), Basic = false };
+            return HasVariables(steps) ? formula with { Text = Lines(steps) } : formula with { Text = Expression(steps, type, readsBranches), Basic = false };
         }
-        // Text that is no valid Basic, or too long an expression.
-        catch (Unread) { return formula; }
+        catch (Unread) { return null; }
     }
 
     private static bool HasVariables(List<Statement> steps) => steps.Any(step => step is Step || step is Choice choice && (HasVariables(choice.Then) || HasVariables(choice.Else)));
@@ -260,11 +283,12 @@ internal static class BasicFormulas
     }
 
     // The value that the last assignment to Formula leaves.
-    private static string Expression(List<Statement> steps, string? type)
+    private static string Expression(List<Statement> steps, string? type, bool readsBranches)
     {
         // What Formula has before that, as an If without an Else. The converter knows it only from a value that it can read, and
         // not from another formula or another If. A date has none.
-        string otherwise = type switch { "Number" => " Else 0", "Currency" => " Else CCur(0)", "Boolean" => " Else False", "String" => " Else \"\"", _ => "" };
+        string? unset = type switch { "Number" => "0", "Currency" => "CCur(0)", "Boolean" => "False", "String" => "\"\"", _ => null };
+        string otherwise = unset == null ? "" : " Else " + unset;
         var times = new StringBuilder();
         var asked = Tests(steps).SelectMany(AskedForNull).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A null field ends the formula, also where a later statement gives another value. The report engine calculates with
@@ -287,11 +311,17 @@ internal static class BasicFormulas
                     case EvaluationTime time when !inBranch: times.Append(Write(time.Text)).Append("; "); break;
                     case Result result:
                         Read(result.Value, inBranch);
-                        value = InCrystal(result.Value, value);
+                        value = InCrystal(result.Value, value ?? unset);
+                        break;
+                    case Choice choice when value != null && (type == "String" && Added(choice, "&") is { } text):
+                        value = $"({value}) & {text}";
+                        break;
+                    case Choice choice when value != null && (type is "String" or "Number" && Added(choice, "+") is { } sum):
+                        value = $"({value}) + {sum}";
                         break;
                     case Choice choice:
                         Read(choice.Test, inBranch);
-                        string test = InCrystal(choice.Test, value);
+                        string test = InCrystal(choice.Test, value ?? unset);
                         value = (Value(choice.Then, value, inBranch: true), Value(choice.Else, value, inBranch: true)) switch
                         {
                             (null, null) => null,
@@ -307,8 +337,31 @@ internal static class BasicFormulas
             return value;
         }
 
+        // What a choice adds to the value so far, or null where it does something else with it. Each If that repeats the value
+        // doubles the text, and an address has many of them.
+        string? Added(Choice choice, string sign)
+        {
+            if (!Adds([choice], sign)) return null;
+            return Part([choice]);
+
+            string Part(List<Statement> block)
+            {
+                switch (block)
+                {
+                    case [Result { Value: [_, _, .. var more] }]:
+                        Read(more, inBranch: true);
+                        return InCrystal(more, null);
+                    case [Choice next]:
+                        Read(next.Test, inBranch: true);
+                        return $"(If {InCrystal(next.Test, null)} Then {Part(next.Then)} Else {Part(next.Else)})";
+                    default: return unset!;
+                }
+            }
+        }
+
         void Read(List<Token> tokens, bool inBranch)
         {
+            if (inBranch && !readsBranches) return;
             var fields = Fields(tokens).Where(field => !inBranch || !asked.Contains(field)).ToArray();
             read.AddRange(fields);
             if (!inBranch) last.AddRange(fields);
@@ -319,6 +372,28 @@ internal static class BasicFormulas
 
         static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
     }
+
+    // Whether each branch is empty or "Formula = Formula & more", where nothing in the rest binds less than the sign.
+    private static bool Adds(List<Statement> block, string sign) => block switch
+    {
+        [] => true,
+        [Result { Value: [var first, var operation, _, ..] value }] => first.Is("Formula") && operation.Text == sign && !value.Skip(1).Any(t => t.Is("Formula")) && Binds(value.Skip(2), sign),
+        [Choice choice] => !choice.Test.Any(t => t.Is("Formula")) && Adds(choice.Then, sign) && Adds(choice.Else, sign),
+        _ => false
+    };
+
+    private static bool Binds(IEnumerable<Token> tokens, string sign)
+    {
+        int depth = 0;
+        foreach (var token in tokens)
+            if (token.Text == "(") depth++;
+            else if (token.Text == ")") depth--;
+            else if (depth == 0 && (token.Text is "=" or "<" or ">" || token.Text == "&" && sign == "+" || Loose.Contains(token.Text))) return false;
+        return true;
+    }
+
+    private static readonly HashSet<string> Loose = new(StringComparer.OrdinalIgnoreCase)
+        { "And", "Or", "Not", "Xor", "Eqv", "Imp", "In", "Like", "StartsWith", "To", "_To", "To_", "_To_", "UpTo", "UpTo_", "UpFrom", "UpFrom_" };
 
     private static IEnumerable<List<Token>> Tests(List<Statement> steps) =>
         steps.OfType<Choice>().SelectMany(choice => Tests(choice.Then).Concat(Tests(choice.Else)).Prepend(choice.Test));
@@ -339,14 +414,17 @@ internal static class BasicFormulas
     {
         var fields = new List<string>();
         int depth = 0, skipped = int.MaxValue;
+        bool decided = false;
         for (int i = 0; i < tokens.Count; i++)
         {
             string text = tokens[i].Text;
             if (text == "(") depth++;
             else if (text == ")" && --depth < skipped) skipped = int.MaxValue;
+            // The next argument has a value of its own.
+            else if (text == "," && decided && depth == skipped) skipped = int.MaxValue;
             else if (depth >= skipped) continue;
-            else if (tokens[i].Is("And") || tokens[i].Is("Or")) skipped = depth;
-            else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") skipped = depth + 1;
+            else if (tokens[i].Is("And") || tokens[i].Is("Or")) (skipped, decided) = (depth, true);
+            else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") (skipped, decided) = (depth + 1, false);
             else if (text[0] == '{' && text[1] is not ('?' or '#')) fields.Add(text);
         }
         return fields;
