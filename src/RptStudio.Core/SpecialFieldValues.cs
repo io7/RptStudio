@@ -87,9 +87,14 @@ internal sealed record SpecialFieldValues(DataClock DataRead, SummaryInformation
         "FileCreationDate" when Subreport => "File Creation Date prints nothing in a subreport. Place it in the main report.",
         "Filename" when Subreport => "File Path and Name prints nothing in a subreport. Place it in the main report.",
         "FileCreationDate" when Summary?.Created == null => "File Creation Date prints nothing: the report file has no creation date.",
+        "FileAuthor" when Summary is { Author: null } => "File Author" + Unreadable,
+        "ReportTitle" when !Subreport && Summary is { Title: null } => "Report Title" + Unreadable,
+        "ReportComments" when !Subreport && Summary is { Comments: null } => "Report Comments" + Unreadable,
         "Filename" when string.IsNullOrEmpty(Path) => "File Path and Name prints nothing: this report was not opened from a file.",
         _ => null
     };
+
+    private const string Unreadable = " prints nothing: it cannot be read in the file's properties.";
 
     /// <summary>The same constant as a formula, and the type of its result.</summary>
     internal static (string Text, byte Type) Formula(object constant) => constant switch

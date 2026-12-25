@@ -107,7 +107,12 @@ internal static class PlacedSpecialFields
             .Concat(layout.Subreports.SelectMany(child => Warnings(child.Layout))).Distinct(StringComparer.Ordinal);
 
     private static IEnumerable<string> Functions(LayoutObject placed) => placed.PlacedFunction is { } function ? [function.Function]
-        : placed.Kind != "Text" || placed.Text?.Contains('{') != true ? []
-        : SpecialFieldFunction.Added.Where(name => placed.Text.Contains("{" + name + "}", StringComparison.OrdinalIgnoreCase))
-            .Select(name => SpecialFieldFunction.FindAdded(name)!.Value.Name);
+        : placed.Kind == "Text" ? placed.Text?.Contains('{') != true ? []
+            : Texts.Where(name => placed.Text.Contains("{" + name + "}", StringComparison.OrdinalIgnoreCase)).Select(Function)
+        : FileTexts.Where(name => name.Equals(placed.Binding, StringComparison.OrdinalIgnoreCase)).Select(Function);
+
+    // The converter prints these from the file's properties itself.
+    private static readonly string[] FileTexts = ["Report Title", "Report Comments"], Texts = [.. SpecialFieldFunction.Added, .. FileTexts];
+
+    private static string Function(string field) => SpecialFieldFunction.FindAdded(field)?.Name ?? field.Replace(" ", "");
 }
