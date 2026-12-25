@@ -122,7 +122,7 @@ internal static partial class ReportEngineFormulas
         "Choose", "IIf", "Switch", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NumericText",
         "EvaluateAfter", "GroupName", "Next", "NextIsNull", "NextValue", "Previous", "PreviousIsNull", "PreviousValue",
         // Words that can stand before a bracket.
-        "And", "Array", "Case", "Default", "Else", "ElseIf", "Formula", "If", "In", "Is", "Like", "Mod", "Not", "Or", "Select", "StartsWith", "Then", "To", "To_", "UpFrom", "UpFrom_", "UpTo",
+        "And", "Array", "Case", "Default", "Else", "ElseIf", "Formula", "If", "In", "Like", "Mod", "Not", "Or", "Select", "StartsWith", "Then", "To", "To_", "UpFrom", "UpFrom_", "UpTo",
         "UpTo_", "_To", "_To_"
     };
     private static readonly HashSet<string> Summaries = new(StringComparer.OrdinalIgnoreCase)
@@ -132,7 +132,7 @@ internal static partial class ReportEngineFormulas
     };
     private static readonly HashSet<string> Steps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Do", "Exit", "For", "ReDim", "While", "Eqv", "Imp", "Xor",
+        "Do", "Exit", "For", "ReDim", "While", "Eqv", "Imp", "Is", "Xor",
         "BooleanVar", "CurrencyVar", "DateTimeVar", "DateVar", "Dim", "Global", "Local", "NumberVar", "Shared", "StringVar", "TimeVar"
     };
 
@@ -151,8 +151,12 @@ internal static partial class ReportEngineFormulas
             known &= !Steps.Contains(word);
             return null;
         });
-        return known;
+        return known && !Literal().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
     }
+
+    // The converter reads no #1/2/2026#, no $5 and no list after Like.
+    [GeneratedRegex(@"#|\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Literal();
 
     // Skip quoted literals, comments and field references.
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

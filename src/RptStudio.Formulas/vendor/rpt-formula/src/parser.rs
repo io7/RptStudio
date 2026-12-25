@@ -326,10 +326,14 @@ impl Parser {
         if self.is_kw("while") {
             return self.parse_while();
         }
+        if self.is_kw("do") {
+            return self.parse_do();
+        }
+        // Crystal has both in a branch of its `If` expression too, so they are atoms there.
+        if self.at_exit_or_redim() {
+            return self.parse_exit_or_redim();
+        }
         if self.syntax == Syntax::Basic {
-            if self.is_kw("do") {
-                return self.parse_do();
-            }
             if self.is_kw("if") {
                 return self.parse_basic_if();
             }
@@ -338,12 +342,6 @@ impl Parser {
             }
             if self.is_kw("dim") {
                 return self.parse_dim();
-            }
-            if self.is_kw("redim") {
-                return self.parse_redim();
-            }
-            if self.is_kw("exit") {
-                return self.parse_exit();
             }
             // Element assignment `name(index) = value` — recognised exactly where `name = value`
             // is (statement position, which includes the statements of a parenthesised group);
@@ -372,7 +370,31 @@ impl Parser {
         self.parse_expr()
     }
 
+    /// `Exit` or `ReDim` starts a statement: always in Basic, and in Crystal with the words that belong to it.
+    fn at_exit_or_redim(&self) -> bool {
+        if self.syntax == Syntax::Basic {
+            return self.is_kw("exit") || self.is_kw("redim");
+        }
+        self.is_kw("exit") && (self.peek_kw(1, "for") || self.peek_kw(1, "while"))
+            || self.is_kw("redim")
+                && self
+                    .toks
+                    .get(self.pos + 1)
+                    .is_some_and(|t| matches!(t.kind, TokenKind::Ident))
+    }
+
+    fn parse_exit_or_redim(&mut self) -> Node {
+        if self.is_kw("exit") {
+            self.parse_exit()
+        } else {
+            self.parse_redim()
+        }
+    }
+
     fn parse_expr(&mut self) -> Node {
+        if self.syntax == Syntax::Crystal && self.at_exit_or_redim() {
+            return self.parse_exit_or_redim();
+        }
         // Every nesting construct funnels through here, so one guard covers the whole ladder.
         if self.depth >= MAX_DEPTH {
             // Report once at the outermost refusal, not once per remaining token.
@@ -915,10 +937,26 @@ impl Parser {
     }
 
     /// `Do [While|Until cond] … Loop [While|Until cond]` (Basic). The condition may lead (pre-test)
-    /// or trail (post-test); `Until` desugars to a `Not`-wrapped condition.
+    /// or trail (post-test); `Until` desugars to a `Not`-wrapped condition. Crystal has
+    /// `Do stmt While cond`.
     fn parse_do(&mut self) -> Node {
         let start = self.cur().start;
         self.advance(); // Do
+        if self.syntax == Syntax::Crystal {
+            let body = self.parse_statement();
+            if !self.eat_kw("while") {
+                self.diag("expected `While`");
+            }
+            let cond = self.parse_expr();
+            return Node::new(
+                NodeKind::While {
+                    cond: Box::new(cond),
+                    body: Box::new(body),
+                    test_after: true,
+                },
+                self.span_from(start),
+            );
+        }
         let pre = self.parse_loop_cond();
         let body = self.parse_stmt_seq_until(&["loop"]);
         if !self.eat_kw("loop") {
@@ -1273,8 +1311,8 @@ impl Parser {
         Node::new(NodeKind::Seq(stmts), span)
     }
 
-    /// Parse Basic `ReDim [Preserve] name(size)[, name(size)…]`. The array declaration
-    /// supplies the element type.
+    /// Parse `ReDim [Preserve] name(size)[, name(size)…]`, which has square brackets in Crystal. The
+    /// array declaration supplies the element type.
     fn parse_redim(&mut self) -> Node {
         let start = self.cur().start;
         self.advance(); // ReDim
@@ -1299,10 +1337,13 @@ impl Parser {
                 self.diag("expected variable name");
                 break;
             };
-            let size = if self.eat_op(op::LPAREN) {
+            let size = if self.eat_op(self.array_open()) {
                 self.parse_array_size(&name, true)
             } else {
-                self.diag(format!("expected `(`: ReDim {name}(size)"));
+                self.diag(match self.syntax {
+                    Syntax::Basic => format!("expected `(`: ReDim {name}(size)"),
+                    Syntax::Crystal => format!("expected `[`: ReDim {name}[size]"),
+                });
                 None
             };
             items.push((name, size, self.span_from(name_start)));
@@ -1346,7 +1387,8 @@ impl Parser {
     /// single size expression. Basic formula arrays have one dimension, so a second one is reported
     /// and skipped; `required` (a `ReDim`) also reports an empty `()`.
     fn parse_array_size(&mut self, name: &str, required: bool) -> Option<Node> {
-        if self.is_op(op::RPAREN) {
+        let close = self.array_open() + (op::RPAREN - op::LPAREN);
+        if self.is_op(close) {
             if required {
                 self.diag(format!("expected the array size: ReDim {name}(size)"));
             }
@@ -1354,22 +1396,33 @@ impl Parser {
             return None;
         }
         let size = self.parse_expr();
-        if !self.is_op(op::RPAREN) {
+        if !self.is_op(close) {
             if self.is_op(op::COMMA) {
                 self.diag(format!("Use one dimension for array '{name}'."));
             } else {
-                self.diag("expected `)`");
+                self.diag(match self.syntax {
+                    Syntax::Basic => "expected `)`",
+                    Syntax::Crystal => "expected `]`",
+                });
             }
             // Resume after the dimension list so the rest of the statement still parses.
-            while !self.is_op(op::RPAREN)
+            while !self.is_op(close)
                 && !self.at_eof()
                 && !matches!(self.cur().kind, TokenKind::Newline)
             {
                 self.advance();
             }
         }
-        self.eat_op(op::RPAREN);
+        self.eat_op(close);
         Some(size)
+    }
+
+    /// The bracket before the size of an array.
+    fn array_open(&self) -> u8 {
+        match self.syntax {
+            Syntax::Basic => op::LPAREN,
+            Syntax::Crystal => op::LBRACKET,
+        }
     }
 
     /// Whether the cursor starts the Basic element assignment `name(index) = value`: an identifier,

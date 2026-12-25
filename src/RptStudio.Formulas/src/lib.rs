@@ -1,6 +1,7 @@
 mod basic;
 mod culture;
 mod divisions;
+mod earlier_values;
 mod functions;
 mod print_state;
 mod ranges;
@@ -47,6 +48,8 @@ struct Variable {
     kind: u8,
     scope: u8,
     assigned: bool,
+    // The formula sets it before it reads it, so no earlier value counts.
+    own: bool,
 }
 
 #[derive(Deserialize)]
@@ -767,7 +770,8 @@ fn value(input: &Json) -> Result<Value, String> {
 fn result(value: Value) -> Json {
     match value {
         Value::Bool(x) => json!(x),
-        Value::Number(x) | Value::Currency(x) => json!(x),
+        // A zero has no sign in print, also after -{amount}.
+        Value::Number(x) | Value::Currency(x) => json!(x + 0.0),
         Value::Str(x) => json!(x),
         Value::Array(xs) => Json::Array(xs.into_iter().map(result).collect()),
         Value::Null => Json::Null,
@@ -1117,6 +1121,7 @@ fn check(
             .and_then(|code| ResultKind::from_raw(*code))
     };
     let mut bindings = Bindings::default();
+    let earlier = earlier_values::read(&ast);
     let compiled = order_directives(&mut ast, true).and_then(|_| {
         functions::compile(
             ast,
@@ -1133,6 +1138,7 @@ fn check(
         variable.assigned |= bindings
             .assigned_names
             .contains(&variable.name.to_lowercase());
+        variable.own = !earlier.contains(&variable.name.to_lowercase());
     }
     let count = custom
         .map(|name| functions::parameter_count(name, formula))

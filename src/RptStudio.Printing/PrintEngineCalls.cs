@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
 
@@ -55,14 +54,16 @@ internal static class PrintEngineCalls
         var kinds = read.Select(r => r.Kind).ToArray();
         var types = kinds.Select((kind, i) => (Name: "v." + i.ToString(CultureInfo.InvariantCulture), kind)).Where(t => t.kind != 0).ToDictionary(t => t.Name, t => t.kind);
         var check = FormulaEngine.CheckFormulas([new(text, formula.Basic)], types, layout.Functions)[0];
-        if (check.Error != null || check.ResultKind > 7 || check.References.Any(r => !r.Name.StartsWith("v.", StringComparison.Ordinal)) || check.Groups.Count + check.Adjacent.Count > 0 ||
+        if (check.Error != null || check.ResultKind > 7 || check.References.Any(r => !r.Name.StartsWith("v.", StringComparison.Ordinal)) || check.Groups.Count + check.Adjacent.Count + check.Variables.Count > 0 ||
             check.Identifiers.Any(id => FormulaDependencies.IsRecordIdentifier(id) || id is "whilereadingrecords" or "beforereadingrecords" or "currentfieldvalue" or "defaultattribute") ||
-            FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) || FormulaDependencies.UsesSelectionText(check) || PrintScripts.UsesReportClock(new(text, formula.Basic), layout) ||
-            check.Variables.Any(v => v.Scope != 1 || !IsOwn(formula, v.Name, layout))) return null;
+            FormulaDependencies.UsesPage(check) || FormulaDependencies.UsesSelectionText(check) || PrintScripts.UsesReportClock(new(text, formula.Basic), layout)) return null;
 
         var functions = check.Calls.Any(layout.Functions.ContainsKey) ? layout.Functions.ToDictionary(f => f.Key, f => f.Value) : null;
         var source = new Source(text, formula.Basic, type, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions);
+        // The report engine says itself what it does not know, where the formula engine does not know it either.
+        if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
+            (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal))) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         // The converter ends a formula at a null that is always read. A branch is not, and here the formula engine decides.
         return $"{Formula}({read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(value.Text[0] == '{' && value.Text[1] != '?' ? $"(If True Then {value.Text})" : value.Text)})")})";
@@ -96,23 +97,14 @@ internal static class PrintEngineCalls
         string? OnWord(string word) => Words.TryGetValue(word, out int kind) ? Add(word, kind) : null;
     }
 
-    // Whether a Global variable works as a Local one: the formula sets it before it reads it, and no other formula has it.
-    private static bool IsOwn(ReportFormula formula, string name, ReportLayout layout)
-    {
-        if (formula.Basic || layout.Scripts.Count(s => Regex.IsMatch(s.Text, $@"\b{Regex.Escape(name)}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) > 1) return false;
-        var step = FormulaCalls.Words(formula.Text, false).Split(';').FirstOrDefault(step => Regex.IsMatch(step, $@"\b{Regex.Escape(name)}\b(?!\s*$)|^(?!.*\w+var\b).*\b{Regex.Escape(name)}\b", Options));
-        return step != null && Regex.Match(step, $@"^\s*(?:(?:global\s+)?\w+var\s+)?{Regex.Escape(name)}\s*:=(.*)$", Options) is { Success: true } first &&
-            !Regex.IsMatch(first.Groups[1].Value, $@"\b{Regex.Escape(name)}\b", Options);
-    }
-
-    private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline;
     private const char Mark = ' ';
 
     /// <summary>The key of a formula and the values so far, with one more.</summary>
     public static string Add(object? values, object? value) => $"{values}{Mark}{JsonSerializer.Serialize(value switch
     {
         // The report engine has these for a null number.
-        null or DBNull or double.NaN or decimal.MinValue => null,
+        null or DBNull or decimal.MinValue => null,
+        double number when !double.IsFinite(number) => null,
         // One text for each type. The time of day alone has the first day.
         DateTime moment => moment.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
         _ => value
@@ -159,14 +151,13 @@ internal static class PrintEngineCalls
                 _ => value
             });
         }
-        var fields = source.Columns.Where(i => source.Kinds[i] != 0).ToDictionary(i => "v." + i.ToString(CultureInfo.InvariantCulture), i => source.Kinds[i]);
-        var formula = new ReportFormula(source.Text, source.Basic) { DefaultValuesForNulls = source.DefaultValues };
-        var answer = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(row)], new Dictionary<string, ReportFormula>(), [new("v", formula)], PrintClock.Read(), false,
-            functions: source.Functions, nulls: new(fields, source.ConvertColumns), ignoreCase: source.IgnoreCase)[0]["v"];
-        if (answer.Error != null) throw new ArgumentException(answer.Error);
+        var answer = Evaluate(source, row);
+        // The field shows what is wrong, as it shows a function that the report engine does not know.
+        if (answer.Error != null) return source.Type == "Boolean" ? null : answer.Error;
         return answer.Value.ValueKind switch
         {
-            JsonValueKind.Number => source.Type == "Currency" ? answer.Value.GetDecimal() : answer.Value.GetDouble(),
+            // Zero has no sign in print.
+            JsonValueKind.Number => source.Type == "Currency" ? answer.Value.GetDecimal() : answer.Value.GetDouble() + 0d,
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             JsonValueKind.String when answer.Iso != null => DateTime.Parse(answer.Iso, CultureInfo.InvariantCulture),
@@ -178,4 +169,24 @@ internal static class PrintEngineCalls
         static object? Moment(JsonElement value, int from, int length) => value.GetString() is { Length: 19 } text && (from > 0 || !text.StartsWith("0001-01-01 00:00:00", StringComparison.Ordinal))
             ? new { date = text.Substring(from, length) } : null;
     }
+
+    private static FormulaEngine.Answer Evaluate(Source source, Dictionary<string, object?> row)
+    {
+        // The option for database nulls changes only the columns. The types also give an If without an Else its default.
+        var fields = (source is { ConvertColumns: true, DefaultValues: false } ? source.Columns : Enumerable.Range(0, source.Kinds.Length)).Where(i => source.Kinds[i] != 0).ToDictionary(i => "v." + i.ToString(CultureInfo.InvariantCulture), i => source.Kinds[i]);
+        var formula = new ReportFormula(source.Text, source.Basic) { DefaultValuesForNulls = source.DefaultValues };
+        return FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(row)], new Dictionary<string, ReportFormula>(), [new("v", formula)], PrintClock.Read(), false,
+            functions: source.Functions, nulls: new(fields, source.ConvertColumns), ignoreCase: source.IgnoreCase)[0]["v"];
+    }
+
+    private static object? Example(int kind) => kind switch
+    {
+        2 => new { currency = 1 },
+        3 => true,
+        4 => new { date = "2000-01-01" },
+        5 => new { date = "12:00:00" },
+        6 => new { date = "2000-01-01 12:00:00" },
+        7 => "1",
+        _ => 1
+    };
 }

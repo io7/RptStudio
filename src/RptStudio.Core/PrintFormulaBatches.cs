@@ -17,7 +17,7 @@ internal static partial class FormulaEngine
         Action<Exception>? failed = null, Func<int, bool>? useDefaultOnError = null)
     {
         var results = new JsonElement[events.Count];
-        var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
+        var defaultScopes = printScripts.Where(s => NeedsTypes(s.Formula)).Select(s => s.Scope).ToHashSet();
         var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null).ToArray();
         var shared = JsonSerializer.SerializeToElement(new { });
         var globals = new Dictionary<(int Scope, int Instance), Globals>();

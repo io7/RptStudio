@@ -99,13 +99,17 @@ internal static partial class FormulaEngine
         FormulaNulls? nulls = null, bool ignoreCase = false)
     {
         nulls ??= inputs?.Nulls;
-        if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
+        // They have the types of the fields. An If without an Else has the default of its type, also where the field is null.
+        if (nulls?.ConvertDatabase != true && !rules.Select(r => r.Formula).Concat(definitions.Values).Any(NeedsTypes))
             nulls = null;
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, ignoreCase = inputs?.IgnoreTextCase ?? ignoreCase, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
         if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
+
+    internal static bool NeedsTypes(ReportFormula formula) => formula.DefaultValuesForNulls ||
+        formula.Text.Contains("if", StringComparison.OrdinalIgnoreCase) || formula.Text.Contains("select", StringComparison.OrdinalIgnoreCase);
 
     internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
         [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null,
@@ -127,7 +131,7 @@ internal static partial class FormulaEngine
     internal static readonly AsyncLocal<Action<IReadOnlyList<PrintScript>, IReadOnlyList<PrintEvent>>?> PrintRequestSent = new();
 
     internal sealed record Reference(string Name, string? Summary, bool After = false);
-    internal sealed record Variable(string Name, byte Kind, byte Scope, bool Assigned = true);
+    internal sealed record Variable(string Name, byte Kind, byte Scope, bool Assigned = true, bool Own = false);
     internal sealed record RecordLayout(string Predicate, double[]? Numbers);
     internal sealed record AdjacentField(string Name, string Operation);
     internal sealed record GroupField(string Name, string Period)
