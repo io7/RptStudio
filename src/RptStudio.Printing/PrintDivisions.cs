@@ -98,6 +98,8 @@ internal sealed partial class PrintDivisions : IDisposable
                 found = true;
                 return "{@" + Add(match.Groups[1].Value, "Boolean", nested) + "}";
             });
+            // A null is 0 with default values for nulls.
+            if (formulas[name].DefaultValuesForNulls && !report.ConvertDatabaseNulls) text = ReportEngineFormulas.WithZeros(text, false, layout.Inputs);
             text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
             return conditions[name] = found && ReportEngineFormulas.CanRead(text) ? text : null;
         }

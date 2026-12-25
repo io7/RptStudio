@@ -60,6 +60,12 @@ internal static partial class PrintEngineCalls
         return $"IIf({RdlType}.{nameof(Never)}(), {example}, {call})";
     }
 
+    [GeneratedRegex(@"\b(?:iif|choose)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ValueCall();
+
+    [GeneratedRegex(@"\b(?:if|select|switch|and|or|not|xor|eqv|imp|isnull|hasvalue)\b|:=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OwnChoice();
+
     /// <summary>False, which the report engine cannot know before the print.</summary>
     public static bool Never() => false;
 
@@ -100,9 +106,13 @@ internal static partial class PrintEngineCalls
         var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))));
         string? error = Evaluate(source, row).Error;
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
-            ReportEngineFormulas.Compiles(formula) && (HasOtherTypes(error) || HoldsOtherTypes())) return null;
+            ReportEngineFormulas.Compiles(formula) && (ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
+        // The converter tests each column of a formula for a null, also the one in the value that IIf or Choose does not return. Only a
+        // choice of the formula itself keeps a column from that.
+        string words = FormulaCalls.Words(formula.Text, formula.Basic);
+        bool tested = !formula.DefaultValuesForNulls && !convertResult && inputs.Nulls?.ConvertDatabase != true && ValueCall().IsMatch(words) && !OwnChoice().IsMatch(words) && ReportEngineFormulas.Compiles(formula);
+        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) && !(tested && value.Column) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
 
         // A call in a branch that the examples do not take.

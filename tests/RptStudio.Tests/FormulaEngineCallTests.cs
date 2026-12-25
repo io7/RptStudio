@@ -191,6 +191,17 @@ public sealed class FormulaEngineCallTests
     }
 
     [Theory, Culture("en-US")]
+    [InlineData("Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; ToText(n, 0)", "1 | 0 | 1")]
+    [InlineData("WhilePrintingRecords; Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; ToText(n, 0)", "1 | 0 | 1")]
+    [InlineData("If IsDate({Crew.Name}) Then ToText(Count({Crew.Units}) * 1.5, 1) Else \"-\"", "4.5 | - | 4.5")]
+    public async Task ATextWithPeriodsIsADateToo(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["05.03.2026", "x", "2026-03-05"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(New, "String", formula), rows));
+    }
+
+    [Theory, Culture("en-US")]
     [InlineData("ToText(ToNumber({Crew.Name}) * Count({Crew.Units}), 0)", "3,704 |  | 8")]
     [InlineData("WhilePrintingRecords; ToText(ToNumber({Crew.Name}), 2)", "1,234.50 |  | 2.50")]
     [InlineData("WhilePrintingRecords; ToText(Sqr(ToNumber({Crew.Name})), 2)", "35.14 |  | 1.58")]

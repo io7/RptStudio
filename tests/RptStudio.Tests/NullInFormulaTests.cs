@@ -316,6 +316,14 @@ public sealed class NullInFormulaTests
         Assert.Equal("5.00 | 2.00 | 5.00", await Values(Formula(doc, "Number", "If IsNull({Crew.Name}) Then 2 Else If {@Inner} > 0 Then 5 Else 6")));
     }
 
+    // Each value of IIf and Choose counts, also beside a total and in a text.
+    [Theory, Culture("en-US")]
+    [InlineData("Number", "IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units})")]
+    [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units}), 2)")]
+    [InlineData("String", "ToText(Choose(1, 96.5, {Crew.Units}) + Count({Crew.Key}), 2)")]
+    public async Task ANullInAValueThatIsNotReturnedLeavesTheFieldEmpty(string type, string formula) =>
+        Assert.Equal("99.50 |  | 99.50", await Values(Formula(New, type, formula)));
+
     // An If without an Else inside an expression has the default of its type too.
     [Theory]
     [InlineData("1 + (If {Crew.Low} = 4 Then 2)", "3.00 | 3.00 | ")]
@@ -341,16 +349,20 @@ public sealed class NullInFormulaTests
         Assert.Equal("40.00 | 0.00 | 0.00", await Print("{Crew.Units} * {Crew.Low}"));
     }
 
-    // A date in a text keeps these with the report engine.
-    [Theory]
-    [InlineData("WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then -{Crew.Low} Else 0", "-4.00 | 0.00 | -2.00")]
-    [InlineData("If CDate({Crew.Name}) > CDate(\"2025-01-01\") And Count({Crew.Key}) = 3 Then {Crew.Low} + Sum({Crew.Low}) Else 0", "10.00 | 6.00 | 8.00")]
-    public async Task DefaultValuesForNullsHoldBesideADateInAText(string formula, string expected)
+    // A date in a text keeps these with the report engine, and a number of "1,234.50" sends the record back to it.
+    [Theory, Culture("en-US")]
+    [InlineData("Number", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then -{Crew.Low} Else 0", "-4.00 | 0.00 | -2.00")]
+    [InlineData("Number", "If CDate({Crew.Name}) > CDate(\"2025-01-01\") And Count({Crew.Key}) = 3 Then {Crew.Low} + Sum({Crew.Low}) Else 0", "10.00 | 6.00 | 8.00")]
+    [InlineData("Number", "WhilePrintingRecords; 5 + (If CDate({Crew.Name}) > CDate(\"2027-01-01\") Then {Crew.Low})", "5.00 | 5.00 | 5.00")]
+    [InlineData("String", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then ToText({Crew.Low}) & \"/\" & ToText({Crew.Low} * 1000) Else \"\"", "4.00/4,000.00 | 0.00/0.00 | 2.00/2,000.00")]
+    [InlineData("Number", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then 8 / {Crew.Low} Else 0", "2.00 | @Answer: Division by zero. | 4.00")]
+    [InlineData("Number", "If ToNumber({Crew.Name}) > 0 Then -{Crew.Low} Else 0", "-4.00 | 0.00 | -2.00", "1,234.50")]
+    public async Task DefaultValuesForNullsHoldWhereTheReportEngineKeepsTheFormula(string type, string formula, string expected, string name = "2026-03-05")
     {
-        var rows = new double?[] { 4, null, 2 }.Select((low, i) => new Dictionary<string, object?> { ["Crew.Name"] = "2026-03-05", ["Crew.Key"] = "K" + i, ["Crew.Units"] = 1, ["Crew.Low"] = low });
-        var doc = Formula(New, "Number", formula);
+        var rows = new double?[] { 4, null, 2 }.Select((low, i) => new Dictionary<string, object?> { ["Crew.Name"] = name, ["Crew.Key"] = "K" + i, ["Crew.Units"] = 1, ["Crew.Low"] = low });
+        var doc = Formula(New, type, formula);
         var script = doc.Layout.Scripts.Single(s => s.Name == "Answer");
-        Assert.Equal(expected, await Values(Open(doc.SetScript(new("", "Answer", "Crystal", "Number", script.Text) { Ordinal = script.Ordinal, DefaultValuesForNulls = true })), rows));
+        Assert.Equal(expected, await Values(Open(doc.SetScript(new("", "Answer", "Crystal", type, script.Text) { Ordinal = script.Ordinal, DefaultValuesForNulls = true })), rows));
     }
 
     // The formula reads one of the read pass and stays outside it.

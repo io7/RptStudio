@@ -294,6 +294,7 @@ internal static class PrintRecordFormulas
             {
                 // A Basic formula that got too long for the renderer has its author's text here.
                 string fallback = formula.FormulaText == BasicFormulas.NoValue && layout.Formulas.TryGetValue(formula.Name, out var own) ? own.Text : formula.FormulaText;
+                if (formula.DefaultValuesForNulls && !report.ConvertDatabaseNulls) fallback = ReportEngineFormulas.WithZeros(fallback, formula.Syntax == FormulaSyntax.Basic, layout.Inputs);
                 if (formula.Syntax == FormulaSyntax.Basic || fallback.Contains(';'))
                 {
                     // The renderer can still interpret functions the row interpreter does
