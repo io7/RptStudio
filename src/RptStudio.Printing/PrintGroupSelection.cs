@@ -23,9 +23,6 @@ internal static class PrintGroupSelection
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
         PrintRecordFormulas.Opening? Opening = null, string Subreport = "", string? Missing = null)
     {
-        /// <summary>The parameters that the parent report links, each with its source.</summary>
-        internal IReadOnlyDictionary<string, string> Links { get; init; } = new Dictionary<string, string>();
-
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
             var warnings = Warnings == null ? null : new List<string>();
@@ -36,27 +33,20 @@ internal static class PrintGroupSelection
             var prompts = asked?.Inputs?.Prompts;
             var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var unanswered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            // An older link can give one value to a parameter that takes only a range. The record selection compares with that value.
-            var single = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            var empty = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool IsLink(string name) => Links.ContainsKey(name) || name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase);
             var fields = Definition.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
             foreach (UserReportParameter parameter in instance.UserReportParameters)
             {
                 if (!fields.TryGetValue(parameter.Name, out var field)) continue;
                 var value = await parameter.GetValueAsync().ConfigureAwait(false);
                 // The report engine has no value for a list or a range. The answer of the main report stays.
-                if (prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range) && !SubreportAnswers.Takes(prompt, value))
+                if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
                 {
                     bool answered = SubreportAnswers.Takes(prompt, Supplied.GetValueOrDefault(field.Name));
-                    if (!answered) native.Remove(field.Name);
-                    if (value != null && IsLink(field.Name))
+                    if (!answered)
                     {
-                        bound[parameter.Name] = single[field.Name] = value;
-                        continue;
+                        unanswered.Add(field.Name);
+                        native.Remove(field.Name);
                     }
-                    value = null;
-                    if (!answered) unanswered.Add(field.Name);
                     // The read pass takes no value for these. A required list gets an empty one there.
                     bool required = !answered && prompt is { Multiple: true, Range: false, Optional: false };
                     if (!required) kept.Add(field.Name);
@@ -65,15 +55,12 @@ internal static class PrintGroupSelection
                 bound[parameter.Name] = value;
                 // The formula engine takes one date of the main report as an item of a list. After a read pass the layout has no prompts, and a date stays one.
                 native[field.Name] = SubreportAnswers.Item(Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name), value);
-                if (value == null && IsLink(field.Name)) empty.Add(field.Name);
             }
-            var read = single.Count == 0 ? native : new(native, StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, value) in single) read[name] = value;
             try
             {
                 if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
-                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, read, kept, empty, Clock, invocation, Rdl).ConfigureAwait(false);
+                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, warnings, Cut).ConfigureAwait(false);

@@ -107,6 +107,11 @@ internal static class SubreportAnswers
         return asked.Inputs?.Bind(raw) ?? raw;
     }
 
+    /// <summary>Tells the openings of a subreport apart. A formula of the read pass can also read a value that its parameter cannot take,
+    /// such as the one value of an older link to a range.</summary>
+    internal static string Key(JsonElement bound, IReadOnlyDictionary<string, object?> answers) => bound.GetRawText() + string.Concat(answers
+        .Where(a => a.Value != null && !bound.TryGetProperty("?" + a.Key, out _)).Select(a => $"\n{a.Key}={(a.Value is JsonElement json ? json.GetRawText() : Convert.ToString(a.Value, CultureInfo.InvariantCulture))}"));
+
     /// <summary>The same values by the name of their parameter, for a caller that adds them to the fields of a record. A parameter that
     /// is there without a value stays: without it, the formula engine asks for the answer of a list.</summary>
     internal static Dictionary<string, object?> Typed(ReportDefinition definition, ReportLayout asked, IReadOnlyDictionary<string, object?> answers)

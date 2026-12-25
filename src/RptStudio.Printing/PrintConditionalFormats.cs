@@ -1356,14 +1356,15 @@ internal static class PrintConditionalFormats
             var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
             var names = sourceColumns.GetValueOrDefault(origin) ?? source.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName).ToArray();
             var own = SubreportAnswers.Bind(report, asked, answers);
-            if (!openedBefore.TryGetValue((origin, own.GetRawText()), out var values))
+            string opening = SubreportAnswers.Key(own, answers);
+            if (!openedBefore.TryGetValue((origin, opening), out var values))
             {
                 var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers);
                 values = [];
                 foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])), i => Inputs(table.Rows[i], origin.Rows[i], names, own)))
                     values.AddRange(batch.Select(r => r.Row).Zip(Evaluate(late, [.. batch.Select(r => r.Values)])));
                 if (openedBefore.Values.Sum(v => v.Count) + values.Count > 20_000) openedBefore.Clear();
-                openedBefore[(origin, own.GetRawText())] = values;
+                openedBefore[(origin, opening)] = values;
             }
             foreach (var (index, results) in values)
             {

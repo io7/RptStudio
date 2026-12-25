@@ -29,6 +29,9 @@ internal sealed class ReadTimeFormulas
     private readonly IReadOnlySet<DataTable> tables;
     private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
+    private readonly Dictionary<string, (ReportDefinition? Model, string? Rdl)> foldedOrders = [];
+    // The parameters that a parent report links to a subreport.
+    private IReadOnlySet<string> Links { get; init; } = new HashSet<string>();
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
     private readonly ReportDefinition? orderModel;
@@ -84,9 +87,31 @@ internal sealed class ReadTimeFormulas
             selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
             orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
         }
-        if (orderModel == null) return;
-        PrintFieldNames.Choose(orderModel);
-        orderRdl = PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel));
+        orderRdl = Convert(orderModel);
+    }
+
+    private static string? Convert(ReportDefinition? model)
+    {
+        if (model == null) return null;
+        PrintFieldNames.Choose(model);
+        return PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));
+    }
+
+    // HasValue is false in the print for a parameter that nobody answered, and that can close a part of the record selection.
+    // The conversion gives such a parameter the empty value of its type, so the order model needs the answer before.
+    private (ReportDefinition? Model, string? Rdl) OrderOf(IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges)
+    {
+        if (orderModel?.RecordSelectionFormula == null || PrintScripts.RecordSelection(source) is not { } filter) return (orderModel, orderRdl);
+        var unanswered = definition.Fields.OfType<ParameterField>().Where(p => !ranges.Contains(p.Name) && !Links.Contains(p.Name) && supplied.TryGetValue(p.Name, out var value) && value == null)
+            .DistinctBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        string folded = unanswered.Count == 0 ? filter : PrintParameters.FoldOptional(filter, unanswered, _ => false);
+        if (folded == filter) return (orderModel, orderRdl);
+        if (!foldedOrders.TryGetValue(folded, out var order))
+        {
+            var model = ReadTimeOrder.From(definition, ReportEngineFormulas.Write(folded, source.Inputs), ranges, source.Functions);
+            foldedOrders[folded] = order = (model, Convert(model));
+        }
+        return order;
     }
 
     private static bool MayRead(ReportFormula formula) =>
@@ -146,7 +171,10 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals);
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals)
+                {
+                    Links = PrintData.Descendants(report).Where(s => placements.Contains(s.Report)).SelectMany(s => s.Links.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                };
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(placements, tables, definition == report);
@@ -174,8 +202,7 @@ internal sealed class ReadTimeFormulas
     // The layout from before the read pass, with the prompts.
     internal ReportLayout Source => source;
 
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, IReadOnlySet<string> emptyLinks,
-        PrintClock clock, int instance, string rdl)
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
@@ -183,7 +210,7 @@ internal sealed class ReadTimeFormulas
             return input;
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, emptyLinks);
+        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
         // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
         var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
         foreach (var field in fields)
@@ -197,20 +224,18 @@ internal sealed class ReadTimeFormulas
     }
 
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
-        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null,
-        IReadOnlySet<string>? emptyLinks = null)
+        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null)
     {
-        var parameters = Parameters(definition, source.Inputs, fields, supplied, ranges);
+        var parameters = Parameters(source.Inputs, fields, supplied, ranges);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
             .Select(c => c.ColumnName).ToArray();
         var rows = table.Rows.Cast<DataRow>().ToArray();
-        if (orderModel != null && rows.Length > 0)
+        // The main report has no openings, and its selection has the answers already.
+        var (model, rdl) = printedRdl == null ? (orderModel, orderRdl) : OrderOf(supplied, ranges);
+        if (model != null && rows.Length > 0)
         {
-            var answers = Answered(source.Inputs, supplied, ranges);
-            // A link has an answer, also when it is empty: it selects the records with the empty value of its type, and not every record.
-            foreach (string name in emptyLinks ?? new HashSet<string>()) answers.TryAdd(name, null);
-            var bound = ParameterCoercion.Coerce(orderModel, answers).Values;
-            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
+            var bound = ParameterCoercion.Coerce(model, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
+            var ordered = await SelectionProbe.GroupRowsAsync(model, rdl!, TableJoiner.QualifyColumns(model, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
@@ -233,7 +258,7 @@ internal sealed class ReadTimeFormulas
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
     {
         if (selection == null || rows.Length == 0) return rows;
-        var parameters = Parameters(definition, source.Inputs, [selection], supplied, ranges);
+        var parameters = Parameters(source.Inputs, [selection], supplied, ranges);
         // An unanswered parameter lets every record through. An optional one has no value for the formula, as in the print.
         bool Optional(string name) => source.Inputs?.Prompts.GetValueOrDefault(name[1..])?.Optional == true;
         if (parameters.Any(p => p.Value == null && !Optional(p.Key))) return rows;
@@ -340,19 +365,17 @@ internal sealed class ReadTimeFormulas
         return (order, early);
     }
 
-    // The conversion gives a null the value of its type, which is today for a date. A parameter that is left out stays without a value.
-    // Only a list without an answer needs one: it is empty. The report no longer says which parameters take a list, but the prompts do.
-    private static Dictionary<string, object?> Answered(FormulaInputs? inputs, IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges) =>
-        values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true)).ToDictionary(StringComparer.OrdinalIgnoreCase);
-
-    private static Dictionary<string, object?> Parameters(ReportDefinition report, FormulaInputs? inputs, List<Field> order,
+    // The conversion gives a null the value of its type, which is today for a date. A formula has no value for a parameter that nobody
+    // answered. A link has an answer, also when it is empty, and a list without an answer is empty.
+    private Dictionary<string, object?> Parameters(FormulaInputs? inputs, List<Field> order,
         IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges)
     {
         var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var supplied = Answered(inputs, values, ranges);
-        var declared = report.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
+        var supplied = values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || Links.Contains(p.Key) || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true))
+            .ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var declared = definition.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
         foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
-        var coerced = ParameterCoercion.Coerce(report, supplied).Values;
+        var coerced = ParameterCoercion.Coerce(definition, supplied).Values;
         var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in declared)
         {

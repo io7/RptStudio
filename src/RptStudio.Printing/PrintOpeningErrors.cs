@@ -60,7 +60,8 @@ internal static partial class PrintOpeningErrors
                 var table = opened;
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
-                if (!checkedBefore.TryGetValue((origin, values.GetRawText()), out var errors))
+                string key = SubreportAnswers.Key(values, answers);
+                if (!checkedBefore.TryGetValue((origin, key), out var errors))
                 {
                     errors = [];
                     var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers);
@@ -83,7 +84,7 @@ internal static partial class PrintOpeningErrors
                                 foreach (var (id, answer) in result) undecided[index].Result[id] = answer;
                     errors.AddRange(undecided.Select(u => (u.Key, (conditions.All(c => Fits(u.Value.Result, c)) ? PrintGroupSelection.LinkMark : "") + u.Value.Error)));
                     if (checkedBefore.Values.Sum(e => e.Count) + errors.Count > 20_000) checkedBefore.Clear();
-                    checkedBefore[(origin, values.GetRawText())] = errors;
+                    checkedBefore[(origin, key)] = errors;
 
                     Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<(int Row, JsonElement Values)> records, List<FormulaEngine.Rule> of)
                     {
