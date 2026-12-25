@@ -478,11 +478,26 @@ public sealed class LostSelectionTests
         Assert.StartsWith("Record selection on row 1: unsupported: ", error.Message);
     }
 
-    // The formula engine cannot give a subreport's parameter its value for each placement yet.
+    // The report engine calls the formula engine with the value that a parameter has in the placement.
     [Theory]
-    [InlineData("Not IsBig({?Limit})", "IsBig")]
+    [InlineData("Not IsBig({?Limit})", "")]
+    [InlineData("IsBig({?Limit})", "10 200 30")]
+    [InlineData("IsBig({?Limit}) And IsBig({sales.amount})", "200 30")]
+    [InlineData("Local NumberVar i; For i := 1 To 2 Do i; {?Off}", "")]
+    [InlineData("Local NumberVar i; For i := 1 To 2 Do i; {?On}", "10 200 30")]
+    [InlineData("Local NumberVar i; For i := 1 To 2 Do i; Not {?Off} And {sales.amount} > 20", "200 30")]
+    public async Task ASubreportSelectionWithStepsReadsItsParameters(string selection, string expected)
+    {
+        object data = new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } };
+        var (inside, warnings) = await Print(Inside(Select(Plain.Value, selection)), data);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, inside);
+        Assert.Equal(expected, (await Print(Select(Plain.Value, selection), new { rows = Sales, parameters = Answers })).Text);
+    }
+
+    // The formula engine has no value for a repeated group header.
+    [Theory]
     [InlineData("InRepeatedGroupHeader Or {?Off}", "InRepeatedGroupHeader")]
-    [InlineData("Local NumberVar i; For i := 1 To 2 Do i; {?Off}", "For i := 1")]
     public async Task ASubreportSelectionThatNothingCanApplyStopsThePrint(string selection, string names)
     {
         var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => Print(Inside(Select(Plain.Value, selection)), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } },

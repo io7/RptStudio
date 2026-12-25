@@ -124,9 +124,6 @@ internal static partial class PrintScripts
         FormulaDependencies.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
         check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
 
-    private static readonly HashSet<string> DateFunctions =
-        ["cdate", "cdatetime", "ctime", "date", "dateadd", "dateserial", "datetime", "datetimevalue", "datevalue", "time", "timeserial", "timevalue"];
-
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
     // The formulas of a report that the formula engine evaluates for each record before the print.
@@ -217,10 +214,6 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            // The report engine joins a date with its time of day, and a time with the first day.
-            bool JoinsDate(FormulaEngine.Check check, FormulaField field) => Source(field).Contains('&') &&
-                (check.Calls.Any(DateFunctions.Contains) || check.References.Any(r => r.Summary is not ("count" or "distinctcount") && r.Name.Length > 0 &&
-                    (r.Name[0] == '@' ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind : scope.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant())) is 4 or 5 or 6));
             if (checkScripts || checkCurrencyText || checkOperations || lost || unknown.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
@@ -244,7 +237,7 @@ internal static partial class PrintScripts
                     else if (unknown.Contains(fields[i].Name) || NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     // A part of a text and the text of a number have their own rules, also beside a total.
-                    if (checks[i].NumericText || checks[i].ArrayOperation || JoinsDate(checks[i], fields[i])) printText.Add(fields[i].Name);
+                    if (checks[i].NumericText || checks[i].ArrayOperation) printText.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency")) crystalTypes.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))

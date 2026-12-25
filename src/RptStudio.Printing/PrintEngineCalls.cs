@@ -23,8 +23,8 @@ internal static class PrintEngineCalls
 
     // A formula with {v.0}, {v.1} and so on in place of what it reads. Kinds has the type of each, and Columns those that are
     // database fields. The text goes along in the call, so that no table of formulas has to outlive the print.
-    private sealed record Source(string Text, bool Basic, string? Type, int[] Kinds, int[] Columns, bool DefaultValues, bool ConvertColumns, bool ConvertResult, bool IgnoreCase,
-        Dictionary<string, ReportFormula>? Functions);
+    internal sealed record Source(string Text, bool Basic, string? Type, int[] Kinds, int[] Columns, bool DefaultValues, bool ConvertColumns, bool ConvertResult, bool IgnoreCase,
+        Dictionary<string, ReportFormula>? Functions, string? Shown);
 
     // The summaries and the neighbors of the record, which the report engine calculates. The rest have the type of their field.
     private static readonly HashSet<string> Numbers = new(StringComparer.OrdinalIgnoreCase) { "Count", "DistinctCount" };
@@ -60,7 +60,7 @@ internal static class PrintEngineCalls
 
         var functions = check.Calls.Any(layout.Functions.ContainsKey) ? layout.Functions.ToDictionary(f => f.Key, f => f.Value) : null;
         var source = new Source(text, formula.Basic, type, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
-            inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions);
+            inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, type == "Boolean" ? formula.Text : null);
         // The report engine says itself what it does not know, where the formula engine does not know it either.
         if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
             (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal))) return null;
@@ -81,8 +81,8 @@ internal static class PrintEngineCalls
         {
             string name = field[1..^1].Trim();
             int kind = Kind(name);
-            // The report engine has a list or a range for no value.
-            if (name.Length == 0 || kind > 7 || name[0] == '?' && inputs.Prompts.GetValueOrDefault(name[1..]) is { } prompt && (prompt.Multiple || prompt.Range)) complete = false;
+            // The report engine has no value for a list or a range.
+            if (name.Length == 0 || kind > 7 || name[0] == '?' && inputs.Prompts.GetValueOrDefault(name[1..]) is not { Multiple: false, Range: false }) complete = false;
             return Add(field, kind, name.Length > 0 && name[0] is not ('@' or '?' or '#'));
         }
 
@@ -114,50 +114,100 @@ internal static class PrintEngineCalls
     public static object? Calculate(object? values)
     {
         string request = (string)values!;
-        var known = (CultureInfo.CurrentCulture.Name, request);
-        if (Calculated.TryGetValue(known, out var value)) return value;
-        value = Calculate(request);
-        // A report asks for one value more than once on a record, and for some on every record.
-        if (Calculated.Count >= 10_000) Calculated.Clear();
-        Calculated[known] = value;
-        return value;
-    }
-
-    private static readonly ConcurrentDictionary<(string Culture, string Request), object?> Calculated = new();
-    private static readonly ConcurrentDictionary<string, Source> Sources = new();
-
-    private static object? Calculate(string request)
-    {
         // The values are JSON. A space in a text would end one, so read them one after another.
         int end = request.IndexOf(Mark);
-        string key = end < 0 ? request : request[..end];
-        if (!Sources.TryGetValue(key, out var source))
+        string key = end < 0 ? request : request[..end], given = end < 0 ? "" : request[end..];
+        if (Active.Value is not { } print)
         {
-            source = JsonSerializer.Deserialize<Source>(Convert.FromBase64String(key.Replace('-', '+').Replace('_', '/').PadRight((key.Length + 3) / 4 * 4, '=')))!;
-            if (Sources.Count >= 1_000) Sources.Clear();
-            Sources[key] = source;
+            using var alone = Begin();
+            return Calculate(values);
         }
+        var (source, calculated) = print.Formulas.GetOrAdd(key, _ => (JsonSerializer.Deserialize<Source>(
+            Convert.FromBase64String(key.Replace('-', '+').Replace('_', '/').PadRight((key.Length + 3) / 4 * 4, '=')))!, new()));
+        // A report asks for one value more than once on a record, and for some on every record.
+        var known = (CultureInfo.CurrentCulture.Name, given);
+        if (!calculated.TryGetValue(known, out var value))
+        {
+            value = Calculate(print, source, given);
+            if (calculated.Count >= 1_000) calculated.Clear();
+            if (given.Length < 1_000) calculated[known] = value;
+        }
+        if (value is not Failed failed) return value;
+        print.Failures.TryAdd(failed.Message, true);
+        return null;
+    }
+
+    private sealed record Failed(string Message);
+
+    /// <summary>What the calls of one print keep. No value of a record outlives it.</summary>
+    internal sealed class Print : IDisposable
+    {
+        internal readonly ConcurrentDictionary<string, bool> Failures = new();
+        internal readonly ConcurrentDictionary<string, (Source Source, ConcurrentDictionary<(string Culture, string Given), object?> Calculated)> Formulas = new();
+        private FormulaEngine.Instance? engine;
+        private int uses;
+
+        /// <summary>The conditions that could not be calculated. A field shows that itself.</summary>
+        internal IEnumerable<string> Problems => Failures.Keys;
+
+        internal FormulaEngine.Answer Evaluate(Source source, Dictionary<string, object?> row)
+        {
+            lock (Failures)
+                try
+                {
+                    // The memory of an instance only grows.
+                    if (++uses % 1_000 == 0) Close();
+                    return PrintEngineCalls.Evaluate(source, row, engine ??= new());
+                }
+                // The report engine would print nothing for an exception. An instance that stopped halfway cannot go on.
+                catch (Exception e) when (e is ArgumentException or InvalidDataException)
+                {
+                    Close();
+                    return new(default, e.Message);
+                }
+        }
+
+        private void Close()
+        {
+            engine?.Dispose();
+            engine = null;
+        }
+
+        public void Dispose()
+        {
+            lock (Failures) Close();
+            if (Active.Value == this) Active.Value = null;
+        }
+    }
+
+    private static readonly AsyncLocal<Print?> Active = new();
+
+    internal static Print Begin() => Active.Value = new();
+
+    private static object? Calculate(Print print, Source source, string given)
+    {
         var row = new Dictionary<string, object?>();
-        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(end < 0 ? "" : request[end..]), new JsonReaderOptions { AllowMultipleValues = true });
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(given), new JsonReaderOptions { AllowMultipleValues = true });
         for (int i = 0; i < source.Kinds.Length && reader.Read(); i++)
         {
             var value = JsonElement.ParseValue(ref reader);
             row.Add("v." + i.ToString(CultureInfo.InvariantCulture), value.ValueKind == JsonValueKind.Null ? null : source.Kinds[i] switch
             {
-                2 => new { currency = value },
+                1 => Number(value),
+                2 => new { currency = Number(value) },
+                3 when value.ValueKind == JsonValueKind.String => bool.Parse(value.GetString()!),
                 4 => Moment(value, 0, 10),
                 5 => Moment(value, 11, 8),
                 6 => Moment(value, 0, 19),
                 _ => value
             });
         }
-        var answer = Evaluate(source, row);
+        var answer = print.Evaluate(source, row);
         // The field shows what is wrong, as it shows a function that the report engine does not know.
-        if (answer.Error != null) return source.Type == "Boolean" ? null : answer.Error;
+        if (answer.Error != null) return source.Type == "Boolean" ? new Failed($"A condition has no value: {answer.Error.TrimEnd('.')}. The condition is: {source.Shown}") : answer.Error;
         return answer.Value.ValueKind switch
         {
-            // Zero has no sign in print.
-            JsonValueKind.Number => source.Type == "Currency" ? answer.Value.GetDecimal() : answer.Value.GetDouble() + 0d,
+            JsonValueKind.Number => source.Type == "Currency" ? answer.Value.GetDecimal() : answer.Value.GetDouble(),
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             JsonValueKind.String when answer.Iso != null => DateTime.Parse(answer.Iso, CultureInfo.InvariantCulture),
@@ -165,18 +215,21 @@ internal static class PrintEngineCalls
             _ => !source.ConvertResult ? null : source.Type switch { "Currency" => 0m, "Float64" => 0d, "Boolean" => false, "String" => "", _ => null }
         };
 
+        // The report engine can have the value of a parameter as text.
+        static object Number(JsonElement value) => value.ValueKind == JsonValueKind.String ? decimal.Parse(value.GetString()!, NumberStyles.Float, CultureInfo.InvariantCulture) : value;
+
         // The report engine has the first day for a date that is null.
         static object? Moment(JsonElement value, int from, int length) => value.GetString() is { Length: 19 } text && (from > 0 || !text.StartsWith("0001-01-01 00:00:00", StringComparison.Ordinal))
             ? new { date = text.Substring(from, length) } : null;
     }
 
-    private static FormulaEngine.Answer Evaluate(Source source, Dictionary<string, object?> row)
+    private static FormulaEngine.Answer Evaluate(Source source, Dictionary<string, object?> row, FormulaEngine.Instance? instance = null)
     {
         // The option for database nulls changes only the columns. The types also give an If without an Else its default.
         var fields = (source is { ConvertColumns: true, DefaultValues: false } ? source.Columns : Enumerable.Range(0, source.Kinds.Length)).Where(i => source.Kinds[i] != 0).ToDictionary(i => "v." + i.ToString(CultureInfo.InvariantCulture), i => source.Kinds[i]);
         var formula = new ReportFormula(source.Text, source.Basic) { DefaultValuesForNulls = source.DefaultValues };
         return FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(row)], new Dictionary<string, ReportFormula>(), [new("v", formula)], PrintClock.Read(), false,
-            functions: source.Functions, nulls: new(fields, source.ConvertColumns), ignoreCase: source.IgnoreCase)[0]["v"];
+            functions: source.Functions, nulls: new(fields, source.ConvertColumns), ignoreCase: source.IgnoreCase, instance: instance)[0]["v"];
     }
 
     private static object? Example(int kind) => kind switch

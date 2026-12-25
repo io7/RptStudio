@@ -150,3 +150,11 @@ fn never_panics_on_garbage() {
         let _ = refs::references(body);
     }
 }
+
+#[test]
+fn a_list_of_this_records_values_is_no_summary() {
+    assert!(!refs::has_summary_function("Sum([1, {t.a}])"));
+    assert!(!refs::has_summary_function("Maximum([{t.a}, {t.b}])"));
+    assert!(refs::has_summary_function("Sum([1, 2]) + Sum({t.a})"));
+    assert!(refs::has_summary_function("Average({t.a}, {t.b})"));
+}

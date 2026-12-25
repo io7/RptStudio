@@ -3,21 +3,29 @@
 
 use rpt_formula::ast::{Node, NodeKind, Resize};
 use rpt_formula::{VarScope, op};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-pub fn read(ast: &Node) -> HashSet<String> {
-    let mut walk = Walk::default();
+/// The scopes are those of the Basic declarations, by the start of each: the tree has them all as Local.
+pub fn read(ast: &Node, scopes: &HashMap<usize, VarScope>) -> HashSet<String> {
+    let mut walk = Walk {
+        scopes,
+        set: HashSet::new(),
+        kept: HashSet::new(),
+        earlier: HashSet::new(),
+    };
     walk.visit(ast);
     walk.earlier
 }
 
-#[derive(Default)]
-struct Walk {
+struct Walk<'a> {
+    scopes: &'a HashMap<usize, VarScope>,
     set: HashSet<String>,
+    // Declared here with a value from before.
+    kept: HashSet<String>,
     earlier: HashSet<String>,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn reads(&mut self, name: &str) {
         let name = name.to_lowercase();
         if !self.set.contains(&name) {
@@ -49,8 +57,11 @@ impl Walk {
                 if let Some(init) = init {
                     self.visit(init);
                 }
+                let scope = self.scopes.get(&node.span.start).unwrap_or(scope);
                 if init.is_some() || *scope == VarScope::Local {
                     names.iter().for_each(|name| self.sets(name));
+                } else {
+                    self.kept.extend(names.iter().map(|n| n.to_lowercase()));
                 }
             }
             NodeKind::AssignIndex { name, index, value } => {
@@ -68,7 +79,10 @@ impl Walk {
                 if *mode == Resize::Preserve {
                     self.reads(name);
                 }
-                self.sets(name);
+                // The size in `Global a(2) As Number` counts only for the first record.
+                if *mode != Resize::Initial || !self.kept.contains(&name.to_lowercase()) {
+                    self.sets(name);
+                }
             }
             NodeKind::If {
                 cond,
@@ -90,18 +104,10 @@ impl Walk {
                 all.retain(|name| set.contains(name));
                 self.set.extend(all);
             }
-            NodeKind::While {
-                cond,
-                body,
-                test_after,
-            } => {
-                if *test_after {
-                    self.visit(body);
-                    self.visit(cond);
-                } else {
-                    self.visit(cond);
-                    self.branch(body);
-                }
+            // An Exit can skip the end of a body, also of one that always starts.
+            NodeKind::While { cond, body, .. } => {
+                self.visit(cond);
+                self.branch(body);
             }
             NodeKind::For {
                 var,
@@ -140,6 +146,61 @@ impl Walk {
                 nodes.iter().for_each(|node| self.visit(node));
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rpt_formula::Syntax;
+
+    fn earlier(text: &str, syntax: Syntax) -> Vec<String> {
+        let (ast, diagnostics, scopes, _) = crate::parse_script(text, syntax);
+        assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
+        let mut names: Vec<_> = super::read(&ast, &scopes).into_iter().collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_variable_counts_only_where_every_path_sets_it_first() {
+        for (text, names) in [
+            ("NumberVar x := 1; x", ""),
+            ("NumberVar x; x := {a.b}; x", ""),
+            ("NumberVar x; x := x + 1; x", "x"),
+            ("NumberVar x; x", "x"),
+            ("Local NumberVar x; x", ""),
+            ("NumberVar x; If {a.b} > 1 Then x := 1 Else x := 2; x", ""),
+            ("NumberVar x; If {a.b} > 1 Then x := 1; x", "x"),
+            (
+                "NumberVar x; If {a.b} > 1 Then x := 1 Else If {a.b} > 0 Then 3; x",
+                "x",
+            ),
+            ("NumberVar x; While {a.b} > 1 Do x := 1; x", "x"),
+            ("NumberVar x; Do (x := 1) While {a.b} > 1; x", "x"),
+            (
+                "NumberVar i; NumberVar s := 0; For i := 1 To 3 Do s := s + i; s + i",
+                "",
+            ),
+            ("NumberVar x; ({a.b} > 1) And ((x := 1) = 1); x", "x"),
+            ("NumberVar Array a; a[1] := 2; a[1]", "a"),
+            ("NumberVar Array a := [1, 2]; a[1] := 2; a[1]", ""),
+            ("NumberVar Array a; Redim a[2]; a[1] := 2; a[1]", ""),
+            ("NumberVar Array a; Redim Preserve a[2]; a[1]", "a"),
+            ("NumberVar x; NumberVar y; y := X; x := 1; y", "x"),
+        ] {
+            assert_eq!(earlier(text, Syntax::Crystal).join(" "), names, "{text}");
+        }
+        for (text, names) in [
+            ("Dim a(2)\na(1) = 3\nformula = a(1)", ""),
+            ("Global a() As Number\nformula = a(1)", "a"),
+            ("Global a(2) As Number\na(1) = 3\nformula = a(1)", "a"),
+            ("Global x As Number\nx = 3\nformula = x", ""),
+            ("Global x As Number\nIf {a.b} = 1 Then x = 3\nformula = x", "x"),
+            ("Dim x As Number\nformula = x", ""),
+        ] {
+            let found = earlier(text, Syntax::Basic).join(" ");
+            assert_eq!(found, names, "{text}");
         }
     }
 }

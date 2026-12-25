@@ -252,6 +252,8 @@ internal static partial class PrintGroupOrders
                 if (source?.DataType != own.DataType) source = null;
                 foreach (DataRow row in table.Rows)
                     if (row.IsNull(own)) continue;
+                    // The formula has no Else, so it gives 0 for a record of a named group.
+                    else if (Convert.ToInt32(row[rank], CultureInfo.InvariantCulture) <= item.Count) row[own] = DBNull.Value;
                     else if (source != null && !row.IsNull(source)) row[own] = row[source];
                     else if (row[own] is decimal number) row[own] = number / 1.0000000000000000000000000000m;
             }

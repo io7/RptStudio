@@ -117,7 +117,7 @@ internal static partial class ReportEngineFormulas
         "CBool", "CCur", "CDbl", "CInt", "CLng", "CStr", "ToNumber", "ToText", "ToWords", "Val",
         "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
         "Space", "StrCmp", "StrReverse", "Trim", "TrimLeft", "TrimRight", "UCase", "UpperCase",
-        "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateSerial", "DateTime", "DateTimeValue", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
+        "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateTime", "DateTimeValue", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
         "Month", "MonthName", "Second", "Time", "TimeSerial", "TimeValue", "WeekDay", "WeekdayName", "Year",
         "Choose", "IIf", "Switch", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NumericText",
         "EvaluateAfter", "GroupName", "Next", "NextIsNull", "NextValue", "Previous", "PreviousIsNull", "PreviousValue",
@@ -144,7 +144,13 @@ internal static partial class ReportEngineFormulas
         FormulaCalls.Replace(formula.Text, formula.Basic, call =>
         {
             known &= Summaries.Contains(call.Name) ? FormulaCalls.Field(call.Arguments[0]) is { } field && !field.StartsWith('?')
-                : Alike.Contains(call.Name) && !(call.Name.Equals("WeekdayName", StringComparison.OrdinalIgnoreCase) && call.Arguments.Length > 2);
+                : Alike.Contains(call.Name) && call.Name.ToLowerInvariant() switch
+                {
+                    "weekdayname" => call.Arguments.Length < 3,
+                    // The report engine has the days between two dates for their weeks.
+                    "datediff" or "datepart" => call.Arguments[0].Trim().Trim('"', '\'').ToLowerInvariant() is "yyyy" or "q" or "m" or "y" or "d" or "h" or "n" or "s",
+                    _ => true
+                };
             return null;
         }, word: word =>
         {
@@ -154,8 +160,8 @@ internal static partial class ReportEngineFormulas
         return known && !Literal().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
     }
 
-    // The converter reads no #1/2/2026#, no $5 and no list after Like.
-    [GeneratedRegex(@"#|\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The converter reads no $5 and no list after Like.
+    [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Literal();
 
     // Skip quoted literals, comments and field references.

@@ -98,7 +98,7 @@ pub fn parse(src: &str, syntax: Syntax) -> (Node, Vec<Diagnostic>) {
         syntax,
         diags: Vec::new(),
         depth: 0,
-        basic_variables: HashMap::new(),
+        declared: HashMap::new(),
     };
     let node = p.parse_stmt_seq();
     // In Basic syntax the return value is whatever was assigned to the implicit `formula` variable,
@@ -150,7 +150,7 @@ struct Parser {
     /// Current expression-nesting depth, against [`MAX_DEPTH`].
     depth: u32,
     /// Basic declarations distinguish a subscript from a function call and give ReDim its element type.
-    basic_variables: HashMap<String, (VarKind, bool)>,
+    declared: HashMap<String, (VarKind, bool)>,
 }
 
 impl Parser {
@@ -763,7 +763,7 @@ impl Parser {
         }
         let start = self.cur().start;
         let name = self.advance().text;
-        if self.syntax == Syntax::Basic && self.basic_variables.contains_key(&name.to_lowercase()) {
+        if self.syntax == Syntax::Basic && self.declared.contains_key(&name.to_lowercase()) {
             return Node::new(NodeKind::Ident(name), self.span_from(start));
         }
         // call: name(args)
@@ -843,6 +843,13 @@ impl Parser {
             }
             if !self.eat_op(op::COMMA) {
                 break;
+            }
+        }
+        // A later ReDim takes the element type from here.
+        if self.syntax == Syntax::Crystal {
+            for name in &names {
+                self.declared
+                    .insert(name.to_lowercase(), (kind, array));
             }
         }
         let assign = if self.syntax == Syntax::Crystal {
@@ -1263,7 +1270,7 @@ impl Parser {
         };
         let span = self.span_from(start);
         for (name, dims, _) in &decls {
-            self.basic_variables
+            self.declared
                 .insert(name.to_lowercase(), (kind, dims.is_some()));
         }
         let declare = |names: Vec<String>, array: bool| {
@@ -1358,7 +1365,7 @@ impl Parser {
             .into_iter()
             .map(|(name, size, span)| {
                 let kind = self
-                    .basic_variables
+                    .declared
                     .get(&name.to_lowercase())
                     .and_then(|&(kind, array)| array.then_some(kind));
                 match size {

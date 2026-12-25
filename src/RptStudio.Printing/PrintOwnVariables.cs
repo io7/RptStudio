@@ -51,10 +51,11 @@ internal static class PrintOwnVariables
             // Those of the print's own order keep it: they wait for a page or a neighbor in any case.
             if (check.Error != null || check.Variables.Count == 0 || !check.Variables.All(v => v is { Scope: 1, Own: true }) || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
                 check.Identifiers.Any(id => id is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") || check.References.Any(r => r.After)) continue;
-            if (check.Variables.Any(v => texts.Any(t => !t.Owner.Equals(name, StringComparison.OrdinalIgnoreCase) && Has(t.Text, t.Basic, v.Name)))) continue;
+            if (formula.Basic && Types.Any(type => Has(formula.Text, true, type)) || check.Variables.Any(v => texts.Any(t => !t.Owner.Equals(name, StringComparison.OrdinalIgnoreCase) && Has(t.Text, t.Basic, v.Name)))) continue;
             string local = FormulaCalls.Replace(formula.Text, formula.Basic, _ => null, word: word =>
-                word.Equals("Global", StringComparison.OrdinalIgnoreCase) ? formula.Basic ? "Local" : "" : !formula.Basic && word.Equals("Local", StringComparison.OrdinalIgnoreCase) ? ""
-                : !formula.Basic && Types.Contains(word) ? "Local " + word : null);
+                formula.Basic ? word.Equals("Global", StringComparison.OrdinalIgnoreCase) ? "Dim" : null
+                : word.Equals("Global", StringComparison.OrdinalIgnoreCase) || word.Equals("Local", StringComparison.OrdinalIgnoreCase) ? ""
+                : Types.Contains(word) ? "Local " + word : null);
             formulas[name] = formula with { Text = local };
             foreach (var field in places.SelectMany(p => p.Fields).OfType<FormulaField>().Where(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && f.FormulaText == formula.Text))
                 field.FormulaText = local;

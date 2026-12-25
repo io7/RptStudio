@@ -341,10 +341,10 @@ public sealed class ComputedOperandTests
         }
     }
 
-    // The report engine lacks Log and says so in the field, as before. That is no division.
+    // The report engine lacks Log, so the formula engine calculates this. That is no division.
     [Fact]
     public async Task AFunctionThatTheReportEngineLacksIsNoDivision() =>
-        Assert.EndsWith("Function Log is not known.", (await PrintAsync(Formula(New, "Number",
+        Assert.EndsWith("\n7.00", (await PrintAsync(Formula(New, "Number",
             "If Log({Crew.Units}) <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
 
     // The page count is known only when the pages are done.

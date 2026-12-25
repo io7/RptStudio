@@ -1121,7 +1121,7 @@ fn check(
             .and_then(|code| ResultKind::from_raw(*code))
     };
     let mut bindings = Bindings::default();
-    let earlier = earlier_values::read(&ast);
+    let earlier = earlier_values::read(&ast, &scopes);
     let compiled = order_directives(&mut ast, true).and_then(|_| {
         functions::compile(
             ast,
@@ -2310,6 +2310,40 @@ mod operation_tests {
         });
         let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
         answer["results"][0]["case"].clone()
+    }
+
+    #[test]
+    fn a_list_after_like_and_startswith_holds_for_any_of_its_texts() {
+        let row = json!({"crew.name": "iris", "crew.low": 0.0});
+        for (text, answer) in [
+            ("{crew.name} Like [\"a*\", \"*s\"]", json!(true)),
+            ("{crew.name} Like [\"a*\", \"b*\"]", json!(false)),
+            ("{crew.name} StartsWith [\"x\", \"ir\"]", json!(true)),
+            ("Not ({crew.name} StartsWith [\"x\"])", json!(true)),
+        ] {
+            assert_eq!(over(&row, text, false, false)["value"], answer, "{text}");
+        }
+        let null = json!({"crew.name": null, "crew.low": 0.0});
+        assert_eq!(over(&null, "{crew.name} Like [\"a*\", \"b*\"]", false, false)["value"], Json::Null);
+    }
+
+    #[test]
+    fn numbers_print_as_crystal_gives_them() {
+        let row = json!({"crew.name": "12", "crew.low": 0.0});
+        for (text, answer) in [
+            ("-{crew.low}", "0.0"),
+            ("Fix(12.349, 2)", "12.34"),
+            ("Fix(-12.349, 1)", "-12.3"),
+            ("If {crew.low} > 1 Then 5", "0.0"),
+            ("If {crew.low} > 1 Then CCur(5)", "0.0"),
+            ("If {crew.low} > 1 Then \"a\"", "\"\""),
+            ("If {crew.low} > 1 Then {crew.low} > 0", "false"),
+            ("Sum([1, 2, {crew.low}])", "3.0"),
+            ("NumericText({crew.name})", "true"),
+            ("NumericText(\"twelve\")", "false"),
+        ] {
+            assert_eq!(over(&row, text, false, false)["value"].to_string(), answer, "{text}");
+        }
     }
 
     #[test]

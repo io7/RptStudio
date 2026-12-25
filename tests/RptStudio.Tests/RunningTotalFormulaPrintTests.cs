@@ -212,13 +212,14 @@ public sealed class RunningTotalFormulaPrintTests
     }
 
     // A custom function keeps its parameters and variables to itself, and a local variable ends with its formula.
-    // Global and shared variables hold a value that depends on the print order.
+    // A shared variable, and a global one that the formula reads before it sets it, hold a value that depends on the print order.
     [Theory]
     [InlineData("Crystal", "Function (NumberVar x) x * 2", "Twice({ledger.id})", true)]
     [InlineData("Crystal", "Function (NumberVar x) Local NumberVar y := x; NumberVar z := y; y + z", "Twice({ledger.id})", true)]
     [InlineData("Basic", "Function Twice (x As Number) As Number\r\nDim y As Number\r\ny = x\r\nTwice = y + x\r\nEnd Function", "Twice({ledger.id})", true)]
     [InlineData(null, null, "Local NumberVar y := {ledger.id}; y * 2", true)]
-    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y := Twice({ledger.id}); y", false)]
+    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y := Twice({ledger.id}); y", true)]
+    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y; y := y + Twice({ledger.id}); y", false)]
     [InlineData(null, null, "Shared NumberVar y := {ledger.id} * 2; y", false)]
     public async Task ATotalFollowsACustomFunctionOrLocalVariable(string? syntax, string? function, string net, bool computed)
     {
