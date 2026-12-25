@@ -224,10 +224,8 @@ internal sealed partial class PrintNullGuards
     /// a decimal comma. The report engine reads the second form alone. The converter puts Val around such a column, which reads the
     /// first form and makes 0 of a word, and the guard keeps it from that.
     /// </summary>
-    internal bool NeedsBothForms(string text) => FormulaCulture.Current?.Decimal != null && ReadsNumbers(text) && CountsTexts(text);
-
-    /// <summary>Whether a formula reads a number in a text column. The formula engine takes no "1,234.50".</summary>
-    internal bool ReadsNumbers(string text) => NumberReader().IsMatch(text) && Script.Parse(text) is { } script && new TextAsNumber(Type).Reads(script.Root);
+    internal bool NeedsBothForms(string text) => FormulaCulture.Current?.Decimal != null && NumberReader().IsMatch(text) &&
+        Script.Parse(text) is { } script && new TextAsNumber(Type).Reads(script.Root) && CountsTexts(text);
 
     [GeneratedRegex(@"\b(?:tonumber|cdbl|isnumeric)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NumberReader();

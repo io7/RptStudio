@@ -193,7 +193,10 @@ public sealed class FormulaEngineCallTests
     [Theory, Culture("en-US")]
     [InlineData("ToText(ToNumber({Crew.Name}) * Count({Crew.Units}), 0)", "3,704 |  | 8")]
     [InlineData("WhilePrintingRecords; ToText(ToNumber({Crew.Name}), 2)", "1,234.50 |  | 2.50")]
-    [InlineData("WhilePrintingRecords; ToText(Sqr(ToNumber({Crew.Name})), 2)", " |  | 1.58")]
+    [InlineData("WhilePrintingRecords; ToText(Sqr(ToNumber({Crew.Name})), 2)", "35.14 |  | 1.58")]
+    [InlineData("WhilePrintingRecords; Local NumberVar n := ToNumber({Crew.Name}); ToText(n, 2)", "1,234.50 |  | 2.50")]
+    [InlineData("WhilePrintingRecords; Local NumberVar n := 0; If IsNumeric({Crew.Name}) Then n := ToNumber({Crew.Name}); ToText(n, 2)", "1,234.50 | 0.00 | 2.50")]
+    [InlineData("ToText(ToNumber({Crew.Name}) % Sum({Crew.Units}), 1)", "17,635.7 |  | 35.7")]
     public async Task ANumberInATextPrintsBesideATotal(string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();
@@ -212,6 +215,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("If Count({Crew.Units}) = 3 Then Day(CDate({Crew.Name})) Else 2.6")]
     [InlineData("If Count({Crew.Units}) = 3 And IsDate({Crew.Name}) Then Day(CDate({Crew.Name})) Else 2.6")]
     [InlineData("WhilePrintingRecords; Val(ToText(CDate({Crew.Name}), \"dd\"))")]
+    [InlineData("If Count({Crew.Units}) = 3 Then Day(CDate(Left({Crew.Name}, 10))) Else 2.6")]
     public async Task ADateInATextKeepsTheFormOfTheLanguage(string formula)
     {
         var rows = Rows().Take(3).ToArray();

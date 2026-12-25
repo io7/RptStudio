@@ -97,7 +97,6 @@ internal static partial class PrintEngineCalls
         var source = new Source(text, formula.Basic, result, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
         // The report engine says itself what it does not know, where the formula engine does not know it either.
-        // CDate of a text is one of those: the formula engine reads fewer forms of a date.
         var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))));
         string? error = Evaluate(source, row).Error;
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
@@ -163,8 +162,10 @@ internal static partial class PrintEngineCalls
     }
 
     // DateDiff, DateAdd and CDateTime take a time alone in the report engine, which has it as a date and time, and not in the formula
-    // engine. The converter makes a number of a text column in a product.
-    private static bool HasOtherTypes(string? error) => error?.StartsWith("type mismatch", StringComparison.Ordinal) == true || error?.StartsWith("bad argument: cdatetime: expects", StringComparison.Ordinal) == true;
+    // engine. The converter makes a number of a text column in a product. And the formula engine reads fewer forms of a date in a text:
+    // the example "1" is none.
+    private static bool HasOtherTypes(string? error) => error?.StartsWith("type mismatch", StringComparison.Ordinal) == true || error?.StartsWith("bad argument: cdatetime: expects", StringComparison.Ordinal) == true ||
+        error?.Contains("date literal", StringComparison.Ordinal) == true;
 
     /// <summary>The text that takes the place of a formula, with the line breaks and tabs of that formula in a comment. The converter looks for
     /// them there: the last line break takes no room, and a tab stops where Crystal's does.</summary>
@@ -315,7 +316,7 @@ internal static partial class PrintEngineCalls
             });
         }
         var answer = print.Evaluate(source, row);
-        // ToNumber of a word leaves the field empty, as on a record before the print.
+        // ToNumber of a word has no value, as on a record before the print.
         if (source.Kind != 3 && answer.Error?.EndsWith("string is not numeric", StringComparison.Ordinal) == true) return Empty();
         // The field shows what else is wrong, as it shows a function that the report engine does not know.
         if (answer.Error != null) return source.Kind == 3 ? new Failed($"A condition has no value: {answer.Error.TrimEnd('.')}. The condition is: {source.Shown}") : answer.Error;
@@ -345,7 +346,7 @@ internal static partial class PrintEngineCalls
         var fields = (source is { ConvertColumns: true, DefaultValues: false } ? source.Columns : Enumerable.Range(0, source.Kinds.Length)).Where(i => source.Kinds[i] != 0).ToDictionary(i => "v." + i.ToString(CultureInfo.InvariantCulture), i => source.Kinds[i]);
         var formula = new ReportFormula(source.Text, source.Basic) { DefaultValuesForNulls = source.DefaultValues };
         return FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(row)], new Dictionary<string, ReportFormula>(), [new("v", formula)], PrintClock.Read(), false,
-            functions: source.Functions, nulls: new(fields, source.ConvertColumns), ignoreCase: source.IgnoreCase, instance: instance)[0]["v"];
+            functions: source.Functions, nulls: new(fields, source.ConvertColumns), ignoreCase: source.IgnoreCase, instance: instance, culture: FormulaCulture.WithSeparators)[0]["v"];
     }
 
     private static object? Example(int kind) => kind switch

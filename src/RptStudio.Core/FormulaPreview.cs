@@ -96,14 +96,14 @@ internal static partial class FormulaEngine
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
         List<Rule> rules, PrintClock printClock, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
         bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null, FormulaInputs? inputs = null,
-        FormulaNulls? nulls = null, bool ignoreCase = false, Instance? instance = null)
+        FormulaNulls? nulls = null, bool ignoreCase = false, Instance? instance = null, FormulaCulture? culture = null)
     {
         nulls ??= inputs?.Nulls;
         // They have the types of the fields. An If without an Else has the default of its type, also where the field is null.
         if (nulls?.ConvertDatabase != true && !rules.Select(r => r.Formula).Concat(definitions.Values).Any(NeedsTypes))
             nulls = null;
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, ignoreCase = inputs?.IgnoreTextCase ?? ignoreCase, modification = inputs?.Modification,
-            parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
+            parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = culture ?? FormulaCulture.Current }, JsonSerializerOptions.Web);
         if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
         return instance == null ? Call(request, Results) : instance.Call(request, Results);
         static Dictionary<string, Answer>[] Results(JsonElement response) => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!;
