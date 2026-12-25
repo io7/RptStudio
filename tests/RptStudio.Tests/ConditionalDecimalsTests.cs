@@ -469,7 +469,7 @@ public sealed class ConditionalDecimalsTests
         var doc = ReportDocument.Open(bytes);
         var target = Target(doc, "DetCreditLimit");
         byte[] withUnsupported = WithCurrencyFormulas(bytes, target.Index,
-            "If Sum({customer.credit_limit}) > 0 Then \"¥\" Else \"kr \"", null);
+            "If Sum({customer.credit_limit}, {customer.account_code}) > 0 Then \"¥\" Else \"kr \"", null);
         byte[] combined = ReportDocument.Open(withUnsupported).SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
             new("DecimalPlaces", "2", "If {customer.tier} = \"A\" Then 0 Else 3", "Crystal")
@@ -482,6 +482,7 @@ public sealed class ConditionalDecimalsTests
         Assert.Equal(["Var1", "Var2"], Regex.Matches(text, @"Var\d+").Select(m => m.Value));
         string[] currencyCells = Regex.Matches(text, @"\b[AB]\s+(.+?)Var[12]\b")
             .Select(match => match.Groups[1].Value.Trim()).ToArray();
-        Assert.Equal(["kr 124.35", "kr -243.32"], currencyCells);
+        // The symbol stays as stored, and the rule beside it still works.
+        Assert.Equal(["$124", "$-243.320"], currencyCells);
     }
 }

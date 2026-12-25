@@ -6,6 +6,17 @@ namespace RptStudio.Core;
 // Per-row property values used by both designers and the print renderer. Null selects the stored setting.
 internal static class FormatResult
 {
+    /// <summary>Why an answer is no value of the property, or null. A null takes the stored setting, as in Value.</summary>
+    internal static string? Problem(string key, FormulaEngine.Answer answer)
+    {
+        if (answer.Error != null) return answer.Error;
+        if (answer.Default || answer.Value.ValueKind == JsonValueKind.Null) return null;
+        if (key == "FontStyle") return FormulaEngine.TryDecodeFontStyle(answer, out _, out _, out var error) ? null : error;
+        string property = key switch { "SectionBackColor" => "BackColor", "SectionSuppress" or "NewPageBefore" or "NewPageAfter" => "Suppress", _ => key };
+        try { Value(property, answer); return null; }
+        catch (ArgumentException unusable) { return unusable.Message; }
+    }
+
     internal static string? Value(string key, FormulaEngine.Answer answer)
     {
         if (answer.Default) return key == "DisplayString" ? "" : null;

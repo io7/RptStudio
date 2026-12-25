@@ -254,7 +254,8 @@ internal static class PrintConditionalFormats
         internal PrintTextElements TextElements { get; } = new();
         internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
 
-        internal Dictionary<ReportLayout, PrintGroupSectionFormats> GroupSections { get; } = new(ReferenceEqualityComparer.Instance);
+        // Two placements of a subreport can share a layout, and each has its own columns.
+        internal Dictionary<ReportDefinition, PrintOrderedFormats> Ordered { get; } = new(ReferenceEqualityComparer.Instance);
 
         // Two placements of one subreport share its layout, and each has pictures and format columns of its own.
         private readonly Dictionary<ReportObject, List<PrintCondition>> imageConditions = [];
@@ -624,6 +625,26 @@ internal static class PrintConditionalFormats
     private static IEnumerable<string> EmbeddedFormulas(LayoutObject obj) =>
         obj.TextElements?.Select(PrintTextElements.NamedField).OfType<string>() ?? [];
 
+    /// <summary>The format formulas of a report, and the field of each one that reads CurrentFieldValue.</summary>
+    internal static IEnumerable<ReportFormula> Formulas(ReportLayout layout)
+    {
+        foreach (var section in layout.Sections)
+        {
+            foreach (var rule in section.StoredFormatRules ?? []) yield return rule.Expression;
+            foreach (var obj in section.Objects)
+            {
+                var rules = (obj.StoredFormatRules ?? []).Select(r => r.Expression).Concat(PrintDisplayFormats.ExtraRules(obj).Select(r => r.Formula));
+                if (obj.StoredSuppression is { } suppression) rules = rules.Append(suppression);
+                foreach (var formula in rules.SelectMany(rule => WithField(rule, obj.Binding))) yield return formula;
+                foreach (var element in obj.LostElements ?? [])
+                    foreach (var formula in element.FontRules.SelectMany(rule => WithField(rule.Expression, element.IsField && element.Text.Length > 2 ? element.Text[1..^1] : null))) yield return formula;
+            }
+        }
+
+        static ReportFormula[] WithField(ReportFormula rule, string? field) =>
+            field?.Length > 1 && rule.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase) ? [rule, new("{" + field + "}")] : [rule];
+    }
+
     private static bool PossibleEmbeddedValue(ReportFormula source) =>
         FormulaDependencies.MayUsePrintState(source.Text) || source.Text.Contains("{@", StringComparison.Ordinal);
 
@@ -652,7 +673,7 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.Ordered.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -678,7 +699,9 @@ internal static class PrintConditionalFormats
         var displayFields = new Dictionary<ReportObject, PrintDisplayTarget>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var vertical = new Dictionary<ReportObject, string?>();
-        var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
+        var ordered = new PrintOrderedFormats(layout);
+        // The rules that the ordered pass decides.
+        var orderedRules = new HashSet<string>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
         var rendererSuppression = new HashSet<string>();
@@ -717,16 +740,15 @@ internal static class PrintConditionalFormats
                 if (constants?.Contains(rule.Property) == true) continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                 var source = rule.Expression;
-                if (rule.Property is "SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter" &&
-                    section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
-                    PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
-                    groupInputs.Add(key, neighbors);
+                // The report engine prints the page bands, which have no row of their own to read an answer from.
+                if ((rule.Property == "SectionBackColor" || rule.Property is "SectionSuppress" or "NewPageBefore" or "NewPageAfter" &&
+                    section.Type is not (SectionType.PageHeader or SectionType.PageFooter)) && ordered.Of(source, null) is { Order: true, Print: false }) orderedRules.Add(key);
                 rules.Add(new(key, source));
                 ruleSites.Add(key, (section, layoutSection.Name, rule));
                 // The converter already prints ordinary Crystal suppression. Evaluate it for
                 // native diagnostics without replacing a summary or page-dependent expression.
                 if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls &&
-                    !groupInputs.ContainsKey(key) && !PrintScripts.UsesReportClock(source, layout))
+                    !orderedRules.Contains(key) && !PrintScripts.UsesReportClock(source, layout))
                     rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
@@ -848,8 +870,70 @@ internal static class PrintConditionalFormats
         var displayFormatFields = placedRules.Where(t =>
             PrintDisplayFormats.IsFormatProperty(t.Rule.Property) && MatchDisplayFormat(t.Obj, t.Rule) != null)
             .Select(t => t.Obj).ToHashSet();
-        var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && (t.Rule.Property is "Suppress" or "Hyperlink" || PrintObjectLooks.FramesPicture(t.Rule.Property))) && (t.Rule.Property == "SuppressDuplicate" || MatchDisplayFormat(t.Obj, t.Rule) != null ||
+        // The print pass has the page, the variables and the printed values. It reads the rest of its rules from columns.
+        bool records = tables.Any(t => t.Rows.Count > 0);
+        var answerColumns = new List<(FormulaEngine.Rule Rule, string Property, string Column)>();
+        var parts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (obj, rule, key) in placedRules.Where(t => !staticRules.Contains(t.Key)))
+        {
+            var script = byKey[key];
+            var needs = ordered.Of(script.Formula, script.Current);
+            if (!needs.Order || needs.Direct && PrintPassSets(obj, rule)) continue;
+            bool display = MatchDisplayFormat(obj, rule) != null;
+            bool placedValue = (display || printedFieldRules.Contains(key)) && script.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase);
+            if (!records) byKey[key] = script with { Formula = ordered.Written(script.Formula) };
+            else if (needs.Print || placedValue) byKey[key] = script with { Formula = InParts(script.Formula) };
+            else if (display || printedFieldRules.Contains(key) || rule.Property == "SuppressDuplicate")
+            {
+                string column = AddAnswer(AnswerType(rule.Property));
+                answerColumns.Add((script, rule.Property, column));
+                byKey[key] = script with { Formula = new($"If IsNull({{{column}}}) Then DefaultAttribute Else {{{column}}}") };
+            }
+            else orderedRules.Add(key);
+        }
+        static bool PrintPassSets(ReportObject obj, FormatRule rule) => obj is FieldObject or TextObject ||
+            obj is ImageObject && (rule.Property is "Suppress" or "Hyperlink" || PrintObjectLooks.FramesPicture(rule.Property));
+        // The type that a format property takes from its formula.
+        static string AnswerType(string property) => property is "SuppressDuplicate" or "Suppress" or "Zero" or "Thousands" or "LeadingZero" or "DisplayReverseSign" or "OneCurrencySymbolPerPage" or
+            "Underline" or "Strikeout" or "CanGrow" or "KeepTogether" or "DropShadow" ? "Boolean"
+            : property is "DisplayString" or "FontName" or "Hyperlink" or "CurrencySymbol" or "ThousandsSymbol" or "DecimalSymbol" or "DatePrefix" or "FirstDateSeparator" or "SecondDateSeparator" or "DateSuffix" or
+                "DayOfWeekSeparator" or "AM" or "PM" or "HourSeparator" or "MinuteSeparator" or "DateTimeSeparator" ? "String" : "Double";
+        // One text run has one column for all its rules.
+        foreach (var element in elementRules.Where(e => orderedRules.Contains(e.Key)).Select(e => e.Value).Distinct().ToArray())
+            orderedRules.UnionWith(element.Keys.Keys.Where(key => !ordered.Of(byKey[key].Formula, byKey[key].Current).Print));
+        rendererSuppression.ExceptWith(orderedRules);
+        comparedSuppression.ExceptWith(orderedRules);
+
+        string AddAnswer(string type)
+        {
+            string name;
+            int n = 0;
+            do { name = "RptStudioFormatValue" + (++n).ToString(CultureInfo.InvariantCulture); } while (report.Fields.Any(f => f.Name.TrimStart('@', '?', '#').Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)));
+            reserve(tables.Sum(t => (long)t.Rows.Count));
+            foreach (var table in tables) table.Columns.Add(name, type switch { "Boolean" => typeof(bool), "Double" => typeof(double), "DateTime" => typeof(DateTime), _ => typeof(string) });
+            report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
+            return name;
+        }
+
+        // The rule with a column in the place of each total and of each formula that the ordered pass can calculate.
+        ReportFormula InParts(ReportFormula formula)
+        {
+            formula = ordered.Written(formula);
+            return formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, _ => null, field =>
+            {
+                string name = field[1..^1].Trim();
+                if (parts.TryGetValue(name, out var known)) return known;
+                if (!name.StartsWith('@') || PrintedTotals.Is(layout, name) || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Order: true, Print: false }) return null;
+                int kind = called.ResultKind != 0 ? called.ResultKind : FormulaEngine.CheckFormulas([ordered.Written(called)], layout.Inputs?.Types, layout.Functions)[0].ResultKind;
+                if (kind is < 1 or > 7) return null;
+                string column = AddAnswer(kind switch { 1 or 2 => "Double", 3 => "Boolean", 7 => "String", _ => "DateTime" });
+                answerColumns.Add((new(name, called), "", column));
+                // The column has no currency and no type of a date.
+                return parts[name] = kind switch { 2 => $"CCur({{{column}}})", 4 => $"CDate({{{column}}})", 5 => $"CTime({{{column}}})", _ => "{" + column + "}" };
+            }) };
+        }
+
+        var possible = placedRules.Where(t => !orderedRules.Contains(t.Key) && PrintPassSets(t.Obj, t.Rule) && (t.Rule.Property == "SuppressDuplicate" || MatchDisplayFormat(t.Obj, t.Rule) != null ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintFormulaCalls.MayUsePrintState(report, layout, t.Rule.Formula) : FormulaDependencies.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
@@ -889,13 +973,14 @@ internal static class PrintConditionalFormats
         rules.RemoveAll(r => deferred.Contains(r.Id));
         var objectTargets = placedRules.Where(t => !deferred.Contains(t.Key) && !elementRules.ContainsKey(t.Key)).ToList();
         elementTargets.RemoveAll(e => e.Keys.Keys.All(deferred.Contains));
-        if (rules.Count == 0) { MarkStaticDetailsShadows(); return; }
-        Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions)
+        if (rules.Count == 0 && answerColumns.Count == 0) { MarkStaticDetailsShadows(); return; }
+        Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions, bool counted = false)
         {
             var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
             var values = layout.Inputs?.Bind(raw) ?? raw;
             return FormulaEngine.EvaluateRows([values], layout.Formulas, conditions, printClock, false,
-                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, groupSelection: counted,
+                recordPositions: counted ? [new(1, 1)] : null, selections: layout.Selections, inputs: layout.Inputs)[0];
         }
         if (!tables.Any(t => t.Rows.Count > 0))
         {
@@ -957,6 +1042,21 @@ internal static class PrintConditionalFormats
             }
             MarkStaticDetailsShadows();
             return;
+        }
+        foreach (var (rule, property, _) in answerColumns)
+            if (property.Length > 0) AddOrdered(rule, property);
+            else OrderedFormats().Add(rule, report.Groups.Count - 1, PrintOrderedFormats.Place.Record, rule.Id, _ => null);
+        foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, ruleSites[rule.Id].Rule.Property);
+        rules.RemoveAll(rule => orderedRules.Contains(rule.Id));
+
+        PrintOrderedFormats OrderedFormats() => plan.Ordered[report] = ordered;
+
+        void AddOrdered(FormulaEngine.Rule rule, string property)
+        {
+            var (section, name, format) = ruleSites[rule.Id];
+            var place = section.Type switch { SectionType.ReportHeader => PrintOrderedFormats.Place.First, SectionType.ReportFooter => PrintOrderedFormats.Place.Last, _ => PrintOrderedFormats.Place.Record };
+            OrderedFormats().Add(rule, section.Type is SectionType.GroupHeader or SectionType.GroupFooter ? section.GroupLevel : report.Groups.Count - 1, place,
+                $"{(format.Property.StartsWith("Section", StringComparison.Ordinal) || format.Property.StartsWith("NewPage", StringComparison.Ordinal) ? $"{name} {format.Label}" : $"{name}.{format.Property}")} ({rule.Formula.Text.ReplaceLineEndings(" ")})", answer => FormatResult.Problem(property, answer));
         }
 
         var sourceColumns = tables.ToDictionary(t => t, t => t.Columns.Cast<DataColumn>()
@@ -1049,14 +1149,7 @@ internal static class PrintConditionalFormats
                 _ => AddColumn("Boolean", section.Suppress)
             };
             sectionColumns.Add((fileIndex, section, rule, key, col));
-            if (groupInputs.TryGetValue(key, out var neighbors))
-            {
-                if (!plan.GroupSections.TryGetValue(layout, out var formats)) plan.GroupSections.Add(layout, formats = new(layout));
-                int level = section.Type == SectionType.Details ? report.Groups.Count - 1 : section.GroupLevel;
-                formats.Add(level, rule.Property, new(col, byKey[key].Formula), neighbors);
-            }
         }
-        rules.RemoveAll(rule => groupInputs.ContainsKey(rule.Id));
 
         var errorColumns = new Dictionary<Section, string>();
         void NoteError(DataRow row, int number, string key, FormulaEngine.Answer answer)
@@ -1079,13 +1172,35 @@ internal static class PrintConditionalFormats
             if (row.IsNull(column))
                 row[column] = $"{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
         }
-        var resolved = new HashSet<string>(StringComparer.Ordinal);
+        var resolved = new HashSet<string>(orderedRules, StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         var unresolvedSectionHooks = new HashSet<string>(StringComparer.Ordinal);
+        // The columns that take two of the answers.
+        var combinations = new List<Action<DataRow>>();
+        void WriteOrdered(DataRow row, Dictionary<string, FormulaEngine.Answer> answers)
+        {
+            Write(row, answers);
+            foreach (var combine in combinations) combine(row);
+            foreach (var (rule, property, column) in answerColumns)
+                if (answers.TryGetValue(rule.Id, out var answer) && answer.Error == null && !answer.Default && (property.Length == 0 || FormatResult.Problem(property, answer) == null) && Stored(answer) is { } value)
+                    row[column] = value;
+        }
+
+        ordered.Write = WriteOrdered;
+
+        static object? Stored(FormulaEngine.Answer answer) => answer.Iso != null ? DateTime.Parse(answer.Iso, CultureInfo.InvariantCulture) : answer.Value.ValueKind switch
+        {
+            JsonValueKind.Number => answer.Value.GetDouble(),
+            JsonValueKind.True or JsonValueKind.False => answer.Value.GetBoolean(),
+            JsonValueKind.String => answer.Value.GetString(),
+            _ => null
+        };
+
         // Writes what the rules of one record gave into the columns of its row.
         void Write(DataRow row, Dictionary<string, FormulaEngine.Answer> answers)
         {
-            foreach (var element in elementTargets) row[element.Column!] = element.OpenSpan(answers);
+            foreach (var element in elementTargets)
+                if (element.Keys.Keys.Any(answers.ContainsKey)) row[element.Column!] = element.OpenSpan(answers);
             foreach (var (obj, rule, key, primary, secondary) in objectColumns)
             {
                 if (!answers.TryGetValue(key, out var answer)) continue;
@@ -1249,12 +1364,15 @@ internal static class PrintConditionalFormats
                 string? underline = decorations.FirstOrDefault(c => c.Rule.Property == "Underline").Primary;
                 string? strike = decorations.FirstOrDefault(c => c.Rule.Property == "Strikeout").Primary;
                 string combined = AddColumn("String", obj.Format.Underline ? "Underline" : "None");
+                bool underlinedObject = obj.Format.Underline;
+                void Combine(DataRow row)
+                {
+                    bool underlined = underline == null ? underlinedObject : Equals(row[underline], "Underline");
+                    row[combined] = strike != null && Equals(row[strike], "LineThrough") ? "LineThrough" : underlined ? "Underline" : "None";
+                }
                 foreach (var table in tables)
-                    foreach (DataRow row in table.Rows)
-                    {
-                        bool underlined = underline == null ? obj.Format.Underline : Equals(row[underline], "Underline");
-                        row[combined] = strike != null && Equals(row[strike], "LineThrough") ? "LineThrough" : underlined ? "Underline" : "None";
-                    }
+                    foreach (DataRow row in table.Rows) Combine(row);
+                if (decorations.Any(c => orderedRules.Contains(c.Key))) combinations.Add(Combine);
                 columns["TextDecoration"] = combined;
             }
             if (obj is ImageObject)
@@ -1279,7 +1397,8 @@ internal static class PrintConditionalFormats
         counterSuppressions.ExceptWith(deferred);
         if (counterSuppressions.Count > 0)
         {
-            var answers = WithoutRecord(counterSuppressions.Select(key => byKey[key]).ToList());
+            // The number in that band is 1.
+            var answers = WithoutRecord(counterSuppressions.Select(key => byKey[key]).ToList(), counted: true);
             foreach (var (obj, _, key) in objectTargets)
                 if (answers.GetValueOrDefault(key) is { Error: null, Default: false, Value.ValueKind: JsonValueKind.True })
                     plan.Target(obj).SuppressEmptyCounter = true;
@@ -1343,7 +1462,7 @@ internal static class PrintConditionalFormats
                     else underlay = flag;
                 }
                 // Record-position formulas need the sorted, selected records in the renderer.
-                else if (groupInputs.ContainsKey(item.Key) || resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
+                else if (orderedRules.Contains(item.Key) || resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
                 {
                     if (item.Rule.Property == "NewPageBefore") before = field;
                     if (item.Rule.Property == "NewPageAfter") after = field;

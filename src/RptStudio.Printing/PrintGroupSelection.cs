@@ -18,7 +18,7 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
+        IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintOrderedFormats? Formats,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
         PrintRecordFormulas.Opening? Opening = null)
@@ -55,10 +55,11 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
-                return RunningTotals == null ? prepared :
-                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                if (RunningTotals != null) prepared = await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                return Formats == null ? prepared :
+                    await Formats.ApplyAsync(Definition, RunningTotals?.WithColumns(Rdl) ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
             }
             catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
             {
@@ -81,7 +82,7 @@ internal static class PrintGroupSelection
     }
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
+        IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout,
         Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null)
     {
         if (data.HasErrors)
@@ -97,8 +98,7 @@ internal static class PrintGroupSelection
         }
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings, cut);
-        var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
-        return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
+        return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, ranked, bound);
     }
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,

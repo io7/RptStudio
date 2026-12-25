@@ -185,7 +185,7 @@ public sealed class NeighborTotalTests
         Assert.Empty(warnings);
     }
 
-    // A Suppress formula that reads GroupNumber through another formula works where the print pass can hide the object.
+    // A Suppress formula that reads GroupNumber through another formula also hides an object that can grow.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -198,9 +198,8 @@ public sealed class NeighborTotalTests
         doc = Open(doc.SetObjectFormat(new(new("", format), [new("Suppress", Formula: "{@Place} = 2", Syntax: "Crystal"), new("CanGrow", grows ? "true" : "false")])));
         var (text, warnings) = await Print(doc);
         Assert.Equal("1 2 3 4 5 6", Shown(text, "C"));
-        Assert.Equal(grows ? 6 : 4, Regex.Count(text, "<Tnote>"));
-        if (grows) Assert.Contains("Note.Suppress", Assert.Single(warnings));
-        else Assert.Empty(warnings);
+        Assert.Equal(4, Regex.Count(text, "<Tnote>"));
+        Assert.Empty(warnings);
     }
 
     // The report has the ids 1 to 4 in the order of these letters, and they arrive in another order.

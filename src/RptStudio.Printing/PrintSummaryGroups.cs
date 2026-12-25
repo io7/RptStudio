@@ -68,12 +68,24 @@ internal static partial class PrintSummaryGroups
         }
     }
 
-    private static void Require(ReportDefinition report, string owner, string text, bool basic) => FormulaCalls.Replace(text, basic, call =>
+    private static void Require(ReportDefinition report, string owner, string text, bool basic)
     {
-        if (GroupArgument(call) is int at && call.Arguments.Length > at && FormulaCalls.Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null)
-            throw new ArgumentException($"{owner}: this report has no group for {call.Text}. Change the formula or add the group.");
-        return null;
-    });
+        if (Missing(report, new(text, basic)) is { } missing)
+            throw new ArgumentException($"{owner}: {missing}");
+    }
+
+    /// <summary>What is wrong with a summary of a group that the report does not have, or null.</summary>
+    internal static string? Missing(ReportDefinition report, ReportFormula formula)
+    {
+        string? found = null;
+        FormulaCalls.Replace(formula.Text, formula.Basic, call =>
+        {
+            if (GroupArgument(call) is int at && call.Arguments.Length > at && FormulaCalls.Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null)
+                found ??= $"this report has no group for {call.Text}. Change the formula or add the group.";
+            return null;
+        });
+        return found;
+    }
 
     // An on-demand subreport is checked when someone opens it.
     private static IEnumerable<(ReportDefinition Report, ReportLayout Layout)> Opened(ReportDefinition report, ReportLayout layout)

@@ -294,7 +294,7 @@ public sealed class ConditionalCurrencyTests
         var target = Target(withVarDoc, "DetCreditLimit");
         var changed = withVarDoc.SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
-            new("CurrencySymbolType", Value: "2", Formula: "If Sum({customer.credit_limit}) > 0 Then 2 Else 0", Syntax: "Crystal")
+            new("CurrencySymbolType", Value: "2", Formula: "If Sum({customer.credit_limit}, {customer.account_code}) > 0 Then 2 Else 0", Syntax: "Crystal")
         ]));
         using var input = JsonDocument.Parse(Rows);
         var printed = await PrintedReport.RenderAsync(changed, input.RootElement);

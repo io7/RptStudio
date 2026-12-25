@@ -768,6 +768,17 @@ internal sealed partial class PrintRunningTotals
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
+    /// <summary>The definition with each computed total's dataset field on its column, for a pass over the rows.</summary>
+    internal string WithColumns(string rdl)
+    {
+        if (computed.Count == 0) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        if (doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1")?.Element(ns + "Fields") is not { } fields) return rdl;
+        RewriteFields(doc, ns, fields);
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
     private void RewriteFields(XDocument doc, XNamespace ns, XElement fields)
     {
         foreach (var total in computed)

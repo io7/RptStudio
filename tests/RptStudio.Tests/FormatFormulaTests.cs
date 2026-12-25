@@ -1,0 +1,364 @@
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+// A formatting formula has the value that the same formula has in a field at the same place. One that read a summary did
+// nothing in Details, and one that called a formula with Previous or Next took the neighbor from the order of the data.
+[InvariantCulture]
+public sealed class FormatFormulaTests
+{
+    private static readonly Dictionary<string, object>[] Ledger = new[] { ("South", 30), ("South", 5), ("West", 20), ("North", -50), ("North", 80), ("East", 7) }
+        .Select((row, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.region"] = row.Item1, ["ledger.amount"] = row.Item2, ["ledger.zone"] = row.Item1 is "South" or "West" ? "B" : "A" }).ToArray();
+
+    // Printed order of the ids: East 6, North 4 and 5, South 1 and 2, West 3, with the amounts 7, -50, 80, 30, 5 and 20.
+    // The sums are 7, 30, 35 and 20, and 92 for all. The running totals are 7, -43, 37, 67, 72 and 92.
+    private static readonly Lazy<ReportDocument> Grouped = new(() =>
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Open(Open(doc.InsertGroup(new("", "ledger.region", "Ascending"))).InsertRunningTotal(new("", "Run", "ledger.amount", "Sum")));
+        foreach (var (name, type, text) in new[] {
+            ("Total", "Number", "Sum({ledger.amount}, {ledger.region})"), ("Large", "Boolean", "{@Total} > 25"), ("Share", "Number", "100 * {ledger.amount} / {@Total}"),
+            ("Before", "Number", "Previous({ledger.id})"), ("Again", "Number", "{@Before}"), ("Twice", "Number", "{ledger.id} * 2"), ("Place", "Number", "GroupNumber"),
+            ("Up", "Boolean", "Not PreviousIsNull({ledger.amount}) And {ledger.amount} > Previous({ledger.amount})"),
+            ("Down", "Boolean", "Not NextIsNull({ledger.amount}) And {ledger.amount} > Next({ledger.amount})"),
+            ("First", "Boolean", "OnFirstRecord"), ("Last", "Boolean", "OnLastRecord"), ("Number", "Number", "RecordNumber") })
+            doc = Open(doc.SetScript(new("", name, "Crystal", type, text)));
+        return doc;
+    });
+
+    // The regions in zones, which keep the printed order: zone A has 6, 4 and 5 with the sum 37, and zone B 1, 2 and 3 with 55.
+    private static readonly Lazy<ReportDocument> Zoned = new(() =>
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number), new("zone", TableColumnType.Text)]));
+        doc = Open(Open(doc.InsertGroup(new("", "ledger.zone", "Ascending"))).InsertGroup(new("", "ledger.region", "Ascending")));
+        Assert.Equal(["ledger.zone", "ledger.region"], doc.Layout.Groups.Select(g => g.Field));
+        return Open(doc.SetScript(new("", "Zone", "Crystal", "Number", "Sum({ledger.amount}, {ledger.zone})")));
+    });
+
+    private const int Step = 1250;
+    private static readonly (string Property, string Yes, string No)[] Properties =
+    [
+        ("FontColor", "crRed", "crBlack"), ("Suppress", "", ""), ("DisplayString", "\"yes\"", "\"no\""), ("FontStyle", "crBold", "crRegular"),
+        ("DecimalPlaces", "3", "0"), ("FontSize", "14", "8"), ("FontName", "\"Courier New\"", "\"Arial\"")
+    ];
+
+    private static string Rule(string condition, string yes, string no, bool basic = false) =>
+        yes == "" ? basic ? "formula = " + condition : condition
+        : basic ? $"If {condition} Then\nformula = {yes}\nElse\nformula = {no}\nEnd If" : Split(condition) is var (before, last) ? $"{before}If {last} Then {yes} Else {no}" : "";
+
+    // What stands before the last semicolon goes before the If.
+    private static (string Before, string Last) Split(string condition) =>
+        condition.LastIndexOf(';') is >= 0 and var at ? (condition[..(at + 1)] + " ", condition[(at + 1)..].Trim()) : ("", condition);
+
+    private static ReportDocument Format(ReportDocument doc, string name, string property, string rule, bool basic = false)
+    {
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value;
+        return Open(doc.SetObjectFormat(new(new("", at), [new(property, Formula: rule, Syntax: basic ? "Basic" : "Crystal")])));
+    }
+
+    private static ReportDocument FormatSection(ReportDocument doc, string section, string property, string rule) =>
+        Open(doc.SetObjectFormat(new(new("", Section: Section(doc, section)), [new(property, Formula: rule, Syntax: "Crystal")])));
+
+    // The id of each record at the left, and beside it one time for each property.
+    private static ReportDocument Marked(ReportDocument doc, string section, string condition, bool basic = false, string binding = "ledger.id", string? kind = null)
+    {
+        doc = Open(doc.InsertControl(new("", Section(doc, section), "Field", "Id", new(1500, 0, Step - 50, 240)) { Binding = "ledger.id" }));
+        for (int i = 0; i < Properties.Length; i++)
+        {
+            var (property, yes, no) = Properties[i];
+            doc = Open(doc.InsertControl(new("", Section(doc, section), "Field", property, new(1500 + Step * (i + 1), 0, Step - 50, 300)) { Binding = binding, BindingKind = kind }));
+            doc = Format(doc, property, property, Rule(condition, yes, no, basic), basic);
+        }
+        return doc;
+    }
+
+    private static async Task<PrintedReport> Print(ReportDocument doc, bool child = false)
+    {
+        if (!child) return await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Ledger }));
+        var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+        return await PrintedReport.RenderAsync(main.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Ledger } }));
+    }
+
+    private static bool Red(Word word) => word.Letters[0].Color.ToRGBValues() is var (r, g, b) && r > 0.9 && g < 0.1 && b < 0.1;
+
+    // The word of each property beside the id of its record, in the printed order. The words of a large font stand lower.
+    private static List<(string Id, Dictionary<string, Word> Words)> Records(byte[] pdf)
+    {
+        using var document = PdfDocument.Open(pdf);
+        var records = new List<(string, Dictionary<string, Word>)>();
+        foreach (var page in document.GetPages())
+        {
+            var words = page.GetWords().Where(w => w.Text is "yes" or "no" || char.IsDigit(w.Text[0])).ToArray();
+            if (words.Length == 0) continue;
+            // Numbers stand at the right of their box and texts at the left.
+            double right = words.Min(w => w.BoundingBox.Right), start = right - (Step - 50) / 20d;
+            foreach (var id in words.Where(w => w.BoundingBox.Right < right + 2).OrderByDescending(w => w.Letters[0].StartBaseLine.Y))
+                records.Add((id.Text.Split('.')[0], words.Where(w => w != id && Math.Abs(w.Letters[0].StartBaseLine.Y - id.Letters[0].StartBaseLine.Y) < 7)
+                    .ToDictionary(w => Properties[(int)((w.BoundingBox.Left + w.BoundingBox.Right) / 2 - start) * 20 / Step - 1].Property)));
+        }
+        return records;
+    }
+
+    // The ids of the records that each property marks.
+    private static Dictionary<string, string> Marks(byte[] pdf)
+    {
+        var records = Records(pdf);
+        return Properties.ToDictionary(p => p.Property, p => string.Join(" ", records.Where(record => record.Words.GetValueOrDefault(p.Property) is var word && p.Property switch
+        {
+            "Suppress" => word == null,
+            "FontColor" => Red(word!),
+            "DisplayString" => word!.Text == "yes",
+            "FontStyle" => word!.Letters[0].FontName!.Contains("Bold", StringComparison.Ordinal),
+            "DecimalPlaces" => word!.Text.EndsWith(".000", StringComparison.Ordinal),
+            "FontSize" => word!.Letters[0].PointSize > 11,
+            _ => word!.Letters[0].FontName!.Contains("Mono", StringComparison.Ordinal) || word.Letters[0].FontName!.Contains("Courier", StringComparison.Ordinal)
+        }).Select(record => record.Id)));
+    }
+
+    private static void Same(string expected, byte[] pdf)
+    {
+        var marks = Marks(pdf);
+        Assert.Equal(string.Join("\n", Properties.Select(p => p.Property + ": " + expected)), string.Join("\n", Properties.Select(p => p.Property + ": " + marks[p.Property])));
+    }
+
+    [Theory]
+    [InlineData("{ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) > 25", "4 5 1 2")]
+    [InlineData("{@Total} > 25", "4 5 1 2")]
+    [InlineData("{@Large}", "4 5 1 2")]
+    [InlineData("{@Share} > 90", "6 5 3")]
+    [InlineData("{ledger.amount} = Maximum({ledger.amount}, {ledger.region})", "6 5 1 3")]
+    [InlineData("{ledger.region} = Minimum({ledger.region})", "6")]
+    [InlineData("{@Twice} > Average({@Twice})", "6 4 5")]
+    [InlineData("{#Run} > 40", "1 2 3")]
+    [InlineData("{@Before} > 3", "4 5 1")]
+    [InlineData("{@Again} > 3", "4 5 1")]
+    [InlineData("{@Up}", "5 3")]
+    [InlineData("{@Down}", "6 5 1")]
+    [InlineData("{@First}", "6")]
+    [InlineData("{@Last}", "3")]
+    [InlineData("{@Number} > 4", "2 3")]
+    [InlineData("{@Place} = 2", "4 5")]
+    [InlineData("Previous({ledger.id}) > 3", "4 5 1")]
+    [InlineData("RecordNumber Mod 2 = 0", "4 1 3")]
+    [InlineData("GroupNumber = 2", "4 5")]
+    [InlineData("Not OnFirstRecord And Previous({ledger.id}) > 3 And Sum({ledger.amount}, {ledger.region}) > 30", "1")]
+    [InlineData("Not OnFirstRecord And Previous({@Total}) > 25", "5 1 2 3")]
+    [InlineData("CurrentFieldValue > DistinctCount({ledger.region})", "6 5")]
+    [InlineData("WhilePrintingRecords; {ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("WhilePrintingRecords; {@Again} > 3", "4 5 1")]
+    [InlineData("{ledger.amount} > Average({ledger.amount})", "5 1 3", true)]
+    [InlineData("{@Again} > 3", "4 5 1", true)]
+    public async Task EveryPropertyHasTheValueOfTheFormula(string condition, string marked, bool basic = false)
+    {
+        var doc = Marked(Grouped.Value, "Details", condition, basic);
+        foreach (bool child in new[] { false, true })
+        {
+            var print = await Print(doc, child);
+            Same(marked, print.Pdf);
+            Assert.Empty(print.Warnings);
+        }
+    }
+
+    // A group header has the first record of its group and a group footer the last, as for a field.
+    [Theory]
+    [InlineData("Group header 0", "Sum({ledger.amount}, {ledger.region}) > 25", "4 1")]
+    [InlineData("Group footer 0", "Sum({ledger.amount}, {ledger.region}) > 25", "5 2")]
+    [InlineData("Group header 0", "{@Again} > 3", "4 1")]
+    [InlineData("Group footer 0", "{@Again} > 3", "5")]
+    [InlineData("Group header 0", "{@Down}", "6 1")]
+    [InlineData("Group footer 0", "{@Down}", "6 5")]
+    [InlineData("Group header 0", "{#Run} > 40", "1 3")]
+    [InlineData("Group footer 0", "{#Run} > 40", "2 3")]
+    [InlineData("Group header 0", "{@Place} > 2", "1 3")]
+    [InlineData("Report footer", "Sum({ledger.amount}) > 90", "3")]
+    [InlineData("Report footer", "{@Last}", "3")]
+    [InlineData("Report footer", "{@First}", "")]
+    [InlineData("Report footer", "{#Run} = 92", "3")]
+    [InlineData("Page header", "{@First}", "6")]
+    [InlineData("Page header", "Sum({ledger.amount}) > 90", "6")]
+    [InlineData("Page footer", "{@Last}", "3")]
+    [InlineData("Page footer", "Sum({ledger.amount}) > 90", "3")]
+    public async Task EverySectionReadsItsOwnRecord(string section, string condition, string marked)
+    {
+        var print = await Print(Marked(Grouped.Value, section, condition));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Details", "Sum({ledger.amount}, {ledger.zone}) > 40", "1 2 3")]
+    [InlineData("Details", "{@Zone} > 40 And Sum({ledger.amount}, {ledger.region}) > 25", "1 2")]
+    [InlineData("Details", "{ledger.amount} = Maximum({ledger.amount}, {ledger.zone})", "5 1")]
+    [InlineData("Group header 0", "{@Zone} > 40", "1")]
+    [InlineData("Group header 1", "Sum({ledger.amount}, {ledger.zone}) > 40", "1 3")]
+    [InlineData("Group footer 1", "{@Zone} > 40", "2 3")]
+    [InlineData("Group footer 0", "{@Zone} > 40", "3")]
+    public async Task ATotalOfAnOuterGroupIsThatOfTheRecord(string section, string condition, string marked)
+    {
+        var print = await Print(Marked(Zoned.Value, section, condition));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    private static ReportDocument WithId(ReportDocument doc, string section) =>
+        Open(doc.InsertControl(new("", Section(doc, section), "Field", "Id", new(1500, 0, Step - 50, 240)) { Binding = "ledger.id" }));
+
+    // The ids on each page, and the ids that stand on a red area.
+    private static (string Pages, string Red) Ids(byte[] pdf)
+    {
+        using var document = PdfDocument.Open(pdf);
+        var pages = new List<string>();
+        var red = new List<string>();
+        foreach (var page in document.GetPages())
+        {
+            var areas = page.Paths.Where(p => p.IsFilled && p.FillColor?.ToRGBValues() is var (r, g, b) && r > 0.9 && g < 0.1 && b < 0.1).Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+            var ids = page.GetWords().Where(w => char.IsDigit(w.Text[0])).OrderByDescending(w => w.Letters[0].StartBaseLine.Y).ToArray();
+            pages.Add(string.Join(" ", ids.Select(Id)));
+            red.AddRange(ids.Where(w => areas.Any(a => w.BoundingBox.Centroid is var at && a.Left <= at.X && at.X <= a.Right && a.Bottom <= at.Y && at.Y <= a.Top)).Select(Id));
+        }
+        return (string.Join(" | ", pages), string.Join(" ", red));
+
+        static string Id(Word word) => word.Text.Split('.')[0];
+    }
+
+    [Theory]
+    [InlineData("Details", "SectionSuppress", "Sum({ledger.amount}, {ledger.region}) > 25", "6 3")]
+    [InlineData("Details", "SectionSuppress", "{ledger.amount} > Average({ledger.amount})", "6 4 2")]
+    [InlineData("Details", "SectionSuppress", "{@Again} > 3", "6 2 3")]
+    [InlineData("Details", "SectionSuppress", "{#Run} > 40", "6 4 5")]
+    [InlineData("Details", "NewPageAfter", "{@Large}", "6 4 | 5 | 1 | 2 | 3")]
+    // The footers of the last group and of the report follow on a page of their own, as with a condition on a field.
+    [InlineData("Details", "NewPageAfter", "{@Up}", "6 4 5 | 1 2 3 | ")]
+    [InlineData("Details", "NewPageAfter", "{ledger.id} In [5, 3]", "6 4 5 | 1 2 3 | ")]
+    [InlineData("Details", "NewPageBefore", "{@Up}", "6 4 | 5 1 2 | 3")]
+    [InlineData("Group footer 0", "NewPageAfter", "Sum({ledger.amount}, {ledger.region}) > 25", "6 4 5 | 1 2 | 3")]
+    [InlineData("Group footer 0", "NewPageAfter", "{@Again} > 3", "6 4 5 | 1 2 3")]
+    [InlineData("Group header 0", "NewPageBefore", "{@Large}", "6 | 4 5 | 1 2 3")]
+    public async Task ASectionFollowsTheValueOfItsFormula(string section, string property, string condition, string pages)
+    {
+        var doc = FormatSection(WithId(Grouped.Value, "Details"), section, property, condition);
+        foreach (bool child in new[] { false, true })
+        {
+            // The page breaks of a subreport do not break the page of the main report.
+            if (child && property != "SectionSuppress") continue;
+            var print = await Print(doc, child);
+            Assert.Equal(pages, Ids(print.Pdf).Pages);
+            Assert.Empty(print.Warnings);
+        }
+    }
+
+    [Theory]
+    [InlineData("Details", "{ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("Details", "{@Again} > 3", "4 5 1")]
+    [InlineData("Details", "{#Run} > 40", "1 2 3")]
+    [InlineData("Group header 0", "{@Large}", "4 1")]
+    [InlineData("Group footer 0", "{@Again} > 3", "5")]
+    [InlineData("Report footer", "Sum({ledger.amount}) = 92", "3")]
+    public async Task TheColorOfASectionAndOfAnObjectHasTheValueOfItsFormula(string section, string condition, string red)
+    {
+        var plain = WithId(Grouped.Value, section);
+        string rule = $"If {condition} Then crRed Else crWhite";
+        foreach (var doc in new[] { FormatSection(plain, section, "SectionBackColor", rule), Format(plain, "Id", "BackColor", rule) })
+            foreach (bool child in new[] { false, true })
+            {
+                var print = await Print(doc, child);
+                Assert.Equal(red, Ids(print.Pdf).Red);
+                Assert.Empty(print.Warnings);
+            }
+    }
+
+    [Theory]
+    [InlineData("{ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("{@Up}", "5 3")]
+    public async Task ABorderHasTheValueOfItsFormula(string condition, string marked)
+    {
+        var doc = Format(WithId(Grouped.Value, "Details"), "Id", "LeftLine", $"If {condition} Then crSingleLine Else crNoLine");
+        var print = await Print(doc);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var page = pdf.GetPage(1);
+        var lines = page.Paths.Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+        Assert.Equal(marked, string.Join(" ", page.GetWords().Where(w => char.IsDigit(w.Text[0]) && lines.Any(l => l.Bottom <= w.BoundingBox.Centroid.Y && l.Top >= w.BoundingBox.Centroid.Y))
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text.Split('.')[0])));
+        Assert.Empty(print.Warnings);
+    }
+
+    // A record that a section leaves out is still the neighbor of the next one and counts in a total. One that the selection leaves out does not.
+    [Theory]
+    [InlineData("suppress", "{@Again} > 3", "4 1")]
+    [InlineData("suppress", "{@Before} = 5", "1")]
+    [InlineData("suppress", "Sum({ledger.amount}) = 92", "6 4 1 2 3")]
+    [InlineData("select", "{@Before} = 4", "1")]
+    [InlineData("select", "{@Number} = 3", "1")]
+    [InlineData("select", "Sum({ledger.amount}) = 12", "6 4 1 2 3")]
+    [InlineData("select", "{ledger.amount} > Average({ledger.amount})", "6 1 2 3")]
+    public async Task ARecordThatIsLeftOutKeepsItsPlaceOnlyWhenASectionHidesIt(string how, string condition, string marked)
+    {
+        var doc = Marked(Grouped.Value, "Details", condition);
+        doc = how == "select" ? Select(doc, "{ledger.id} <> 5") : FormatSection(doc, "Details", "SectionSuppress", "{ledger.id} = 5");
+        var print = await Print(doc);
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    // Each placement of a linked subreport has its own records.
+    [Theory]
+    [InlineData("{ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("{@Again} > 3", "4 5")]
+    [InlineData("{@First}", "6 1")]
+    [InlineData("{#Run} > 34", "5 2 3")]
+    [InlineData("Sum({ledger.amount}) > {?Least}", "1 2 3")]
+    public async Task ALinkedSubreportReadsItsOwnRecords(string condition, string marked)
+    {
+        var child = Parameter(Parameter(Grouped.Value, new() { Name = "Regions", Type = "String" }), new() { Name = "Least", Type = "Number" });
+        child = Select(Marked(child, "Details", condition), "InStr({?Regions}, {ledger.region}) > 0");
+        var main = Open(ReportDocument.CreateFromTable("area", [new("regions", TableColumnType.Text), new("least", TableColumnType.Number)]));
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+        string id = main.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id!;
+        main = Open(Open(main.SetSubreportLink(new(id, "Regions", "area.regions", "Add"))).SetSubreportLink(new(id, "Least", "area.least", "Add")));
+        var print = await PrintedReport.RenderAsync(main.SaveDesign(new()), JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { ("East North", 40), ("South West", 50) }.Select(a => new Dictionary<string, object> { ["area.regions"] = a.Item1, ["area.least"] = a.Item2 }),
+            subreports = new Dictionary<string, object> { ["Lines.rpt"] = Ledger }
+        }));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    // The report prints with the stored settings. A Suppress formula that names a group which is not there has its own message.
+    [Theory]
+    [InlineData("{ledger.amount} / (Sum({ledger.amount}) - 92) > 1", true)]
+    [InlineData("Sum({ledger.amount}, {ledger.id}) > 25", false)]
+    public async Task AFormulaWithoutAValueGivesAWarningThatNamesIt(string condition, bool suppress)
+    {
+        foreach (var (property, yes, no) in Properties.Where(p => suppress || p.Property != "Suppress"))
+        {
+            var doc = Open(WithId(Grouped.Value, "Details").InsertControl(new("", Section(Grouped.Value, "Details"), "Field", "Mark", new(4000, 0, 1200, 300)) { Binding = "ledger.amount" }));
+            var print = await Print(Format(doc, "Mark", property, Rule(condition, yes, no)));
+            Assert.Equal(["6 7", "4 -50", "5 80", "1 30", "2 5", "3 20"], PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries)
+                .Where(line => line.Any(char.IsDigit)).Select(line => line.Replace(".00", "", StringComparison.Ordinal)));
+            string warning = Assert.Single(print.Warnings);
+            Assert.Contains("Mark." + property, warning);
+            Assert.Contains(condition, warning);
+        }
+    }
+
+    [Fact]
+    public async Task ACurrencyFormatReadsATotal()
+    {
+        var doc = Open(Grouped.Value.InsertControl(new("", Section(Grouped.Value, "Details"), "Field", "Amount", new(1500, 0, 2000, 240)) { Binding = "ledger.amount" }));
+        doc = Format(Format(Format(doc, "Amount", "CurrencySymbolType", "If Sum({ledger.amount}, {ledger.region}) > 25 Then 2 Else 0"), "Amount", "CurrencySymbol", "If {@Again} > 3 Then \"kr\" Else \"USD\""),
+            "Amount", "Rounding", "If {ledger.amount} > Average({ledger.amount}) Then -2 Else 0");
+        var print = await Print(doc);
+        string[] amounts = [.. PrintedReport.ReadPage(print.Pdf, 1).Text.Split('\n', StringSplitOptions.TrimEntries).Where(line => line.Any(char.IsDigit))];
+        Assert.Equal(["7.00", "kr50.00", "kr100.00", "kr0.00", "USD5.00", "0.00"], amounts.Select(a => a.Replace(" ", "", StringComparison.Ordinal).Replace("-", "", StringComparison.Ordinal)));
+        Assert.Empty(print.Warnings);
+    }
+}

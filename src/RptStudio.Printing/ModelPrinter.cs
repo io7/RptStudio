@@ -258,22 +258,24 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
-                var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
+                var ordered = formats?.Ordered.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
                 var opening = openings?.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
-                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (ordered != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
+                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, ordered, availableCells, readPass, RecordError,
                         totals, warnings, cut, opening);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout,
                     availableCells: availableCells, warnings: warnings, cut: cut);
                 if (totals != null)
                     subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
+                if (ordered != null)
+                    subreportData[stem] = await ordered.ApplyAsync(child, totals?.WithColumns(childRdl) ?? childRdl, subreportData[stem], staticValues, childValues, printClock, warnings);
             }
         }
 
@@ -308,14 +310,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         DataTable? rows = null;
         if (rootData != null)
         {
-            var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
-            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections,
+            var ordered = formats?.Ordered.GetValueOrDefault(report);
+            var prepared = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout,
                 availableCells: availableCells, warnings: warnings);
-            if (runningTotals != null)
-            {
-                rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
-                printRdl = await runningTotals.RewriteAsync(printRdl, warnings);
-            }
+            rows = runningTotals == null ? prepared : await runningTotals.ApplyAsync(report, mainRdl, prepared, parms, overrides.Parameters, printClock, warnings);
+            // The running totals read the formats of the page footer from their own rows.
+            if (ordered != null)
+                rows = await ordered.ApplyAsync(report, runningTotals?.WithColumns(mainRdl) ?? mainRdl, rows, parms, overrides.Parameters, printClock, warnings, own: rows != prepared);
+            if (runningTotals != null) printRdl = await runningTotals.RewriteAsync(printRdl, warnings);
             var charted = PrintChartPalette.NeedsSelection(printModel, layout)
                 ? await SelectionProbe.SelectedIndicesAsync(mainRdl, rows, parms) : null;
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows, layout, charted);

@@ -73,27 +73,31 @@ internal static class SelectionProbe
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
         (await SelectedRowsAsync(rdl, data, parms, [])).Selected;
 
-    internal sealed record GroupRow(int RecordNumber, int[] Levels, IReadOnlyDictionary<string, string> Names);
+    internal sealed record GroupRow(int RecordNumber, int[] Levels, IReadOnlyDictionary<string, string> Names, string[] Values);
 
     // Project the converted report's own filters, group keys and print order onto the input
-    // row IDs. A row filtered out by the renderer has no position in the printed report.
+    // row IDs. A row filtered out by the renderer has no position in the printed report. The values are expressions of the
+    // report that give a text for each record.
     internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms,
-        IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false, bool everyGroup = false)
+        IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false, bool everyGroup = false,
+        IReadOnlyList<string>? values = null, bool anyTable = false)
     {
         int count = report.Groups.Count;
-        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], grouped: report, names: names,
-            detailSorts: includeSortsWithoutDetails ? report.SortFields : null, everyGroup: everyGroup);
-        if (values == null || values.Count != count + 1 + names.Count)
+        values ??= [];
+        var (_, found) = await ProbeAsync(rdl, ranked, parms, [], grouped: report, names: names,
+            detailSorts: includeSortsWithoutDetails || anyTable ? report.SortFields : null, everyGroup: everyGroup, more: values, anyTable: anyTable);
+        if (found == null || found.Count != count + 1 + names.Count + values.Count)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
         var result = new GroupRow?[ranked.Rows.Count];
         for (int row = 0; row < result.Length; row++)
         {
-            if (values[count][row] == null) continue;
-            int Ordinal(int column) => int.TryParse(values[column][row] as string, out int n) && n > 0 ? n :
+            if (found[count][row] == null) continue;
+            int Ordinal(int column) => int.TryParse(found[column][row] as string, out int n) && n > 0 ? n :
                 throw new InvalidDataException("The renderer did not return a valid record or group number.");
             var captions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < names.Count; ++i) captions[names[i].Input] = values[count + 1 + i][row] as string ?? "";
-            result[row] = new(Ordinal(count), Enumerable.Range(0, count).Select(Ordinal).ToArray(), captions);
+            for (int i = 0; i < names.Count; ++i) captions[names[i].Input] = found[count + 1 + i][row] as string ?? "";
+            result[row] = new(Ordinal(count), Enumerable.Range(0, count).Select(Ordinal).ToArray(), captions,
+                Enumerable.Range(count + 1 + names.Count, values.Count).Select(column => found[column][row] as string ?? "").ToArray());
         }
         return result;
     }
@@ -129,7 +133,7 @@ internal static class SelectionProbe
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
         string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups,
         ReportDefinition? grouped = null, IReadOnlyList<FormulaEngine.GroupField>? names = null,
-        IReadOnlyList<SortField>? detailSorts = null, bool everyGroup = false)
+        IReadOnlyList<SortField>? detailSorts = null, bool everyGroup = false, IReadOnlyList<string>? more = null, bool anyTable = false)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -157,7 +161,7 @@ internal static class SelectionProbe
             int count = grouped.Groups.Count;
             var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
             var tableGroups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
-            if (tableGroups.Length != count || table == null && detailSorts is not { Count: > 0 }) return (null, null);
+            if (tableGroups.Length != count || table == null && detailSorts is not { Count: > 0 } && !anyTable) return (null, null);
             probeGroups = new XElement(ns + "TableGroups");
             for (int level = 0; level < tableGroups.Length; level++)
             {
@@ -172,6 +176,8 @@ internal static class SelectionProbe
             if (names != null)
                 for (int i = 0; i < names.Count; ++i)
                     expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], grouped, table!)));
+            if (more != null)
+                for (int i = 0; i < more.Count; ++i) expressions.Add((count + 1 + (names?.Count ?? 0) + i, more[i]));
             if (count == 0) probeGroups = null;
             detailSorting = table?.Element(ns + "Details")?.Element(ns + "Sorting");
             // The table's filters are the top and bottom N that leave the other groups out.

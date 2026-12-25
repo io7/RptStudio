@@ -409,7 +409,7 @@ public sealed class ConditionalRoundingTests
         var doc = ReportDocument.Open(bytes);
         var target = Target(doc, "DetCreditLimit");
         byte[] withUnsupported = ConditionalDecimalsTests.WithCurrencyFormulas(bytes, target.Index,
-            "If Sum({customer.credit_limit}) > 0 Then \"¥\" Else \"kr \"", null);
+            "If Sum({customer.credit_limit}, {customer.account_code}) > 0 Then \"¥\" Else \"kr \"", null);
         byte[] combined = ReportDocument.Open(withUnsupported).SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
             new("Rounding", Value: "9", Formula: "-1", Syntax: "Crystal")
@@ -425,7 +425,8 @@ public sealed class ConditionalRoundingTests
         Assert.Equal(["Var1", "Var2"], Regex.Matches(text, @"Var\d+").Select(m => m.Value));
         string[] currencyCells = Regex.Matches(text, @"\b[AB]\s+(.+?)Var[12]\b")
             .Select(match => match.Groups[1].Value.Trim()).ToArray();
-        Assert.Equal(["kr 124.35", "kr -243.32"], currencyCells);
+        // The symbol stays as stored, and the rule beside it still works.
+        Assert.Equal(["$120.00", "$-240.00"], currencyCells);
     }
 
     [Fact]
@@ -437,7 +438,7 @@ public sealed class ConditionalRoundingTests
         var target = Target(doc, "DetCreditLimit");
         byte[] combined = doc.SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
-            new("Rounding", Value: "9", Formula: "If Sum({customer.credit_limit}) > 0 Then -1 Else 0", Syntax: "Crystal")
+            new("Rounding", Value: "9", Formula: "If Sum({customer.credit_limit}, {customer.account_code}) > 0 Then -1 Else 0", Syntax: "Crystal")
         ]));
 
         using var input = JsonDocument.Parse("""
