@@ -294,6 +294,37 @@ public sealed class TimeValueTests
         }
     }
 
+    // The report engine has no Xor. It asks the formula engine, and gives it the time as it has it.
+    [Theory]
+    [MemberData(nameof(Conditions))]
+    [InlineData("{@At} > #12:00 PM#", "K0 K4")]
+    public async Task ACallToTheFormulaEngineComparesTheTimeOfItsRecord(string condition, string taken)
+    {
+        if (condition.Contains("PrintTime", StringComparison.Ordinal) || condition.Contains("CurrentTime", StringComparison.Ordinal)) return;
+        string called = "(" + condition + ") Xor False", shown = string.Join(" ", Enumerable.Range(0, Times.Length).Select(i => "K" + i).Except(taken.Split(' ')));
+        foreach (string at in new[] { Calculated, Read })
+        {
+            Assert.Equal(shown, await Keys(Hide(Shifts(at), called), Input(ShiftRows())));
+            Assert.Equal(shown, await KeysInSubreport(Hide(Shifts(at), called), ShiftRows(), linked: true));
+            Assert.Equal(taken, await Keys(Select(Shifts(at), called), Input(ShiftRows())));
+            Assert.Equal(taken, await KeysInSubreport(Select(Shifts(at), called), ShiftRows(), linked: true));
+            var doc = Script(Shifts(at), "Mark", "String", "WhilePrintingRecords; If " + called + " Then {Shift.Key} Else \"\"");
+            doc = Place(Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").Id)), "Details", "MarkField", "@Mark", "Formula", 0);
+            Assert.Equal(taken, await Keys(doc, Input(ShiftRows())));
+            Assert.Equal(taken, await KeysInSubreport(doc, ShiftRows(), linked: true));
+        }
+    }
+
+    // The first day of year 1 stands for a null in the report engine, and no time has that date.
+    [Fact]
+    public async Task ARecordWithoutATimeIsNotMidnightInACall()
+    {
+        var doc = Script(Clocks(), "Mark", "String", "WhilePrintingRecords; If ({customer.since_date} = Time(0, 0, 0)) Xor False Then \"midnight\" Else \"later\"");
+        var rows = ClockRows().Append(new() { ["customer.customer_id"] = 5, ["customer.since_date"] = null }).ToArray();
+        string[] lines = (await Print(Place(doc, "Details", "Mark", "@Mark", "Formula", 0), Input(rows))).Text.Split('\n');
+        Assert.Equal(["later K0", "midnight K1", "later K2", "later K3", "later K4", "K5"], lines.Select(line => line.Trim()));
+    }
+
     [Theory]
     [InlineData(Calculated)]
     [InlineData(Read)]
@@ -310,6 +341,8 @@ public sealed class TimeValueTests
     [InlineData("Number", "Maximum({@At}) - Minimum({@At})", "86,399.00")]
     [InlineData("Time", "Maximum({@At}) - 60", "11:58:59PM")]
     [InlineData("String", "ToText(Maximum({@At}))", "11:59:59PM")]
+    // The report engine rounds what stands beside a whole number.
+    [InlineData("Number", "If Count({@At}) > 99 Then Maximum({@At}) - Minimum({@At}) Else 2.6", "2.60")]
     public async Task ASingleFormulaCalculatesWithTheTimes(string type, string formula, string printed)
     {
         var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalTimes.rpt")));

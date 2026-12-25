@@ -627,6 +627,7 @@ impl Expansion<'_, '_> {
                             kind,
                             scope,
                             assigned: init.is_some(),
+                            own: false,
                         }));
                 }
                 NodeKind::Assign { name, .. }
@@ -723,6 +724,14 @@ impl Expansion<'_, '_> {
                         return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
                     }
                     self.note_text_function(&key, args);
+                    if key == "numerictext" && self.bindings.is_none() {
+                        // It asks the same of a text.
+                        *name = "IsNumeric".into();
+                    }
+                    if key == "fix" && args.len() == 2 {
+                        // The evaluator's Fix has no decimal places, and its Truncate does the same with them.
+                        *name = "Truncate".into();
+                    }
                     if matches!(key.as_str(), "totext" | "cstr") {
                         self.check_numeric_text(args)?;
                         return Ok(());
@@ -751,7 +760,9 @@ impl Expansion<'_, '_> {
                     let culture = self.culture && self.bindings.is_none();
                     if culture && args.len() == 1 {
                         let reader = match key.as_str() {
-                            "tonumber" | "cdbl" | "isnumeric" => Some(super::culture::NUMBER),
+                            "tonumber" | "cdbl" | "isnumeric" | "numerictext" => {
+                                Some(super::culture::NUMBER)
+                            }
                             "isdatetime" | "istime" => Some(super::culture::DATE),
                             _ => None,
                         };
@@ -1040,6 +1051,14 @@ impl Expansion<'_, '_> {
                 }
                 if let Some(body) = els {
                     self.expand(body, locals)?;
+                } else if self.bindings.is_none()
+                    && rpt_formula::deduce_type(then, &|_, _| None) == ResultKind::Unknown
+                {
+                    // Without an Else, the value is the default of the first one's type. The evaluator
+                    // does not know the type of a field or a variable there.
+                    let kind =
+                        super::script_result_type(then, self.lookup, &mut self.variable_types);
+                    *els = default_value(kind).map(|kind| Box::new(Node::new(kind, node.span)));
                 }
             }
             NodeKind::For {
@@ -1078,6 +1097,22 @@ impl Expansion<'_, '_> {
 
 // SAP diagnoses invalid subscripts on literal strings when the formula is checked.
 // A variable or a field can supply a different string for each record.
+fn default_value(kind: ResultKind) -> Option<NodeKind> {
+    match kind {
+        ResultKind::Number => Some(NodeKind::Number("0".into())),
+        ResultKind::Currency => Some(NodeKind::Call {
+            name: "CCur".into(),
+            args: vec![Node::new(
+                NodeKind::Number("0".into()),
+                rpt_formula::Span::default(),
+            )],
+        }),
+        ResultKind::Boolean => Some(NodeKind::Bool(false)),
+        ResultKind::String => Some(NodeKind::Str(String::new())),
+        _ => None,
+    }
+}
+
 fn literal_expression(node: &Node, strings: bool) -> bool {
     match &node.kind {
         NodeKind::Number(_) => true,

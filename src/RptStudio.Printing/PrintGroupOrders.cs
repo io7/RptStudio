@@ -202,7 +202,7 @@ internal static partial class PrintGroupOrders
                 pending.Add(new(definition, scope.Layout, scope.Tables, i, group, name, rank, value, conditions.Count, details.Others == "Discard", separate));
                 // The group's formula can also be placed. It is computed for each record, as for an ordinary group.
                 if (!definition.ConvertDatabaseNulls && definition.Fields.OfType<FormulaField>().FirstOrDefault(f => "@" + f.Name == group.FieldName) is { } source &&
-                    scope.Layout.Formulas.ContainsKey(source.Name) && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
+                    scope.Layout.Formulas.GetValueOrDefault(source.Name) is { Basic: false } && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
                 definition.Groups[i] = Copy(group, "", "@" + name, GroupSortOrder.Specified, GroupCondition.EachValue);
 
                 string Add(string part, string result, string formula)
@@ -263,6 +263,8 @@ internal static partial class PrintGroupOrders
                 if (source?.DataType != own.DataType) source = null;
                 foreach (DataRow row in table.Rows)
                     if (row.IsNull(own)) continue;
+                    // The formula has no Else, so it gives 0 for a record of a named group.
+                    else if (Convert.ToInt32(row[rank], CultureInfo.InvariantCulture) <= item.Count) row[own] = DBNull.Value;
                     else if (source != null && !row.IsNull(source)) row[own] = row[source];
                     else if (row[own] is decimal number) row[own] = number / 1.0000000000000000000000000000m;
             }

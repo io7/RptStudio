@@ -212,7 +212,7 @@ internal static class SelectionProbe
         for (int i = 0; i < withIds.Rows.Count; i++)
             withIds.Rows[i][idColumn] = i;
 
-        var parsed = await new RDLParser(probe.ToString()) { SkipDatabaseSchemaValidation = true }.Parse();
+        var parsed = await new RDLParser(PrintTimeFunctions.Rewrite(probe.ToString())) { SkipDatabaseSchemaValidation = true }.Parse();
         using (parsed)
         {
             await parsed.DataSets["DataSet1"].SetData(withIds);

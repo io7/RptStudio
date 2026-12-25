@@ -136,7 +136,7 @@ internal static class PrintGroupSelection
         var functions = layout?.Functions;
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => new ReportFormula(ReportEngineTimes.ForFormulaEngine(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), layout), StringComparer.OrdinalIgnoreCase);
         if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField, definitions, functions) is not { } selection) return data;
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
         // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.

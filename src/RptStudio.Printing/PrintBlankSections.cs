@@ -69,7 +69,7 @@ internal static class PrintBlankSections
                 if ((cells -= rows.Rows.Count) < 0) throw new ArgumentException("Use fewer preview rows for conditional sections.");
                 parent.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = "Boolean" });
                 string hide = "{" + column + "}";
-                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) hide = "(" + section.SuppressFormula + ") Or " + hide;
+                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) hide = "(" + new PrintNullGuards(parent).Condition(section.SuppressFormula) + ") Or " + hide;
                 PrintConditionalFormats.ReplaceSection(parent, index, section.Suppress, hide, section.BackColorFormula);
                 bands.Add(new(stem, column, candidates.Select(ChildName).ToArray(), parameters));
             }

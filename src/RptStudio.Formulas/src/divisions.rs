@@ -1,7 +1,7 @@
 use super::functions::empty_text_test;
 use super::{Formula, basic};
 use rpt_formula::eval::is_summary_func;
-use rpt_formula::{Node, NodeKind, RefKind, op, tokenize};
+use rpt_formula::{Node, NodeKind, RefKind, TokenKind, op, tokenize};
 
 // The report engine prints a formula that reads a summary, and it prints a division by zero as the
 // infinity sign or as nothing. Write a Crystal condition that holds when the formula reaches such a
@@ -32,11 +32,25 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
-    // A Basic comment or continued line has no place in the condition.
-    fn text(&self, node: &Node) -> Option<&str> {
-        self.text
+    // A Basic comment, a continued line or the value so far has no place in the condition. The text of a node leaves out
+    // the brackets around it, also where they are around a part of it alone, as in (a) Or (b).
+    fn text(&self, node: &Node) -> Option<String> {
+        let text = self
+            .text
             .get(self.offsets.original(node.span.start)..self.offsets.original(node.span.end))
-            .filter(|text| !self.basic || !text.contains(['\'', '\n']))
+            .filter(|text| !self.basic || !text.contains('\n'))?;
+        let (mut before, mut open) = (0, 0);
+        for token in tokenize(text, super::dialect(self.basic)) {
+            match token.kind {
+                TokenKind::Op(op::LPAREN) => open += 1,
+                TokenKind::Op(op::RPAREN) if open > 0 => open -= 1,
+                TokenKind::Op(op::RPAREN) => before += 1,
+                TokenKind::Comment if self.basic => return None,
+                TokenKind::Ident if self.basic && super::is_result(&token.text) => return None,
+                _ => {}
+            }
+        }
+        Some(format!("{}{text}{}", "(".repeat(before), ")".repeat(open)))
     }
 
     // The conditions of nodes that are evaluated one after the other, and then of `last`. A null
@@ -66,8 +80,8 @@ impl Source<'_> {
                 ..
             } => {
                 let field = self.text(node)?;
-                if !fields.iter().any(|f| f == field) {
-                    fields.push(field.into());
+                if !fields.contains(&field) {
+                    fields.push(field);
                 }
             }
             // A null field counts as an empty text here.
@@ -79,6 +93,12 @@ impl Source<'_> {
                 }
             }
             NodeKind::If { cond, .. } => self.reads(cond, fields)?,
+            NodeKind::Assign { value, .. } => self.reads(value, fields)?,
+            NodeKind::Seq(nodes) => {
+                for node in nodes {
+                    self.reads(node, fields)?;
+                }
+            }
             NodeKind::Unary { expr, .. } => self.reads(expr, fields)?,
             NodeKind::Call { name, args } => match name.to_lowercase().as_str() {
                 "iif" | "switch" | "choose" => self.reads(args.first()?, fields)?,
@@ -141,7 +161,18 @@ impl Source<'_> {
                     };
                     self.sequence([&**left, &**right], zero)
                 }
-                _ => self.sequence([&**left, &**right], String::new()),
+                // A long sum is one sequence. Pair by pair, the fields of its first part are read again for each other part.
+                _ => {
+                    let (mut first, mut parts) = (&**left, vec![&**right]);
+                    while let NodeKind::Binary { op, left, right } = &first.kind
+                        && matches!(*op, op::PLUS | op::MINUS | op::AMP)
+                    {
+                        parts.push(right);
+                        first = left;
+                    }
+                    parts.push(first);
+                    self.sequence(parts.into_iter().rev(), String::new())
+                }
             },
             NodeKind::If {
                 cond,

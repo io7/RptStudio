@@ -95,16 +95,22 @@ internal static partial class FormulaEngine
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
         List<Rule> rules, PrintClock printClock, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
-        bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null, FormulaInputs? inputs = null)
+        bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null, FormulaInputs? inputs = null,
+        FormulaNulls? nulls = null, bool ignoreCase = false, Instance? instance = null)
     {
-        var nulls = inputs?.Nulls;
-        if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
+        nulls ??= inputs?.Nulls;
+        // They have the types of the fields. An If without an Else has the default of its type, also where the field is null.
+        if (nulls?.ConvertDatabase != true && !rules.Select(r => r.Formula).Concat(definitions.Values).Any(NeedsTypes))
             nulls = null;
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, ignoreCase = inputs?.IgnoreTextCase, modification = inputs?.Modification,
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, ignoreCase = inputs?.IgnoreTextCase ?? ignoreCase, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
         if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
-        return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
+        return instance == null ? Call(request, Results) : instance.Call(request, Results);
+        static Dictionary<string, Answer>[] Results(JsonElement response) => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!;
     }
+
+    internal static bool NeedsTypes(ReportFormula formula) => formula.DefaultValuesForNulls ||
+        formula.Text.Contains("if", StringComparison.OrdinalIgnoreCase) || formula.Text.Contains("select", StringComparison.OrdinalIgnoreCase);
 
     internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
         [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null,
@@ -126,7 +132,7 @@ internal static partial class FormulaEngine
     internal static readonly AsyncLocal<Action<IReadOnlyList<PrintScript>, IReadOnlyList<PrintEvent>>?> PrintRequestSent = new();
 
     internal sealed record Reference(string Name, string? Summary, bool After = false);
-    internal sealed record Variable(string Name, byte Kind, byte Scope, bool Assigned = true);
+    internal sealed record Variable(string Name, byte Kind, byte Scope, bool Assigned = true, bool Own = false);
     internal sealed record RecordLayout(string Predicate, double[]? Numbers);
     internal sealed record AdjacentField(string Name, string Operation);
     internal sealed record GroupField(string Name, string Period)
@@ -156,38 +162,76 @@ internal static partial class FormulaEngine
     internal static int CompareText(string left, string right, bool ignoreCase) =>
         string.Compare(left.TrimEnd(' '), right.TrimEnd(' '), ignoreCase, CultureInfo.InvariantCulture);
 
+    // Each request gets an instance of its own.
     private static T Call<T>(byte[] request, Func<JsonElement, T> read)
     {
-        try
+        using var instance = new Instance();
+        return instance.Call(request, read);
+    }
+
+    /// <summary>An instance of the engine for requests that follow each other closely. To start one takes longer than a small formula.</summary>
+    internal sealed class Instance : IDisposable
+    {
+        private readonly Store store;
+        private readonly Linker linker;
+        private readonly Memory memory;
+        private readonly Func<int, int> input;
+        private readonly Func<long> calculate;
+
+        internal Instance()
         {
             var runtime = Runtime.Value;
-            using var store = new Store(runtime.Engine);
+            store = new Store(runtime.Engine);
             store.SetLimits(memorySize: 64 * 1024 * 1024);
-            store.Fuel = 100_000_000;
-            using var linker = new Linker(runtime.Engine);
+            store.Fuel = Fuel;
+            linker = new Linker(runtime.Engine);
             linker.DefineFunction("rptstudio", "compare_text",
                 (Caller caller, int left, int leftLength, int right, int rightLength, int ignoreCase) =>
                 {
                     var text = caller.GetMemory("memory")!;
                     return CompareText(text.ReadString(left, leftLength, Encoding.UTF8), text.ReadString(right, rightLength, Encoding.UTF8), ignoreCase != 0);
                 });
-            var instance = linker.Instantiate(store, runtime.Module);
-            var memory = instance.GetMemory("memory")!;
-            int start = instance.GetFunction<int,int>("input")!(request.Length);
-            request.CopyTo(memory.GetSpan(start, request.Length));
-            long result = instance.GetFunction<long>("calculate")!();
-            int size = (int)result;
-            if (size is < 0 or > 4 * 1024 * 1024) throw AtLimit(new InvalidDataException("The formula result exceeds 4 MiB."));
-            using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
-            if (response.RootElement.TryGetProperty("error", out var error))
+            try
             {
-                var failure = new ArgumentException(error.GetString());
-                if (response.RootElement.TryGetProperty("event", out var at)) failure.Data[EventMark] = at.GetInt32();
-                throw failure;
+                var instance = linker.Instantiate(store, runtime.Module);
+                memory = instance.GetMemory("memory")!;
+                input = instance.GetFunction<int, int>("input")!;
+                calculate = instance.GetFunction<long>("calculate")!;
             }
-            return read(response.RootElement);
+            catch (WasmtimeException ex) { Dispose(); throw Limit(ex); }
         }
-        catch (WasmtimeException ex) { throw AtLimit(new InvalidDataException("The formula preview exceeded its execution limits.", ex)); }
+
+        private const ulong Fuel = 100_000_000;
+
+        private static Exception Limit(WasmtimeException ex) => AtLimit(new InvalidDataException("The formula preview exceeded its execution limits.", ex));
+
+        internal T Call<T>(byte[] request, Func<JsonElement, T> read)
+        {
+            try
+            {
+                store.Fuel = Fuel;
+                int start = input(request.Length);
+                request.CopyTo(memory.GetSpan(start, request.Length));
+                long result = calculate();
+                int size = (int)result;
+                if (size is < 0 or > 4 * 1024 * 1024) throw AtLimit(new InvalidDataException("The formula result exceeds 4 MiB."));
+                using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
+                if (response.RootElement.TryGetProperty("error", out var error))
+                {
+                    var failure = new ArgumentException(error.GetString());
+                    if (response.RootElement.TryGetProperty("event", out var at)) failure.Data[EventMark] = at.GetInt32();
+                    throw failure;
+                }
+                return read(response.RootElement);
+            }
+            catch (WasmtimeException ex) { throw Limit(ex); }
+        }
+
+        public void Dispose()
+        {
+            linker.Dispose();
+            store.Dispose();
+        }
     }
 
     internal static FormulaPreview Preview(ReportLayout layout, string json, IReadOnlyDictionary<string, JsonElement>? saved = null,

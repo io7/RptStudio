@@ -76,6 +76,14 @@ internal static class PrintRecordFormulas
             // A division among constants fails without a record too.
             scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
+            // The report engine compiles each formula, also for no record, and one that it cannot compile stops a subreport.
+            var unknown = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !ReportEngineFormulas.Compiles(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic))).ToArray();
+            foreach (var formula in unknown.Intersect(helpers)) (formula.FormulaText, formula.Syntax) = ("True", FormulaSyntax.Crystal);
+            var others = unknown.Where(f => layout.Formulas.ContainsKey(f.Name)).ToArray();
+            var values = PrintScripts.WithoutRecord(others, layout, DatabaseInputs(layout, others.Select(f => "@" + f.Name).ToArray()).Select(i => i.Field), printClock, parameters);
+            foreach (var formula in others)
+                (formula.FormulaText, formula.Syntax) = (PrintEngineCalls.Write(layout.Formulas[formula.Name], formula.ResultType, layout, report.ConvertOtherNulls)
+                    ?? values.GetValueOrDefault(formula.Name, "Switch(False, 0, False, Null)"), FormulaSyntax.Crystal);
             return;
         }
         // The saved clock and selection text still print in a heading when selection removes every row.
@@ -94,7 +102,8 @@ internal static class PrintRecordFormulas
         var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@') && !IsRead(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
-                layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f) &&
+                // A Basic formula has the value in the report engine too, which needs no column more.
+                layout.Formulas.TryGetValue(f.Name, out var source) && !source.Basic && CrystalExpressions.IsNumericRecordGroup(f) &&
                 // The columns of a subreport with a parameter have their values when it opens. The group reads them then.
                 reading?.WaitsForOpening(layout.Formulas[f.Name], layout) != true).ToArray() : [];
         var computed = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name)).Concat(groups).Distinct().ToArray();
@@ -126,7 +135,8 @@ internal static class PrintRecordFormulas
         foreach (string field in fields)
         {
             var formula = report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(field[1..], StringComparison.OrdinalIgnoreCase));
-            columns.Add(field, AddColumn(formula?.ResultType ?? "String", DBNull.Value));
+            // A report at the limit of cells prints with the report engine, so these must not stop it.
+            columns.Add(field, AddColumn(formula?.ResultType ?? "String", DBNull.Value, counted: !names.Added.Contains(field[1..])));
         }
         // A crosstab key shares the design grid's strict inputs and column lookup. Its
         // internal sort formula can read the same field, so project the two input sets separately.
@@ -289,10 +299,10 @@ internal static class PrintRecordFormulas
             if (fallbackFlags.TryGetValue(field, out var flag))
             {
                 string fallback = formula.FormulaText;
-                if (formula.Syntax == FormulaSyntax.Basic)
+                if (formula.Syntax == FormulaSyntax.Basic || fallback.Contains(';'))
                 {
-                    // The renderer can still interpret Basic functions the row interpreter
-                    // does not implement. Keep the original statements in their own formula.
+                    // The renderer can still interpret functions the row interpreter does
+                    // not implement. Keep the original statements in their own formula.
                     string name = "RptStudioOriginal" + formula.Name;
                     while (!used.Add(name)) name += "_";
                     report.Fields.Add(new FormulaField { Name = name, FormulaText = fallback, Syntax = formula.Syntax,

@@ -37,6 +37,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
     private async Task<PrintedReport> RenderAsync()
     {
         if (originalFormats != null) warnings.AddRange(originalFormats.Warnings);
+        using var calls = PrintEngineCalls.Begin();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
@@ -50,7 +51,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if ((childError ?? plan.Variables?.DivisionError) is { } error) throw new ArgumentException(error);
             matrixFormats.ThrowIfError();
             byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
-            return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
+            return new(bytes, [.. warnings.Concat(calls.Problems).Concat(missingData).Distinct()]) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.

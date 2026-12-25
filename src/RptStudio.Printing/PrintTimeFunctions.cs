@@ -15,10 +15,12 @@ namespace RptStudio.Printing;
 // calculated field of a dataset whether or not anything prints it, and printing the subreport
 // then throws. Rewrite each call with functions the engine has, on the date that every time has
 // there: TimeValues.Day. The engine's own TimeValue returns a time in the first day of year 1.
+// The calls of ReportEngineTimes, PrintText and PrintEngineCalls get their expression here too.
 internal static partial class PrintTimeFunctions
 {
     internal static string Rewrite(string rdl)
     {
+        rdl = PrintNullAverages.Rewrite(rdl);
         if (!Candidate().IsMatch(rdl)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         bool changed = false;
@@ -34,8 +36,8 @@ internal static partial class PrintTimeFunctions
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
-    // The expression with every Time, CTime and TimeSerial call that has an engine equivalent
-    // rewritten, inside string literals left alone.
+    // The expression with every call that the engine lacks and that has an equivalent rewritten,
+    // inside string literals left alone.
     internal static string Expression(string text)
     {
         var output = new StringBuilder(text.Length + 64);
@@ -63,11 +65,11 @@ internal static partial class PrintTimeFunctions
             while (before >= 0 && char.IsWhiteSpace(text[before])) before--;
             bool member = before >= 0 && text[before] is '.' or '!';
             // The report text is written more than once, so a call that already has its date stays.
-            // Only the arguments of a call that has a replacement are read here. Those of the others follow, and reading both doubles the work with each IIf.
-            if (!member && Replaced().IsMatch(name) && !Dated(output) && Call(text, i) is { } call &&
-                Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()) is { } replacement)
+            // Rewrite the arguments of these calls alone. The scan reads those of another one next, and twice at each level would
+            // double the work with each nested IIf.
+            if (!member && !Dated(output) && Call(text, i) is { } call && Replacement(name, call.Arguments) != null)
             {
-                output.Append(replacement);
+                output.Append(Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()));
                 i = call.End;
                 continue;
             }
@@ -89,7 +91,7 @@ internal static partial class PrintTimeFunctions
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1899, 12, 30))",
         ("time" or "ctime" or "timevalue", 1) => TimeOf(arguments[0]),
-        _ => ReportEngineTimes.Expression(name, arguments),
+        _ => ReportEngineTimes.Expression(name, arguments) ?? PrintText.Call(name, arguments) ?? PrintEngineCalls.Call(name, arguments),
     };
 
     /// <summary>Writes the print's own date and time in a Crystal formula that the report engine evaluates. It has the
@@ -196,11 +198,8 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|RptStudio(?:Text|Date)\d\w*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|strcmp|sgn|rptstudio\w+)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
-
-    [GeneratedRegex(@"^(?:c?time|timeserial|timevalue|RptStudio(?:Text|Date)\d\w*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex Replaced();
 
     // A field can stand without its braces: Today.Units, @Today.
     [GeneratedRegex(@"(?<![.@#])\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?!\s*\.)(?:\s*\(\s*\))?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

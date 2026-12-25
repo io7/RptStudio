@@ -105,7 +105,8 @@ internal static class PrintPageFooter
             var source = section.SuppressFormula;
             var layoutSection = layout?.Sections.FirstOrDefault(s => s.FileIndex == index);
             var storedRule = layoutSection?.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
-            bool basic = storedRule?.Syntax == "Basic";
+            // A condition in Basic syntax is restated in Crystal syntax for the print where that can be done.
+            bool basic = storedRule?.Syntax == "Basic" && layout!.BasicConditions.Contains(source ?? "");
             bool defaultNulls = storedRule?.DefaultValuesForNulls == true;
             if (string.IsNullOrWhiteSpace(source) || NativeFormula.IsCommentsOnly(source.ReplaceLineEndings("\n"), basic: basic))
                 continue;
@@ -113,7 +114,7 @@ internal static class PrintPageFooter
             if (source.StartsWith("{RptStudioFormatValue", StringComparison.Ordinal) && source.EndsWith("}", StringComparison.Ordinal))
                 continue;
 
-            var root = new ReportFormula(ReportEngineTimes.ForFormulaEngine(source, basic), basic) { DefaultValuesForNulls = defaultNulls };
+            var root = new ReportFormula(ReportEngineFormulas.ForFormulaEngine(source, basic), basic) { DefaultValuesForNulls = defaultNulls };
             var checks = Dependencies(root, layout);
             if (!checks.Any(FormulaDependencies.UsesPage))
                 continue;

@@ -78,12 +78,15 @@ internal sealed class ReadTimeFormulas
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
         if (orderModel?.RecordSelectionFormula is { } written)
         {
-            var calculated = new Field("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
+            var parts = new ReportFormula(new PrintNullGuards(report).Selection(filter, asks: true)!);
+            var calculated = new Field("record selection", parts, FormulaEngine.CheckFormulas([parts], functions: layout.Functions)[0]);
             // The print has chosen its engine by now, and both must read the same records. The read pass does not know an answer on a record, a part
             // that an optional answer switches off, or a column by a part of its name. There it tests the text that the author wrote.
             bool known = calculated.Check.References.All(r => !r.Name.StartsWith('?') ? r.Name.Contains('.')
                 : layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional != true && !tables.Any(t => t.Columns.Contains(r.Name)));
-            if (known && PrintScripts.CalculatesSelection(report) || ConvertedSelection.Lost(orderModel, ReportEngineFormulas.Write(filter!, layout.Inputs, dates: false)))
+            // The print folds HasValue with the answers that it gets. Here only the formula engine knows them.
+            if (FormulaCalls.Words(filter!, basic: false).Contains("HasValue", StringComparison.OrdinalIgnoreCase) || !ReportEngineFormulas.KnowsSelection(filter!, new(layout)) ||
+                known && PrintScripts.CalculatesSelection(report) || ConvertedSelection.Lost(orderModel, ReportEngineFormulas.Write(filter!, layout.Inputs, dates: false)))
             {
                 selection = calculated;
                 orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);

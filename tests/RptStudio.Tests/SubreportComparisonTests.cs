@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using RptStudio.Core;
@@ -199,5 +200,195 @@ public sealed class SubreportComparisonTests
         doc = Select(Place(doc, "Details", "Read", "@Read", "Formula", 3000), selection);
         Assert.Equal("Bergen 187.00 Rome 27.00", await Print(doc));
         Assert.Equal("Bergen 187.00 Rome 27.00 7.00", await Print(Inside(doc)));
+    }
+
+    private static readonly (string City, int Amount)[] Towns = [("Oslo", 10), ("Bergen", 200), ("Aardal", 40)];
+    private static readonly object Bergen = new { Word = "Bergen", Limit = 20 };
+
+    // A main report prints them with the formula engine, unless they read a summary. In a subreport the report engine
+    // does, and it has no such functions and orders Aardal after Oslo with Norwegian settings.
+    [Theory]
+    [InlineData("Number", "If {sales.city} StartsWith {?Word} Then 1 Else 2", "2.00", "1.00", "2.00")]
+    [InlineData("String", "If {sales.city} StartsWith {?Word} Then \"A\" Else If {sales.city} StartsWith \"Os\" Then \"B\" Else \"C\"", "B", "A", "C")]
+    [InlineData("Number", "If ({sales.city}) StartsWith (LowerCase({?Word}) & \"\") Then {sales.amount} * 2 Else 0", "0.00", "400.00", "0.00")]
+    [InlineData("Boolean", "{sales.city} StartsWith {?Word}", "False", "True", "False")]
+    [InlineData("Number", "StrCmp({sales.city}, {?Word})", "1.00", "0.00", "-1.00")]
+    [InlineData("Number", "StrCmp({sales.city}, UpperCase({?Word}))", "1.00", "1.00", "-1.00")]
+    [InlineData("Number", "StrCmp({sales.city}, UpperCase({?Word}), 1)", "1.00", "0.00", "-1.00")]
+    [InlineData("Number", "Sgn({sales.amount} - {?Limit})", "-1.00", "1.00", "1.00")]
+    [InlineData("Number", "If {sales.city} = {?Word} Then 5 Else Sgn({sales.amount} - {?Limit} * 2)", "-1.00", "5.00", "0.00")]
+    [InlineData("String", "If {sales.amount} In 10 _To_ {?Limit} * 10 Then \"in\" Else \"out\"", "out", "out", "in")]
+    [InlineData("String", "If {sales.amount} In 10 _To {?Limit} * 10 Then \"in\" Else \"out\"", "out", "in", "in")]
+    [InlineData("String", "If ({sales.amount}) In (10) To_ ({?Limit} * 10) Then \"in\" Else \"out\"", "in", "out", "in")]
+    [InlineData("String", "If {sales.city} In \"A\" _To_ {?Word} Then \"in\" Else \"out\"", "out", "out", "in")]
+    [InlineData("String", "If {sales.city} In \"A\" To {?Word} Then \"in\" Else \"out\"", "out", "in", "in")]
+    [InlineData("String", "If ({sales.city}) In [\"A\" _To {?Word}, UpFrom_ \"P\"] Then \"in\" Else \"out\"", "out", "in", "in")]
+    [InlineData("Number", "If {sales.city} In UpTo_ {?Word} Or {sales.amount} In UpFrom ({?Limit} * 10) Then 1 Else 2", "2.00", "1.00", "1.00")]
+    [InlineData("String", "If {sales.city} > {?Word} Then \"after\" Else \"before\"", "after", "before", "before")]
+    [InlineData("Number", "If UpperCase({sales.city}) >= {?Word} Then 1 - 1 Else 1 + 1", "0.00", "0.00", "2.00")]
+    [InlineData("String", "If (({sales.city}) & \"\") > ({?Word}) And ({sales.amount} > 5) Then \"after\" Else \"before\"", "after", "before", "before")]
+    [InlineData("Number", "Select {sales.city} Case \"A\" To \"B\": 1 Case {?Word}, \"x\": 2 Default: 3", "3.00", "2.00", "1.00")]
+    [InlineData("Number", "Select {sales.city} Case Is > {?Word}: 1 Case \"A\" To \"B\": 2 Default: 3", "1.00", "3.00", "2.00")]
+    [InlineData("Number", "' It's a remark\nIf {sales.city} StartsWith _\n {?Word} Then\n formula = 1\nElse\n formula = 2\nEnd If", "2.00", "1.00", "2.00")]
+    [InlineData("String", "WhilePrintingRecords\nIf {sales.amount} In 10 _\r\n _To_ {?Limit} * 10 Then formula = \"in\" Else formula = \"out\"", "out", "out", "in")]
+    [InlineData("Number", "Dim n As Number\nIf {sales.city} StartsWith {?Word} Then n = 1 Else n = 2\nformula = n", "2.00", "1.00", "2.00")]
+    public async Task AnAnswerOfASubreportComparesAsInAMainReport(string type, string text, string oslo, string bergen, string aardal)
+    {
+        var doc = Open(Report().SetScript(new("", "Part", text.Contains("formula = ") ? "Basic" : "Crystal", type, text)));
+        Assert.Null(FormulaEngine.CheckFormulas([doc.Layout.Formulas["Part"]], doc.Layout.Inputs?.Types)[0].Error);
+        doc = Place(doc, "Details", "Part", "@Part", "Formula", 4000);
+        await InEachLanguage(async () =>
+        {
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Aardal {aardal}", await Print(doc, Bergen, Towns));
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Aardal {aardal} 7.00", await Print(Inside(doc), Bergen, Towns));
+        });
+    }
+
+    [Theory]
+    [InlineData("{sales.city} StartsWith {?Word}", "Bergen")]
+    [InlineData("Not ({sales.city} StartsWith {?Word})", "Oslo Aardal")]
+    [InlineData("{@Starts} = 1", "Bergen")]
+    [InlineData("StrCmp({sales.city}, {?Word}) > 0", "Oslo")]
+    [InlineData("{@Compared} < 0", "Aardal")]
+    [InlineData("Sgn({sales.amount} - {?Limit}) = 1", "Bergen Aardal")]
+    [InlineData("{sales.amount} In 10 _To_ {?Limit} * 10", "Aardal")]
+    [InlineData("{sales.amount} In [1 To_ {?Limit}, 200]", "Oslo Bergen")]
+    [InlineData("{sales.city} > {?Word}", "Oslo")]
+    [InlineData("{sales.city} In \"A\" To {?Word}", "Bergen Aardal")]
+    public async Task ASelectionInASubreportComparesAsInAMainReport(string selection, string expected)
+    {
+        var plain = Report(("Starts", "Number", "If {sales.city} StartsWith {?Word} Then 1 Else 2"), ("Compared", "Number", "StrCmp({sales.city}, {?Word})"));
+        var doc = Select(plain, selection);
+        string others = string.Join(" ", Towns.Select(t => t.City).Except(expected.Split(' ')));
+        var hidden = new[] { ("Crystal", selection), ("Basic", $"formula = {selection.Replace("[", "Array(").Replace("]", ")")} ' it's hidden") }.Select(rule =>
+            Open(plain.SetObjectFormat(new(new("", Section: Section(plain, "Details")), [new("SectionSuppress", Formula: rule.Item2, Syntax: rule.Item1)])))).ToArray();
+        await InEachLanguage(async () =>
+        {
+            Assert.Equal(expected, await Print(doc, Bergen, Towns));
+            Assert.Equal(expected + " 7.00", await Print(Inside(doc), Bergen, Towns));
+            foreach (var report in hidden)
+            {
+                Assert.Equal(others, await Print(report, Bergen, Towns));
+                Assert.Equal(others + " 7.00", await Print(Inside(report), Bergen, Towns));
+            }
+        });
+    }
+
+    // The formula engine applies a group selection. The report engine has its own words in the formulas that it reads.
+    [Theory]
+    [InlineData("Crystal", "If {sales.city} > {?Word} Then 1 Else 2")]
+    [InlineData("Crystal", "If {sales.city} StartsWith \"O\" And {?Limit} > 0 Then 1 Else 2")]
+    [InlineData("Crystal", "If {sales.city} In \"C\" _To_ \"Z\" And {?Limit} > 0 Then 1 Else 2")]
+    [InlineData("Crystal", "If ({sales.amount} In 5 To_ {?Limit}) And {sales.city} > {?Word} Then 1 Else 2")]
+    [InlineData("Basic", "If {sales.city} > {?Word} Then ' it's later\n formula = 1\nElse\n formula = 2\nEnd If")]
+    [InlineData("Basic", "Dim n As Number\nn = 2\nIf {sales.city} StartsWith \"O\" And {?Limit} > 0 Then n = 1\nformula = n")]
+    // Nothing answers this one, so the print takes its part out of the formula.
+    [InlineData("Crystal", "If HasValue({?Tag}) And {sales.city} > {?Tag} Then 3 Else If {sales.city} > {?Word} Then 1 Else 2")]
+    public async Task AGroupSelectionReadsAFormulaOfTheReportEngine(string syntax, string text)
+    {
+        var doc = Open(Parameter(Report(), new() { Name = "Tag", Type = "String", Optional = true }).SetScript(new("", "Part", syntax, "Number", text)));
+        doc = Place(Open(doc.InsertGroup(new("", "sales.city", "Ascending", "sales.amount"))), "Details", "Part", "@Part", "Formula", 4000);
+        doc = Select(doc, "Minimum({@Part}, {sales.city}) = 1", "Group selection");
+        await InEachLanguage(async () =>
+        {
+            Assert.Equal("Oslo Oslo 1.00 10.00", await Print(doc, Bergen, Towns));
+            Assert.Equal("Oslo Oslo 1.00 10.00 7.00", await Print(Inside(doc), Bergen, Towns));
+        });
+    }
+
+    // An end without a value has no limit, and a null in a list ends the formula. The report engine's words for them say something else.
+    [Theory]
+    [InlineData("If {sales.city} = \"Oslo\" And {sales.amount} In UpTo {?Cap} Then 1 Else 2", "Minimum({@Part}, {sales.city}) = 1")]
+    [InlineData("If {sales.city} <> \"Oslo\" Or {sales.amount} In [0 To_ 15, 15 To_ {sales.cap}] Then 1 Else 2", "Count({@Part}, {sales.city}) = 0")]
+    public async Task AGroupSelectionReadsARangeAsTheAuthorWroteIt(string text, string selection)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number), new("cap", TableColumnType.Number)]));
+        doc = Open(Parameter(doc, new() { Name = "Cap", Type = "Number", Optional = true }).SetScript(new("", "Part", "Crystal", "Number", text)));
+        doc = Place(Open(doc.InsertGroup(new("", "sales.city", "Ascending", "sales.amount"))), "Details", "Amount", "sales.amount", null, 0);
+        Assert.Equal("Oslo 10.00 10.00", await Print(Select(doc, selection, "Group selection"), new { }, Towns));
+    }
+
+    // Without a record the report engine still reads each formula, and one that it does not know stops the print.
+    [Theory]
+    [InlineData("If {sales.city} StartsWith \"B\" Then 1 Else 2")]
+    [InlineData("If {sales.city} StartsWith {?Word} Then 1 Else 2")]
+    [InlineData("If {sales.amount} In 10 _To_ 200 Then 1 Else 2")]
+    [InlineData("Sgn({sales.amount}) + StrCmp({sales.city}, \"M\")")]
+    public async Task ASubreportWithoutRecordsPrints(string text)
+    {
+        var doc = Place(Report(("Part", "Number", text)), "Details", "Part", "@Part", "Formula", 4000);
+        Assert.Equal("7.00", await Print(Inside(doc), Bergen, []));
+        Assert.Equal("", await Print(doc, Bergen, []));
+    }
+
+    // A main report also leaves a formula to the report engine when it reads a summary.
+    [Theory]
+    [InlineData("If {sales.city} StartsWith \"B\" Then Sum({sales.amount}) Else 0", "0.00", "250.00", "0.00")]
+    [InlineData("If {sales.city} > \"B\" Then Sum({sales.amount}) Else Sgn(-{sales.amount})", "250.00", "250.00", "-1.00")]
+    [InlineData("If {sales.amount} In 10 _To_ Sum({sales.amount}) Then 1 Else 2", "2.00", "1.00", "1.00")]
+    // A text can go over two lines and have a bracket.
+    [InlineData("If {sales.city} StartsWith 'B' Then Sum({sales.amount}) Else Len('a (\n%b')", "6.00", "250.00", "6.00")]
+    [InlineData("If Len('a\nb') = 3 And {sales.city} StartsWith 'B' Then Sum({sales.amount}) Else 0", "0.00", "250.00", "0.00")]
+    [InlineData("Select {sales.city}\n Case \"A\" To \"C\": Sum({sales.amount})\n Default: 1", "1.00", "250.00", "250.00")]
+    public async Task AComparisonBesideATotalHasTheSameRule(string text, string oslo, string bergen, string aardal)
+    {
+        var doc = Place(Report(("Part", "Number", text)), "Details", "Part", "@Part", "Formula", 4000);
+        await InEachLanguage(async () =>
+        {
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Aardal {aardal}", await Print(doc, Bergen, Towns));
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Aardal {aardal} 7.00", await Print(Inside(doc), Bergen, Towns));
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheReportEngineOrdersTextAsTheFormulaEngine(bool ignoreCase)
+    {
+        string[] words = ["", " ", "a", "A", "a ", "aa", "Aa", "Aardal", "Åre", "Ærø", "Bergen", "bergen", "co-op", "coop", "CO-OP", "É", "e", "Ø", "O", "Oslo ", "Oslo", "z", "ß", "ss", "10", "9", "1e2", "100", "_", "-", "\"", "日本"];
+        await InEachLanguage(() =>
+        {
+            foreach (string left in words)
+                foreach (string right in words)
+                    Assert.True(Math.Sign(FormulaEngine.CompareText(left, right, ignoreCase)) ==
+                        Math.Sign(PrintText.SortKey(left, ignoreCase).CompareTo(PrintText.SortKey(right, ignoreCase))), $"'{left}' and '{right}'");
+            return Task.CompletedTask;
+        });
+    }
+
+    // The formula engine compares the bytes of UTF-8 text.
+    [Theory]
+    [InlineData("\U0001F600", "\uFF21", 1)]
+    [InlineData("a", "B", 1)]
+    [InlineData("a ", "a", 1)]
+    [InlineData("", "a", -1)]
+    public void ACharacterOrderIsThatOfTheFormulaEngine(string left, string right, int expected)
+    {
+        Assert.Equal(expected, PrintText.StrCmp(left, right));
+        var row = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["t.a"] = left, ["t.b"] = right });
+        Assert.Equal(expected, FormulaEngine.Evaluate(row, new Dictionary<string, ReportFormula>(), [new("v", new("StrCmp({t.a}, {t.b})"))])["v"].Value.GetDouble());
+    }
+
+    // The work of the last rewrite doubled with each If in another one, so that this print never ended.
+    [Fact]
+    public async Task ManyBranchesPrintInTime()
+    {
+        string text = "If {sales.city} > {?Word} Then 1 " + string.Concat(Enumerable.Range(1, 40).Select(n => $"Else If {{sales.amount}} = {n} Then {n + 1} ")) + "Else 0";
+        var doc = Place(Report(("Part", "Number", text)), "Details", "Part", "@Part", "Formula", 4000);
+        Assert.Equal("Oslo 1.00 Bergen 0.00 Aardal 41.00 7.00", await Print(Inside(doc), Bergen, Towns).WaitAsync(TimeSpan.FromMinutes(1)));
+    }
+
+    internal static async Task InEachLanguage(Func<Task> check)
+    {
+        var before = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string language in new[] { "en-US", "nb-NO" })
+            {
+                CultureInfo.CurrentCulture = new(language);
+                await check();
+            }
+        }
+        finally { CultureInfo.CurrentCulture = before; }
     }
 }

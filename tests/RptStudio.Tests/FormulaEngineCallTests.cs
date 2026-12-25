@@ -1,0 +1,380 @@
+using System.Text.Json;
+using RptStudio.Core;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+// The report engine calculates only the formulas that are known to be alike in Crystal. The formula engine calculates the
+// others, also beside a total, a variable or WhilePrintingRecords. Units are 1, 2 and 4 here, and Low is -1, 0 and 1.
+public sealed class FormulaEngineCallTests
+{
+    private const string Printing = "WhilePrintingRecords; ";
+
+    private static async Task<string> Values(ReportDocument doc, IEnumerable<Dictionary<string, object?>>? rows = null)
+    {
+        var (text, warnings) = await PrintAsync(doc, rows: rows ?? Rows().Take(3));
+        Assert.Empty(warnings);
+        return Lines(text);
+    }
+
+    private static string Lines(string text) => string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim()));
+
+    // Every function has its value in a plain formula, beside WhilePrintingRecords, beside a total and in a formula that reads it.
+    [Theory]
+    [InlineData("Sqr({Crew.Units} * {Crew.Units})", "1.00 | 2.00 | 4.00")]
+    [InlineData("Sgn({Crew.Low}) * 3", "-3.00 | 0.00 | 3.00")]
+    [InlineData("Round(Exp(Log({Crew.Units})), 4)", "1.00 | 2.00 | 4.00")]
+    [InlineData("Round(Sin({Crew.Low}) ^ 2 + Cos({Crew.Low}) ^ 2, 6)", "1.00 | 1.00 | 1.00")]
+    [InlineData("MRound({Crew.Units} * 5, 4)", "4.00 | 12.00 | 20.00")]
+    [InlineData("UBound(Split(\"a,b,c\", \",\")) + {Crew.Units}", "4.00 | 5.00 | 7.00")]
+    [InlineData("Sum([1, 2, {Crew.Units}])", "4.00 | 5.00 | 7.00")]
+    [InlineData("Maximum([2, {Crew.Units}])", "2.00 | 2.00 | 4.00")]
+    [InlineData("Minimum([2, {Crew.Units}])", "1.00 | 2.00 | 2.00")]
+    [InlineData("Average([0, {Crew.Units}])", "0.50 | 1.00 | 2.00")]
+    [InlineData("Count([5, 6, {Crew.Units}])", "3.00 | 3.00 | 3.00")]
+    [InlineData("SLN(1000, 100, 9) * {Crew.Units}", "100.00 | 200.00 | 400.00")]
+    [InlineData("Round(Pmt(0, 10, 1000) * {Crew.Units}, 2)", "-100.00 | -200.00 | -400.00")]
+    [InlineData("RGB(1, 0, 0) * {Crew.Units}", "1.00 | 2.00 | 4.00")]
+    [InlineData("If ({Crew.Units} > 1) Xor ({Crew.Units} > 2) Then 1 Else 0", "0.00 | 1.00 | 0.00")]
+    [InlineData("If ({Crew.Units} > 1) Eqv ({Crew.Units} > 2) Then 1 Else 0", "1.00 | 0.00 | 1.00")]
+    [InlineData("If ({Crew.Units} > 1) Imp ({Crew.Units} > 2) Then 1 Else 0", "1.00 | 0.00 | 1.00")]
+    [InlineData("If {Crew.Units} In 1 _To 4 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If DateTimeValue(2026, 1, {Crew.Units}) > CDateTime(2026, 1, 1, 12, 0, 0) Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If IsTime({Crew.Key}) Then 0 Else {Crew.Units}", "1.00 | 2.00 | 4.00")]
+    [InlineData("Hour(TimeValue({Crew.Units}, 4, 5))", "1.00 | 2.00 | 4.00")]
+    [InlineData("If {Crew.Units} In 1 _To_ 4 Then 1 Else 0", "0.00 | 1.00 | 0.00")]
+    [InlineData("If {Crew.Name} Like [\"A*\", \"*ia\"] Then 1 Else 0", "1.00 | 0.00 | 1.00")]
+    [InlineData("If {Crew.Name} StartsWith [\"Be\", \"C\"] Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("Local StringVar s := \"\"; If (s := s & {Crew.Name}) Like [\"x\", \"Ada\"] Then 1 Else 0", "1.00 | 0.00 | 0.00")]
+    [InlineData("Select {Crew.Units} Case Is > 2: 9 Case 2: 5 Default: 1", "1.00 | 5.00 | 9.00")]
+    [InlineData("If NumericText({Crew.Key}) Then 1 Else If NumericText(\"12\") Then 2 Else 3", "2.00 | 2.00 | 2.00")]
+    [InlineData("{Crew.Units} % 50", "2.00 | 4.00 | 8.00")]
+    [InlineData("Fix({Crew.Units} + 0.257, 2)", "1.25 | 2.25 | 4.25")]
+    [InlineData("Fix(-{Crew.Units} - 0.257, 1)", "-1.20 | -2.20 | -4.20")]
+    [InlineData("RoundUp({Crew.Low} * 2.5)", "-3.00 | 0.00 | 3.00")]
+    [InlineData("Local NumberVar i; Local NumberVar s := 0; For i := 1 To 3 Do s := s + {Crew.Units}; s", "3.00 | 6.00 | 12.00")]
+    [InlineData("Local NumberVar i; Local NumberVar s := 0; For i := 1 To 9 Do (If i = 4 Then Exit For Else s := s + i); s * {Crew.Units}", "6.00 | 12.00 | 24.00")]
+    [InlineData("Local NumberVar s := {Crew.Units}; While s < 10 Do s := s * 3; s", "27.00 | 18.00 | 12.00")]
+    [InlineData("Local NumberVar s := {Crew.Units}; Do s := s * 3 While s < 10; s", "27.00 | 18.00 | 12.00")]
+    [InlineData("Local NumberVar Array a; Redim a[2]; a[2] := {Crew.Units}; a[1] + a[2]", "1.00 | 2.00 | 4.00")]
+    [InlineData("Local NumberVar Array a := [7, 8]; Redim Preserve a[3]; a[3] := {Crew.Units}; a[1] + a[3]", "8.00 | 9.00 | 11.00")]
+    [InlineData("NumberVar x; x := {Crew.Units} % 50; x", "2.00 | 4.00 | 8.00")]
+    // From Friday 6 March 2026 to Monday 9, Tuesday 10 and Thursday 12: one Sunday, and no whole week.
+    [InlineData("DateDiff(\"ww\", Date(2026, 3, 6), Date(2026, 3, 8 + {Crew.Units}))", "1.00 | 1.00 | 1.00")]
+    [InlineData("DateDiff(\"w\", Date(2026, 3, 6), Date(2026, 3, 6 + 7 * {Crew.Units}))", "1.00 | 2.00 | 4.00")]
+    [InlineData("Day(DateSerial(2026, 1 + {Crew.Units}, 0))", "31.00 | 28.00 | 30.00")]
+    public async Task ANumberIsTheSameInEveryKindOfFormula(string formula, string expected) => await Everywhere("Number", formula, expected);
+
+    [Theory]
+    [InlineData("Join(Split(\"a,b\", \",\"), {Crew.Name})", "aAdab | aBeab | aCiab")]
+    [InlineData("Join(Filter([\"Ada\", \"Bea\", \"Eva\"], \"a\"), \"-\")", "Ada-Bea-Eva | Ada-Bea-Eva | Ada-Bea-Eva")]
+    [InlineData("WeekdayName({Crew.Units}, True, crMonday)", "Mon | Tue | Thu")]
+    [InlineData("{Crew.Name}[2 To 3]", "da | ea | ia")]
+    [InlineData("{Crew.Name}[1]", "A | B | C")]
+    [InlineData("ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
+    public async Task ATextIsTheSameInEveryKindOfFormula(string formula, string expected) => await Everywhere("String", formula, expected);
+
+    // The report engine rounds what it compares with a whole number: 2 = 2.4 is true there. Units is 1, 2 and 4, and a Key has two letters.
+    [Theory]
+    [InlineData("2 < {Crew.Units} + 0.4", "False | True | True")]
+    [InlineData("-Length({Crew.Key}) > -2.4", "True | True | True")]
+    [InlineData("(Length({Crew.Key}) + 1) = 3.4", "False | False | False")]
+    [InlineData("Length({Crew.Key}) In [2.4, 3.5]", "False | False | False")]
+    [InlineData("2 In 2.4 To 9", "False | False | False")]
+    [InlineData("3 < {Crew.Units} * 10000000000", "True | True | True")]
+    public async Task AWholeNumberIsComparedWithADecimal(string formula, string expected) => await Everywhere("Boolean", formula, expected);
+
+    [Theory]
+    [InlineData("Boolean", "Count({Crew.Key}) < 3.4", "True | True | True")]
+    [InlineData("Boolean", "PageNumber < 1.4", "True | True | True")]
+    [InlineData("Number", "Select Length({Crew.Key}) Case 2.4: 1 Default: 2", "2.00 | 2.00 | 2.00")]
+    public async Task ACountIsComparedWithADecimal(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+
+    // A formula with a variable has no other formula that reads the variable here, so the plain place holds for it too.
+    private static async Task Everywhere(string type, string formula, string expected)
+    {
+        Assert.Equal(expected, await Values(Formula(New, type, formula)));
+        Assert.Equal(expected, await Values(Formula(New, type, Printing + formula)));
+        var asked = Open(New.SetScript(new("", "Asked", "Crystal", type, formula)));
+        Assert.Equal(expected, await Values(Formula(asked, type, "If Count({Crew.Key}) = 3 Then {@Asked}")));
+        if (formula.Contains(';', StringComparison.Ordinal)) return;
+        Assert.Equal(expected, await Values(Formula(New, type, $"If Count({{Crew.Key}}) = 3 Then ({formula})")));
+        Assert.Equal(expected, await Values(Formula(New, type, "WhileReadingRecords; " + formula)));
+    }
+
+    [Theory]
+    [InlineData("({Crew.Units} > 1) Xor ({Crew.Low} = 1)", "K1")]
+    [InlineData("Sqr({Crew.Units}) >= 2", "K2")]
+    [InlineData("{Crew.Units} In 1 _To 4", "K1 K2")]
+    [InlineData("{Crew.Name} Like [\"A*\", \"*ia\"]", "K0 K2")]
+    [InlineData("Maximum([2, {Crew.Units}]) = 4", "K2")]
+    [InlineData("{Crew.Units} In UpFrom 2", "K1 K2")]
+    [InlineData("CCur({Crew.Units}) >= $2", "K1 K2")]
+    [InlineData("2 < {Crew.Units} + 0.4", "K1 K2")]
+    public async Task AConditionThatOnlyTheFormulaEngineKnowsHoldsInASelectionAndASuppression(string condition, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        Assert.Equal(expected.Split(' '), (await PrintAsync(Select(New, condition), rows: rows)).Text.Split('\n'));
+        var hidden = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        Assert.Equal(new[] { "K0", "K1", "K2" }.Except(expected.Split(' ')), (await PrintAsync(hidden, rows: rows)).Text.Split('\n'));
+    }
+
+    // The report engine has the value of this total in a branch.
+    [Fact]
+    public async Task ATotalInABranchReadsEveryRecord() =>
+        Assert.Equal("0.00 | 4.00 | 4.00", await Values(Formula(New, "Number", "If {Crew.Units} > 1 Then NthLargest(1, {Crew.Units}) Else 0")));
+
+    [Fact]
+    public async Task ASelectionInASubreportKnowsAParameterWithoutAnAnswer()
+    {
+        var child = Select(Parameter(New, new() { Name = "Least", Type = "Number", Optional = true }), "HasValue({?Least}) Or 2 < {Crew.Units}");
+        Assert.Equal("K2", (await InSubreport(child, [.. Rows().Take(3)])).Text);
+    }
+
+    [Theory]
+    [InlineData("formula = NextValue({Crew.Units})", "2.00 | 4.00 | ")]
+    [InlineData("formula = PreviousValue({Crew.Units})", " | 1.00 | 2.00")]
+    [InlineData("formula = Sqr(NextValue( _\n{Crew.Units}) * 2)", "2.00 | 2.83 | ")]
+    [InlineData("formula = Sqr(NextValue({Crew.Units}) * NextValue({Crew.Units}))", "2.00 | 4.00 | ")]
+    public async Task ABasicFormulaReadsTheRecordBesideIt(string formula, string expected) =>
+        Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
+
+    // The converter hides nothing on the first record where a condition reads Previous. A branch that is not taken does not read it.
+    [Fact]
+    public async Task AConditionReadsPreviousOnlyInTheBranchThatItTakes()
+    {
+        const string condition = "Sqr(If OnFirstRecord Then 4 Else Previous({Crew.Units}) * 0) > 1";
+        var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        Assert.Equal("K1 | K2", (await PrintAsync(doc, rows: Rows().Take(3))).Text.Replace("\n", " | "));
+    }
+
+    private static ReportDocument Headed => Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
+
+    // The report engine compiles each formula and condition, also where no record needs it.
+    [Theory]
+    [InlineData("Sqr({Crew.Units}) > 1")]
+    [InlineData("({Crew.Units} > 1) Xor ({Crew.Low} = 1)")]
+    [InlineData("{Crew.Name} Like [\"A*\", \"*ia\"]")]
+    [InlineData("{Crew.Units} In 1 _To 4")]
+    [InlineData("DateTime(Date(2026, 1, {Crew.Units}), Time(8, 0, 0)) > DateTime(2026, 1, 1, 0, 0, 0)")]
+    public async Task AReportWithoutRecordsPrintsItsHeading(string condition)
+    {
+        foreach (var doc in new[] { Formula(Headed, "Boolean", condition), Select(Headed, condition),
+            Open(Headed.SetObjectFormat(new(new("", Section: Section(Headed, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")]))) })
+        {
+            Assert.Equal("Heading", (await PrintAsync(doc, rows: [])).Text);
+            Assert.Equal("Heading", (await InSubreport(doc, [])).Text);
+        }
+    }
+
+    [Fact]
+    public async Task AFormulaWithTheClockNeedsNoRecord()
+    {
+        var doc = Formula(Headed, "Number", "If {Crew.Units} = 1 And CurrentDate > Date(2020, 1, 1) Then Sqr({Crew.Units}) Else 0");
+        Assert.Equal("Heading", (await PrintAsync(doc, rows: [])).Text);
+        Assert.Equal("Heading", (await InSubreport(doc, [])).Text);
+    }
+
+    // A heading has its value without a record too, also beside a function that the report engine lacks.
+    [Fact]
+    public async Task AReportWithoutRecordsPrintsTheFormulaOfItsHeading()
+    {
+        foreach (string text in new[] { "Sqr(PageNumber + 3)", "If CurrentDate > Date(2020, 1, 1) Then Sqr(4) Else 1" })
+        {
+            var doc = Formula(New, "Number", text, section: "Report header");
+            Assert.Equal("2.00", (await PrintAsync(doc, rows: [])).Text);
+            Assert.Equal("2.00", (await InSubreport(doc, [])).Text);
+        }
+    }
+
+    // The report engine gives a choice the type of its first value, and a comparison the type of its left side. Units is 0.4, 2.4 and 3,
+    // the formula Two and the running total Rows have a whole number, and Mixed only for the last record.
+    [Theory]
+    [InlineData("If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {Crew.Units}", "0.40 | 2.40 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then Count({Crew.Key}) Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
+    [InlineData("1 + (If {Crew.Key} = \"K2\" Then PageNumber Else {Crew.Units})", "1.40 | 3.40 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then -Length({Crew.Key}) Else If {Crew.Key} = \"K1\" Then 5 Else {Crew.Units}", "0.40 | 5.00 | -2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then (If {Crew.Units} > 1 Then 3 Else 4) Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
+    [InlineData("IIf({Crew.Key} = \"K2\", InStr({Crew.Key}, \"2\"), {Crew.Units})", "0.40 | 2.40 | 2.00")]
+    [InlineData("Switch({Crew.Key} = \"K2\", 1 + 1, True, {Crew.Units})", "0.40 | 2.40 | 2.00")]
+    [InlineData("Select {Crew.Key} Case \"K2\": Asc(\"A\") Default: {Crew.Units}", "0.40 | 2.40 | 65.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then {@Two} Else {Crew.Units}", "0.40 | 2.40 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then Count({Crew.Key}) Else {@Mixed}", "0.40 | 2.40 | 3.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then {#Rows} Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
+    [InlineData("Choose(2, 1, {Crew.Units}) + 1", "1.40 | 3.40 | 4.00")]
+    [InlineData("If {@Two} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {@Rate}", "33.33 | 33.33 | 2.00")]
+    [InlineData("Select {#Rows} Case {Crew.Units}: 5 Default: 0", "0.00 | 0.00 | 5.00")]
+    [InlineData("Select {#Rows} Case 7, 1 To {Crew.Units}: 5 Default: 0", "0.00 | 5.00 | 5.00")]
+    [InlineData("If {#Rows} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
+    [InlineData("WhilePrintingRecords; If 2 < {@Mixed} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
+    [InlineData("If {@Two} < {Crew.Units} And Count({Crew.Key}) > 0 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If RecordNumber <= Count({Crew.Key}) / 2 Then 1 Else 0", "1.00 | 0.00 | 0.00")]
+    [InlineData("If Day(CDate(2026, 3, 2)) < 1.8 + Count({Crew.Key}) * 0.2 Then 1 Else 0", "1.00 | 1.00 | 1.00")]
+    public async Task AFractionBesideAWholeNumberStays(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, units) in rows.Zip([0.4, 2.4, 3.0])) row["Crew.Units"] = units;
+        var doc = Open(New.SetScript(new("", "Two", "Crystal", "Number", "Length({Crew.Key})")));
+        doc = Open(doc.SetScript(new("", "Mixed", "Crystal", "Number", "If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {Crew.Units}")));
+        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "1 % 3")));
+        doc = Open(doc.InsertRunningTotal(new("", "Rows", "Crew.Key", "Count")));
+        Assert.Equal(expected, await Values(Formula(doc, "Number", formula), rows));
+    }
+
+    // Units is null in the second record and ends the formula there, also where the answer decides the rest.
+    [Theory]
+    [InlineData("If 2 < {Crew.Units} Or HasValue({?Least}) Then Sum({Crew.Units}) Else 0", null, "0.00 |  | 4.00")]
+    [InlineData("If 2 < {Crew.Units} Or HasValue({?Least}) Then Sum({Crew.Units}) Else 0", 3, "4.00 |  | 4.00")]
+    [InlineData("If {Crew.Units} > 2 Or HasValue({?Least}) Then Length({Crew.Key}) Else 0", null, "0.00 |  | 2.00")]
+    [InlineData("If {Crew.Units} > 2 Or HasValue({?Least}) Then Length({Crew.Key}) Else 0", 3, "2.00 |  | 2.00")]
+    [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", null, "0.00 |  | 4.00")]
+    [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", 3, "4.00 | 4.00 | 4.00")]
+    [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", null, "5.00 | 5.00 | 5.00")]
+    [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", 3, "1.00 | 1.00 | 1.00")]
+    public async Task AFormulaAsksWhetherAParameterHasAnAnswer(string formula, int? answer, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[0]["Crew.Units"] = 0;
+        rows[1]["Crew.Units"] = null;
+        rows[2]["Crew.Units"] = 4;
+        var doc = Formula(Parameter(New, new() { Name = "Least", Type = "Number", Optional = true }), "Number", formula);
+        var answers = new Dictionary<string, object?> { ["One"] = "", ["List"] = new[] { "" }, ["Range"] = new { lower = "", upper = "" }, ["Mix"] = new[] { "" } };
+        if (answer != null) answers["Least"] = answer;
+        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(doc, answers, rows)).Text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+    }
+
+    // The null ends the condition, so its section shows.
+    [Fact]
+    public async Task AnAnswerDoesNotHideTheSectionOfANull()
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[1]["Crew.Units"] = null;
+        var doc = Parameter(New, new() { Name = "Least", Type = "Number", Optional = true });
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "false", Formula: "{Crew.Units} > 2 Or HasValue({?Least})", Syntax: "Crystal")])));
+        var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Least = 3 };
+        Assert.Equal("K1", (await PrintAsync(doc, answers, rows)).Text);
+    }
+
+    // Units is null in the second record. The selection reads the parameter One.
+    [Theory]
+    [InlineData("{Crew.Units} < {?Top}", 20, "K0 K2")]
+    [InlineData("{Crew.Units} <> {?Top}", 4, "K0")]
+    [InlineData("Not ({Crew.Units} = {?Top})", 4, "K0")]
+    public async Task ASelectionWithAParameterTakesNoRecordWithANull(string condition, double answer, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[1]["Crew.Units"] = null;
+        var doc = Select(Parameter(New, new() { Name = "Top", Type = "Number" }), condition);
+        Assert.Equal(expected.Split(' '), (await PrintAsync(doc, new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = answer }, rows)).Text.Split('\n'));
+    }
+
+    // The report engine has a whole number for Day, and lets every record through where the parameter has no answer.
+    [Theory]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", null, "K0 K1 K2")]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", 2, "K1")]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) In {?Top} To 4", 2, "K1 K2")]
+    public async Task ASelectionComparesAPartOfADateWithAParameter(string condition, int? answer, string expected)
+    {
+        var doc = Select(Parameter(New, new() { Name = "Top", Type = "Number", Optional = true }), condition);
+        var answers = new Dictionary<string, object?> { ["One"] = "", ["List"] = new[] { "" }, ["Range"] = new { lower = "", upper = "" }, ["Mix"] = new[] { "" } };
+        if (answer != null) answers["Top"] = answer;
+        Assert.Equal(expected.Split(' '), (await PrintAsync(doc, answers, Rows().Take(3))).Text.Split('\n'));
+    }
+
+    // The parameter of a link can have a fraction.
+    [Theory]
+    [InlineData("Count({Crew.Key}) >= {?Top}", 3.4, "0.00 | 0.00 | 0.00")]
+    [InlineData("Count({Crew.Key}) = {?Top}", 3.0, "1.00 | 1.00 | 1.00")]
+    public async Task ACountIsComparedWithAParameter(string condition, double answer, string expected)
+    {
+        var doc = Formula(Parameter(New, new() { Name = "Top", Type = "Number" }), "Number", $"If {condition} Then 1 Else 0");
+        var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = answer };
+        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(doc, answers, Rows().Take(3))).Text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+    }
+
+    // A Global variable that a formula sets before it reads it is its own. One that it reads first counts on from the last record.
+    [Theory]
+    [InlineData("NumberVar x := {Crew.Units}; If x > 1 Then x := x * 10; x", "1.00 | 20.00 | 40.00")]
+    [InlineData("WhilePrintingRecords; NumberVar x; x := x + {Crew.Units}; x", "1.00 | 3.00 | 7.00")]
+    [InlineData("WhilePrintingRecords; NumberVar x; If {Crew.Units} = 1 Then x := 5; x + {Crew.Units}", "6.00 | 7.00 | 9.00")]
+    public async Task AVariableKeepsItsValueOnlyWhereAFormulaReadsItFirst(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "Number", formula)));
+
+    [Theory]
+    [InlineData("Global x As Number\nx = {Crew.Units}\nIf x > 1 Then x = x * 10\nFormula = x", "1.00 | 20.00 | 40.00")]
+    [InlineData("WhilePrintingRecords\nGlobal x As Number\nx = x + {Crew.Units}\nFormula = x", "1.00 | 3.00 | 7.00")]
+    [InlineData("WhilePrintingRecords\nGlobal a(2) As Number\na(1) = a(1) + {Crew.Units}\nFormula = a(1) + a(2)", "1.00 | 3.00 | 7.00")]
+    public async Task ABasicVariableDoesTheSame(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
+
+    // The report engine compares what the call gives. Its value has a type there, also where it is null. Units is null in the third record.
+    [Theory]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If {@Asked} > 1.5 Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If {@Asked} = 1 Then 1 Else 2", "1.00 | 2.00 | ")]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If {@Asked} In 1.5 To 2.5 Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If IsNull({@Asked}) Then 5 Else {@Asked} * 2", "2.00 | 4.00 | 5.00")]
+    [InlineData("Currency", "CCur(Sqr({Crew.Units} * {Crew.Units}))", "If {@Asked} > 1.5 Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "If {@Asked} Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "If {@Asked} = True Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "If Not {@Asked} Then 1 Else 2", "1.00 | 2.00 | ")]
+    [InlineData("Date", "DateSerial(2026, {Crew.Units}, 1)", "If {@Asked} > Date(2026, 1, 15) Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Date", "DateSerial(2026, {Crew.Units}, 1)", "If {@Asked} = Date(2026, 2, 1) Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("String", "Join(Split(\"a,b\", \",\"), ToText({Crew.Units}, 0))", "If {@Asked} = \"a2b\" Then 1 Else 2", "2.00 | 1.00 | ")]
+    public async Task AFormulaComparesTheValueOfACall(string type, string asked, string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[2]["Crew.Units"] = null;
+        var doc = Formula(Open(New.SetScript(new("", "Asked", "Crystal", type, $"If Count({{Crew.Key}}) = 3 Then ({asked})"))), "Number", formula);
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+    }
+
+    // A section reads the value of a call in its condition.
+    [Theory]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "{@Asked} > 1.5", "K0")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "{@Asked}", "K0")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "Not {@Asked}", "K1 K2")]
+    public async Task ASuppressionReadsTheValueOfACall(string type, string asked, string condition, string expected)
+    {
+        var doc = Open(New.SetScript(new("", "Asked", "Crystal", type, $"If Count({{Crew.Key}}) = 3 Then ({asked})")));
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected.Split(' '), text.Split('\n'));
+    }
+
+    // The report engine cannot compile these in a subreport, and it compiles every formula there. The print pass has their values.
+    [Theory]
+    [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + Sqr({Crew.Units} * {Crew.Units}); w", "1.00 | 3.00 | 7.00")]
+    [InlineData("Boolean", "WhilePrintingRecords; BooleanVar w; w := ({Crew.Units} > 1) Xor ({Crew.Units} > 2); w", "False | True | False")]
+    [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := Maximum([{Crew.Units}, 2]); w", "2.00 | 2.00 | 4.00")]
+    // It has a balance of these itself.
+    [InlineData("Number", "NumberVar n; n := n + 1; n", "1.00 | 2.00 | 3.00")]
+    [InlineData("String", "WhilePrintingRecords; NumberVar n; n := n + 1; \"Visit \" & ToText(n, 0)", "Visit 1 | Visit 2 | Visit 3")]
+    [InlineData("String", "WhilePrintingRecords; NumberVar w; w := w + {Crew.Units}; ToText(w, 2)", "1.00 | 3.00 | 7.00")]
+    [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + {Crew.Units}; w * 2", "2.00 | 6.00 | 14.00")]
+    public async Task AVariableInASubreportNeedsNoFunctionOfTheReportEngine(string type, string formula, string expected)
+    {
+        var child = Formula(New, type, formula);
+        var (text, warnings) = await InSubreport(child, [.. Rows().Take(3)]);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+        Assert.DoesNotContain("print preview", (await InSubreport(child, [])).Text);
+    }
+
+    private static async Task<(string Text, IReadOnlyList<string> Warnings)> InSubreport(ReportDocument child, object[] rows)
+    {
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
+        var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) });
+        return await PrintAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } }, subreports = new Dictionary<string, object?> { ["Lines"] = rows } }));
+    }
+
+    [Fact]
+    public async Task AVariableOfTwoFormulasIsSharedBetweenThem()
+    {
+        var doc = Open(New.SetScript(new("", "First", "Crystal", "Number", "WhilePrintingRecords; NumberVar x := {Crew.Units} * 10; x")));
+        doc = Formula(Place(doc, "Details", "FirstField", "@First", "Formula", 3000), "Number", "WhilePrintingRecords; EvaluateAfter({@First}); NumberVar x; x + 1");
+        Assert.Equal("10.00 11.00 | 20.00 21.00 | 40.00 41.00", await Values(doc));
+    }
+}

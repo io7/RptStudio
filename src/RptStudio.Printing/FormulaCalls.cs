@@ -95,8 +95,8 @@ internal static class FormulaCalls
         return new(result);
     }
 
-    /// <summary>The formula with another text for each call and each field that the functions give one for.</summary>
-    internal static string Replace(string text, bool basic, Func<Call, string?> call, Func<string, string?>? field = null)
+    /// <summary>The formula with another text for each call, field and other word that the functions give one for.</summary>
+    internal static string Replace(string text, bool basic, Func<Call, string?> call, Func<string, string?>? field = null, Func<string, string?>? word = null)
     {
         var skipped = Skipped(text, basic);
         var result = new StringBuilder(text.Length);
@@ -108,7 +108,8 @@ internal static class FormulaCalls
             else if (char.IsLetter(text[i]))
             {
                 while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_')) end++;
-                if (Read(text[i..end], i, end) is { } found && (replacement = call(found)) != null) end = i + found.Text.Length;
+                if (Read(text[i..end], i, end) is not { } found) replacement = word?.Invoke(text[i..end]);
+                else if ((replacement = call(found)) != null) end = i + found.Text.Length;
             }
             result.Append(replacement ?? text[i..end]);
             i = end;
