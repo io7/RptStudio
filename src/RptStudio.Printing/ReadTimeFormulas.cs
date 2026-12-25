@@ -351,7 +351,9 @@ internal sealed class ReadTimeFormulas
         var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in declared)
         {
-            object? value = ranges.Contains(parameter.Name) ? values.GetValueOrDefault(parameter.Name)
+            // The conversion takes one value, and a time gets a date there. A list keeps the value that it has.
+            object? given = values.GetValueOrDefault(parameter.Name);
+            object? value = ranges.Contains(parameter.Name) || given != null && inputs?.Prompts.GetValueOrDefault(parameter.Name)?.Multiple == true ? given
                 : coerced?[RdlConverter.ParameterRdlName(parameter)];
             if (value is DateTime civil)
                 value = new { date = civil.ToString(parameter.DateOnly ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) };

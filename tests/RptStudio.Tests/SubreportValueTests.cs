@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -332,6 +333,9 @@ public sealed class SubreportValueTests
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [Row("Oslo", 1), Row("Rome", 20), Row("Bergen", 2, "w")], own: Own));
         Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero.", error.Message);
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(child, [Row("Oslo", 1), Row("Rome", 20), Row("Bergen", 2, "w")], own: new { Word = "Oslo", Limit = 1 })));
+        // No record has the column of the word.
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [Row("Oslo", 1), Row("Rome", 20)], own: Own));
+        Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero.", error.Message);
     }
 
     // The third record divides by zero in the total, and the selection leaves it out. The others take more than one request.
@@ -362,6 +366,41 @@ public sealed class SubreportValueTests
         Assert.Equal("Alpha Bergen Rome Oslo Oslo | Beta Bergen Rome Oslo Oslo", Text(await Print(child, "alone", own: new { Word = "Rome", Limit = 1 })));
     }
 
+    // A formula in a band can read the parameter through a formula of the read pass too.
+    [Fact]
+    public async Task AFormulaThatFailsThroughTheReadPassStopsThePrint()
+    {
+        var child = Child(("Rate", "Number", "WhileReadingRecords; {?Limit} - 15"), ("Part", "Number", "{line.amount} / {@Rate}"));
+        child = Place(child, "Details", "PartField", "@Part", "Formula", 4000);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(child, "linked"));
+        Assert.Equal("Subreport Lines: @Part: Division by zero.", error.Message);
+        Assert.Contains("Oslo", Text(await Print(child, "alone", own: new { Word = "Rome", Limit = 1 })));
+    }
+
+    // The data can have an answer or the value of a formula for one record, and the print takes those.
+    [Fact]
+    public async Task ARecordWithValuesOfItsOwnStopsNoPrint()
+    {
+        var first = Row("Oslo", 10);
+        first["?Limit"] = 15;
+        var child = Select(Child(), "If HasValue({?Limit}) Then True Else 100 / {line.amount} > 0");
+        Assert.Equal("Alpha Oslo Rome Beta Oslo Rome", Text(await PrintRows(child, [first, Row("Rome", 0)], own: new { Word = "Oslo", Limit = 15 })));
+        var rated = Row("Oslo", 0);
+        rated["@Rate"] = 2;
+        child = Groups(Child(("Rate", "Number", "{line.amount} + 0"), ("Part", "Number", "{?Limit} / {@Rate}")), "@Rate");
+        child = Open(child.InsertControl(new("", Section(child, "Report footer"), "Text", "Caption", new(0, 0, 4000, 300), "Total {Sum of @Part}")));
+        Assert.Contains("Total", Text(await PrintRows(child, [rated], own: new { Word = "Oslo", Limit = 10 })));
+    }
+
+    // The report engine writes 5 in the text, and the formula engine 5.00.
+    [Fact]
+    public async Task ALinkOnATextOfANumberHasTheRightRecords()
+    {
+        var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5\" Then {line.city} Else \"none\"")), new() { Name = "Cut", Type = "Number" });
+        child = Format(Select(child, "{@Key} = {?Word}"), "City", "FontColor", "If {line.amount} > {?Cut} Then crRed Else crBlue");
+        Assert.Equal("Alpha Oslo* Beta Rome", Text(await PrintRows(child, [Row("Oslo", 5), Row("Oslo", 6), Row("Rome", 5)], linked: true)));
+    }
+
     // The link is a formula. Each opening calculates the rules for the records of its own key.
     [Fact]
     public async Task ALinkOnAFormulaHasTheRightRecords()
@@ -380,7 +419,10 @@ public sealed class SubreportValueTests
         var rows = Enumerable.Range(1, 64).Select(i => Row(i == 9 ? "Oslo" : "Rome", i == 9 ? 9 : -i, word)).ToArray();
         var child = Select(Child(), "{line.amount} / {?Limit} > 0");
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(child, rows, own: Own)));
-        // One text alone is too long for a request, and no formula reads it.
+        // One text alone is too long for a request, and no formula reads it. It can have the name of a column that one reads.
+        var note = Row("Oslo", 9);
+        note["notes.amount"] = new string('n', 4_300_000);
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(child, [note], own: Own)));
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(child, [Row("Oslo", 9, new('n', 4_300_000))], own: Own)));
     }
 
@@ -433,6 +475,21 @@ public sealed class SubreportValueTests
         Assert.Equal("RYR", Fills(print));
         Assert.Equal("Subreport Lines: Group footer 0 Section background color keeps its stored value for some records (If {line.amount} / ({?Limit} - 15) < -1 Then crRed Else crYellow): Division by zero.",
             Assert.Single(print.Warnings));
+    }
+
+    // The group with the zero is left out after the records are read.
+    [Fact]
+    public async Task AnEmptyBandOfALeftOutGroupStopsNoPrint()
+    {
+        var child = Groups(Child(), "line.city");
+        int details = Section(child, "Details");
+        foreach (string id in child.Layout.Sections[details].Objects.Where(o => o.CanDelete).Select(o => o.Name).ToArray())
+            child = Open(child.DeleteControl(child.Layout.Sections[details].Objects.Single(o => o.Name == id).Id));
+        child = Band(Select(child, "Sum({line.amount}, {line.city}) > 0", "Group selection"), "Details", "SectionBackColor", "If {?Limit} / {line.amount} > 0.1 Then crRed Else crYellow");
+        var print = await PrintRows(child, [Row("Oslo", 5), Row("Rome", 0), Row("Bergen", 200)], own: new { Word = "Oslo", Limit = 1 });
+        Assert.Contains("Bergen", Text(print));
+        Assert.DoesNotContain("Rome", Text(print));
+        Assert.Contains("keeps its stored value for some records", Assert.Single(print.Warnings));
     }
 
     // A band that does not print needs no format, whatever it holds.
@@ -537,10 +594,42 @@ public sealed class SubreportValueTests
         Assert.Equal("Oslo", Text(await Opened(child, [Row("Oslo", 10)], main, new { Word = "Oslo", Limit = 1, Area = "Oslo" })));
     }
 
+    // A text is no answer for a number. The report engine stopped there, and the print ended after the first record.
+    [Theory]
+    [InlineData("Number")]
+    [InlineData("Boolean")]
+    [InlineData("Date")]
+    public async Task ATextIsNoAnswerForAnotherType(string type)
+    {
+        var child = Parameter(Child(), new() { Name = "Area", Type = type, Optional = true });
+        child = Open(child.SetScript(new("", "Has", "Crystal", "String", "If HasValue({?Area}) Then \"yes\" Else \"no\"")));
+        child = Select(Place(child, "Report footer", "HasField", "@Has", "Formula", 0), "If HasValue({?Area}) Then {line.amount} > 0 Else True");
+        var main = Parameter(Table("main"), new() { Name = "Area", Type = "String" });
+        Assert.Equal("Alpha Oslo Rome no Beta Oslo Rome no", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", -1)], main: main, answers: new { Word = "Oslo", Limit = 1, Area = "Oslo" })));
+    }
+
+    // The report engine converts the value of a link. It writes a failure in its log and ends the print there. The editor makes no such link.
+    [Fact]
+    public async Task ALinkOfAnotherTypeStopsThePrint()
+    {
+        var main = Place(Table("main"), "Details", "Name", "main.city", null, 0);
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "First", new(0, 300, 11000, 600)) { ReportName = "Lines", Report = Child().SaveDesign(new()) }));
+        using var file = new MemoryStream(main.SaveDesign(new()));
+        var report = RptParser.Parse(file).Report!;
+        PrintData.Descendants(report).Single().Links["Limit"] = "main.city";
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["main.city"] = "Alpha", ["main.amount"] = 1 } }, subreports = new { Lines = new[] { Row("Oslo", 10) } }
+        });
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => ModelPrinter.RenderAsync(report, PrintData.Read(data, report), new HashSet<string>()));
+        Assert.StartsWith("The print engine stopped before the end of the report. Unable to convert 'Alpha' to Double", error.Message);
+    }
+
     // One date of the main report is an answer for a list and for a range of discrete values.
     [Theory]
     [InlineData("Date", "2026-01-15", "CDate(2026, 1, 15)")]
     [InlineData("Number", 15, "15")]
+    [InlineData("Time", "10:30:00", "Time(10, 30, 0)")]
     public async Task OneValueOfTheMainReportIsAListInTheSubreport(string type, object answer, string value)
     {
         var child = Parameter(Child(), new() { Name = "Area", Type = type, AllowMultipleValues = true });

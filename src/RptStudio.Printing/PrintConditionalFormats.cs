@@ -1359,10 +1359,8 @@ internal static class PrintConditionalFormats
                     string message = $"{name} {rule.Label} on row {index + 1} ({rule.Formula}): {answer.Error}";
                     if (!lateErrors.TryGetValue(section, out var column))
                     {
-                        // An empty band. Only a Details band prints for each record, and only without a condition that hides it.
-                        bool prints = section is { Type: SectionType.Details, Suppress: false, SuppressFormula: null };
-                        if (prints && !PrintGroupSelection.HasError(row)) row.RowError = message;
-                        else if (!prints && !row.HasErrors && (!section.Suppress || section.SuppressFormula != null))
+                        // An empty band. Its color can be of a record that it does not print, or of a group that is left out.
+                        if (!row.HasErrors && (!section.Suppress || section.SuppressFormula != null))
                             row.RowError = PrintGroupSelection.WarningMark + $"{name} {rule.Label} keeps its stored value for some records ({rule.Formula}): {answer.Error}";
                     }
                     else if (row.IsNull(column)) row[column] = subreport + message;

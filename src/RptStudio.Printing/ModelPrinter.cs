@@ -194,7 +194,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
-                        divisions.Mark(definition, scope.Layout, SubreportMessages.Prefix(printModel, definition), totalNames.GetValueOrDefault(definition), ref formats);
+                        divisions.Mark(definition, scope.Layout, SubreportMessages.Prefix(printModel, definition), totalNames.GetValueOrDefault(definition), reading?.GetValueOrDefault(scope.Layout), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = divisions.Convert(printModel, () => PrintFieldNames.ConvertReport(printModel,

@@ -287,8 +287,15 @@ internal static class PrintParameters
         object? Answer(string name) => overrides.Parameters.GetValueOrDefault(name) ??
             (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue) ? field.DefaultValue : null);
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
+        {
+            var own = prompts?.Invoke(sub.Report!);
+            // The report engine passes the answer whatever its type is, and it stops at a text for a number.
+            foreach (var field in sub.Report!.Fields.OfType<ParameterField>().Where(f => fields.ContainsKey(f.Name) && !sub.Links.ContainsKey(f.Name)))
+                if (Answer(field.Name) is { } answer && !SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), answer))
+                    sub.ParameterValueOverrides.TryAdd(field.Name, SubreportAnswers.Own(field, own?.GetValueOrDefault(field.Name), null));
             RewriteChild(report, sub, name => rangeNames.Contains(name) || Answer(name) != null,
-                field => SubreportAnswers.Takes(prompts?.Invoke(sub.Report!)?.GetValueOrDefault(field.Name), Answer(field.Name)));
+                field => SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), Answer(field.Name)));
+        }
     }
 
     private static void RewriteChild(ReportDefinition parent, SubreportObject sub, Func<string, bool> parentAnswered, Func<ParameterField, bool> inherited)

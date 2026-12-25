@@ -82,8 +82,15 @@ internal static class SubreportMessages
             // The log has the message, then the stack.
             string rest = item[(at + EngineStop.Length)..];
             int end = rest.IndexOf("\r\n", StringComparison.Ordinal);
-            throw new Stopped(end < 0 ? rest : rest[..end], report.Description);
+            throw new Stopped(end < 0 ? rest : rest[..end], Stem(report));
         }
         return pages;
+    }
+
+    // The engine fails here for a report without a description, which is every report but a subreport.
+    private static string? Stem(Report report)
+    {
+        try { return report.Description; }
+        catch (NullReferenceException) { return null; }
     }
 }

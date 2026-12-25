@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -13,7 +14,7 @@ namespace RptStudio.Printing;
 /// The parameter values of a subreport. The main report can have a parameter with the same name, and its answer is the
 /// subreport's only when nothing else gives the subreport a value.
 /// </summary>
-internal static class SubreportAnswers
+internal static partial class SubreportAnswers
 {
     /// <summary>The values that every place of a subreport has for the whole print. One that a record of the main report sets,
     /// or that differs from place to place, is not among them: it is known when the subreport opens. One without an answer is there with null.</summary>
@@ -31,17 +32,28 @@ internal static class SubreportAnswers
         return known;
     }
 
-    // The print converts a single value to the type of its parameter. A list in the main report is no value for a parameter that takes one.
-    private static object? Own(ParameterField parameter, NativeParameterPrompt? prompt, object? value)
+    /// <summary>The value of a parameter, from this answer or else from its default. The print converts a single value to the type of the
+    /// parameter. A list in the main report is no value for a parameter that takes one, and a text is none for a number.</summary>
+    internal static object? Own(ParameterField parameter, NativeParameterPrompt? prompt, object? value)
     {
         if (prompt is { Multiple: true } or { Range: true }) return Takes(prompt, value) ? value : null;
         if (value is JsonElement { ValueKind: not (JsonValueKind.Array or JsonValueKind.Object or JsonValueKind.Null) } element)
             value = element.ValueKind switch { JsonValueKind.Number => element.GetDecimal(), JsonValueKind.True => true, JsonValueKind.False => false, _ => element.GetString() };
         if (value == null && !string.IsNullOrEmpty(parameter.DefaultValue)) value = parameter.DefaultValue;
         if (value is not IConvertible) return null;
-        var (typed, warnings) = ParameterCoercion.Coerce(new ReportDefinition { Fields = [parameter] }, new Dictionary<string, object?> { [parameter.Name] = value });
-        return warnings.Count == 0 ? typed?[RdlConverter.ParameterRdlName(parameter)] : null;
+        if (Typed(value) is { } typed) return typed;
+        return string.IsNullOrEmpty(parameter.DefaultValue) || value.Equals(parameter.DefaultValue) ? null : Typed(parameter.DefaultValue);
+
+        object? Typed(object given)
+        {
+            var (values, warnings) = ParameterCoercion.Coerce(new ReportDefinition { Fields = [parameter] }, new Dictionary<string, object?> { [parameter.Name] = given });
+            return warnings.Count == 0 ? values?[RdlConverter.ParameterRdlName(parameter)] : null;
+        }
     }
+
+    /// <summary>Whether the main report's answer to a parameter with the same name is an answer here.</summary>
+    internal static bool Inherits(ParameterField parameter, NativeParameterPrompt? prompt, object? value) => Takes(prompt, value) &&
+        (prompt is { Multiple: true } or { Range: true } || value is JsonElement { ValueKind: JsonValueKind.Object } || Own(new() { Name = parameter.Name, DataType = parameter.DataType }, prompt, value) != null);
 
     /// <summary>Whether a parameter can take this value. The main report's parameter with the same name can be of another kind:
     /// a list or a range is no value for a parameter that takes one, and one value is no range.</summary>
@@ -61,8 +73,8 @@ internal static class SubreportAnswers
         catch (ArgumentException) { return false; }
     }
 
-    // One date of the main report as an item of a list, or as a range of one day.
-    private static object? Item(NativeParameterPrompt? prompt, object? value)
+    /// <summary>One date of the main report as an item of a list, or as a range of one day.</summary>
+    internal static object? Item(NativeParameterPrompt? prompt, object? value)
     {
         if (value is not DateTime civil || prompt is not ({ Multiple: true } or { Range: true })) return value;
         return civil.ToString(prompt.NativeType switch { 9 => "yyyy-MM-dd", 10 => "HH:mm:ss", _ => "yyyy-MM-dd HH:mm:ss" }, CultureInfo.InvariantCulture);
@@ -122,7 +134,7 @@ internal static class SubreportAnswers
             if (answers.GetValueOrDefault(parameter) is not { } value) continue;
             if (field.StartsWith('@'))
             {
-                if (formula(field) is { } keys) links.Add((row => keys[row], value));
+                if (PrintData.FindColumn(table, field) == null && formula(field) is { } keys) links.Add((row => keys[row], value));
             }
             else if (PrintData.FindColumn(table, field) is { } column) links.Add((row => table.Rows[row][column], value));
         }
@@ -141,16 +153,18 @@ internal static class SubreportAnswers
         static bool Apart(double left, double right, double part) => Math.Abs(left - right) > part * Math.Max(1, Math.Abs(right));
     }
 
-    /// <summary>The value of a formula that a link compares, for each record. It is the same in every opening, so it is calculated once.</summary>
-    internal sealed class LinkFormulas(ReportLayout layout, ReadTimeFormulas? reading, PrintClock clock)
+    /// <summary>The text of a formula that a link compares, for each record. It is the same in every opening, so it is calculated once.
+    /// The report engine selects the records, and it writes a number or a date in another way than the formula engine. So this has only
+    /// formulas that put texts of the record together.</summary>
+    internal sealed partial class LinkFormulas(ReportLayout layout, ReadTimeFormulas? reading, PrintClock clock)
     {
         private readonly Dictionary<(DataTable Rows, string Name), object?[]?> known = [];
 
         internal object?[]? Values(DataTable rows, string name, Func<int, JsonElement> values)
         {
             if (known.TryGetValue((rows, name), out var keys)) return keys;
-            if (layout.Formulas.TryGetValue(name[1..], out var formula) && PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check =>
-                PrintConditionalFormats.HasRecordInputs(check) && !check.Variables.Any() && !check.References.Any(r => r.Name.StartsWith('?') || reading?.IsColumn(r.Name) == true)))
+            if (layout.Formulas.TryGetValue(name[1..], out var formula) && PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(IsText) &&
+                !JoinedNumber().IsMatch(formula.Text))
             {
                 keys = new object?[rows.Rows.Count];
                 foreach (var batch in Batches(Enumerable.Range(0, keys.Length), values))
@@ -158,17 +172,20 @@ internal static class SubreportAnswers
                     var answers = FormulaEngine.EvaluateRows([.. batch.Select(r => r.Values)], layout.Formulas, [new("key", new("{" + name + "}"))], clock, false,
                         layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                     foreach (var ((row, _), answer) in batch.Zip(answers))
-                        keys[row] = answer["key"] is not { Error: null, Value: var value } ? null : value.ValueKind switch
-                        {
-                            JsonValueKind.String => value.GetString(),
-                            JsonValueKind.Number => value.GetDouble(),
-                            _ => null
-                        };
+                        keys[row] = answer["key"] is { Error: null, Value: { ValueKind: JsonValueKind.String } value } ? value.GetString() : null;
                 }
             }
             known[(rows, name)] = keys;
             return keys;
+
+            bool IsText(FormulaEngine.Check check) => PrintConditionalFormats.HasRecordInputs(check) && !check.Variables.Any() &&
+                check.Calls.All(call => call is "trim" or "trimleft" or "trimright" or "ltrim" or "rtrim" or "uppercase" or "ucase" or "lowercase" or "lcase" or "left" or "right" or "mid") &&
+                check.References.All(r => reading?.IsColumn(r.Name) != true && (r.Name[0] == '@' ? !JoinedNumber().IsMatch(layout.Formulas.GetValueOrDefault(r.Name[1..])?.Text ?? "")
+                    : PrintData.FindColumn(rows, r.Name)?.DataType == typeof(string)));
         }
+
+        [GeneratedRegex(@"&\s*[\d.(\-]|\d[\s)]*&")]
+        private static partial Regex JoinedNumber();
     }
 
     /// <summary>The records in requests of at most 64 records and about 1 MiB of text. The formula engine takes 4 MiB.</summary>

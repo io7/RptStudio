@@ -38,35 +38,47 @@ internal static class PrintOpeningErrors
             var asked = pass?.Source ?? own;
             var tables = scope.Tables;
             // The columns that the formulas read, before the print adds columns of its own. A long text that none of them reads stays out.
-            var read = rules.SelectMany(rule => PrintGroupSelection.Dependencies(rule.Formula, own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => Short(r.Name))
-                .Concat(PrintSubreportParameters.LinkFields(selection ?? "", definition.Fields.OfType<ParameterField>().Select(p => p.Name)).Where(l => own.Formulas.ContainsKey(l.Field.TrimStart('@')))
-                    .SelectMany(l => PrintGroupSelection.Dependencies(own.Formulas[l.Field.TrimStart('@')], own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => Short(r.Name)))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string[] read = [.. rules.Select(rule => rule.Formula).Concat(PrintSubreportParameters.LinkFields(selection ?? "", definition.Fields.OfType<ParameterField>().Select(p => p.Name))
+                    .Select(l => own.Formulas.GetValueOrDefault(l.Field.TrimStart('@'))).OfType<ReportFormula>())
+                .SelectMany(formula => PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => r.Name)
+                .Where(name => name[0] is not ('@' or '#')).Distinct(StringComparer.OrdinalIgnoreCase)];
             var names = tables.ToDictionary(t => t, Names);
             var keys = new SubreportAnswers.LinkFormulas(own, pass, clock);
+            // The print opens the subreport again for each pass, and often with the same answers.
+            var checkedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, string Error)>>();
             PrintRecordFormulas.AddOpening(openings, definition, (source, opened, answers) =>
             {
                 var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
                 var table = opened;
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
-                // A failure is written into a copy of the records.
-                JsonElement Record(int i) => Inputs(opened.Rows[i], supplied, values);
-                var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers, name => keys.Values(origin, name, Record));
-                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(linked), Record))
+                if (!checkedBefore.TryGetValue((origin, values.GetRawText()), out var errors))
                 {
-                    var results = FormulaEngine.EvaluateRows(batch.Select(r => r.Values).ToArray(), own.Formulas, rules, clock, false, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
-                        selections: own.Selections, inputs: own.Inputs);
-                    foreach (var ((index, _), result) in batch.Zip(results))
+                    errors = [];
+                    // A column that a record or the whole data leaves out has no value, as in the report engine.
+                    var columns = read.Select(name => (Name: name, Column: pass?.IsColumn(name) == true || supplied.Any(s => Same(s, name)) ? PrintData.FindColumn(opened, name) : null)).ToArray();
+                    JsonElement Record(int i) => Inputs(opened.Rows[i], columns, values);
+                    var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers, name => keys.Values(origin, name, Record));
+                    foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(linked), Record))
                     {
-                        var failed = conditions.Select(c => result[c.Id]).FirstOrDefault(answer => answer.NativeError);
-                        if (failed != null && conditions.All(c => result[c.Id] is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True }))
-                            throw new ArgumentException($"Record selection on row {index + 1}: {failed.Error}");
-                        if (formulas.FirstOrDefault(f => result[f.Id].NativeError) is not { } formula || table.Rows[index].HasErrors) continue;
-                        if (ReferenceEquals(table, source)) table = source.Copy();
-                        // Only a record that this opening selects reports it.
-                        table.Rows[index].RowError = $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}";
+                        var results = FormulaEngine.EvaluateRows(batch.Select(r => r.Values).ToArray(), own.Formulas, rules, clock, false, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
+                            selections: own.Selections, inputs: own.Inputs);
+                        foreach (var ((index, _), result) in batch.Zip(results))
+                        {
+                            var failed = conditions.Select(c => result[c.Id]).FirstOrDefault(answer => answer.NativeError);
+                            if (failed != null && conditions.All(c => result[c.Id] is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True }))
+                                throw new ArgumentException($"Record selection on row {index + 1}: {failed.Error}");
+                            if (formulas.FirstOrDefault(f => result[f.Id].NativeError) is { } formula) errors.Add((index, $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}"));
+                        }
                     }
+                    checkedBefore[(origin, values.GetRawText())] = errors;
+                }
+                foreach (var (index, error) in errors)
+                {
+                    if (table.Rows[index].HasErrors) continue;
+                    if (ReferenceEquals(table, source)) table = source.Copy();
+                    // Only a record that this opening selects reports it.
+                    table.Rows[index].RowError = error;
                 }
                 return table;
             });
@@ -75,21 +87,29 @@ internal static class PrintOpeningErrors
             bool CanFail(ReportFormula formula)
             {
                 var checks = PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).ToArray();
+                // The data can have the value of a formula, and the print takes that one.
+                if (checks.Any(c => c.References.Any(r => r.Name.StartsWith('@') && scope.Tables.Any(t => t.Columns.Contains(r.Name))))) return false;
                 return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?') || pass?.IsColumn(r.Name) == true)) && checks.Any(c => c.ZeroDivisor || c.ComputedPosition) &&
                     checks.All(PrintConditionalFormats.HasRecordInputs);
             }
 
-            // A column that a record leaves out has no value there, as in the report engine.
-            JsonElement Inputs(DataRow row, IEnumerable<string> supplied, JsonElement answers)
+            JsonElement Inputs(DataRow row, (string Name, DataColumn? Column)[] columns, JsonElement answers)
             {
                 var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-                foreach (string name in supplied.Union(pass == null ? [] : pass.Columns.Values, StringComparer.OrdinalIgnoreCase).Where(name => read.Contains(Short(name))))
-                    if (row.Table.Columns[name] is { } column && column.DataType != typeof(byte[])) values[name] = row.IsNull(column) ? null : row[column];
+                foreach (var (name, column) in columns)
+                {
+                    bool empty = column == null || row.IsNull(column);
+                    // A record can have its own answer to a parameter. Without one, it has the answer of this opening.
+                    if (name[0] == '?' && empty || column?.DataType == typeof(byte[])) continue;
+                    values[column?.ColumnName ?? name] = empty ? null : row[column!];
+                }
                 var raw = JsonSerializer.SerializeToElement(values);
                 return own.Inputs?.Bind(raw, answers) ?? raw;
             }
         }
 
+        // One of the two can be without the name of its table.
+        static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase) || left.Contains('.') != right.Contains('.') && Short(left).Equals(Short(right), StringComparison.OrdinalIgnoreCase);
         static string Short(string name) => name[(name.LastIndexOf('.') + 1)..];
         static string[] Names(DataTable table) => [.. table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName)];
     }
