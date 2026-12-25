@@ -619,14 +619,19 @@ fn is_result(name: &str) -> bool {
     name.eq_ignore_ascii_case("formula")
 }
 
-// Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
-// Crystal syntax. Give it that value first where the statements can leave it unassigned. Without the type of the result
-// nothing changes, unless this is the last chance to give it a value.
-fn start_result(
-    ast: &mut Node,
+// The type of what a Basic formula assigns to Formula.
+fn result_type(
+    ast: &Node,
     lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
-    last: bool,
-) {
+) -> Option<ResultKind> {
+    let mut variables = HashMap::new();
+    script_result_type(ast, lookup, &mut variables);
+    variables.get("formula").copied()
+}
+
+// Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
+// Crystal syntax. Give it that value first where the statements can leave it unassigned.
+fn start_result(ast: &mut Node, kind: Option<ResultKind>) {
     let span = ast.span;
     let NodeKind::Seq(parts) = &mut ast.kind else {
         return;
@@ -637,9 +642,7 @@ fn start_result(
     if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) || always_assigned(body) {
         return;
     }
-    let mut variables = HashMap::new();
-    script_result_type(body, lookup, &mut variables);
-    let value = match variables.get("formula") {
+    let value = match kind {
         Some(ResultKind::Number) => NodeKind::Number("0".into()),
         Some(ResultKind::Currency) => NodeKind::Call {
             name: "CCur".into(),
@@ -647,7 +650,6 @@ fn start_result(
         },
         Some(ResultKind::Boolean) => NodeKind::Bool(false),
         Some(ResultKind::String) => NodeKind::Str(String::new()),
-        _ if !last => return,
         _ => NodeKind::Empty,
     };
     let start = NodeKind::Assign {
@@ -694,9 +696,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
             }
-            if formula.basic {
-                start_result(&mut ast, &lookup, false);
-            }
+            let named = result_type(&ast, &lookup);
             let mut ast = functions::compile(
                 ast,
                 row.functions,
@@ -707,9 +707,11 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &lookup,
                 row.culture.is_some(),
             )?;
-            // A custom function has a type once its body stands in its place.
+            // A custom function has a type once its body stands in its place, and it can have the name of a function of Crystal.
+            // What stands in the place of some functions of Crystal has none.
             if formula.basic {
-                start_result(&mut ast, &lookup, true);
+                let kind = result_type(&ast, &lookup).or(named);
+                start_result(&mut ast, kind);
             }
             Ok(ast)
         });
@@ -1490,11 +1492,17 @@ mod array_tests {
         assert_eq!(record(text)["value"], json!(0.0));
         let request = json!({
             "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
-            "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}},
-            "rules": [{"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}}],
+            "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}, "space": {"text": "Function (NumberVar n) n * 2", "basic": false}},
+            "rules": [
+                {"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}},
+                {"id": "own", "formula": {"text": "If 1 > 2 Then formula = Space(5)", "basic": true}},
+                {"id": "test", "formula": {"text": "If IsBig(5) Then formula = HasLowerBound(2 To 8)", "basic": true}},
+            ],
         });
         let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
         assert_eq!(answer["results"][0]["case"]["value"], json!(false));
+        assert_eq!(answer["results"][0]["own"]["value"], json!(0.0));
+        assert_eq!(answer["results"][0]["test"]["value"], json!(false));
         let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
         assert_eq!(record(text)["value"], json!(2.0));
     }
@@ -2339,6 +2347,11 @@ mod operation_tests {
             ("{crew.name} Like [\"a*\", \"b*\"]", json!(false)),
             ("{crew.name} StartsWith [\"x\", \"ir\"]", json!(true)),
             ("Not ({crew.name} StartsWith [\"x\"])", json!(true)),
+            // The left side is calculated once.
+            (
+                "Local StringVar s := \"\"; (s := s & {crew.name}) Like [\"a*\", \"iris\"]",
+                json!(true),
+            ),
         ] {
             assert_eq!(over(&row, text, false, false)["value"], answer, "{text}");
         }
@@ -2442,6 +2455,10 @@ mod operation_tests {
             // The report engine has no value for the word Formula.
             ("Formula = {t.a}\nFormula = 1 / Formula", true, Json::Null),
             ("Formula = {t.a}\nIf Formula > 5 Then Formula = 1 / {t.a}", true, Json::Null),
+            // The name of a field and a text can have the mark of a comment.
+            ("Formula = 1 / Sum({t.a})\nFormula = {t.it's}", true, json!("(Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0)")),
+            ("If {t.b} <> \"it's\" Then Formula = 1 / {t.a}", true, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}} <> \"it's\") And {}))", zero("{t.a}")))),
+            ("If {t.b} = 1 Then ' it's one\n Formula = 1 / {t.a}\nEnd If", true, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}} = 1) And {}))", zero("{t.a}")))),
             // A null that an earlier statement reads ends the formula too.
             ("Formula = {t.b}\nFormula = 1 / Sum({t.a})", true, json!("(Not IsNull({t.b}) And (Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0))")),
         ] {

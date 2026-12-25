@@ -127,7 +127,8 @@ internal static class PrintRecordFormulas
         foreach (string field in fields)
         {
             var formula = report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(field[1..], StringComparison.OrdinalIgnoreCase));
-            columns.Add(field, AddColumn(formula?.ResultType ?? "String", DBNull.Value));
+            // A report at the limit of cells prints with the report engine, so these must not stop it.
+            columns.Add(field, AddColumn(formula?.ResultType ?? "String", DBNull.Value, counted: !names.Added.Contains(field[1..])));
         }
         // A crosstab key shares the design grid's strict inputs and column lookup. Its
         // internal sort formula can read the same field, so project the two input sets separately.

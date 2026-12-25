@@ -242,7 +242,9 @@ internal sealed class PrintFieldNames
             }
         void Condition(RunningTotalCondition kind, string? old, Action<string?> set)
         {
-            if (kind == RunningTotalCondition.OnFormula) Test(old, set);
+            // The converter finds the group of {field} <> Previous({field}) by that text.
+            if (kind == RunningTotalCondition.OnFormula && old != null && PrintNullGuards.ReadsNeighbor(old)) Text(old, set);
+            else if (kind == RunningTotalCondition.OnFormula) Test(old, set);
             else if (old != null) Name(old, set);
         }
         foreach (var (field, name) in renamed)

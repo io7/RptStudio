@@ -137,6 +137,8 @@ internal static partial class PrintScripts
     {
         // Those that are here only for a text comparison or a text position.
         internal HashSet<string> Compared { get; } = new(StringComparer.OrdinalIgnoreCase);
+        // Those that the report engine would calculate too, with another value.
+        internal HashSet<string> Added { get; } = new(StringComparer.OrdinalIgnoreCase);
         // The formula engine finds a division by zero in these. The report engine still prints their value.
         internal HashSet<string> Divided { get; } = new(StringComparer.OrdinalIgnoreCase);
         // The names that the helper formula of the record selection got. A formula of the report can have a similar one.
@@ -295,6 +297,7 @@ internal static partial class PrintScripts
                 interpret.Compared.UnionWith(interpret.Where(name => !crystalTypes.Contains(name)));
                 interpret.ExceptWith(interpret.Where(name => (interpret.Compared.Contains(name) || unreadable.Contains(name)) && !read.Contains(name)).ToArray());
                 interpret.Compared.IntersectWith(interpret);
+                interpret.Added.UnionWith(interpret.Where(added.Contains));
                 divided.IntersectWith(read);
 
                 void IncludeCallers(HashSet<string> names)
@@ -330,8 +333,8 @@ internal static partial class PrintScripts
                         string name = typed ? "RptStudioRecordSelection"
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
-                        // The report engine would apply the others. A null in one part of an Or loses no record there.
-                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = lost || interpreted ? selection : new PrintNullGuards(definition).Selection(selection)!, ResultType = "Boolean" });
+                        // The formula engine stops at a null. In one part of an Or that loses no record.
+                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = new PrintNullGuards(definition).Selection(selection)!, ResultType = "Boolean" });
                         string helper = "{@" + name + "}";
                         definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
@@ -351,8 +354,10 @@ internal static partial class PrintScripts
                             definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
                             divided.Add(name);
                         }
-                        definition.RecordSelectionFormula = (!knownSelection ? PrintEngineCalls.Write(new(new PrintNullGuards(definition).Selection(definition.RecordSelectionFormula)!), "Boolean", scope) : null) ??
-                            ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs);
+                        // The report engine tests the link first, so it makes no call for the records of the other parents.
+                        string? call = !knownSelection ? PrintEngineCalls.Write(new(new PrintNullGuards(definition).Selection(selection)!), "Boolean", scope) : null;
+                        definition.RecordSelectionFormula = call == null ? ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs)
+                            : link == null ? call : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + call;
                     }
                 }
                 // The report engine also gets the text of an interpreted formula, where there is no record or none has a value.
@@ -361,7 +366,7 @@ internal static partial class PrintScripts
                         (unknown.Contains(field.Name) || printText.Contains(field.Name) || unreadable.Contains(field.Name)) &&
                         PrintEngineCalls.Write(scope.Formulas[field.Name], field.ResultType, scope, definition.ConvertOtherNulls) is { } call)
                         (field.FormulaText, field.Syntax) = (call, FormulaSyntax.Crystal);
-                    else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2))
+                    else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2) && !ReportEngineFormulas.Compiles(scope.Formulas[field.Name]))
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);
                     else field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
                         : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
@@ -438,18 +443,21 @@ internal static partial class PrintScripts
     [GeneratedRegex("""\{(@[^}]*)\}""", RegexOptions.CultureInvariant)]
     private static partial Regex FormulaReference();
 
+    // A comment in Basic syntax begins with the mark that begins a text in Crystal syntax.
+    internal static bool MayNeedOperations(ReportFormula formula) => MayNeedOperations(formula.Basic ? FormulaCalls.WithoutComments(formula.Text, basic: true) : formula.Text);
+
     internal static bool MayNeedOperations(string source) => OperationToken().Matches(source).Any(m => m.Groups[1].Success);
 
     internal static IEnumerable<int> PercentSigns(string source) =>
         OperationToken().Matches(source).Where(m => m.Groups[1].Value == "%").Select(m => m.Index);
 
     // Skip quoted literals, comments and field references, as for the scripts below.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|like|select|mid|left|right|instr|instrrev|strcmp)\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|like|select|mid|left|right|instr|instrrev|strcmp)\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OperationToken();
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue|timeserial)(?=\s*\())\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue|timeserial)(?=\s*\())\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 

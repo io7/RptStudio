@@ -21,7 +21,7 @@ internal sealed partial class PrintDivisions : IDisposable
 
     internal void Mark(ReportDefinition report, ReportLayout layout, bool main, Dictionary<string, string>? totalNames, ref PrintConditionalFormats.Plan? formats)
     {
-        if (!layout.Formulas.Values.Any(f => PrintScripts.MayNeedOperations(f.Text))) return;
+        if (!layout.Formulas.Values.Any(PrintScripts.MayNeedOperations)) return;
         var placed = report.Sections.SelectMany(section => section.Objects.OfType<FieldObject>()
                 .Where(o => o.SummaryFunction == null && o.FieldName.StartsWith('@')).Select(o => (Section: section, Name: o.FieldName[1..], o.Bounds)))
             .Concat(InText(report, layout)).Where(p => layout.Formulas.ContainsKey(p.Name)).ToLookup(p => p.Name, StringComparer.OrdinalIgnoreCase);
@@ -37,7 +37,7 @@ internal sealed partial class PrintDivisions : IDisposable
         // formula has none of them.
         var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null } check &&
             (check.ZeroDivision is not { } zero || !ReportEngineFormulas.CanRead(ReportEngineFormulas.Write(NestedFormula().Replace(zero, "False"), layout.Inputs)))).ToArray();
-        foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name]);
+        foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], BasicFormulas.ResultType(layout, name));
         foreach (var (name, check) in Check(unread)) checks[name] = check;
         IEnumerable<(string First, FormulaEngine.Check Second)> Check(string[] some) =>
             some.Zip(FormulaEngine.CheckFormulas(some.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions));

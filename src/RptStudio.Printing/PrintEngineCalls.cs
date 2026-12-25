@@ -116,9 +116,15 @@ internal static class PrintEngineCalls
 
         string? OnCall(FormulaCalls.Call call)
         {
-            if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase)) complete = false;
+            // RewriteSubreportOptionalParameters reads HasValue in the text that the report engine gets.
+            if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase) || call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase)) complete = false;
             bool number = Numbers.Contains(call.Name);
-            if (!number && !Read.Contains(call.Name) || FormulaCalls.Field(call.Arguments[0]) is not { } field || field.StartsWith('?')) return null;
+            if (!number && !Read.Contains(call.Name) || FormulaCalls.Field(call.Arguments[0]) is not { } field || field.StartsWith('?'))
+            {
+                // A summary of a field has no value from the record. One of a list has.
+                if (ReportEngineFormulas.Summarizes(call.Name) && call.Arguments.Any(a => FormulaCalls.Field(a) != null)) complete = false;
+                return null;
+            }
             return Add(call.Text, number ? 1 : call.Name.EndsWith("IsNull", StringComparison.OrdinalIgnoreCase) ? 3 : call.Name.Equals("GroupName", StringComparison.OrdinalIgnoreCase) ? 7 : Kind(field));
         }
 

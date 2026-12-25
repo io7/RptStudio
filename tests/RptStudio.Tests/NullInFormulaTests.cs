@@ -32,7 +32,17 @@ public sealed class NullInFormulaTests
     [InlineData("Number", "If {Crew.Key} <> \"\" Or {Crew.Units} < 5 Then 1 Else 2", "1.00 | 1.00 | 1.00")]
     [InlineData("Number", "If {Crew.Key} = \"\" Or {Crew.Units} < 5 Or {Crew.Low} = 4 Then 1 Else 2", "1.00 |  | 1.00")]
     [InlineData("Number", "Select {Crew.Key} Case \"K0\", \"K1\": -{Crew.Units} Case \"K2\": (-{Crew.Low}) Default: 7", "-10.00 |  | ")]
+    // The value of a Case can be null too, and it counts only where no Case before it holds.
+    [InlineData("Number", "Select Length({Crew.Key}) Case {Crew.Units}: 5 Default: Count({Crew.Key})", "3.00 |  | 3.00")]
+    [InlineData("Number", "Select {Crew.Key} Case \"K1\": 5 Case {Crew.Name}: 6 Default: Count({Crew.Key})", "3.00 | 5.00 | 3.00")]
     [InlineData("Number", "If {Crew.Key} <> \"\" Then IIf({Crew.Key} = \"K1\", 5, -{Crew.Units}) Else 0", "-10.00 | 5.00 | 3.00")]
+    // SP40 takes a null for an empty text in this test alone.
+    [InlineData("String", "If {Crew.Name} = \"\" Then \"none\" Else {Crew.Name}", "Ada | none | Moss")]
+    [InlineData("String", "WhilePrintingRecords; If {Crew.Name} <> \"\" Then {Crew.Name} & \"!\" Else \"none\"", "Ada! | none | Moss!")]
+    [InlineData("Number", "If {Crew.Name} = \"\" Then {Crew.Units} Else 4", "4.00 |  | 4.00")]
+    [InlineData("Boolean", "{Crew.Name} = \"\"", "False | True | False")]
+    // A quoted text is no statement of Basic.
+    [InlineData("Number", "If {Crew.Key} = \"End If\" Then 0 Else -{Crew.Units}", "-10.00 |  | 3.00")]
     [InlineData("Number", "If {Crew.Key} <> \"\" Then Switch({Crew.Key} = \"K0\", 5, True, -{Crew.Units}) Else 0", "5.00 |  | 3.00")]
     [InlineData("Number", "If IsNull({Crew.Units}) Then 0 Else -{Crew.Units}", "-10.00 | 0.00 | 3.00")]
     [InlineData("Number", "If Not IsNull({Crew.Units}) And {Crew.Units} > 5 Then -{Crew.Units} Else -1", "-10.00 | -1.00 | -1.00")]
@@ -42,6 +52,17 @@ public sealed class NullInFormulaTests
     [InlineData("Number", "If Count({Crew.Key}) > 2 Then -{Crew.Units} Else 0", "-10.00 |  | 3.00")]
     [InlineData("Number", "WhilePrintingRecords; // the cost\nIf ({Crew.Key} <> \"\") Then (-({Crew.Units})) Else 0", "-10.00 |  | 3.00")]
     public async Task AFormulaStopsAtTheNullThatItReads(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+
+    // A later statement gives another value, but Crystal has stopped by then.
+    [Theory]
+    [InlineData("If {Crew.Key} <> \"\" Then Formula = {Crew.Units}\nFormula = 7", "7.00 |  | 7.00")]
+    [InlineData("If {Crew.Key} = \"\" Then Formula = {Crew.Units}\nFormula = 7", "7.00 | 7.00 | 7.00")]
+    [InlineData("If {Crew.Key} = \"K1\" Then Formula = 1 Else Formula = {Crew.Units}\nIf {Crew.Key} = \"K0\" Then Formula = 3", "3.00 | 1.00 | -3.00")]
+    [InlineData("If {Crew.Name} = \"\" Then Formula = 1 Else Formula = 2\nFormula = Formula + 4", "6.00 | 5.00 | 6.00")]
+    [InlineData("Formula = {Crew.Units}\nIf {Crew.Key} = \"K1\" Then Formula = 4", "10.00 |  | -3.00")]
+    [InlineData("Formula = {Crew.Low}\nIf {Crew.Key} = \"K1\" Then Formula = Formula + {Crew.Low}", "4.00 | 8.00 | ")]
+    public async Task ABasicFormulaStopsAtTheStatementThatReadsTheNull(string formula, string expected) =>
+        Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
 
     [Theory]
     [InlineData("If {Crew.Key} <> \"\" Then {@Cost} + 1 Else 0", "-9.00 |  | 4.00")]
@@ -169,6 +190,10 @@ public sealed class NullInFormulaTests
     // The formula engine applies this one.
     [InlineData("{Crew.Units} > Day(DateSerial(2026, 1, 5)) Or IsNull({Crew.Units})", "K0 K1")]
     [InlineData("Not ({Crew.Units} > Day(DateSerial(2026, 1, 5)))", "K2")]
+    [InlineData("{Crew.Name} < \"B\" Or {Crew.Low} = 4", "K0 K1")]
+    [InlineData("{Crew.Name} Like [\"A*\", \"X*\"] Or {Crew.Low} = 4", "K0 K1")]
+    [InlineData("{Crew.Name} StartsWith \"A\" Or {Crew.Low} = 4", "K0 K1")]
+    [InlineData("{Crew.Units} In UpFrom 5 Or {Crew.Low} = 4", "K0 K1")]
     public async Task ASelectionTakesNoRecordWhoseNullItReads(string condition, string expected)
     {
         var selected = Select(New, condition);
@@ -189,6 +214,16 @@ public sealed class NullInFormulaTests
     {
         var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
         Assert.Equal(expected.Split(' '), (await PrintAsync(doc, rows: Some)).Text.Split('\n'));
+    }
+
+    // The section of the null shows, so its page break counts too.
+    [Fact]
+    public async Task ASectionThatANullLeavesOnThePageStartsANewOne()
+    {
+        var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")),
+            [new("SectionSuppress", "false", Formula: "{Crew.Units} < 5", Syntax: "Crystal"), new("NewPageAfter", "true")])));
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(rows: Some.Append(Some.First())));
+        Assert.Equal(["K0", "K1", "K0"], Enumerable.Range(1, 3).Select(page => PrintedReport.ReadPage(print.Pdf, page).Text.Trim()));
     }
 
     // A minus, a product or a quotient made the print read each text column as a number.

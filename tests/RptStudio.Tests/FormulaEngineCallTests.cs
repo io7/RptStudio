@@ -41,6 +41,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("If {Crew.Units} In 1 _To_ 4 Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("If {Crew.Name} Like [\"A*\", \"*ia\"] Then 1 Else 0", "1.00 | 0.00 | 1.00")]
     [InlineData("If {Crew.Name} StartsWith [\"Be\", \"C\"] Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("Local StringVar s := \"\"; If (s := s & {Crew.Name}) Like [\"x\", \"Ada\"] Then 1 Else 0", "1.00 | 0.00 | 0.00")]
     [InlineData("Select {Crew.Units} Case Is > 2: 9 Case 2: 5 Default: 1", "1.00 | 5.00 | 9.00")]
     [InlineData("If NumericText({Crew.Key}) Then 1 Else If NumericText(\"12\") Then 2 Else 3", "2.00 | 2.00 | 2.00")]
     [InlineData("{Crew.Units} % 50", "2.00 | 4.00 | 8.00")]
@@ -114,6 +115,18 @@ public sealed class FormulaEngineCallTests
         Assert.Equal(new[] { "K0", "K1", "K2" }.Except(expected.Split(' ')), (await PrintAsync(hidden, rows: rows)).Text.Split('\n'));
     }
 
+    // The report engine has the value of this total in a branch.
+    [Fact]
+    public async Task ATotalInABranchReadsEveryRecord() =>
+        Assert.Equal("0.00 | 4.00 | 4.00", await Values(Formula(New, "Number", "If {Crew.Units} > 1 Then NthLargest(1, {Crew.Units}) Else 0")));
+
+    [Fact]
+    public async Task ASelectionInASubreportKnowsAParameterWithoutAnAnswer()
+    {
+        var child = Select(Parameter(New, new() { Name = "Least", Type = "Number", Optional = true }), "HasValue({?Least}) Or 2 < {Crew.Units}");
+        Assert.Equal("K2", (await InSubreport(child, [.. Rows().Take(3)])).Text);
+    }
+
     // Units is null in the second record. The selection reads the parameter One.
     [Theory]
     [InlineData("{Crew.Units} < {?Top}", 20, "K0 K2")]
@@ -182,18 +195,25 @@ public sealed class FormulaEngineCallTests
     [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + Sqr({Crew.Units} * {Crew.Units}); w", "1.00 | 3.00 | 7.00")]
     [InlineData("Boolean", "WhilePrintingRecords; BooleanVar w; w := ({Crew.Units} > 1) Xor ({Crew.Units} > 2); w", "False | True | False")]
     [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := Maximum([{Crew.Units}, 2]); w", "2.00 | 2.00 | 4.00")]
+    // It has a balance of these itself.
+    [InlineData("Number", "NumberVar n; n := n + 1; n", "1.00 | 2.00 | 3.00")]
+    [InlineData("String", "WhilePrintingRecords; NumberVar n; n := n + 1; \"Visit \" & ToText(n, 0)", "Visit 1 | Visit 2 | Visit 3")]
+    [InlineData("String", "WhilePrintingRecords; NumberVar w; w := w + {Crew.Units}; ToText(w, 2)", "1.00 | 3.00 | 7.00")]
+    [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + {Crew.Units}; w * 2", "2.00 | 6.00 | 14.00")]
     public async Task AVariableInASubreportNeedsNoFunctionOfTheReportEngine(string type, string formula, string expected)
     {
-        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
-        async Task<(string Text, IReadOnlyList<string> Warnings)> Inside(object[] rows)
-        {
-            var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = Formula(New, type, formula).SaveDesign(new()) });
-            return await PrintAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } }, subreports = new Dictionary<string, object?> { ["Lines"] = rows } }));
-        }
-        var (text, warnings) = await Inside([.. Rows().Take(3)]);
+        var child = Formula(New, type, formula);
+        var (text, warnings) = await InSubreport(child, [.. Rows().Take(3)]);
         Assert.Empty(warnings);
         Assert.Equal(expected, string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
-        Assert.DoesNotContain("print preview", (await Inside([])).Text);
+        Assert.DoesNotContain("print preview", (await InSubreport(child, [])).Text);
+    }
+
+    private static async Task<(string Text, IReadOnlyList<string> Warnings)> InSubreport(ReportDocument child, object[] rows)
+    {
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
+        var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) });
+        return await PrintAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } }, subreports = new Dictionary<string, object?> { ["Lines"] = rows } }));
     }
 
     [Fact]

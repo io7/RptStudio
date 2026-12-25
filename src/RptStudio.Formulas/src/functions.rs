@@ -978,33 +978,6 @@ impl Expansion<'_, '_> {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
                 self.note_operation(*op, left, right);
-                if matches!(*op, op::LIKE | op::STARTS_WITH)
-                    && self.bindings.is_none()
-                    && let NodeKind::Array(patterns) = &mut right.kind
-                    && !patterns.is_empty()
-                {
-                    // {name} Like ["A*", "B*"] is true for any of them.
-                    let (op, span) = (*op, node.span);
-                    let left = std::mem::replace(&mut **left, Node::new(NodeKind::Empty, span));
-                    let mut tests = std::mem::take(patterns).into_iter().map(|pattern| {
-                        let kind = NodeKind::Binary {
-                            op,
-                            left: Box::new(left.clone()),
-                            right: Box::new(pattern),
-                        };
-                        Node::new(kind, span)
-                    });
-                    let first = tests.next().unwrap();
-                    *node = tests.fold(first, |any, test| {
-                        let kind = NodeKind::Binary {
-                            op: op::OR,
-                            left: Box::new(any),
-                            right: Box::new(test),
-                        };
-                        Node::new(kind, span)
-                    });
-                    return Ok(());
-                }
                 if self.bindings.is_none() && empty_text_test(*op, left, right) {
                     accept_null(node);
                     return Ok(());

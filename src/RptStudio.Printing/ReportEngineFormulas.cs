@@ -64,18 +64,29 @@ internal static partial class ReportEngineFormulas
             }
             if (call.Name is not (PrintText.Key or PrintText.Start or PrintText.Range)) return null;
             var parts = call.Arguments.Select(part => ForFormulaEngine(part.Trim(), basic)).ToArray();
-            return call.Name switch
+            return (call.Name, parts.Length) switch
             {
-                PrintText.Key => $"({parts[0]})",
-                PrintText.Start => $"(({parts[0]}) StartsWith ({parts[1]}))",
-                _ => $"(({parts[0]}) In ({parts[1]}) {(parts[3] == "True" ? "To" : "_To")}{(parts[4] == "True" ? "" : "_")} ({parts[2]}))"
+                (PrintText.Key, 2) => $"({parts[0]})",
+                (PrintText.Start, 3) => $"(({parts[0]}) StartsWith ({parts[1]}))",
+                (PrintText.Range, 6) => $"(({parts[0]}) In ({parts[1]}) {(parts[3] == "True" ? "To" : "_To")}{(parts[4] == "True" ? "" : "_")} ({parts[2]}))",
+                _ => null
             };
         });
 
-    /// <summary>The formula of a field for the formula engine.</summary>
-    internal static ReportFormula ForFormulaEngine(FormulaField field) =>
-        (PrintEngineCalls.Authored(field.FormulaText) ?? new(ForFormulaEngine(field.FormulaText, field.Syntax == FormulaSyntax.Basic), field.Syntax == FormulaSyntax.Basic))
-            with { DefaultValuesForNulls = field.DefaultValuesForNulls, ResultKind = 0 };
+    /// <summary>The formula of a field for the formula engine: the author's own where only <see cref="Write"/> has changed it. A range
+    /// without one of its ends and a list of ranges have no way back.</summary>
+    internal static ReportFormula ForFormulaEngine(FormulaField field, ReportLayout? layout)
+    {
+        if (PrintEngineCalls.Authored(field.FormulaText) is { } called) return called with { DefaultValuesForNulls = field.DefaultValuesForNulls, ResultKind = 0 };
+        bool basic = field.Syntax == FormulaSyntax.Basic;
+        var formula = new ReportFormula(ForFormulaEngine(field.FormulaText, basic), basic);
+        if (layout?.Formulas.GetValueOrDefault(field.Name) is { } own)
+        {
+            var read = BasicFormulas.ForConverter(own, BasicFormulas.ResultType(layout, field.Name));
+            if (read.Basic == basic && field.FormulaText == (basic ? WriteBasic(read.Text, layout.Inputs) : Write(read.Text, layout.Inputs))) formula = new(own.Text, own.Basic);
+        }
+        return formula with { DefaultValuesForNulls = field.DefaultValuesForNulls };
+    }
 
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
@@ -97,6 +108,10 @@ internal static partial class ReportEngineFormulas
     private static partial Regex BasicStatement();
 
     internal static bool CanRead(string formula) => !Parse(formula, out var lacking).HasErrors() && lacking.Values.All(word => word == "%");
+
+    /// <summary>The formula as the formula engine can read it: also with a list after Like or StartsWith, which is a list after In here.</summary>
+    internal static ParseTree ParseForEither(string formula) =>
+        Parse(ListedText().Replace(formula, m => m.Groups[1].Success ? "In".PadRight(m.Length) : m.Value), out _);
 
     // The converter's grammar has no percent operator, no StartsWith and no range without one of its ends. They bind as tightly
     // as a product, Like and To, so parse each as that one, in the same place. UpTo and UpFrom have one end, which a plain In
@@ -163,18 +178,34 @@ internal static partial class ReportEngineFormulas
     };
     private static readonly HashSet<string> Steps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Do", "Exit", "For", "ReDim", "While", "Eqv", "Imp", "Is", "Xor",
+        "Do", "Exit", "For", "ReDim", "While",
         "BooleanVar", "CurrencyVar", "DateTimeVar", "DateVar", "Dim", "Global", "Local", "NumberVar", "Shared", "StringVar", "TimeVar"
     };
+
+    // The converter leaves these as they are, and the report engine does not know them.
+    private static readonly HashSet<string> Foreign = new(StringComparer.OrdinalIgnoreCase) { "Eqv", "Imp", "Is", "Xor" };
+
+    /// <summary>Whether the report engine can compile a formula with variables, which the converter restates.</summary>
+    internal static bool Compiles(ReportFormula formula) => Known(formula, steps: true) && !Lacks(formula);
 
     /// <summary>Whether the report engine is known to calculate the formula as Crystal does. The converter restates a formula
     /// with variables by rules of its own, which know no null, percentage or part of a text.</summary>
     internal static bool Knows(ReportFormula formula)
     {
+        if (!Known(formula, steps: false) || RoundsComparison(formula.Text, formula.Basic)) return false;
+        string words = FormulaCalls.Words(formula.Text, formula.Basic);
+        // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
+        return formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text);
+    }
+
+    // Whether the report engine has every function and word of the formula.
+    private static bool Known(ReportFormula formula, bool steps)
+    {
         bool known = true;
         FormulaCalls.Replace(formula.Text, formula.Basic, call =>
         {
-            known &= Summaries.Contains(call.Name) ? FormulaCalls.Field(call.Arguments[0]) is { } field && !field.StartsWith('?')
+            // NthLargest(2, {field}) has its field in the second place.
+            known &= Summaries.Contains(call.Name) ? call.Arguments.Take(call.Name.StartsWith("Nth", StringComparison.OrdinalIgnoreCase) ? 2 : 1).Any(a => FormulaCalls.Field(a) is { } field && !field.StartsWith('?'))
                 : Joining.Contains(call.Name) || Alike.Contains(call.Name) && call.Name.ToLowerInvariant() switch
                 {
                     "weekdayname" => call.Arguments.Length < 3,
@@ -185,15 +216,14 @@ internal static partial class ReportEngineFormulas
             return null;
         }, word: word =>
         {
-            known &= !Steps.Contains(word);
+            known &= !Foreign.Contains(word) && (steps || !Steps.Contains(word));
             return null;
         });
-        if (!known) return false;
-        if (RoundsComparison(formula.Text, formula.Basic)) return false;
-        string words = FormulaCalls.Words(formula.Text, formula.Basic);
-        // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
-        return !Literal().IsMatch(words) && (formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text));
+        return known && !Literal().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
     }
+
+    /// <summary>Whether the formula engine must not get the current value in place of a summary that no argument of a call has.</summary>
+    internal static bool Summarizes(string function) => Summaries.Contains(function);
 
     // With a whole number on the left, the report engine rounds the other side: 2 = 2.4 is true there, and 2 < 10000000000 fails.
     private static bool RoundsComparison(string text, bool basic)
@@ -226,6 +256,9 @@ internal static partial class ReportEngineFormulas
     // Skip quoted literals, comments and field references.
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LackingWord();
+
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|\b(like|startswith)\b(?=\s*\[)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ListedText();
 
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|\bin\s*(\()""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OpenedRange();

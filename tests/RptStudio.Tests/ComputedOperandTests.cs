@@ -71,6 +71,15 @@ public sealed class ComputedOperandTests
         else Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
     }
 
+    // An average over the steps that count: no row has as many units.
+    [Fact]
+    public async Task AScoreOfManyStepsNamesItsDivisionByZero()
+    {
+        string steps = string.Join("\n", Enumerable.Range(100, 12).Select(units => $"If {{Crew.Units}} > {units} Then Formula = Formula + 1"));
+        var doc = Formula(New, "Number", $"Formula = 0\n{steps}\nFormula = Sum({{Crew.Units}}) / Formula", "Basic", "Report footer");
+        Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+    }
+
     // The converter gets a hidden field that looks for the zero. It has no place in the layout: 63 is the sum of the units.
     [Theory]
     [InlineData("100 * {Crew.Units} / Sum({Crew.Units})", false)]

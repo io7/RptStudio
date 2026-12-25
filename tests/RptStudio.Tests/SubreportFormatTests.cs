@@ -510,6 +510,15 @@ public sealed class SubreportFormatTests
         double before = await Position(doc, false);
         double after = await Position(doc, true);
         Assert.True(after - before > 20, $"The footer should move up when a blank section disappears ({before} -> {after}).");
+        if (linked)
+        {
+            // The balance of the second parent, which has no lines, is null. That condition has no value, and the section is blank still.
+            var rows = JsonNode.Parse(data.GetRawText())!;
+            rows["rows"]![1]!["CustomerBalance"] = null;
+            data = JsonSerializer.SerializeToElement(rows);
+            var condition = ReportDocument.Open(doc.SetObjectFormat(new(section, [new("SectionSuppress", "false", Formula: "{CReport_Models_Customer.CustomerBalance} > 5000", Syntax: "Crystal")])));
+            Assert.Equal(after, await Position(condition, true), 2);
+        }
         var sibling = ReportDocument.Open(doc.InsertControl(new("",detail,"Text","Sibling",new(20,0,2400,260),"KEEP")));
         Assert.Equal(await Position(sibling, false), await Position(sibling, true), 2);
     }

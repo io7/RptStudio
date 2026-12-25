@@ -91,8 +91,10 @@ impl Walk<'_> {
                 els,
             } => {
                 self.visit(cond);
+                let first = self.set.clone();
                 let mut all = self.branch(then);
                 for (cond, body) in elifs {
+                    // This one is calculated only where the tests before it do not hold.
                     self.visit(cond);
                     let set = self.branch(body);
                     all.retain(|name| set.contains(name));
@@ -102,6 +104,7 @@ impl Walk<'_> {
                     None => self.set.clone(),
                 };
                 all.retain(|name| set.contains(name));
+                self.set = first;
                 self.set.extend(all);
             }
             // An Exit can skip the end of a body, also of one that always starts.
@@ -175,6 +178,14 @@ mod tests {
             (
                 "NumberVar x; If {a.b} > 1 Then x := 1 Else If {a.b} > 0 Then 3; x",
                 "x",
+            ),
+            (
+                "NumberVar x; If {a.b} = 2 Then 0 Else If (x := 1) > 0 Then 1 Else 0; x",
+                "x",
+            ),
+            (
+                "NumberVar x; If (x := 1) > 0 Then 0 Else If {a.b} > 0 Then 1; x",
+                "",
             ),
             ("NumberVar x; While {a.b} > 1 Do x := 1; x", "x"),
             ("NumberVar x; Do (x := 1) While {a.b} > 1; x", "x"),

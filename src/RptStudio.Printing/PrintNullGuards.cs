@@ -72,7 +72,7 @@ internal sealed partial class PrintNullGuards
     /// <summary>A condition that is false where it reads a null.</summary>
     internal string? Condition(string? text)
     {
-        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || BasicResult().IsMatch(text) || Script.Parse(text) is not { } script ||
+        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || LooksBasic(text) || Script.Parse(text) is not { } script ||
             // The report engine takes a null for false itself.
             Reference(Unwrap(script.Root)) != null || Reaches(script, script.Root, []) is not { } reached) return text;
         // The converter looks for a comparison outside brackets, and in a section's condition for each Next and Previous.
@@ -86,7 +86,7 @@ internal sealed partial class PrintNullGuards
     /// </summary>
     internal string? Selection(string? text)
     {
-        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || BasicResult().IsMatch(text) || Script.Parse(text) is not { } script ||
+        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || LooksBasic(text) || Script.Parse(text, ReportEngineFormulas.ParseForEither(text)) is not { } script ||
             Operator(Unwrap(script.Root)) is not ("and" or "or" or "not") || Reaches(script, script.Root, []) == null) return Condition(text);
         string taken = Taken(script.Root, false, []);
         return taken[0] == '(' ? taken[1..^1] : taken;
@@ -110,6 +110,8 @@ internal sealed partial class PrintNullGuards
         }
     }
 
+    internal static bool ReadsNeighbor(string text) => NeighborCall().IsMatch(text);
+
     [GeneratedRegex(@"\b(?:Next|Previous)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NeighborCall();
 
@@ -120,11 +122,13 @@ internal sealed partial class PrintNullGuards
         formula.Done = true;
         // The parser keeps an SQL expression as a formula. Its value comes with the record.
         if (formula.Field.Name.TrimStart('@').StartsWith('%') || PrintEngineCalls.Has(formula.Text)) formula.Nullable = true;
-        if (formula.Nullable || formula.Field.Syntax == FormulaSyntax.Basic || BasicResult().IsMatch(formula.Text) || Script.Parse(formula.Text) is not { } script) return formula;
+        if (formula.Nullable || formula.Field.Syntax == FormulaSyntax.Basic || LooksBasic(formula.Text) || Script.Parse(formula.Text) is not { } script) return formula;
         string complete = script.WithDefaults(formula.Field.ResultType);
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
+        bool converts = report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls;
+        if (!converts && WithNullTexts(script) is { } asked && Script.Parse(asked) is { } asking) (formula.Text, script) = (asked, asking);
         if (KeepsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
-        if (report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls) return formula;
+        if (converts) return formula;
         formula.Script = script;
         formula.Always = Facts(script.Root, null);
         formula.Tested = Facts(script.Root, null, converter: true);
@@ -144,6 +148,24 @@ internal sealed partial class PrintNullGuards
         // The test can bring a minus or a text column from another formula.
         if (KeepsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
         return formula;
+    }
+
+    // SP40 takes a null for an empty text in {field} = "" and goes on. The converter ends the formula at each column that it always
+    // reads, unless IsNull comes first.
+    private string? WithNullTexts(Script script)
+    {
+        var tested = Facts(script.Root, null, converter: true);
+        tested.ExceptWith(Facts(script.Root, null));
+        var tests = tested.Any(CanBeNull) ? Tests(script.Root).ToArray() : [];
+        return tests.Length == 0 ? null : script.With(tests);
+
+        IEnumerable<(ParseTreeNode Node, string Text)> Tests(ParseTreeNode node)
+        {
+            node = Unwrap(node);
+            if (EmptyText(node) is not { } name) return node.ChildNodes.SelectMany(Tests);
+            string isNull = $"IsNull({{{name}}})", test = script.Text(node);
+            return !tested.Contains(name) || !CanBeNull(name) ? [] : [(node, Operator(node) == "=" ? $"({isNull} Or {test})" : $"(Not {isNull} And {test})")];
+        }
     }
 
     // In a formula with a minus, a product or a quotient, the converter reads each text column as a number: "Length({note}) - 1"
@@ -191,6 +213,8 @@ internal sealed partial class PrintNullGuards
     }
 
     // The converter takes a formula with such an assignment for Basic, whatever its syntax says.
+    private static bool LooksBasic(string text) => BasicResult().IsMatch(text) && BasicResult().IsMatch(FormulaCalls.Words(text, basic: false));
+
     [GeneratedRegex(@"\bformula\s*=|\bend\s+(?:if|select)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BasicResult();
 
@@ -240,6 +264,16 @@ internal sealed partial class PrintNullGuards
                 HashSet<string> after = [.. known, .. Facts(children[0], null)];
                 var clauses = children[1].ChildNodes.Select(clause => (Clause: clause, Result: clause.ChildNodes[^1])).Select(c => (c.Clause, c.Result, Null: Reaches(script, c.Result, after))).ToArray();
                 string? other = children.Count > 2 ? Reaches(script, children[2], after) : null;
+                var tests = clauses.Select(c => c.Clause.ChildNodes.SkipLast(1).Aggregate((string?)null, (read, test) => Either(read, Reaches(script, test, after)))).ToArray();
+                if (tests.Any(test => test != null))
+                {
+                    // A null in a Case ends the formula where no Case before it holds.
+                    string? rest = other;
+                    for (int i = clauses.Length - 1; i >= 0; i--)
+                        rest = clauses[i].Clause.ChildNodes.Count == 1 ? clauses[i].Null : Either(tests[i], clauses[i].Null == null && rest == null ? null
+                            : $"(Select ({script.Text(children[0])}) {script.Before(clauses[i].Clause, clauses[i].Result)} {clauses[i].Null ?? "False"} Default: {rest ?? "False"})");
+                    return Either(Reaches(script, children[0], known), rest);
+                }
                 string? taken = other == null && clauses.All(c => c.Null == null) ? null
                     : $"(Select ({script.Text(children[0])}) {string.Concat(clauses.Select(c => $"{script.Before(c.Clause, c.Result)} {c.Null ?? "False"} "))}" +
                         (clauses.Any(c => c.Clause.ChildNodes.Count == 1) ? ")" : $"Default: {other ?? "False"})");
@@ -401,9 +435,10 @@ internal sealed partial class PrintNullGuards
             tokens = [.. tree.Tokens.Where(t => t.Category == TokenCategory.Content && t.Length > 0)];
         }
 
-        internal static Script? Parse(string text)
+        internal static Script? Parse(string text) => Parse(text, CrystalExpressions.Parse(text));
+
+        internal static Script? Parse(string text, ParseTree tree)
         {
-            var tree = CrystalExpressions.Parse(text);
             return tree.Root == null || tree.HasErrors() ? null : new(text, tree);
         }
 
@@ -464,8 +499,9 @@ internal sealed partial class PrintNullGuards
         {
             get
             {
+                // The statements can stand in brackets of their own.
                 var last = Root;
-                while (last.Term.Name == CrystalFormulaGrammar.StmtListRule) last = last.ChildNodes[^1];
+                while (Unwrap(last) is { Term.Name: CrystalFormulaGrammar.StmtListRule } list) last = list.ChildNodes[^1];
                 return last;
             }
         }
@@ -476,6 +512,10 @@ internal sealed partial class PrintNullGuards
             var (start, end) = Part(Value);
             return string.Concat(text[..start], before, text[start..end], after + text[end..]);
         }
+
+        /// <summary>The formula with other texts for these nodes.</summary>
+        internal string With(IEnumerable<(ParseTreeNode Node, string Text)> parts) => parts.Select(part => (Part(part.Node).Start, Part(part.Node).End, part.Text))
+            .OrderByDescending(part => part.Start).Aggregate(text, (result, part) => string.Concat(result[..part.Start], part.Text, result[part.End..]));
 
         // A node does not count the brackets around its first and its last part.
         private (int Start, int End) Part(ParseTreeNode node)

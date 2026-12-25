@@ -14,7 +14,7 @@ internal static class PrintSectionPageBreaks
     // the pinned converter already uses for the equivalent property on a group.
     // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
     internal static string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report) =>
-        RdlCulture.Convert(() => TranspileCondition(converter, formula == null ? null : PrintFieldNames.Text(report, formula), property, report)) is { } written
+        RdlCulture.Convert(() => TranspileCondition(converter, new PrintNullGuards(report).Condition(formula) is { } guarded ? PrintFieldNames.Text(report, guarded) : null, property, report)) is { } written
             ? QuotedText.Restore(written) : null;
 
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSectionFormula")]
