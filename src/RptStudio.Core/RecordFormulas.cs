@@ -46,6 +46,8 @@ internal sealed class FormulaInputs
     internal bool IgnoreTextCase { get; }
     internal SavedReportClock? Modification { get; }
     internal IReadOnlyDictionary<string, int> Types { get; }
+    // Each as table.column. The report engine calculates with them as whole numbers.
+    internal IReadOnlySet<string> WholeFields { get; }
     internal IReadOnlyDictionary<string, NativeParameterPrompt> Prompts { get; }
     internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null, IEnumerable<KeyValuePair<string, int>>? referenceTypes = null,
         SavedReportClock? modification = null, IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null)
@@ -54,6 +56,7 @@ internal sealed class FormulaInputs
         IgnoreTextCase = report.CaseInsensitiveStrings;
         Modification = modification;
         Prompts = prompts ?? new Dictionary<string, NativeParameterPrompt>();
+        WholeFields = Columns(report).Where(c => c.Type is "Byte" or "Int16" or "Int32" or "Int64").Select(c => c.Table + "." + c.Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (nulls != null)
             foreach (var field in nulls.Fields) types[field.Key] = field.Value;

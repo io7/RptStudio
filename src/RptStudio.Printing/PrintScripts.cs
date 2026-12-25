@@ -166,11 +166,11 @@ internal static partial class PrintScripts
             var fields = definition.Fields.OfType<FormulaField>().Where(f => scope.Formulas.ContainsKey(f.Name)).ToArray();
             var scripts = scope.Scripts.Where(s => s.Kind == "Formula field").ToLookup(s => s.Name, StringComparer.OrdinalIgnoreCase);
             // The formula engine evaluates the ones that the converter gets no expression of.
-            var unreadable = fields.Where(f => BasicFormulas.Unreadable(scope.Formulas[f.Name], scripts[f.Name].FirstOrDefault()?.ResultType)).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var unreadable = fields.Where(f => BasicFormulas.Unreadable(scope.Formulas[f.Name], scope, f.Name)).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var field in fields)
             {
                 var formula = scope.Formulas[field.Name];
-                var converted = BasicFormulas.ForConverter(new(field.FormulaText, formula.Basic), scripts[field.Name].FirstOrDefault()?.ResultType);
+                var converted = BasicFormulas.ForConverter(new(field.FormulaText, formula.Basic), scope, field.Name);
                 (field.FormulaText, field.Syntax) = (converted.Text, converted.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal);
                 if (!definition.ConvertDatabaseNulls && !formula.DefaultValuesForNulls && scope.Inputs?.Nulls is { } nulls)
                     PreserveNullGuard(field, nulls);
