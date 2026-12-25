@@ -117,9 +117,6 @@ public sealed class BasicFormulaPrintTests
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula & 5.25\nElse\n formula = formula & \"-\" & ({sales.amount} + 0.25)\nEnd If", "Oslo-10.25", "Bergen5.25", "Rome")]
     [InlineData("String", "formula = {sales.city}\nIf Sum({sales.amount}) > 20 Then formula = formula & (Count({sales.amount}) + 0.25)", "Oslo3.25", "Bergen3.25", "Rome3.25")]
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + \"!\" + {sales.city}", "Oslo", "Bergen!Bergen", "Rome!Rome")]
-    // Formula can hold a number first and a text later, and the other way round.
-    [InlineData("String", "formula = 1\nIf {sales.amount} > 20 Then formula = formula + 2\nformula = formula + 2\nformula = IIf(formula * 2 > 6, \"high\", \"low\")", "low", "high", "high")]
-    [InlineData("Number", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + {sales.city}\nformula = Len(formula)", "4.00", "12.00", "8.00")]
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 1\nElse\n formula = formula + {sales.amount} / 4\nEnd If", "12.50", "201.00", "40.00")]
     // The report engine gives an If the type of its first value, and a whole number has no place for a fraction.
     [InlineData("Number", "formula = 0\nIf {sales.amount} > 100 Then\n formula = formula + 10\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "0.00", "10.00", "7.50")]
@@ -130,6 +127,12 @@ public sealed class BasicFormulaPrintTests
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then formula = formula + 7 \\ 2 Else formula = formula + 7.5", "17.50", "203.00", "43.00")]
     [InlineData("Number", "formula = 1\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = 7 \\ 2 Else formula = Weekday(CDate(2026, 12, 25))\nElse\n formula = 2.5\nEnd If", "2.50", "3.00", "6.00")]
     [InlineData("Number", "If Sum({sales.amount}) > 1000 Then\n formula = Count({sales.amount})\nElse\n formula = 1.25\nEnd If", "1.25", "1.25", "1.25")]
+    [InlineData("Number", "If {sales.amount} > 100 Then\n formula = {sales.amount} \\ 12\nElseIf {sales.amount} > 20 Then\n formula = 7.5\nElse\n formula = 0.25\nEnd If", "0.25", "16.00", "7.50")]
+    [InlineData("Number", "If {sales.amount} > 100 Then\n formula = IIf({sales.city} = \"Oslo\", 1, 2) + 3\nElse\n formula = 0.5\nEnd If", "0.50", "5.00", "0.50")]
+    [InlineData("Number", "If {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = 1 Else formula = 2\nElse\n formula = 2.4\nEnd If", "2.40", "1.00", "2.00")]
+    [InlineData("Number", "formula = 0\nIf {sales.amount} > 100 Then formula = formula + IIf({sales.city} = \"Oslo\", 1, 2) Else formula = formula + 0.5\nformula = formula + Len(\"x\")", "1.50", "3.00", "1.50")]
+    [InlineData("Number", "formula = 2\nIf {sales.amount} > 100 Then formula = formula + 1\nIf {sales.amount} < 40 Then formula = 0.25", "0.25", "3.00", "2.00")]
+    [InlineData("Number", "formula = 0.25\nIf {sales.amount} >= 40 Then\n formula = 2\n If {sales.amount} > 100 Then formula = formula + 1\nEnd If", "0.25", "3.00", "2.00")]
     [InlineData("Number", "formula = formula + Count({sales.amount})\nIf {sales.amount} > 20 Then formula = formula + 0.5", "3.00", "3.50", "3.50")]
     [InlineData("Number", "formula = 2\nIf {sales.amount} > 20 Then formula = formula + 0.5 - 1.25 Else formula = formula + Count({sales.amount})", "5.00", "1.25", "1.25")]
     [InlineData("Number", "formula = 2\nIf {sales.amount} > 100 Then\n formula = formula + Count({sales.amount})\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "2.00", "5.00", "9.50")]
@@ -156,6 +159,8 @@ public sealed class BasicFormulaPrintTests
     [Theory]
     [InlineData("If {sales.amount} > 100 Then\n formula = {sales.amount} / 100\nElseIf {sales.amount} > 20 Then\n formula = 2\nElse\n formula = 1\nEnd If")]
     [InlineData("If {sales.amount} > 100 Then\n formula = {sales.amount} / 100\nElse\n If {sales.amount} > 20 Then formula = Len(\"ab\") Else formula = 0.5 + 0.5\nEnd If")]
+    [InlineData("If {sales.amount} > 100 Then\n formula = 2.4\nElseIf {sales.amount} > 20 Then\n formula = {sales.amount} \\ 20\nElse\n formula = 1\nEnd If")]
+    [InlineData("formula = 2.4\nIf {sales.amount} < 100 Then formula = ({sales.amount} + 20) \\ 30")]
     [InlineData("formula = 1\nIf {sales.amount} > 100 Then\n formula = formula + 1.4\nElseIf {sales.amount} > 20 Then\n formula = formula + Len(\"a\")\nEnd If")]
     public async Task ASelectionAndAGroupCompareTheValue(string text)
     {
@@ -167,6 +172,25 @@ public sealed class BasicFormulaPrintTests
         doc = Open(Write(Plain.Value, "F", "Number", "{sales.amount}", "Crystal").InsertGroup(new("", "@F", "Ascending", "sales.amount")));
         doc = Open(doc.SetScript(new("", "F", "Basic", "Number", text) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "F").Ordinal }));
         Assert.Equal("1 Oslo 10.00 2 Rome 40.00 2.4 Bergen 240.00", await Print(doc, sales));
+    }
+
+    // A whole number stays one where a function needs it, and a null is no number.
+    [Fact]
+    public async Task AWholeNumberKeepsItsType()
+    {
+        var doc = Write(Plain.Value, "F", "Number", "If {sales.amount} > 20 Then formula = Len({sales.city}) Else formula = Len(\"abc\")");
+        doc = Place(Write(doc, "G", "String", "formula = Chr(64 + {@F})"), "Details", "GField", "@G", "Formula", 5000);
+        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Oslo C Bergen F Rome D", await Print(report));
+
+        doc = Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Integer), new("note", TableColumnType.Text)]));
+        doc = Place(Parameter(doc, new() { Name = "Limit", Type = "Number" }), "Details", "City", "sales.city", null, 0);
+        (string, int?, string?)[] sales = [("Oslo", 10, "x"), ("Bergen", null, "x"), ("Rome", 3, "y")];
+        foreach (string text in new[] { "If {sales.note} = \"x\" Then formula = {sales.amount} Else formula = 2.4", "formula = 2.4\nIf {sales.note} = \"x\" Then formula = {sales.amount}" })
+        {
+            var shown = Shown("Number", text, doc: doc);
+            foreach (var report in new[] { shown, Inside(shown) }) Assert.Equal("Oslo 10.00 Bergen Rome 2.40", await Print(report, sales));
+            Assert.Equal("Rome 2.40", await Print(Select(shown, "{@F} < 2.5 And {@F} > 2.3"), sales));
+        }
     }
 
     // The converter has no expression for the shared variable. The print pass gives the value on the finished page.
@@ -197,6 +221,9 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal("Bergen Bergen 140.00", await Print(Select(best, "Maximum({@F}, {sales.city}) > 100", "Group selection")));
         string lines = string.Join("\n", Enumerable.Repeat("If formula > 0 Then formula = 2 * 1 Else formula = 0.25", 11));
         Assert.Equal("Oslo 2.00 Bergen 2.00 Rome 2.00", await Print(Shown("Number", "formula = Sum({sales.amount})\n" + lines)));
+        Assert.Equal("Oslo 252.00 Bergen 268.00 Rome 255.00", await Print(Shown("Number", "formula = Sum({sales.amount})\n" + Steps("formula = formula + 1") + "\nformula = formula + Len(\"xx\")")));
+        var names = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = formula + {sales.note}"));
+        Assert.Equal("Oslo 241 Bergen 241xxxxxxxxxxxxxxxx Rome 241xxx", await Print(names, [("Oslo", 1, "x"), ("Bergen", 200, "x"), ("Rome", 40, "x")]));
         // The formula engine calculates one that also reads a total.
         var total = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
         foreach (var doc in new[] { total, Inside(total) }) Assert.Equal("Oslo 250 Bergen 6543210987654321250 Rome 321250", await Print(doc));

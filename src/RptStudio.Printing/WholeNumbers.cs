@@ -1,7 +1,5 @@
 using Irony.Parsing;
 using Majorsilence.Crystal.Converter.Formula;
-using Majorsilence.Crystal.Model;
-using Majorsilence.Crystal.Model.Fields;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
@@ -10,7 +8,7 @@ namespace RptStudio.Printing;
 // there, and a comparison that of its left side, and each rounds a fraction on the other side: with b = 2.6,
 // "If {a} > 0 Then Length({s}) Else {b}" was 3, and "Length({s}) < {b}" compared with 3. The converter knows this of a number
 // that stands alone in an If. The formula engine calculates the others.
-internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
+internal sealed class WholeNumbers(ReportLayout layout)
 {
     // Measured. Beside a total, the parts of a date are whole too.
     private static readonly HashSet<string> Functions = new(StringComparer.OrdinalIgnoreCase)
@@ -23,8 +21,6 @@ internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
     private static readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase) { "Maximum", "Minimum", "Next", "NextValue", "Previous", "PreviousValue" };
 
     private readonly Dictionary<string, bool> whole = new(StringComparer.OrdinalIgnoreCase), withoutFraction = new(StringComparer.OrdinalIgnoreCase);
-
-    private readonly HashSet<string> columns = report.Fields.OfType<DatabaseField>().Where(f => f.DataType is "Int16" or "Int32").Select(f => f.TableName + "." + f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether the report engine has a whole number for {@formula} or {#running total}. A formula that would round there
     /// goes to the formula engine, and its value keeps the fraction.</summary>
@@ -94,7 +90,7 @@ internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
     {
         node = PrintNullGuards.Unwrap(node);
         var children = node.ChildNodes;
-        if (PrintNullGuards.Reference(node) is { } name) return Has(name) || name[0] is not ('@' or '#' or '?') && columns.Contains(name);
+        if (PrintNullGuards.Reference(node) is { } name) return Has(name) || layout.Inputs?.WholeFields.Contains(name) == true;
         if (Values(node) is { Count: > 0 } values) return TakesWhole(node, values);
         return node.Term.Name switch
         {
