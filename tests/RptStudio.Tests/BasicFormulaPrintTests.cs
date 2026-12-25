@@ -86,6 +86,7 @@ public sealed class BasicFormulaPrintTests
     [InlineData("String", "Dim s As String ' a text\ns = {sales.city} & _\n \"!\"\nIf {sales.amount} > 20 Then s = s & \"b\"\nformula = s", "Oslo!", "Bergen!b", "Rome!b")]
     [InlineData("Number", "Dim x As Number : x = 3 : formula = x + 1", "4.00", "4.00", "4.00")]
     [InlineData("Number", "If {sales.city} In Array(\"Oslo\", \"Rome\") Then formula = 100 * {sales.amount} / Sum({sales.amount}) Else formula = 1", "4.00", "1.00", "16.00")]
+    [InlineData("Number", "If {sales.amount} In Array(10, 200) Then formula = {sales.amount} \\ 5 Else formula = 2.4", "2.00", "40.00", "2.40")]
     [InlineData("Number", "WhilePrintingRecords ' counts\nShared n As Number\nn = n + _\n 1\nformula = n", "1.00", "2.00", "3.00")]
     public async Task AFormulaPrintsItsValue(string type, string text, string oslo, string bergen, string rome)
     {
@@ -212,13 +213,35 @@ public sealed class BasicFormulaPrintTests
         }
     }
 
-    // The report engine finds Round only with a whole number of decimals.
+    // The report engine finds these functions only with a whole number.
     [Fact]
     public async Task AFractionCanBeAWholeArgument()
     {
+        var rounds = Write(Plain.Value, "F", "Number", "If {sales.amount} > 20 Then\n formula = 1\nElse\n formula = 0\nEnd If ' ignores case");
+        rounds = Place(Write(rounds, "G", "String", "CStr(InStr(\"abcABC\", \"C\", {@F}), 0) + \" \" + CStr(Round(234.5678, {@F} - 2), 0)", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
+        foreach (var report in new[] { rounds, Inside(rounds) }) Assert.Equal("Oslo 6 200 Bergen 3 230 Rome 3 230", await Print(report));
+        // A main report is rewritten twice.
+        string once = PrintTimeFunctions.Expression("=InStrRev(\"a, a\", \"a\", Fields!F.Value, 0) & Chr(InStr(\"b\", \"b\", Fields!F.Value)) & Space(Fields!F.Value)");
+        Assert.Equal("=InStrRev(\"a, a\", \"a\", RptStudio.Printing.PrintText.Whole(Fields!F.Value), 0) & Chr(RptStudio.Printing.PrintText.Whole(RptStudio.Printing.PrintText.InStr(\"b\", \"b\", Fields!F.Value))) & Space(RptStudio.Printing.PrintText.Whole(Fields!F.Value))", once);
+        Assert.Equal(once, PrintTimeFunctions.Expression(once));
+        // The formula engine applies a selection with a fraction there. It cuts the decimals off.
+        (string, int?, string?)[] sales = [("Oslo", 123, "x"), ("Bergen", 180, "x"), ("Rome", 200, "x")];
+        Assert.Equal("Oslo Bergen", await Print(Select(Plain.Value, "Len(Space({sales.amount} / 100)) = 1"), sales));
+        Assert.Equal("Oslo", await Print(Select(Plain.Value, "Round({sales.amount}, {sales.amount} / -123) = 120"), sales));
         var doc = Write(Plain.Value, "F", "Number", "If {sales.amount} > 20 Then\n formula = 2\nElse\n formula = 1\nEnd If\nIf {sales.amount} > 100 Then formula = formula + 1");
         doc = Place(Write(doc, "G", "String", "CStr(Round(2.34567, {@F}), 5) + Space({@F}) + Chr(64 + {@F}) + WeekdayName({@F})", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
         foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Oslo 2.30000 ASunday Bergen 2.34600 CTuesday Rome 2.35000 BMonday", await Print(report));
+    }
+
+    // The formula engine has no NumericText. The report engine then applies the selection, or a warning names the formula.
+    [Fact]
+    public async Task ASelectionCanCallWhatOnlyTheReportEngineHas()
+    {
+        (string, int?, string?)[] sales = [("Oslo", 10, "42"), ("Bergen", 200, "x"), ("Rome", 40, "7")];
+        foreach (string text in new[] { "Dim n As Number\nn = {sales.amount}\nformula = n", "If {sales.amount} > 0 Then\n If {sales.city} > \"A\" Then formula = {sales.amount}\nEnd If" })
+            Assert.Equal("Oslo 10.00 Rome 40.00", await Print(Select(Shown("Number", text), "{@F} > 0 And NumericText({sales.note})"), sales));
+        string steps = string.Concat(Enumerable.Range(1, 16).Select(i => $"\nIf {{sales.amount}} > {i} Then formula = \"x\" & formula"));
+        Assert.Equal("Oslo Bergen Rome", await Print(Shown("String", "If NumericText({sales.note}) Then formula = \"Y\" Else formula = \"N\"" + steps), sales, "@F: print preview cannot read this formula in Basic syntax. Its field is empty."));
     }
 
     // The last statement reads the null also where an If gave another value before it.
@@ -233,6 +256,8 @@ public sealed class BasicFormulaPrintTests
             foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Oslo small Bergen Rome big", await Print(report, sales));
             Assert.Equal("Bergen", await Print(Select(doc, "IsNull({@F})"), sales));
         }
+        var asked = Shown("Number", "formula = 0\nIf {sales.city} = \"Oslo\" Then formula = 1\nformula = IIf(IsNull({sales.amount}), 0, {sales.amount})");
+        foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 10.00 Bergen 0.00 Rome 40.00", await Print(report, sales));
     }
 
     // The converter has no expression for the shared variable. The print pass gives the value on the finished page.
