@@ -350,13 +350,14 @@ internal static class PrintConditionalFormats
 
         internal string HoldSuppress(string rdl)
         {
-            if (!StyleTokens.Any(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal))) return rdl;
+            var rules = StyleTokens.Where(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal)).ToArray();
+            if (rules.Length == 0) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
             // The rule names the group of each total but that of the whole report.
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
-                if (StyleTokens.TryGetValue(color.Value, out var target) && target.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any())
-                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", color.Value), "=" + PrintTopN.OverAllRecords(rule, "DataSet1")));
+                foreach (var (token, target) in rules.Where(r => color.Value.Contains(r.Key, StringComparison.Ordinal)))
+                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", token), "=" + PrintTopN.OverAllRecords(target.SuppressedExpression!, "DataSet1")));
             return doc.ToString(SaveOptions.DisableFormatting);
         }
 
