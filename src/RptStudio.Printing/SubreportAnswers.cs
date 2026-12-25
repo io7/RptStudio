@@ -156,11 +156,9 @@ internal static class SubreportAnswers
         string? selection = PrintScripts.RecordSelection(layout);
         if (string.IsNullOrWhiteSpace(selection)) return _ => true;
         var parameters = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-        // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value. HasValue of a link is also true when its field
-        // is empty, so without a value both answers count.
-        IEnumerable<(string Field, string Parameter)> Links(bool empty) =>
-            PrintSubreportParameters.LinkFields(PrintParameters.FoldOptional(selection, parameters, name => empty || answers.GetValueOrDefault(name) != null), parameters.Keys);
-        var links = Links(false).Intersect(Links(true)).Where(l => l.Field[0] != '@')
+        // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value.
+        selection = PrintParameters.FoldOptional(selection, parameters, name => answers.GetValueOrDefault(name) != null);
+        var links = PrintSubreportParameters.LinkFields(selection, parameters.Keys).Where(l => l.Field[0] != '@')
             .Select(l => (Column: PrintData.FindColumn(table, l.Field), Value: answers.GetValueOrDefault(l.Parameter)))
             .Where(l => l.Column != null && l.Value != null).ToArray();
         return row => links.All(link => row.IsNull(link.Column!) || !Differ(row[link.Column!], link.Value!));
