@@ -359,16 +359,16 @@ internal static class PrintConditionalFormats
             if (rules.Length == 0) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
-            var groups = doc.Descendants(ns + "Grouping").Select(g => (string?)g.Attribute("Name")).ToHashSet();
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
                 foreach (var (token, target) in rules.Where(r => color.Value.Contains(r.Key, StringComparison.Ordinal)))
                 {
-                    // The rule names the group of each total but that of the whole report. The engine takes no group in a page header or
-                    // footer, or one that a fixed subreport has cut away.
+                    // The rule names the group of each total but that of the whole report. The engine knows a group only in the table that
+                    // has it, so not in a page section, and not in a report header, which has a table of its own.
                     string rule = target.SuppressedExpression!;
-                    bool page = color.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter");
+                    var groups = color.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter") ? []
+                        : color.Ancestors(ns + "Table").Descendants(ns + "Grouping").Select(g => (string?)g.Attribute("Name")).ToHashSet();
                     foreach (var (_, end, second, group) in PrintTopN.Calls(rule).Reverse())
-                        if (group != null && PrintSummaryGroups.GroupName().IsMatch(group) && (page || !groups.Contains(group))) rule = rule[..(second - 1)] + rule[(end - 1)..];
+                        if (group != null && PrintSummaryGroups.GroupName().IsMatch(group) && !groups.Contains(group)) rule = rule[..(second - 1)] + rule[(end - 1)..];
                     color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", token), "=" + PrintTopN.OverAllRecords(rule, "DataSet1")));
                 }
             return doc.ToString(SaveOptions.DisableFormatting);

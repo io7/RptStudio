@@ -203,17 +203,20 @@ public sealed class GroupTotalsPrintTests
         Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
     }
 
-    // The print engine takes no group in a page footer.
-    [Fact]
-    public async Task ARuleInAPageFooterThatNamesAGroupDoesNotStopThePrint()
+    // The print engine takes no group in these sections, so the rule reads the report there.
+    [Theory]
+    [InlineData("Page footer")]
+    [InlineData("Report header")]
+    public async Task ARuleThatNamesAGroupPrintsWhereTheEngineHasNone(string section)
     {
-        var doc = ReportDocument.Open(Whole(Summaries(), "Page footer", "Sum({ledger.amount})"));
-        var field = doc.Layout.Sections.Single(s => s.Name == "Page footer").Objects.Last();
-        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) > 1000"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
-        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00 135.0", await Text(Selected(report)));
+        string Expected(string rows) => section == "Report header" ? "135.0 " + rows : rows + " 135.0";
+        var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == section).Objects.Last();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) < 100"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal(Expected("North 2 25.00 3 40.00 South 4 50.00"), await Text(Selected(report)));
         // The rule finds a named group in another way.
         report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("North", "Equal", "North")));
-        Assert.Equal("North 1 10.00 2 25.00 3 40.00 The rest 4 50.00 5 3.00 6 7.00 135.0", await Text(report));
+        Assert.Equal(Expected("North 1 10.00 2 25.00 3 40.00 The rest 4 50.00 5 3.00 6 7.00"), await Text(report));
     }
 
     // The total of a group is 75 in North and 53 in South, and the report has 135.
