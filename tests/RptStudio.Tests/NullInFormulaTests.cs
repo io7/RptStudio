@@ -282,6 +282,9 @@ public sealed class NullInFormulaTests
     [InlineData("Not ({Crew.Units} > 5)", "K0 K1")]
     [InlineData("{Crew.Key} <> \"\" And {Crew.Units} < 5", "K0 K1")]
     [InlineData("IsNull({Crew.Units}) Or {Crew.Units} < 5", "K0")]
+    [InlineData("Next({Crew.Name}) = \"\" And 0 < Length({Crew.Key})", "K0 K1 K2")]
+    [InlineData("Previous({Crew.Name}) = \"\" And Sqr(4) = 2", "K0 K1 K2")]
+    [InlineData("Next({Crew.Name}) <> \"\" And 0 < Length({Crew.Key})", "K0 K2")]
     public async Task ASuppressionThatReadsANullShowsTheSection(string condition, string expected)
     {
         var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
@@ -332,6 +335,8 @@ public sealed class NullInFormulaTests
     [InlineData("ToText(IIf(\"\" <> {@Other}, 0, Sum({Crew.Low})), 2)", "0.00 |  | 0.00")]
     [InlineData("If {@Other} = \"\" Or {@Other}[1] = \"A\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "8.00 |  | -")]
     [InlineData("If IsNull({@Other}) Or {@Other} = \"\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "- | 8.00 | -")]
+    [InlineData("If {@Other} = // no name\n\"\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "- |  | -")]
+    [InlineData("ToText(Sum({Crew.Low}), 2) & ' {v.1} = \"\"'", "8.00 {v.1} = \"\" | 8.00 {v.1} = \"\" | 8.00 {v.1} = \"\"")]
     [InlineData("If Not IsNull({@Other}) And ({@Other}) <> \"\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "8.00 | - | 8.00")]
     [InlineData("ToText(IIf({Crew.Name} = \"\", Sum({Crew.Low}), 0), 2)", "0.00 | 8.00 | 0.00")]
     public async Task ANullOfAnotherFormulaIsNoEmptyText(string formula, string expected) => Assert.Equal(expected,
