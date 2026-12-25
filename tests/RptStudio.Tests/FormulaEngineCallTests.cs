@@ -135,6 +135,7 @@ public sealed class FormulaEngineCallTests
     [Theory]
     [InlineData("formula = NextValue({Crew.Units})", "2.00 | 4.00 | ")]
     [InlineData("formula = PreviousValue({Crew.Units})", " | 1.00 | 2.00")]
+    [InlineData("formula = Sqr(NextValue( _\n{Crew.Units}) * 2)", "2.00 | 2.83 | ")]
     [InlineData("formula = Sqr(NextValue({Crew.Units}) * NextValue({Crew.Units}))", "2.00 | 4.00 | ")]
     public async Task ABasicFormulaReadsTheRecordBesideIt(string formula, string expected) =>
         Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
@@ -267,6 +268,30 @@ public sealed class FormulaEngineCallTests
         rows[1]["Crew.Units"] = null;
         var doc = Select(Parameter(New, new() { Name = "Top", Type = "Number" }), condition);
         Assert.Equal(expected.Split(' '), (await PrintAsync(doc, new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = answer }, rows)).Text.Split('\n'));
+    }
+
+    // The report engine has a whole number for Day, and lets every record through where the parameter has no answer.
+    [Theory]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", null, "K0 K1 K2")]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", 2, "K1")]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) In {?Top} To 4", 2, "K1 K2")]
+    public async Task ASelectionComparesAPartOfADateWithAParameter(string condition, int? answer, string expected)
+    {
+        var doc = Select(Parameter(New, new() { Name = "Top", Type = "Number", Optional = true }), condition);
+        var answers = new Dictionary<string, object?> { ["One"] = "", ["List"] = new[] { "" }, ["Range"] = new { lower = "", upper = "" }, ["Mix"] = new[] { "" } };
+        if (answer != null) answers["Top"] = answer;
+        Assert.Equal(expected.Split(' '), (await PrintAsync(doc, answers, Rows().Take(3))).Text.Split('\n'));
+    }
+
+    // The parameter of a link can have a fraction.
+    [Theory]
+    [InlineData("Count({Crew.Key}) >= {?Top}", 3.4, "0.00 | 0.00 | 0.00")]
+    [InlineData("Count({Crew.Key}) = {?Top}", 3.0, "1.00 | 1.00 | 1.00")]
+    public async Task ACountIsComparedWithAParameter(string condition, double answer, string expected)
+    {
+        var doc = Formula(Parameter(New, new() { Name = "Top", Type = "Number" }), "Number", $"If {condition} Then 1 Else 0");
+        var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = answer };
+        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(doc, answers, Rows().Take(3))).Text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
     }
 
     // A Global variable that a formula sets before it reads it is its own. One that it reads first counts on from the last record.

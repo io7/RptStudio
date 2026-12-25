@@ -206,10 +206,12 @@ internal static partial class ReportEngineFormulas
     [GeneratedRegex(@"\b(?:and|or)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AndOr();
 
-    // Beside = or <>, the parameter of a link has the key of the parent, and a whole number there is one here. A call for each record of
-    // each parent takes long.
-    [GeneratedRegex(@"(?<=(?:=|<>)\s*)\{\?Pm-[^{}]+\}(?!\s*[-+*/\\^%&\[])", RegexOptions.CultureInvariant)]
-    private static partial Regex LinkedKey();
+    /// <summary>The same for a record selection. A parameter beside a whole number, as in Year({date}) = {?Year}, is a whole number there. A call
+    /// takes long for each record of each parent, and selects none for a parameter without an answer.</summary>
+    internal static bool KnowsSelection(string selection, WholeNumbers numbers) => Knows(new(LoneParameter().Replace(selection, "0")), numbers);
+
+    [GeneratedRegex(@"(?<=(?:[=<>]|\b(?:in|to)\b)[\s(]*)\{\?[^{}]+\}(?!\s*[-+*/\\^%&\[])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LoneParameter();
 
     // Whether the report engine has every function and word of the formula.
     private static bool Known(ReportFormula formula, bool steps)
@@ -245,7 +247,7 @@ internal static partial class ReportEngineFormulas
     private static bool RoundsComparison(string text, bool basic, WholeNumbers formulas)
     {
         bool rounds = false;
-        string numbers = FormulaCalls.Replace(LinkedKey().Replace(text, "0"), basic, call =>
+        string numbers = FormulaCalls.Replace(text, basic, call =>
         {
             if (Joining.Contains(call.Name)) return null;
             rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic, formulas));

@@ -105,6 +105,8 @@ internal static partial class PrintEngineCalls
 
         string Add(string source, int kind, bool column = false)
         {
+            // Basic can go on to the next line in a call.
+            if (formula.Basic) source = FormulaCalls.WithoutComments(source, basic: true);
             int at = read.FindIndex(r => r.Text.Equals(source, StringComparison.OrdinalIgnoreCase));
             if (at < 0) { at = read.Count; read.Add((source, kind, column)); }
             return "{v." + at.ToString(CultureInfo.InvariantCulture) + "}";

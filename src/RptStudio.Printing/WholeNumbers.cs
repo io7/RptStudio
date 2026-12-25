@@ -4,8 +4,8 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-// The report engine has a whole number for some functions and a decimal for the rest, also for a whole-number column. An If gets the type of its first value
-// there, and a comparison that of its left side, and each rounds a fraction on the other side: with b = 2.6,
+// The report engine has a whole number for some functions and a decimal for the rest, also for a whole-number column. An If gets the
+// type of its first value there, and a comparison that of its left side, and each rounds a fraction on the other side: with b = 2.6,
 // "If {a} > 0 Then Length({s}) Else {b}" was 3, and "Length({s}) < {b}" compared with 3. The converter knows this of a number
 // that stands alone in an If. The formula engine calculates the others.
 internal sealed class WholeNumbers(ReportLayout layout)
