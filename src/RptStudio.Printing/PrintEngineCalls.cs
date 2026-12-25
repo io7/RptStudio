@@ -119,9 +119,9 @@ internal static class PrintEngineCalls
             if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase)) complete = false;
             if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
             {
-                // The print takes this out of the text of a selection once it has the answers. A call has the answer as a value.
-                if (selects || FormulaCalls.Field(call.Arguments[0]) is not ['?', .. var answer] || inputs.Prompts.GetValueOrDefault(answer) is not { Multiple: false, Range: false }) complete = false;
-                else return $"(Not IsNull({Add(call.Arguments[0].Trim(), Kind("?" + answer))}))";
+                // The print writes True or False here once it has the answers, and takes the part out of the text of a selection.
+                if (selects) complete = false;
+                else return Add(call.Text, 3);
             }
             bool number = Numbers.Contains(call.Name);
             if (!number && !Read.Contains(call.Name) || FormulaCalls.Field(call.Arguments[0]) is not { } field || field.StartsWith('?'))

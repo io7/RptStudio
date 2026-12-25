@@ -119,14 +119,8 @@ internal sealed partial class PrintNullGuards
         }
     }
 
-    /// <summary>Whether a reset is {field} <> Previous({field}), or some of these with Or.</summary>
-    internal static bool ChangesOfFields(string text) => OrWord().Split(text).All(FieldChange().IsMatch);
-
-    [GeneratedRegex(@"\bor\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex OrWord();
-
-    [GeneratedRegex(@"^\s*\(?\s*(?:(\{[^{}]+\})\s*<>\s*Previous\s*\(\s*\1\s*\)|Previous\s*\(\s*(\{[^{}]+\})\s*\)\s*<>\s*\2)\s*\)?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex FieldChange();
+    /// <summary>Whether a formula reads the record before or after its own.</summary>
+    internal static bool ReadsNeighbor(string text) => NeighborCall().IsMatch(FormulaCalls.Words(text, basic: false));
 
     [GeneratedRegex(@"\b(?:Next|Previous)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NeighborCall();
@@ -251,7 +245,7 @@ internal sealed partial class PrintNullGuards
         _ => Column(name, columns)
     };
 
-    private static bool Column(string name, HashSet<string> columns) =>
+    internal static bool Column(string name, HashSet<string> columns) =>
         columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..]);
 
     // IsNull of a formula calculates it once more, and so on through each formula that it reads. Test what it reads instead.
@@ -286,7 +280,7 @@ internal sealed partial class PrintNullGuards
                 var values = choices.Skip(1).Select(value => Reaches(script, value, after)).ToArray();
                 string? chosen = values.All(value => value == null) ? null
                     : Number(choices[0]) is { } fixedOne ? values.ElementAtOrDefault(fixedOne - 1)
-                    : $"(Select ({script.Text(choices[0])}) {string.Concat(values.Select((value, i) => $"Case {i + 1}: {value ?? "False"} "))}Default: False)";
+                    : $"(Select Truncate({script.Text(choices[0])}) {string.Concat(values.Select((value, i) => $"Case {i + 1}: {value ?? "False"} "))}Default: False)";
                 return Either(Reaches(script, choices[0], known), chosen);
             }
             case CrystalFormulaGrammar.IfExprRule:
@@ -404,7 +398,7 @@ internal sealed partial class PrintNullGuards
             if (Reference(node) is { } name)
             {
                 facts.Add(name);
-                if (name[0] == '@' && !report.ConvertOtherNulls && Named(name) is { } formula) facts.UnionWith(converter ? formula.Tested : formula.Always);
+                if (name[0] == '@' && !asking && !report.ConvertOtherNulls && Named(name) is { } formula) facts.UnionWith(converter ? formula.Tested : formula.Always);
             }
             else if (node.Term.Name is CrystalFormulaGrammar.IfExprRule or CrystalFormulaGrammar.SelectExprRule) Add(children[0], null);
             else if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule && children[0].FindTokenAndGetText() is { } called && ReadNoValue.Contains(called))
@@ -412,7 +406,7 @@ internal sealed partial class PrintNullGuards
                 if (outcome == false && called.Equals("IsNull", StringComparison.OrdinalIgnoreCase) && children.Count == 2 && Reference(Argument(children[1])) is { } tested)
                 {
                     facts.Add(tested);
-                    if (tested[0] == '@' && !report.ConvertOtherNulls && Named(tested) is { } formula) facts.UnionWith(formula.Always);
+                    if (tested[0] == '@' && !asking && !report.ConvertOtherNulls && Named(tested) is { } formula) facts.UnionWith(formula.Always);
                 }
             }
             else if (!converter && node.Term.Name == CrystalFormulaGrammar.FuncCallRule && Lazy(children) is { } arguments) Add(arguments[0], null);

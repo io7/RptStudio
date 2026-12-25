@@ -189,7 +189,7 @@ internal static partial class PrintScripts
                 kept.Text.Trim() == definition.RecordSelectionFormula?.Trim())
                 ? "" : definition.RecordSelectionFormula ?? "";
             string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.Condition(text) : text;
-            var numbers = new WholeNumbers(scope.Formulas);
+            var numbers = new WholeNumbers(scope, definition);
             string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition &&
                 (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition))
                 ? PrintEngineCalls.Write(condition, "Boolean", scope) : null;

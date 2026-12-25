@@ -224,9 +224,10 @@ public sealed class NullInFormulaTests
     [InlineData("Local NumberVar x := {Crew.Units}; x")]
     [InlineData("If {Crew.Name} StartsWith \"A\" Then 10 Else 0")]
     [InlineData("{Crew.Units} % 50")]
-    public async Task ASelectionAsksEachFormulaForItsNull(string formula)
+    [InlineData("Formula = {Crew.Units}\nFormula = Formula * 1\nIf {Crew.Units} > 0 Then Formula = 8 Else Formula = 1", "Basic")]
+    public async Task ASelectionAsksEachFormulaForItsNull(string formula, string syntax = "Crystal")
     {
-        var doc = Select(Open(New.SetScript(new("", "F", "Crystal", "Number", formula))), "{@F} > 5 Or {Crew.Low} = 4");
+        var doc = Select(Open(New.SetScript(new("", "F", syntax, "Number", formula))), "{@F} > 5 Or {Crew.Low} = 4");
         Assert.Equal(["K0", "K1"], (await PrintAsync(doc, rows: Some)).Text.Split('\n'));
         Assert.Equal(["K0", "K1"], (await Inside(doc)).Split('\n'));
     }
@@ -237,6 +238,7 @@ public sealed class NullInFormulaTests
     [InlineData("Choose(1, {Crew.Name}, \"kept\") <> \"drop\"", "K0 K2")]
     [InlineData("Choose(2, {Crew.Name}, \"kept\") <> \"drop\" Or {Crew.Low} = 9", "K0 K1 K2")]
     [InlineData("Choose(1, {Crew.Name}, \"kept\") <> \"drop\" Or {Crew.Low} = 4", "K0 K1 K2")]
+    [InlineData("Choose({Crew.Low} / 3, {Crew.Units}, 7) > Sqr(4) Or {Crew.Key} = \"K1\"", "K0 K1")]
     public async Task ASelectionReadsWhatChooseReturns(string selection, string expected) =>
         Assert.Equal(expected.Split(' '), (await PrintAsync(Select(New, selection), rows: Some)).Text.Split('\n'));
 
@@ -244,6 +246,7 @@ public sealed class NullInFormulaTests
     [Theory]
     [InlineData("CCur({@F}) > 0")]
     [InlineData("CCur({@F}) > 0 Or {Crew.Low} = 9")]
+    [InlineData("CCur({@F}) > 0 And ({Crew.Units} > 5 Or {Crew.Low} = 4)")]
     public async Task ASelectionTakesTheValueThatARecordBrings(string selection)
     {
         var doc = Select(Open(New.SetScript(new("", "F", "Crystal", "Number", "{Crew.Units}"))), selection);

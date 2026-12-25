@@ -244,7 +244,7 @@ internal static partial class ReportEngineFormulas
             if (Joining.Contains(call.Name)) return null;
             rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic, formulas));
             return Whole.Contains(call.Name) ? "0" : "{}";
-        }, field => field[1..^1].Trim() is ['@', .. var name] && formulas.Has(name) ? "0" : null, word => Whole.Contains(word) ? "0" : null);
+        }, field => field[1..^1].Trim() is var name && (formulas.Has(name) || name.StartsWith("?Pm-", StringComparison.Ordinal)) ? "0" : null, word => Whole.Contains(word) ? "0" : null);
         return rounds || WholeCompared().IsMatch(FormulaCalls.Words(numbers, basic));
     }
 

@@ -1,5 +1,7 @@
 using Irony.Parsing;
 using Majorsilence.Crystal.Converter.Formula;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
@@ -7,8 +9,8 @@ namespace RptStudio.Printing;
 // The report engine has a whole number for some functions and a decimal for the rest. An If gets the type of its first value
 // there, and a comparison that of its left side, and each rounds a fraction on the other side: with b = 2.6,
 // "If {a} > 0 Then Length({s}) Else {b}" was 3, and "Length({s}) < {b}" compared with 3. The converter knows this of a number
-// that stands alone. The formula engine calculates the others.
-internal sealed class WholeNumbers(IReadOnlyDictionary<string, ReportFormula> formulas)
+// that stands alone in an If. The formula engine calculates the others.
+internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
 {
     // Measured. Beside a total, the parts of a date are whole too.
     private static readonly HashSet<string> Functions = new(StringComparer.OrdinalIgnoreCase)
@@ -17,15 +19,25 @@ internal sealed class WholeNumbers(IReadOnlyDictionary<string, ReportFormula> fo
         "PageNumber", "RecordNumber", "Second", "TotalPageCount", "WeekDay", "Year"
     };
 
-    private readonly Dictionary<string, bool> known = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, bool> whole = new(StringComparer.OrdinalIgnoreCase), withoutFraction = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Whether the report engine has a whole number for a formula with this name.</summary>
-    internal bool Has(string name)
+    private readonly HashSet<string> columns = report.Fields.OfType<DatabaseField>().Where(f => f.DataType is "Int16" or "Int32").Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether the report engine has a whole number for {@formula} or {#running total}. A formula that would round there
+    /// goes to the formula engine, and its value keeps the fraction.</summary>
+    internal bool Has(string name) => name switch
     {
-        if (known.TryGetValue(name, out bool whole)) return whole;
-        // A formula that reads itself is none.
+        ['@', .. var formula] => Ask(whole, formula, root => IsWhole(root) && !Rounds(root)),
+        ['#', .. var total] => layout.RunningTotals.Any(t => t.Name.Equals(total, StringComparison.OrdinalIgnoreCase) && t.Function is "Count" or "DistinctCount"),
+        _ => false
+    };
+
+    private bool Ask(Dictionary<string, bool> known, string name, Func<ParseTreeNode, bool> test)
+    {
+        if (known.TryGetValue(name, out bool answer)) return answer;
+        // A formula that reads itself has no answer.
         known[name] = false;
-        return known[name] = formulas.TryGetValue(name, out var formula) && Parse(formula) is { } root && IsWhole(root);
+        return known[name] = layout.Formulas.TryGetValue(name, out var formula) && Parse(formula) is { } root && test(root);
     }
 
     /// <summary>Whether an If, IIf, Switch, Choose or Select rounds a value because its first one is whole.</summary>
@@ -39,8 +51,14 @@ internal sealed class WholeNumbers(IReadOnlyDictionary<string, ReportFormula> fo
     {
         node = PrintNullGuards.Unwrap(node);
         var values = Values(node);
-        return values.Count > 1 && IsWhole(values[0]) && !IsNumber(values[0]) && !values.All(HasNoFraction) || node.ChildNodes.Any(Rounds);
+        return values.Count > 1 && TakesWhole(node, values) && !values.All(HasNoFraction) || node.ChildNodes.Any(Rounds);
     }
+
+    // Whether the first value makes the choice whole. The converter gives a number that stands alone the type of the others, but not in Choose.
+    private bool TakesWhole(ParseTreeNode node, List<ParseTreeNode> values) =>
+        IsWhole(values[0]) && (!IsNumber(values[0]) || node.Term.Name == CrystalFormulaGrammar.FuncCallRule && IsChoose(node) || values.All(HasNoFraction));
+
+    private static bool IsChoose(ParseTreeNode node) => "Choose".Equals(node.ChildNodes[0].FindTokenAndGetText(), StringComparison.OrdinalIgnoreCase);
 
     // The values that a choice can give. An Else If is a value with values of its own.
     private static List<ParseTreeNode> Values(ParseTreeNode node)
@@ -66,8 +84,8 @@ internal sealed class WholeNumbers(IReadOnlyDictionary<string, ReportFormula> fo
     {
         node = PrintNullGuards.Unwrap(node);
         var children = node.ChildNodes;
-        if (PrintNullGuards.Reference(node) is { } name) return name[0] == '@' && Has(name[1..]);
-        if (Values(node) is { Count: > 0 } values) return IsWhole(values[0]) && (!IsNumber(values[0]) || values.All(HasNoFraction));
+        if (PrintNullGuards.Reference(node) is { } name) return Has(name) || name[0] is not ('@' or '#' or '?') && PrintNullGuards.Column(name, columns);
+        if (Values(node) is { Count: > 0 } values) return TakesWhole(node, values);
         return node.Term.Name switch
         {
             CrystalFormulaGrammar.NumberTerm => !node.Token.Text.Contains('.'),
@@ -86,6 +104,8 @@ internal sealed class WholeNumbers(IReadOnlyDictionary<string, ReportFormula> fo
     private bool HasNoFraction(ParseTreeNode node)
     {
         node = PrintNullGuards.Unwrap(node);
+        if (PrintNullGuards.Reference(node) is { } name) return name[0] == '@' ? Ask(withoutFraction, name[1..], HasNoFraction) : IsWhole(node);
+        if (node.Term.Name == CrystalFormulaGrammar.StmtListRule) return HasNoFraction(node.ChildNodes[^1]);
         return Values(node) is { Count: > 0 } values ? values.All(HasNoFraction)
             : PrintNullGuards.Operator(node) is "*" or "-" or "+" ? node.ChildNodes.Where(child => child.Token?.Terminal is not KeyTerm).All(HasNoFraction)
             : IsWhole(node);

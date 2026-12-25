@@ -128,7 +128,7 @@ public sealed class FormulaEngineCallTests
     }
 
     // The report engine gives a choice the type of its first value, and a comparison the type of its left side. Units is 0.4, 2.4 and 3,
-    // and the formula Two has a whole number.
+    // the formula Two and the running total Rows have a whole number, and Mixed only for the last record.
     [Theory]
     [InlineData("If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {Crew.Units}", "0.40 | 2.40 | 2.00")]
     [InlineData("If {Crew.Key} = \"K2\" Then Count({Crew.Key}) Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
@@ -139,13 +139,21 @@ public sealed class FormulaEngineCallTests
     [InlineData("Switch({Crew.Key} = \"K2\", 1 + 1, True, {Crew.Units})", "0.40 | 2.40 | 2.00")]
     [InlineData("Select {Crew.Key} Case \"K2\": Asc(\"A\") Default: {Crew.Units}", "0.40 | 2.40 | 65.00")]
     [InlineData("If {Crew.Key} = \"K2\" Then {@Two} Else {Crew.Units}", "0.40 | 2.40 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then Count({Crew.Key}) Else {@Mixed}", "0.40 | 2.40 | 3.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then {#Rows} Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
+    [InlineData("Choose(2, 1, {Crew.Units}) + 1", "1.40 | 3.40 | 4.00")]
     [InlineData("If {@Two} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If {#Rows} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
+    [InlineData("WhilePrintingRecords; If 2 < {@Mixed} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("If {@Two} < {Crew.Units} And Count({Crew.Key}) > 0 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
     public async Task AFractionBesideAWholeNumberStays(string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();
         foreach (var (row, units) in rows.Zip([0.4, 2.4, 3.0])) row["Crew.Units"] = units;
-        Assert.Equal(expected, await Values(Formula(Open(New.SetScript(new("", "Two", "Crystal", "Number", "Length({Crew.Key})"))), "Number", formula), rows));
+        var doc = Open(New.SetScript(new("", "Two", "Crystal", "Number", "Length({Crew.Key})")));
+        doc = Open(doc.SetScript(new("", "Mixed", "Crystal", "Number", "If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {Crew.Units}")));
+        doc = Open(doc.InsertRunningTotal(new("", "Rows", "Crew.Key", "Count")));
+        Assert.Equal(expected, await Values(Formula(doc, "Number", formula), rows));
     }
 
     // Units is null in the second record and ends the formula there, also where the answer decides the rest.
