@@ -502,7 +502,7 @@ public sealed class FormatFormulaTests
         doc = Place(Place(doc, "Details", "CountField", "@Count", "Formula", 1500), "Details", "Mark", "ledger.region", null, 4000);
         int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
         var print = await Print(Format(Open(doc.SetObjectFormat(new(new("", at), [new("CanGrow", "true")]))), "Mark", property, rule));
-        Assert.Collection(print.Warnings, w => Assert.StartsWith($"Print variables: Mark.{property} (", w), w => Assert.Equal($"Print variables: @Count: It needs Mark.{property}.", w));
+        Assert.Collection(print.Warnings, w => Assert.StartsWith($"Print variables: Mark.{property} (", w), w => Assert.EndsWith("they need one of the formulas above: @Count.", w));
         Assert.EndsWith(then, print.Warnings[0]);
         // The group header has the name too.
         Assert.Equal(3, PrintedReport.ReadPage(print.Pdf, 1).Text.Split("South").Length - 1);
@@ -557,6 +557,18 @@ public sealed class FormatFormulaTests
         Assert.StartsWith("Lost.FontColor (", Assert.Single(print.Warnings));
     }
 
+    // The report engine reads the name of a group as the field, also when the report has no such group.
+    [Theory]
+    [InlineData("", "3 4 5 6")]
+    [InlineData(" Or Average({ledger.amount}) > 100", "3 4 5 6")]
+    public async Task ASuppressionWithTheNameOfAnotherGroupIsLeftToTheReportEngine(string more, string pages)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Place(doc, "Details", "Id", "ledger.id", null, 1500);
+        var print = await Print(FormatSection(doc, "Details", "SectionSuppress", "GroupName({ledger.region}) = \"South\"" + more));
+        Assert.Equal(pages, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+    }
+
     // A condition that reads the printed order itself and names a formula too.
     [Theory]
     [InlineData("Previous({ledger.id}) > 3 And {@Twice} < 8", "1")]
@@ -602,11 +614,14 @@ public sealed class FormatFormulaTests
     [InlineData("Details", "Previous({@Day}) = Date(2026, 2, 5)", "2 3")]
     [InlineData("Details", "Previous({@Clock}) = Time(9, 0, 0)", "2 3")]
     [InlineData("Details", "{@Money} = 35 And Previous({@Money}) = 35", "2")]
+    [InlineData("Details", "{@Printed} = 5 And Previous({@Printed}) = 30", "2")]
+    [InlineData("Details", "Previous({@Printed}) = 30 And {@Printed} = 5", "2")]
     public async Task ANeighborHasTheValueOfItsOwnRecord(string section, string condition, string marked)
     {
         var doc = Open(Grouped.Value.SetScript(new("", "Money", "Crystal", "Currency", "CCur({@Total})")));
         doc = Open(doc.SetScript(new("", "Day", "Crystal", "Date", "Date(2026, 1, 1) + {@Total}")));
         doc = Open(doc.SetScript(new("", "Clock", "Crystal", "Time", "If {@Total} > 30 Then Time(9, 0, 0) Else Time(8, 0, 0)")));
+        doc = Open(doc.SetScript(new("", "Printed", "Crystal", "Number", "WhilePrintingRecords; {ledger.amount}")));
         var print = await Print(Marked(doc, section, "PageNumber > 0 And Count({ledger.id}) = 6 And " + condition));
         Same(marked, print.Pdf);
         Assert.Empty(print.Warnings);
@@ -687,7 +702,7 @@ public sealed class FormatFormulaTests
     [InlineData("{ledger.id} <> 6 And PageNumber = 1")]
     public async Task AConditionOnThePageInASubreportGivesAWarning(string condition)
     {
-        foreach (var (property, yes, no) in Properties.Where(p => p.Property != "Suppress"))
+        foreach (var (property, yes, no) in Properties.Where(p => p.Property != "Suppress").Append(("Hyperlink", "\"https://example.com/a\"", "\"https://example.com/b\"")))
         {
             var doc = Format(Place(Grouped.Value, "Details", "Mark", "ledger.amount", null, 1500), "Mark", property, Rule(condition, yes, no));
             string warning = Assert.Single((await Print(doc, child: true)).Warnings);
@@ -706,6 +721,25 @@ public sealed class FormatFormulaTests
         doc = Select(Format(doc, "Heading", "Suppress", "Count({ledger.id}) = 0 And {?Mode} = \"Hide\""), "{ledger.id} > 100");
         var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Ledger, parameters = new { Mode = mode } }));
         Assert.Equal(text, PrintedReport.ReadPage(print.Pdf, 1).Text.Trim());
+        Assert.Empty(print.Warnings);
+    }
+
+    [Fact]
+    public async Task ASuppressionReadsTheCountOfNoRecordsAndARunningTotal()
+    {
+        var doc = Open(Grouped.Value.InsertControl(new("", Section(Grouped.Value, "Report header"), "Text", "Heading", new(0, 0, 1900, 240)) { Text = "Heading" }));
+        doc = Select(Format(doc, "Heading", "Suppress", "Count({ledger.id}) = 0 Or ({#Run} > 40 And CurrentDate > Date(2000, 1, 1))"), "{ledger.id} > 100");
+        Assert.DoesNotContain("Heading", PrintedReport.ReadPage((await Print(doc)).Pdf, 1).Text);
+    }
+
+    // The name of a group on a formula, beside the same formula of the record before.
+    [Fact]
+    public async Task AConditionReadsTheNameOfAGroupOnAFormula()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Open(Open(doc.SetScript(new("", "Band", "Crystal", "Number", "{ledger.amount} * 2"))).InsertGroup(new("", "@Band", "Ascending")));
+        var print = await Print(Marked(doc, "Details", "PageNumber > 0 And ToNumber(GroupName({@Band})) = 14 And Previous({@Band}) = 10"));
+        Same("6", print.Pdf);
         Assert.Empty(print.Warnings);
     }
 

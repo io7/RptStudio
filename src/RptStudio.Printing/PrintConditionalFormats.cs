@@ -971,10 +971,11 @@ internal static class PrintConditionalFormats
                 return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, Neighbor, field => Part(field[1..^1].Trim(), neighbor: false, source.DefaultValuesForNulls)) };
 
                 // Previous and Next take the value of another record, and only a field. A conversion stands outside the call.
-                // IsNull finds a null that has a default value elsewhere in the formula.
+                // IsNull finds a null that has a default value elsewhere in the formula. The name of a group and EvaluateAfter need the formula itself.
                 string? Neighbor(FormulaCalls.Call call)
                 {
                     string operation = call.Name.ToLowerInvariant();
+                    if (operation is "groupname" or "evaluateafter") return call.Text;
                     if (operation is not ("previous" or "next" or "previousvalue" or "nextvalue" or "previousisnull" or "nextisnull" or "isnull") ||
                         call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } name) return null;
                     bool neighbor = operation != "isnull";
@@ -991,7 +992,7 @@ internal static class PrintConditionalFormats
                     if (parts.TryGetValue((name.ToUpperInvariant(), level, place, nulls), out var known)) return known;
                     if (!name.StartsWith('@') || PrintedTotals.Is(layout, name) || !layout.Formulas.TryGetValue(name[1..], out var called)) return null;
                     var needs = ordered.Of(called, null);
-                    if (neighbor && (needs.Print || !needs.Order)) return null;
+                    if (neighbor && needs.Print) return null;
                     if (needs.Print)
                     {
                         if (!needs.Order && !every || called.Basic || source.Basic || called.DefaultValuesForNulls != source.DefaultValuesForNulls ||
@@ -1450,7 +1451,7 @@ internal static class PrintConditionalFormats
         rendererSuppression.ExceptWith(comparedSuppression);
         // The report engine can still decide a suppression, and a link has its own messages. Nothing else gives the others a value.
         bool ReadsPage(string key) => !mainReport && FormulaDependencies.UsesPage(IncludingCalls(FormulaEngine.CheckFormulas([ruleSites[key].Rule.Expression], functions: layout.Functions)[0]));
-        foreach (var (key, problem) in unanswered.Where(u => (!evaluatedOnce.Contains(u.Key) || ReadsPage(u.Key)) && ruleSites[u.Key].Rule.Property is not ("Suppress" or "Hyperlink") && (byKey.ContainsKey(u.Key) && !sectionTargets.Any(t => t.Key == u.Key) || ruleSites[u.Key].Rule.Property == "SectionBackColor")))
+        foreach (var (key, problem) in unanswered.Where(u => (!evaluatedOnce.Contains(u.Key) || ReadsPage(u.Key)) && ruleSites[u.Key].Rule.Property != "Suppress" && (ruleSites[u.Key].Rule.Property != "Hyperlink" || ReadsPage(u.Key)) && (byKey.ContainsKey(u.Key) && !sectionTargets.Any(t => t.Key == u.Key) || ruleSites[u.Key].Rule.Property == "SectionBackColor")))
             plan.Warnings.Add($"{Title(key, ruleSites[key].Rule.Formula)}: {problem.TrimEnd('.')}. Print preview uses the stored setting.");
         // Preserve the converter's own print-time handling if no row supplied a usable result.
         objectColumns.RemoveAll(column => !resolved.Contains(column.Key));

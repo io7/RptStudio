@@ -1364,8 +1364,9 @@ public sealed class SharedVariablePrintTests
             bytes = doc.SetObjectFormat(new(new("", name.FormatIndex!.Value), [edit]));
         }
         var result = await PrintedReport.RenderAsync(bytes, PageRows(4));
-        var warning = Assert.Single(result.Warnings, w => w.StartsWith("Print variables: ", StringComparison.Ordinal));
-        Assert.Contains(message, warning);
+        // The formulas that leave with it are named too.
+        Assert.Collection(result.Warnings.Where(w => w.StartsWith("Print variables: ", StringComparison.Ordinal)), w => Assert.Contains(message, w),
+            w => { Assert.Contains("can print another value", w); Assert.Contains("@HeadOnly", w); });
         using var pdf = PdfDocument.Open(result.Pdf);
         var text = string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
         // Before the fix the header reader and the detail fields kept their print events without the called writes.

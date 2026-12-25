@@ -86,7 +86,7 @@ internal static class PrintRecordFormulas
             var answered = tables.SelectMany(t => t.Columns.Cast<DataColumn>()).Select(c => c.ColumnName).Where(name => name.StartsWith('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Details and the groups print once without a record, and their formulas are blank there.
             bool Prints(Section section) => section.Type is not (SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter);
-            var withRecords = report.Sections.Where(s => !Prints(s)).SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName.TrimStart('@'))
+            var withRecords = report.Sections.Where(s => !Prints(s)).SelectMany(s => s.Objects).OfType<FieldObject>().Where(o => o.FieldName.StartsWith('@')).Select(o => o.FieldName[1..])
                 .Concat(PrintDivisions.InText(report, layout).Where(p => !Prints(p.Section)).Select(p => p.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var headings = scripts.Where(name => "@" + name != selectionField && !withRecords.Contains(name) && layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.IsHeading(formula, layout, answered))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);

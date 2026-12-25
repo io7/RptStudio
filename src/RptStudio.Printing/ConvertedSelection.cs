@@ -77,8 +77,15 @@ internal static partial class ConvertedSelection
     internal static string Operand(string selection) => FormulaCalls.WithoutComments(selection, false).Trim(';', ' ', '\t', '\r', '\n');
 
     /// <summary>Whether the report engine can calculate the condition of a suppression, with the formulas in it. One that it cannot compile would stop the whole report.</summary>
-    internal static bool Knows(ReportDefinition report, string condition) =>
-        Expression(report, condition) != Untranslated && Unknown(report, condition, formulas: true, suppression: true) == null;
+    internal static bool Knows(ReportDefinition report, string condition)
+    {
+        try { return Expression(report, condition) != Untranslated && Unknown(report, condition, formulas: true, suppression: true) == null; }
+        catch (Exception)
+        {
+            // The condition alone is no report that the converter takes, so nobody can say that it is safe.
+            return false;
+        }
+    }
 
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
@@ -118,7 +125,7 @@ internal static partial class ConvertedSelection
         {
             Page = report.Page, DataSources = report.DataSources, Language = report.Language, ConvertDatabaseNulls = report.ConvertDatabaseNulls,
             ConvertOtherNulls = report.ConvertOtherNulls, CaseInsensitiveStrings = report.CaseInsensitiveStrings,
-            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. formulas], Sections = [detail], RecordSelectionFormula = suppression ? null : selection
+            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField || suppression && f is not FormulaField), .. formulas], Sections = [detail], RecordSelectionFormula = suppression ? null : selection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));

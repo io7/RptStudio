@@ -130,7 +130,7 @@ internal sealed partial class PrintOrderedFormats
     }
 
     // The columns of the rules and of the formulas that they name, by their last name.
-    private HashSet<string> Reads()
+    private HashSet<string> Reads(List<Target> targets)
     {
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visited = new HashSet<ReportFormula>();
@@ -162,6 +162,13 @@ internal sealed partial class PrintOrderedFormats
             foreach (var target in targets.Where(t => !t.Native && t.Reads.Names.Contains(name))) Warn(target, $"GroupName needs one report group matching {{{name.Name}}}.");
             targets = targets.Where(t => !t.Reads.Names.Contains(name)).ToList();
         }
+        // The report engine decides a suppression without an answer here.
+        if (this.targets.Except(targets).Any(t => t.Native))
+        {
+            if (!own) data = data.Copy();
+            own = true;
+            foreach (DataRow row in data.Rows) Clear(row);
+        }
         if (targets.Count == 0) return data;
         var names = targets.SelectMany(t => t.Reads.Names).Distinct().ToArray();
         var totals = targets.SelectMany(t => t.Reads.Totals).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -185,7 +192,7 @@ internal sealed partial class PrintOrderedFormats
         var places = printedOnly ? order.Order().Select((index, i) => (index, i)).ToDictionary(p => p.index, p => p.i) : null;
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
         // A record can have long texts that no rule reads.
-        reads ??= Reads();
+        reads ??= Reads(targets);
         var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && reads.Contains(Column(c.ColumnName))).ToArray();
         var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
         answered = asked.Inputs?.Bind(answered) ?? answered;

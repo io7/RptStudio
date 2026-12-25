@@ -361,15 +361,15 @@ internal sealed partial class PrintVariables
             // share its variables, evaluation order or printed value. The rest of the report keeps its values.
             var blocked = participants.Where(f => f.CallError != null).ToList();
             foreach (var formula in blocked) warnings.Add("Print variables: " + formula.CallError);
-            var refusedHere = blocked.Where(f => refused.ContainsKey(Key(f))).ToHashSet();
+            var alone = new List<string>();
             for (int i = 0; i < blocked.Count; i++)
                 foreach (var other in participants.Where(other => !blocked.Contains(other) && Needs(other, blocked[i])).ToArray())
                 {
                     blocked.Add(other);
-                    if (refusedHere.Contains(blocked[i])) refusedHere.Add(other);
-                    else if (!JoinsAlone(other)) continue;
-                    warnings.Add("Print variables: " + LeftOut(other, $"It needs {Name(blocked[i])}."));
+                    if (JoinsAlone(other)) warnings.Add("Print variables: " + LeftOut(other, $"It needs {Name(blocked[i])}."));
+                    else alone.Add(Name(other));
                 }
+            if (alone.Count > 0) warnings.Add($"Print variables: These formulas can print another value, because they need one of the formulas above: {string.Join(", ", alone.Distinct())}.");
             participants.ExceptWith(blocked);
             if (participants.Count == 0) return null;
             var pageDependent = PageDependentLayoutRules(candidates, users);
@@ -540,8 +540,8 @@ internal sealed partial class PrintVariables
         !formula.Check.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
 
     // Whether a formula has another value when the missing one does not run: that one sets a variable of it, comes before
-    // it, or has a part in the same printed value.
-    private static bool Needs(Formula formula, Formula missing) => Variables(missing, assignedOnly: true).Intersect(Variables(formula)).Any() ||
+    // it, or has a part in the same printed value. The size of an array in Basic syntax sets the array too.
+    private static bool Needs(Formula formula, Formula missing) => Variables(missing, assignedOnly: !missing.Source.Basic).Intersect(Variables(formula)).Any() ||
         formula.Scope == missing.Scope && (Uses(formula, missing) || SameDisplayFormat(formula, missing));
 
     private static bool SameDisplayFormat(Formula a, Formula b) =>
