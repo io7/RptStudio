@@ -766,17 +766,16 @@ internal sealed partial class TemplateView : UserControl
 
     // pending is the pending label; null shows the stored caption again. The first change of a clean
     // report asks for the checkout, and every change from or to clean notifies the dirty state.
-    // A typed change (record) joins the open caption change; Undo and Redo pass false.
-    private bool SetLabel(TemplateObject obj, string? pending, bool record = true)
+    private bool SetLabel(TemplateObject obj, string? pending)
     {
         bool wasDirty = IsDirty;
         if (!wasDirty && pending != null && !canEdit()) return false;
         // The checkout can reload the report. Then this object is gone, and the change is not made.
         if (!visuals.TryGetValue(obj, out var visual)) return false;
-        string before = CaptionOf(obj);
+        var session = OpenCaptionSession(obj);
         if (pending == null) edits.Labels.Remove(obj.Id);
         else edits.Labels[obj.Id] = pending;
-        if (record) TrackCaption(obj, before);
+        session.After = CaptionOf(obj);
         string text = TextOf(obj);
         visual.Text.Text = text;
         visual.Node.Header = ObjectTitle(obj, text);
@@ -785,15 +784,17 @@ internal sealed partial class TemplateView : UserControl
     }
 
     // A caption change that is not yet an undo step, because its inline box or sidebar label is still
-    // in use. It keeps captions, not pending labels, so the step also applies after Save has made the
-    // typed caption the stored one.
-    private sealed class CaptionSession(string scope, TemplateObject obj, string before)
+    // in use. A caption has no font or color for its lines, and a save gives a new line the style of
+    // its neighbor. So the step goes back to the report and the pending edits that it started from.
+    private sealed class CaptionSession(string scope, TemplateObject obj, string before, TemplateChanges pending, RestoreRevision restore)
     {
         public string Scope { get; } = scope;
         public string Id { get; } = obj.Id;
-        public int? Placement { get; } = obj.FormatIndex;
+        public string Stored { get; } = obj.Text;
         public string Before { get; } = before;
         public string After { get; set; } = before;
+        public TemplateChanges Pending { get; } = pending;
+        public RestoreRevision Restore { get; } = restore;
     }
 
     private CaptionSession? captionSession;
@@ -803,12 +804,11 @@ internal sealed partial class TemplateView : UserControl
     private string CaptionOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var pending) ? pending : obj.Text;
 
     // All typed changes to one object, until its box or label is left, make one step.
-    private void TrackCaption(TemplateObject obj, string before)
+    private CaptionSession OpenCaptionSession(TemplateObject obj)
     {
         string scope = Selection.Scope;
         if (captionSession is { } open && (open.Id != obj.Id || open.Scope != scope)) SealCaptionSession();
-        captionSession ??= new CaptionSession(scope, obj, before);
-        captionSession.After = CaptionOf(obj);
+        return captionSession ??= new CaptionSession(scope, obj, CaptionOf(obj), edits.Copy(), captureRevision());
     }
 
     // Puts the open caption change into the undo history. A change that came back to its
@@ -818,27 +818,8 @@ internal sealed partial class TemplateView : UserControl
         if (captionSession is not { } session) return;
         captionSession = null;
         if (SameCaption(session.After, session.Before)) return;
-        history.Record(() => RestoreCaption(session, session.Before), () => RestoreCaption(session, session.After));
-    }
-
-    // Adding paragraphs changes the record offsets used in later object IDs. The placement
-    // ordinal survives a text save and identifies the same object in its report or subreport.
-    // The caption is compared with the stored one of the loaded revision; the pane then compares
-    // a staged revision and its pending edits with the saved file.
-    private bool RestoreCaption(CaptionSession session, string caption)
-    {
-        var scope = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == session.Scope);
-        if (scope == null) return MissingHistoryTarget();
-        documents.SelectedItem = scope;
-        var obj = session.Placement is int index ? visuals.Keys.FirstOrDefault(o => o.FormatIndex == index)
-            : visuals.Keys.FirstOrDefault(o => o.Id == session.Id);
-        if (obj == null || !obj.Editable) return MissingHistoryTarget();
-        if (!SetLabel(obj, SameCaption(caption, obj.Text) ? null : caption, record: false)) return false;
-        var node = visuals[obj].Node;
-        if (node.IsSelected) Select(obj);
-        else node.IsSelected = true;
-        node.BringIntoView();
-        return true;
+        history.RecordChange(session.Pending, e => e.Labels, session.Id,
+            SameCaption(session.After, session.Stored) ? null : session.After, session.Restore);
     }
 
     public void MarkWritable()

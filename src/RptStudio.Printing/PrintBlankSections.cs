@@ -61,7 +61,7 @@ internal static class PrintBlankSections
                 }
                 if (rows is not { Rows.Count: > 0 } || !knownParameters || PrintData.TableAliases(parent).Length == 0) continue;
                 if (candidates.Any(s => string.IsNullOrWhiteSpace(s.Report!.RecordSelectionFormula) &&
-                    string.IsNullOrWhiteSpace(s.Report.GroupSelectionFormula) && !s.Report.Groups.Any(g => g.TopN != null))) continue;
+                    string.IsNullOrWhiteSpace(s.Report.GroupSelectionFormula) && !s.Report.Groups.Any(PrintTopN.Chooses))) continue;
 
                 string column = "RptStudioBlankSection" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 while (rows.Columns.Contains(column) || parent.Fields.Any(f => f.Name.Equals(column, StringComparison.OrdinalIgnoreCase)))
@@ -69,7 +69,7 @@ internal static class PrintBlankSections
                 if ((cells -= rows.Rows.Count) < 0) throw new ArgumentException("Use fewer preview rows for conditional sections.");
                 parent.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = "Boolean" });
                 string hide = "{" + column + "}";
-                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) hide = "(" + section.SuppressFormula + ") Or " + hide;
+                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) hide = "(" + new PrintNullGuards(parent).Condition(section.SuppressFormula) + ") Or " + hide;
                 PrintConditionalFormats.ReplaceSection(parent, index, section.Suppress, hide, section.BackColorFormula);
                 bands.Add(new(stem, column, candidates.Select(ChildName).ToArray(), parameters));
             }
@@ -124,6 +124,8 @@ internal static class PrintBlankSections
                 do { next = "RptStudioPageHeading" + ++id; } while (!names.Add(next));
                 name.Value = next;
             }
+            // The engine prints the header of a single page in any case. A subreport can start the page numbers again.
+            foreach (var item in copy.Elements()) item.Add(new XElement(ns + "Visibility", new XElement(ns + "Hidden", "=Globals!OverallPageNumber = 1")));
             header.Add(new XElement(ns + "PrintOnFirstPage", false), new XElement(ns + "PrintOnLastPage", true), copy);
         }
         // The converter leaves the page header's height in the first-page body

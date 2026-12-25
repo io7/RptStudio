@@ -62,7 +62,7 @@ internal static class SubreportPresence
         // blank: the print opens it, if its parent record prints, and reports the problem.
         bool failed = false;
         var problems = new HashSet<int>();
-        var instances = selection == null ? null : selection with { Warnings = null, RecordError = _ => failed = true, RunningTotals = null };
+        var instances = selection == null ? null : selection with { Warnings = null, RecordError = _ => failed = true, RunningTotals = null, Counts = null };
         report.SubreportDataRetrieval += (_, args) =>
         {
             args.Report.DataSets?[RdlConverter.RowSentinelDataSetName]?.SetData(sentinel).GetAwaiter().GetResult();

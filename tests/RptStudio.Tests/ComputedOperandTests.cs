@@ -38,11 +38,48 @@ public sealed class ComputedOperandTests
     [InlineData("Choose(Count({Crew.Key}) - 4, 7, 1 / Sum({Crew.Low}))")]
     [InlineData("RecordNumber / (RecordNumber - 6)")]
     [InlineData("PageNumber / (PageNumber - 1)")]
+    [InlineData("If ({Crew.Units} > 0) Or ({Crew.Low} = 5) Then 100 / Sum({Crew.Low}) Else 5")]
     [InlineData("Formula = Sum({Crew.Units}) / Sum({Crew.Low})", "Basic")]
+    [InlineData("Formula = 1 ' It's a start\r\nIf Sum({Crew.Units}) _\r\n > 0 Then\r\n Formula = 1 _\r\n / Sum({Crew.Low})\r\nEnd If", "Basic")]
     public async Task ASummaryThatIsZeroCannotDivide(string formula, string syntax = "Crystal")
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(Formula(New, "Number", formula, syntax, "Report footer")));
         Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    // Only the branch that the formula takes divides, also when its condition has brackets around each part.
+    [Theory]
+    [InlineData("If ({Crew.Units} > 0) Or ({Crew.Low} = 5) Then 100 / Sum({Crew.Units}) Else 5", "1.59")]
+    [InlineData("If ({Crew.Units} < 0) Or ({Crew.Low} = 5) Then 100 / Sum({Crew.Low}) Else 5", "5.00")]
+    [InlineData("If (StrCmp({Crew.Key}, \"K\") > 0) Or ({Crew.Key} StartsWith \"K\") Then 100 / Sum({Crew.Units}) Else 5", "1.59")]
+    public async Task ADivisionThatIsNoZeroPrints(string formula, string expected) =>
+        Assert.EndsWith(expected, (await PrintAsync(Formula(New, "Number", formula, section: "Report footer"))).Text);
+
+    // The restated formula reads {@Rate} first and keeps the last value alone. The check follows the author's statements.
+    [Theory]
+    [InlineData("If Sum({Crew.Low}) <> 0 Then\n Formula = {@Rate}\nElse\n Formula = 7\nEnd If", "7.00")]
+    [InlineData("If Sum({Crew.Low}) <> 0 Then ' It's safe\n Formula = {@Rate}\nElse\n Formula = 7\nEnd If", "7.00")]
+    [InlineData("If Sum({Crew.Low}) = 0 Then\n Formula = 100 / Sum({Crew.Low})\nElse\n Formula = 1\nEnd If\nFormula = 7", null)]
+    // Units adds up to 63 and Low to 0.
+    [InlineData("Formula = Sum({Crew.Units})\nIf Formula > 1000 Then Formula = Formula / Sum({Crew.Low})", "63.00")]
+    [InlineData("Formula = Sum({Crew.Low})\nFormula = 100 / Formula", null)]
+    [InlineData("If {Crew.Key}(1) > \" \" Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", null)]
+    [InlineData("If {Crew.Key} In Array(\"K1\", \"none\") Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", "7.00")]
+    [InlineData("If Not ({Crew.Key} In Array(\"K1\", \"none\")) Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", null)]
+    public async Task ABasicDivisionStopsOnlyWhereItRuns(string formula, string? expected)
+    {
+        var doc = Formula(Open(New.SetScript(new("", "Rate", "Crystal", "Number", "100 / Sum({Crew.Low})"))), "Number", formula, "Basic", "Report footer");
+        if (expected != null) Assert.EndsWith(expected, (await PrintAsync(doc)).Text);
+        else Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
+    }
+
+    // An average over the steps that count: no row has as many units.
+    [Fact]
+    public async Task AScoreOfManyStepsNamesItsDivisionByZero()
+    {
+        string steps = string.Join("\n", Enumerable.Range(100, 140).Select(units => $"If {{Crew.Units}} > {units} Then Formula = Formula + 1"));
+        var doc = Formula(New, "Number", $"Formula = 0\n{steps}\nFormula = Sum({{Crew.Units}}) / Formula", "Basic", "Report footer");
+        Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
     }
 
     // The converter gets a hidden field that looks for the zero. It has no place in the layout: 63 is the sum of the units.
@@ -331,11 +368,11 @@ public sealed class ComputedOperandTests
         }
     }
 
-    // The report engine lacks StrCmp and says so in the field, as before. That is no division.
+    // The report engine lacks Log, so the formula engine calculates this. That is no division.
     [Fact]
     public async Task AFunctionThatTheReportEngineLacksIsNoDivision() =>
-        Assert.EndsWith("Function StrCmp is not known.", (await PrintAsync(Formula(New, "Number",
-            "If StrCmp({Crew.Name}, \"I\") <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
+        Assert.EndsWith("\n7.00", (await PrintAsync(Formula(New, "Number",
+            "If Log({Crew.Units}) <> 0 Then 7 Else 1 / Sum({Crew.Low})", section: "Report footer"))).Text);
 
     // The page count is known only when the pages are done.
     [Fact]
@@ -540,6 +577,8 @@ public sealed class ComputedOperandTests
         var doc = Formula(New, "String", "If {Crew.Name} In [\"ADA\"] Then \"YES\" Else \"NO\"");
         foreach (var (name, text) in new[] { ("Unused", "{Crew.Name} In [\"ADA\"]"), ("Ratio", "{Crew.Units} / {Crew.Low}"), ("Inner", "{Crew.Name} < \"BEA\"") })
             doc = Open(doc.SetScript(new("", name, "Crystal", name == "Ratio" ? "Number" : "Boolean", text)));
+        // The converter gets no expression of this one, so the formula engine would calculate it.
+        doc = Open(doc.SetScript(new("", "Long", "Basic", "String", "Formula = {Crew.Name}" + string.Concat(Enumerable.Repeat("\nIf {Crew.Units} > 0 Then Formula = \"x\" & Formula", 16)))));
         doc = Place(Open(doc.SetScript(new("", "Shown", "Crystal", "Boolean", "RecordNumber > 0 And {@Inner}"))), "Details", "ShownField", "@Shown", "Formula", 3000);
         byte[] file = doc.SaveDesign(new());
         var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;

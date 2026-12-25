@@ -29,6 +29,7 @@ public static class SubreportPreview
                 throw new ArgumentException("Choose a subreport in the printed preview.");
             using var file = new MemoryStream(template, writable: false);
             var parsed = RptParser.Parse(file);
+            if (parsed.Report != null) PrintStoredReferences.Restore(parsed.Report, layout, template);
             var sub = parsed.Report?.Sections.ElementAtOrDefault(target.Section)?.Objects.OfType<SubreportObject>().ElementAtOrDefault(target.Placement);
             if (sub is not { OnDemand: true, Report: not null } || target.Parameters == null)
                 throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");

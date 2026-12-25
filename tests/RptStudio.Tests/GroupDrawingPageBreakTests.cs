@@ -629,15 +629,15 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
-    public async Task WhereOnlyTheSecondRowOfARepeatedOuterHeaderCanGrowOnlyAnInnerGroupOnOnePageExtends()
+    public async Task WhereOnlyTheSecondRowOfARepeatedOuterHeaderCanGrowTheInnerFramesContinueBelowBothRows()
     {
         // Probe V4 of the review of a8a7a1f (verify-range-diff-correctness-1/probes):
         // GroupDrawingsNestedRepeatOuter.rpt with a second repeated outer header section that holds
-        // the group name again, 1700 twips wide and set to Can Grow. The first row prints as a band
-        // and can be marked; the second cannot. Not SAP's output: SAP was not measured for this
-        // header. The rule is the one above: K1 (page 1) and S1 (page 3) extend, and K2 and K3,
-        // which cross a page break, keep their local size rather than start below the first row
-        // only. The outer drawings, in a header of two sections, keep their local size.
+        // the group name again, 1700 twips wide and set to Can Grow. Both rows print as bands. Not
+        // SAP's output: SAP was not measured for this header. K2 and K3 cross a page break and
+        // continue below the whole repeated header, 15pt and 12pt high (SAP does so below a header
+        // of one row that can grow: InnerFramesResumeBelowARepeatedGroupNameWithCanGrow). The outer
+        // drawings, in a header of two sections, keep their local size.
         var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
         var outer = OuterHeader(report);
         var name = (FieldObject)outer.Objects.Single(o => o.Name == "GroupName1");
@@ -650,7 +650,7 @@ public sealed class GroupDrawingPageBreakTests
         using var pdf = await Render(report, NestedRows());
         Assert.Equal(3, pdf.NumberOfPages);
         (double, double)[][] outerStubs = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (384.6, 391.6)]];
-        (double, double)[][] inner = [[(111.1, 730.6), (736.1, 743.1)], [(669.6, 676.6)], [(411.6, 467.1)]];
+        (double, double)[][] inner = [[(111.1, 730.6), (736.1, 775)], [(79.1, 664.1), (669.6, 775)], [(79.1, 364.1), (411.6, 467.1)]];
         foreach (var page in pdf.GetPages())
         {
             AssertLine(page, Guide, 72, outerStubs[page.Number - 1]);
@@ -853,17 +853,22 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(3)]
-    public async Task DrawingsPrintOverTheFillOfAFooterInWhichEveryCellPrints(int growingText)
+    [InlineData(0, null)]
+    [InlineData(3, null)]
+    [InlineData(0, "if {customer.tier} = \"Key\" then color(239, 250, 240) else color(239, 250, 241)")]
+    public async Task DrawingsPrintOverTheFillOfAFooterAndEndInIt(int growingText, string? formula)
     {
         // SP40 paints a page's section fills before its boxes and lines (PrintPaintOrder), so the
-        // 9pt of each frame that lie in the filled footer show.
+        // 9pt of each frame that lie in the filled footer show. The fill does not change where they end.
         var doc = ReportDocument.Open(FullFooter("FullFooterCounter", growingText));
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
-        byte[] report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionBackColor", "#EFFAF0")]));
+        byte[] report = doc.SetObjectFormat(new(new FormatTarget("", Section: footer), [new PropertyEdit("SectionBackColor", "#EFFAF0", Formula: formula)]));
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, PvCountRows())).Pdf);
-        var paths = Assert.Single(pdf.GetPages()).Paths.ToList();
+        var page = Assert.Single(pdf.GetPages());
+        // A text of 8 lines grows the footer by 81pt, as in the next test.
+        double grown = growingText == 0 ? 0 : 81;
+        AssertPieces(page, (84.1, 190.1), (198.1 + grown, 376.1 + grown));
+        var paths = page.Paths.ToList();
         int lastFill = paths.FindLastIndex(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is var (r, g, _) && Math.Round((double)r * 255) == 0xEF && Math.Round((double)g * 255) == 0xFA);
         int firstDrawing = paths.FindIndex(p => p.IsStroked);
         Assert.True(lastFill >= 0 && firstDrawing > lastFill, $"fill {lastFill}, drawing {firstDrawing}");
@@ -876,14 +881,15 @@ public sealed class GroupDrawingPageBreakTests
         // printed with PVCount's rows (probe P-growfoot of the review of 7c674a5,
         // range-diff-and-print-regression/synth). The drawings end at their stored distance below
         // the footer's printed top, as SP40 ends them in the fixed footer (review of a8a7a1f,
-        // fixes-vs-sap/sap/FullFooterCounter: 84.1-190.1 and 198.1-376.1). The first footer grows
-        // by 68.3pt, so the second group prints that much lower. That SP40 does the same in a
-        // footer that grows is an inference: no SP40 print of one is on disk.
+        // fixes-vs-sap/sap/FullFooterCounter: 84.1-190.1 and 198.1-376.1). The long text prints on
+        // 8 lines of 12pt from the top of the 15pt footer, which grows by 81pt, so the second group
+        // prints that much lower. That SP40 does the same in a footer that grows is an inference:
+        // no SP40 print of one is on disk.
         var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter", growingText: 3), PvCountRows());
         Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
-        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
+        AssertPieces(page, (84.1, 190.1), (279.1, 457.1));
         Assert.Equal(["1.00", "2.00"], Counters(page));
     }
 
@@ -897,30 +903,34 @@ public sealed class GroupDrawingPageBreakTests
         Assert.Equal(3, pdf.NumberOfPages);
         AssertPieces(pdf.GetPage(1), (84.1, 775));
         AssertPieces(pdf.GetPage(2), (52.1, 775));
-        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (305.4, 363.4));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (318.1, 376.1));
     }
 
-    [Fact]
-    public async Task AGrowingFooterWithAColourFormulaInEveryCellEndsTheDrawings()
+    [Theory]
+    [InlineData("if {customer.tier} = \"Key\" then crSilver else crYellow")]
+    [InlineData("if GroupNumber mod 2 = 0 then crSilver else crYellow")]
+    public async Task AGrowingFooterWithAColourFormulaInEveryObjectEndsTheDrawings(string growing)
     {
-        // A cell whose print-time formula sets its colour carries no mark: the pass that reads the
-        // formula would refuse it, and the counter would not print. The growing text has a colour
-        // that reads a field, and shows the footer's top.
+        // The growing text has a colour that reads a field or runs at print time. The other objects have
+        // one that runs at print time.
         byte[] bytes = FullFooter("FullFooterCounter", growingText: 3);
         int footer = ReportDocument.Open(bytes).Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
         foreach (var name in ReportDocument.Open(bytes).Layout.Sections[footer].Objects.Select(o => o.Name).ToArray())
         {
             var doc = ReportDocument.Open(bytes);
             bytes = doc.SetObjectFormat(new(new FormatTarget("", doc.Layout.Sections[footer].Objects.Single(o => o.Name == name).FormatIndex!.Value),
-                [new PropertyEdit("BackColor", Formula: name == "FootText3" ? "if {customer.tier} = \"Key\" then crSilver else crYellow"
+                [new PropertyEdit("BackColor", Formula: name == "FootText3" ? growing
                     : "if GroupNumber mod 2 = 0 then crSilver else crYellow", Syntax: "Crystal")]));
         }
         var printed = await PrintedReport.RenderAsync(bytes, PvCountRows());
-        Assert.Empty(printed.Warnings);
+        // The print refuses a print-time formula on a text that can grow. It says so and leaves the counter out.
+        bool refused = growing.Contains("GroupNumber");
+        Assert.Equal(refused, printed.Warnings.Any(w => w.StartsWith("Print variables: @FootText3.BackColor", StringComparison.Ordinal)));
+        Assert.Equal(refused ? 1 : 0, printed.Warnings.Count);
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
-        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
-        Assert.Equal(["1.00", "2.00"], Counters(page));
+        AssertPieces(page, (84.1, 190.1), (279.1, 457.1));
+        Assert.Equal(refused ? [] : ["1.00", "2.00"], Counters(page));
     }
 
     [Theory]
@@ -943,13 +953,13 @@ public sealed class GroupDrawingPageBreakTests
         Assert.True(printed.Warnings.Count == 0, string.Join("\n", printed.Warnings));
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
-        AssertPieces(page, (84.1, 190.1), (266.4, 444.4));
+        AssertPieces(page, (84.1, 190.1), (279.1, 457.1));
         Assert.Equal(["1.00", "2.00"], Counters(page));
         double[] Baselines(string text) => page.GetWords().Where(w => w.Text == text).Select(w => w.Letters[0].StartBaseLine.Y).Order().ToArray();
         double[] aligned = Baselines("Foot5"), beside = Baselines("Foot4");
         Assert.Equal(2, aligned.Length);
         Assert.Equal(2, beside.Length);
-        // A line of 6 points in an object of 12 points moves down by about 5 points, and the footer grows by 68.
+        // A line of 6 points in an object of 12 points moves down by about 5 points, and the footer grows by 81.
         for (int i = 0; i < 2; i++) Assert.InRange(beside[i] - aligned[i], 4, 6.5);
 
         void Format(string name, params PropertyEdit[] edits)
@@ -1206,12 +1216,13 @@ public sealed class GroupDrawingPageBreakTests
     // unpatched case whose report and rows these are:
     // - nested: SAP case Nested (evidence/R-006/sap/Nested), SpanGuide and InnerGuide patched; the
     //   outer group Strategic (page 3) and the inner groups K1 (page 1) and S1 (page 3) start and end
-    //   on one page. SpanGuide's footer prints as one band, InnerGuide's as a row of cells.
+    //   on one page.
     // - cells: SP40 probe FullFooterCounter (evidence/review-136-a8a7a1f/fixes-vs-sap/sap/FullFooterCounter),
-    //   a footer laid out as a row of cells, SpanGuide patched; both groups print on one page.
+    //   a footer with an object below each column of Details, SpanGuide patched; both groups print on one page.
     // - twocol: SP40 probe TwoColumnTotal (evidence/review-136-a8a7a1f/fixes-vs-sap/sap/TwoColumnTotal),
-    //   a footer of exactly two cells, SpanGuide patched; both groups print on one page. Main's print:
-    //   evidence/review-136-7c674a5/verify-range-diff-and-print-regression-1/base-vs-head.txt (W-twocol).
+    //   the same with two columns, SpanGuide patched; both groups print on one page. Main 989610c printed
+    //   these two footers as cells and the guide at 7pt. A footer prints as one band now, and SP40 prints
+    //   the guide of such a footer with no length.
     // - repeat: SAP case RepeatHeader (evidence/R-006/sap/RepeatHeader), SpanGuide patched; Strategic
     //   starts and ends on page 3.
     // - extend: SAP case Extend (evidence/R-006/sap/Extend), SpanGuide (Extend to Bottom of Section)
@@ -1235,7 +1246,7 @@ public sealed class GroupDrawingPageBreakTests
                 break;
             case "cells":
             case "twocol":
-                guide = [[(84.1, 91.1), (198.1, 205.1)]];
+                guide = [[(84.1, 84.1), (198.1, 198.1)]];
                 boxes = [[(84.1, 190.1), (198.1, 376.1)]];
                 break;
             case "repeat":

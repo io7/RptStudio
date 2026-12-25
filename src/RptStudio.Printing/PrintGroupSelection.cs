@@ -21,7 +21,7 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null)
+        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -55,7 +55,7 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :
                     await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
@@ -82,7 +82,7 @@ internal static class PrintGroupSelection
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
-        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null)
+        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null, PrintAllRecords? counts = null)
     {
         if (data.HasErrors)
         {
@@ -95,8 +95,10 @@ internal static class PrintGroupSelection
                 break;
             }
         }
+        if (counts != null) data = await counts.CountAsync(data, bound);
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings, cut);
+        if (counts != null) ranked = await counts.BindAsync(ranked, bound, warnings);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
@@ -125,16 +127,17 @@ internal static class PrintGroupSelection
             if (!g.FieldName.StartsWith('@'))
                 groupColumns[i] = (g.TableName.Length == 0 ? null : PrintData.FindColumn(data, g.TableName + "." + g.FieldName)) ?? PrintData.FindColumn(data, g.FieldName);
             if (named == null) continue;
+            // A formula that the selection reads names it by its column.
+            GroupSelection.Name(groupLevelByField, "", g.FieldName, i);
             rankColumns[i] = data.Columns[named.Rank];
             // Two numbers can print the same name.
             if (named.Value != null) groupColumns[i] = data.Columns[named.Value];
         }
-        if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField) is not { } selection) return data;
-
         var functions = layout?.Functions;
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), layout), StringComparer.OrdinalIgnoreCase);
+        if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField, definitions, functions) is not { } selection) return data;
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
         // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
         SelectionProbe.GroupRow?[]? groupNumbers = null, everyGroup = null;
@@ -148,7 +151,8 @@ internal static class PrintGroupSelection
             var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
             // Two groups with one value stay two when the selection leaves out the group between them.
             if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
-            string unranked = PrintTopN.WithoutFilters(report, rdl);
+            // The selection names each group, and N counts those that it keeps.
+            string unranked = PrintTopN.Ungathered(report, PrintTopN.WithoutFilters(report, rdl));
             groupNumbers = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
             // A specified order can leave records without a printed group. The summaries of the groups above and of the report count them.
@@ -159,11 +163,6 @@ internal static class PrintGroupSelection
             selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
 
         int targetLevel = selection.TargetLevel;
-        // If any group column up to targetLevel is missing from the table, we cannot partition safely.
-        for (int i = 0; i <= targetLevel; i++)
-            if (groupNumbers == null && groupColumns[i] == null)
-                return data;
-
         // The key of a record's group at each level: its own value after those of the groups above it.
         var rowKeys = new string[data.Rows.Count][];
         for (int r = 0; r < data.Rows.Count; r++)
@@ -177,7 +176,8 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    object? cell = data.Rows[r][groupColumns[lvl]!] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
+                    // The rows can leave out a column without values.
+                    object? cell = groupColumns[lvl] is { } column && data.Rows[r][column] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
                     string part = GroupSelection.FormatKeyPart(cell, PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
                     // Another value can have the text of a named group's name.
                     if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;

@@ -149,7 +149,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                     };
                 }
                 else if (field.SuppressFormula is { Length: > 0 } &&
-                    PrintConditionalFormats.ObjectSuppressExpression(originals.GetValueOrDefault(field, field), report) is { } expr)
+                    PrintConditionalFormats.ObjectSuppressExpression(originals.GetValueOrDefault(field, field), report, band.Type is SectionType.PageHeader or SectionType.PageFooter) is { } expr)
                 {
                     if (expr.Equals("true", StringComparison.OrdinalIgnoreCase))
                     {

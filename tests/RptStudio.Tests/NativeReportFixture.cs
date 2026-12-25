@@ -36,4 +36,20 @@ internal static class NativeReportFixture
         }
         return file.ToArray();
     }
+
+    /// <summary>Puts a text of the same length in place of each one in the design, as another program can have stored it.</summary>
+    internal static byte[] ReplaceText(byte[] bytes, string old, string next) => ReplaceContents(bytes, "", encoded =>
+    {
+        byte[] payload = ContentsCodec.Decode(encoded), from = System.Text.Encoding.UTF8.GetBytes(old), to = System.Text.Encoding.UTF8.GetBytes(next);
+        if (from.Length != to.Length) throw new ArgumentException("Use a text of the same length.");
+        int found = 0;
+        // The records mask their data with a number of their own.
+        for (int mask = 0; mask < 256; mask++)
+        {
+            byte[] masked = [.. from.Select(b => (byte)(b ^ mask))];
+            for (int at; (at = payload.AsSpan().IndexOf(masked)) >= 0; found++)
+                for (int i = 0; i < to.Length; i++) payload[at + i] = (byte)(to[i] ^ mask);
+        }
+        return found > 0 ? ContentsCodec.Encode(payload, encoded) : throw new ArgumentException("The design has no such text.");
+    });
 }

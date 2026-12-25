@@ -81,6 +81,38 @@ public sealed class MultiValueParameterTests
         }
     }
 
+    [Theory]
+    [InlineData("true", "True|1|yes 1", "True")]
+    [InlineData("[false]", "False|1|no 1", "False")]
+    [InlineData("[false, true]", "False|2|no 2", "False")]
+    [InlineData("[\"True\", false]", "True|2|yes 2", "True")]
+    public async Task AYesNoParameterTakesSeveralValues(string answer, string expected, string placed)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text)]));
+        doc = ReportDocument.Open(doc.SetParameter(new("", "Create", Definition: new() { Name = "Ask", Type = "Boolean", AllowMultipleValues = true })));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Shown", "Crystal", "String",
+            "ToText({?Ask}[1]) & \"|\" & ToText(UBound({?Ask}), 0) & \"|\" & (If {?Ask}[1] Then \"yes\" Else \"no\") & \" \" & ToText(Count({?Ask}), 0)")));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", details, "Field", "S", new(0, 0, 4000, 240)) { Binding = "@Shown", BindingKind = "Formula" }));
+        doc = ReportDocument.Open(doc.InsertControl(new("", details, "Field", "P", new(5000, 0, 2000, 240)) { Binding = "?Ask", BindingKind = "Parameter" }));
+        byte[] report = doc.SaveDesign(new());
+        var data = JsonDocument.Parse($$$"""{"rows":[{"sales.city":"Oslo"}],"parameters":{"Ask":{{{answer}}}}}""").RootElement;
+        var printed = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(printed.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf))
+            Assert.Equal(expected + " " + placed, string.Join(" ", pdf.GetPage(1).GetWords().Select(w => w.Text)));
+        var row = doc.PreviewRow("", $$$"""{"row":{"sales.city":"Oslo"},"parameters":{"Ask":{{{answer}}}}}""");
+        Assert.Empty(row.Diagnostics);
+        Assert.Equal([expected, placed], row.Sections.SelectMany(s => s.Objects).Select(o => o.Text));
+        // Crystal's Format Editor can store Yes or No for it.
+        Assert.Equal(["Yes", "No"], new[] { "[true]", "[false, true]" }.Select(a =>
+            new PlacedParameter(doc.Layout.Inputs!.Prompts["Ask"], 0, null, null, Truth: new(2, null)).Text(JsonDocument.Parse(a).RootElement)));
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report,
+            JsonDocument.Parse("""{"rows":[{}],"parameters":{"Ask":[1]}}""").RootElement));
+        Assert.Equal("Invalid Boolean selection for 'Ask'.", error.Message);
+    }
+
     [Fact]
     public async Task SavedAndSuppliedScalarPromptsRetainTheirTypesAndRejectMultipleEntries()
     {

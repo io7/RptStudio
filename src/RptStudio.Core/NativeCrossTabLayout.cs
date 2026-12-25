@@ -568,7 +568,7 @@ internal sealed class NativeCrossTabLayout
         if (orders.Length > 0 && linked.Any(slot => slot >= orders.Min())) return null;
         var records = TslvReader.ReadAll(payload);
         // A running total can keep a condition by its slot alone, with no name to find it by.
-        if (records.Where(r => r.Tag == 128).SelectMany(Triggers).Any(t => t.Name.Length == 0 && t.Slot != ushort.MaxValue &&
+        if (records.Where(r => r.Tag == 128).SelectMany(NativeRunningTotals.Triggers).Any(t => t.Name.Length == 0 && t.Slot != ushort.MaxValue &&
             (t.Pool == 1 && orders.Any(o => t.Slot >= o) || t.Pool == 4 && names.Any(n => t.Slot >= n)))) return null;
         var pool = NativeFieldPool.Locate(payload, records)!;
         var measures = pool.Entries(NativeFieldPool.Summary).Select(e =>
@@ -587,25 +587,6 @@ internal sealed class NativeCrossTabLayout
         var after = NativeConditions.CountUses(TslvReader.ReadAll(result));
         var expected = NativeConditions.CountUses(records).ToDictionary(u => u.Key - orders.Count(o => o < u.Key), u => u.Value);
         return after.Count == expected.Count && after.All(u => expected.GetValueOrDefault(u.Key) == u.Value) ? result : null;
-    }
-
-    // The fields of a running total's reset and evaluate conditions, which follow its summary frame: a kind, then for a
-    // change of field (1) or a formula (3) the referenced field.
-    private static IEnumerable<NativeSummaryDefinition.Reference> Triggers(TslvRecord total)
-    {
-        if (!NativeDatabaseFields.Nested(total.Data, 126, out var body)) yield break;
-        int at = 8 + body.Length;
-        for (int n = 0; n < 2 && at < total.Data.Length; n++)
-        {
-            int kind = total.Data[at++];
-            if (kind is 1 or 3)
-            {
-                if (NativeSummaryDefinition.ReadReference(total.Data, ref at) is not { } reference) yield break;
-                yield return reference;
-            }
-            else if (kind == 2) at += 2;
-            else if (kind != 0) yield break;
-        }
     }
 
     // A change rewrites the grid's group names, order formulas and summary, and can remove some of them.
@@ -656,7 +637,7 @@ internal sealed class NativeCrossTabLayout
                     NativeSummaryDefinition.Read(body) is { } other &&
                     (Uses(other.Summarized.Pool, other.Summarized.Slot) || Uses(other.Secondary.Pool, other.Secondary.Slot) ||
                      Named(other.Summarized.Name, other.Summarized.Pool) || Named(other.Secondary.Name, other.Secondary.Pool) ||
-                     record.Tag == 128 && Triggers(record).Any(t => Uses(t.Pool, t.Slot) || Named(t.Name, t.Pool))))
+                     record.Tag == 128 && NativeRunningTotals.Triggers(record).Any(t => Uses(t.Pool, t.Slot) || Named(t.Name, t.Pool))))
                     return true;
             }
             else if (record.Tag == 41)

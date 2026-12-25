@@ -153,7 +153,7 @@ internal sealed class NativeGroupInsertion
         var database = part.DatabaseFields.Declared.ToDictionary(f => f.Source, StringComparer.OrdinalIgnoreCase);
         for (int slot = 0; slot < count; slot++)
         {
-            if (native.GetValueOrDefault(records[slot].StreamOffset) is not { Basic: false, HasNumberResult: true } field ||
+            if (native.GetValueOrDefault(records[slot].StreamOffset) is not { Purpose: 0, Basic: false, HasNumberResult: true } field ||
                 nativeNames[field.Name].Count() != 1 ||
                 field.Name.IndexOfAny(['.', '{', '}', '\r', '\n']) >= 0 || field.Dependencies.Count == 0) continue;
             var matches = modeled[field.Name];

@@ -11,6 +11,9 @@ namespace RptStudio.Printing;
 
 internal sealed class PrintReportFooterBreaks : IDisposable
 {
+    /// <summary>The start of the field that is true on the last record that prints. The number of those records follows.</summary>
+    internal const string IsLastRecord = "=RowNumber(Nothing) = ";
+
     private readonly Dictionary<ReportDefinition, Dictionary<string, Section>> bands = [];
     private readonly Dictionary<Section, string> blankVisibility = [];
     private readonly HashSet<ReportDefinition> splittingReports = [];
@@ -30,8 +33,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             var layout = layoutFor(definition);
             var footers = definition.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
             bool breaks = footers.Any(s => s.NewPageBefore || s.NewPageBeforeFormula != null);
-            if (breaks || DropsGrid(definition, footers) ||
-                definition != report && HasFormerPageFooterContent(definition, layout, footers, linked))
+            if (breaks || definition != report && HasFormerPageFooterContent(definition, layout, footers, linked))
             {
                 // The converter joins plain captions and drops blank footers. A field reference
                 // routes each section through its positioned table row, in its original order.
@@ -70,15 +72,6 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         }
         Visit(report, true);
     }
-
-    // With a details table, even a suppressed one, the converter moves a report footer
-    // into the table's footer band. That band carries only captions, so a cross-tab is
-    // lost unless something else in its section already asks for a positioned row.
-    private static bool DropsGrid(ReportDefinition definition, Section[] footers) =>
-        definition.Fields.OfType<DatabaseField>().Any() &&
-        definition.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Count > 0) &&
-        footers.Any(s => s.Objects.Any(o => o is CrossTabObject) &&
-            !s.Objects.Any(o => o is FieldObject or ChartObject or SubreportObject { Report: not null }));
 
     // A child's former page footer is its second report footer. The converter takes
     // plain text from the first one only. Give both their own rows in the child's
@@ -255,7 +248,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             records = $"Sum(IIf({string.Join(" AndAlso ", filters.Select(f => $"({f.Element(ns + "FilterExpression")!.Value.TrimStart('=')}) <= {f.Descendants(ns + "FilterValue").First().Value.TrimStart('=')}"))}, 1, 0), \"{source}\")";
         string last = name();
         fields.Add(new XElement(ns + "Field", new XAttribute("Name", last),
-            new XElement(ns + "Value", $"=RowNumber(Nothing) = {records}")));
+            new XElement(ns + "Value", IsLastRecord + records)));
         rule.Add(new XElement(ns + "PageBreakAtEnd", true), new XElement(ns + "PageBreakCondition", $"=Fields!{last}.Value"));
         return source;
     }

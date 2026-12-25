@@ -95,15 +95,6 @@ internal sealed record NativePicture(byte[] Bitmap, int Width, int Height)
     internal static int Scale(int twips, int pixels, int dpi = 96) =>
         Math.Max(1, (int)Math.Round((double)twips * 1000 * dpi / (1440.0 * pixels)));
 
-    internal static void RemoveUnused(Storage parent, ReportDefinitionPart part, int slot)
-    {
-        string name = FormattableString.Invariant($"Embedding {slot}");
-        if (part.Pictures.TryGetValue(slot, out var resource) && resource.IsStaticBitmap && IsLastReference(part, slot) &&
-            parent.TryOpenStorage(name, out var storage) && storage.EntryInfo.CLSID == StaticDib &&
-            storage.EnumerateEntries().Select(e => e.Name).SequenceEqual(["CONTENTS"], StringComparer.OrdinalIgnoreCase))
-            parent.Delete(name);
-    }
-
     internal static bool IsLastReference(ReportDefinitionPart part, int slot) =>
         part.Records.Count(r => r.Tag == 189 && r.Data.Length >= 4 && r.ReadInt32BE(0) == slot) == 1;
 

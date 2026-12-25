@@ -40,6 +40,15 @@ internal static class CrewReport
         return Open(doc.SetScript(new("", slot.Name, "Crystal", "Boolean", formula) { Kind = slot.Kind, Ordinal = slot.Ordinal }));
     }
 
+    /// <summary>A report that stores a selection which the editors refuse, as another program can have written it.</summary>
+    internal static ReportDocument Stored(ReportDocument doc, string formula)
+    {
+        const string header = "InRepeatedGroupHeader", accepted = "(1 = 1              )";
+        var saved = Select(doc, formula.Replace(header, accepted).Replace("Rnd(1)", "Abs(1)"));
+        return Open(formula.Contains(header) ? NativeReportFixture.ReplaceText(saved.SaveDesign(new()), accepted, header)
+            : formula.Contains("Rnd(1)") ? NativeReportFixture.ReplaceText(saved.SaveDesign(new()), "Abs(1)", "Rnd(1)") : saved.SaveDesign(new()));
+    }
+
     internal static ReportDocument Formula(ReportDocument doc, string type, string text, string syntax = "Crystal", string section = "Details") =>
         Place(Open(doc.SetScript(new("", "Answer", syntax, type, text))), section, "AnswerField", "@Answer", "Formula", 6000);
 

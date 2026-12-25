@@ -244,6 +244,52 @@ fn crystal_for_do_statement() {
 // ---- Dim ----
 
 #[test]
+fn crystal_do_while_runs_its_body_first() {
+    for (src, value) in [
+        ("Local NumberVar i := 0; Do i := i + 3 While i < 7; i", 9.0),
+        ("Local NumberVar i := 9; Do (i := i + 3) While i < 7; i", 12.0),
+        (
+            "Local NumberVar i := 0; Do (i := i + 1; If i = 2 Then Exit While) While True; i",
+            2.0,
+        ),
+    ] {
+        assert_eq!(run(src, Syntax::Crystal), Ok(Value::Number(value)), "{src}");
+    }
+    let (_, diagnostics) = parse("Do 1", Syntax::Crystal);
+    assert_eq!(diagnostics[0].message, "expected `While`");
+}
+
+#[test]
+fn crystal_exit_leaves_a_loop_from_a_branch() {
+    let src = "Local NumberVar i; Local NumberVar s := 0; \
+               For i := 1 To 10 Do (If i = 4 Then Exit For Else s := s + i); s";
+    assert_eq!(run(src, Syntax::Crystal), Ok(Value::Number(6.0)));
+    // Alone, the word is a name.
+    let (ast, _) = parse("exit", Syntax::Crystal);
+    assert_eq!(ast.kind, NodeKind::Ident("exit".into()));
+}
+
+#[test]
+fn crystal_redim_has_square_brackets() {
+    for (src, value) in [
+        ("Local NumberVar Array a; Redim a[2]; a[2] := 5; a[1] + a[2]", 5.0),
+        ("Local NumberVar Array a := [7, 8]; Redim a[2]; a[1]", 0.0),
+        ("Local NumberVar Array a := [7, 8]; Redim Preserve a[3]; a[2]", 8.0),
+        ("Local NumberVar Array a; If True Then Redim a[2]; UBound(a)", 2.0),
+    ] {
+        assert_eq!(run(src, Syntax::Crystal), Ok(Value::Number(value)), "{src}");
+    }
+    for (src, message) in [
+        ("Local NumberVar Array a; Redim a(2)", "expected `[`: ReDim a[size]"),
+        ("Local NumberVar Array a; Redim a[2, 3]", "Use one dimension for array 'a'."),
+        ("Local NumberVar Array a; Redim a[2", "expected `]`"),
+    ] {
+        let (_, diagnostics) = parse(src, Syntax::Crystal);
+        assert_eq!(diagnostics[0].message, message, "{src}");
+    }
+}
+
+#[test]
 fn basic_dim_declares_typed_default() {
     // An uninitialised typed Dim gets its type's default (String → "").
     let src = "Dim s As String\nformula = s & \"!\"";

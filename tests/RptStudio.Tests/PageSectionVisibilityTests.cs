@@ -85,11 +85,20 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page footer", "TotalPageCount = 1", new[] { true, true, true, true })]
     [InlineData("Page header", "PageNumber = 1", new[] { false, true, true, true })]
     [InlineData("Page header", "PageNumber > 1", new[] { true, false, false, false })]
-    public async Task HandledPageOnlyConditionsPreserveMultiPageOutputWithoutWarnings(string band, string formula, bool[] expected)
+    [InlineData("Page footer", "Formula = PageNumber = 1 ' first", new[] { false, true, true, true }, "Basic")]
+    [InlineData("Page header", "Formula = PageNumber = _\n 1", new[] { false, true, true, true }, "Basic")]
+    [InlineData("Page footer", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", new[] { true, false, false, false }, "Basic")]
+    [InlineData("Page header", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", new[] { true, false, false, false }, "Basic")]
+    [InlineData("Page footer", "{Ledger.Status} > \"W\" And PageNumber > 1", new[] { true, false, false, false })]
+    [InlineData("Page header", "{Ledger.Status} > \"W\" And PageNumber > 1", new[] { true, false, false, false })]
+    [InlineData("Page footer", "{Ledger.Status} StartsWith \"X\" And PageNumber > 1", new[] { true, false, false, false })]
+    [InlineData("Page header", "Formula = {Ledger.Status} StartsWith \"X\" And PageNumber > 1 ' not the first", new[] { true, false, false, false }, "Basic")]
+    [InlineData("Page footer", "If {Ledger.Status} = \"X\" Then\nFormula = PageNumber > 1\nElse\nFormula = False\nEnd If", new[] { true, false, false, false }, "Basic")]
+    public async Task HandledPageOnlyConditionsPreserveMultiPageOutputWithoutWarnings(string band, string formula, bool[] expected, string syntax = "Crystal")
     {
         byte[] report = band == "Page footer"
-            ? InventedReport(pageFooterSuppress: formula)
-            : InventedReport(pageHeaderSuppress: formula);
+            ? InventedReport(pageFooterSuppress: formula, syntax: syntax)
+            : InventedReport(pageHeaderSuppress: formula, syntax: syntax);
         string marker = band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK";
 
         var (shown, warnings) = await PrintVisibility(report, Rows(_ => "X"), marker);
@@ -160,10 +169,6 @@ public sealed class PageSectionVisibilityTests
     }
 
     [Theory]
-    [InlineData("Page footer", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false)]
-    [InlineData("Page header", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false)]
-    [InlineData("Page footer", "Basic", "Formula = PageNumber = 1", false)]
-    [InlineData("Page header", "Basic", "Formula = PageNumber = 1", false)]
     [InlineData("Page footer", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
@@ -184,6 +189,19 @@ public sealed class PageSectionVisibilityTests
         string warning = Assert.Single(warnings);
         Assert.StartsWith(band, warning, StringComparison.Ordinal);
         Assert.Contains("suppress condition", warning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The report engine adds the days to the date, and that is no reason for a warning.
+    [Theory]
+    [InlineData("Page footer")]
+    [InlineData("Page header")]
+    public async Task APageBandFollowsASumOfADateAndDays(string band)
+    {
+        const string formula = "Date(2000,1,1) + 30 < Date(2000,3,1) And PageNumber > 1";
+        byte[] report = band == "Page footer" ? InventedReport(pageFooterSuppress: formula) : InventedReport(pageHeaderSuppress: formula);
+        var (shown, warnings) = await PrintVisibility(report, Rows(i => i <= 28 ? "Y" : "X"), band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK");
+        Assert.Equal([true, false, false, false], shown);
+        Assert.Empty(warnings);
     }
 
     [Theory]
@@ -273,7 +291,7 @@ public sealed class PageSectionVisibilityTests
     public async Task BothUnsupportedPageHeaderAndPageFooterWarnOnceEachWithNoDuplicates()
     {
         byte[] report = InventedReport(
-            pageHeaderSuppress: "Formula = {Ledger.Status} = \"X\" And PageNumber > 1",
+            pageHeaderSuppress: "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False",
             pageFooterSuppress: "{Ledger.Status} = \"X\" And TotalPageCount = 1",
             syntax: "Basic");
         // Set Page footer back to Crystal so both code paths run in one report.
@@ -311,11 +329,6 @@ public sealed class PageSectionVisibilityTests
     [Theory]
     [InlineData("Page footer", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
     [InlineData("Page header", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
-    [InlineData("Page footer", "Basic", "If {Ledger.Status} = \"X\" Then\nFormula = PageNumber > 1\nElse\nFormula = False\nEnd If", false)]
-    [InlineData("Page footer", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false)]
-    [InlineData("Page header", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false)]
-    [InlineData("Page footer", "Basic", "Formula = PageNumber = 1", false)]
-    [InlineData("Page header", "Basic", "Formula = PageNumber = 1", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
@@ -361,6 +374,11 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page header", "Crystal", "PageNumber > 1", false, true)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", false, true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", false, true)]
+    [InlineData("Page footer", "Basic", "Formula = PageNumber = 1", false, false)]
+    [InlineData("Page header", "Basic", "Formula = PageNumber = 1", false, false)]
+    [InlineData("Page footer", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false, true)]
+    [InlineData("Page header", "Basic", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", false, true)]
+    [InlineData("Page footer", "Basic", "If {Ledger.Status} = \"X\" Then\nFormula = PageNumber > 1\nElse\nFormula = False\nEnd If", false, true)]
     [InlineData("Page footer", "Basic", "Formula = {Ledger.Status} = \"X\"", false, true)]
     [InlineData("Page header", "Basic", "Formula = {Ledger.Status} = \"X\"", false, true)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\"", true, true)]

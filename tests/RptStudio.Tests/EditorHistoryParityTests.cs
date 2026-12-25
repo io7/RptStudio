@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RptStudio.EditorHost;
 using Xunit;
+using Core = RptStudio.Core;
 using Host = RptStudio.VisualStudio;
 
 namespace RptStudio.Tests;
@@ -152,6 +153,9 @@ public sealed class EditorHistoryParityTests
                 case "captionSession":
                 {
                     var obj = FindObject(layout, gesture.Target!);
+                    var beforeBytes = bytes;
+                    var beforeLayout = layout;
+                    var beforeEdits = edits.Copy();
                     string before = EffectiveCaption(edits, obj);
                     string after = before;
                     foreach (string typed in gesture.Inputs!)
@@ -168,14 +172,9 @@ public sealed class EditorHistoryParityTests
                     }
                     if (!string.Equals(after, before, StringComparison.Ordinal))
                     {
-                        string sealedBefore = before, sealedAfter = after;
-                        void Put(string value)
-                        {
-                            var current = FindObject(layout, gesture.Target!);
-                            if (value == current.Text) edits.Labels.Remove(current.Id);
-                            else edits.Labels[current.Id] = value;
-                        }
-                        Record(() => { Put(sealedBefore); return true; }, () => { Put(sealedAfter); return true; });
+                        history.RecordChange(beforeEdits, e => e.Labels, obj.Id, after == obj.Text ? null : after,
+                            pending => { bytes = beforeBytes; layout = beforeLayout; edits = pending.Copy(); return true; });
+                        recordedSteps++;
                     }
                     break;
                 }
@@ -309,6 +308,54 @@ public sealed class EditorHistoryParityTests
         Assert.Equal(Host.HistoryStep.Unchanged, history.Step(true));
         Assert.Equal(saved, await Save());
     }
+
+    // A caption is plain text. Written on the saved report again, a line that was removed gets the font of its neighbor.
+    [Fact]
+    public async Task UndoOfARemovedCaptionLineGivesItsFontBackAfterASave()
+    {
+        static TemplateChangesAndReport Start(byte[] bytes, Host.TemplateLayout layout) =>
+            new(bytes, layout, new Host.TemplateChanges { Revision = layout.Revision, WriteVersion = layout.WriteVersion });
+        static Host.TemplateFont Font(double size, bool bold, bool italic) => new() { Family = "Arial", Size = size, Bold = bold, Italic = italic };
+        static byte[] Design(byte[] report) => NativeReportFixture.Payload(report);
+
+        byte[] report = Core.ReportDocument.Open(Core.ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Text", "Lines", new(100, 0, 4000, 900)) { Text = "One\nTwo\nThree" });
+        var first = await InspectAsync(report);
+        report = await WriteAsync(report, new Host.TemplateWrite
+        {
+            Revision = first.Revision!, SetTextContent = new Host.TemplateTextContent
+            {
+                Scope = "", Index = FindObject(first, "Lines").FormatIndex!.Value,
+                Paragraphs = new[] { ("One", Font(10, false, false), "#000000"), ("Two", Font(16, true, false), "#FF0000"), ("Three", Font(10, false, true), "#000000") }
+                    .Select((l, i) => new Host.TemplateTextParagraph { Source = i, Runs = [new Host.TemplateTextRun { Text = l.Item1, Font = l.Item2, Color = l.Item3, Element = i }] }).ToArray()
+            }
+        });
+        var state = Start(report, await InspectAsync(report));
+        var history = new Host.EditorHistory();
+        var caption = FindObject(state.Layout, "Lines");
+        Assert.Equal("One\nTwo\nThree", caption.Text);
+
+        // The user types, and leaves the label.
+        var (typedOn, typedLayout, before) = (state.Report, state.Layout, state.Changes.Copy());
+        foreach (string typed in new[] { "One\nTw\nThree", "One\nThree" }) state.Changes.Labels[caption.Id] = typed;
+        history.RecordChange(before, e => e.Labels, caption.Id, "One\nThree", pending => { state = new(typedOn, typedLayout, pending.Copy()); return true; });
+
+        async Task<byte[]> Save()
+        {
+            var saved = await WriteAsync(state.Report, new Host.TemplateWrite { Revision = state.Layout.Revision!, Changes = state.Changes });
+            state = Start(saved, await InspectAsync(saved));
+            return saved;
+        }
+        byte[] removed = await Save();
+        Assert.Equal("One\nThree", FindObject(state.Layout, "Lines").Text);
+
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+        Assert.Equal(Design(report), Design(await Save()));
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(true));
+        Assert.Equal(Design(removed), Design(await Save()));
+    }
+
+    private sealed record TemplateChangesAndReport(byte[] Report, Host.TemplateLayout Layout, Host.TemplateChanges Changes);
 
     [Fact]
     public async Task RevertingAnObjectOrSectionFormulaHasItsOwnUndoStep()

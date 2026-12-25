@@ -56,7 +56,7 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                     .Any(o => (long)o.Bounds.Left + o.Bounds.Width > link.Placement.Bounds.Width);
             bool fullContent = sidePage || clippedChildren.Contains(name) || linkedGroup;
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
-                .Where(x => x.Name == ns + "Rectangle" && (fullContent || x.Element(ns + "ToolTip") == null)
+                .Where(x => x.Name == ns + "Rectangle" && (fullContent || x.Element(ns + "ToolTip")?.Value is not { } tooltip || PrintVariables.IsMarked(tooltip))
                     && PrintLineLimits.FrameWidth(x) > 0)
                 .ToArray();
             if (frames.Length == 0) continue;

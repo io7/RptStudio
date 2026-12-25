@@ -42,7 +42,9 @@ public sealed partial class ReportDocument
         var others = authoring.Uses(name).Where(u => !u.Placement).Select(u => u.Text).Distinct().ToArray();
         if (others.Length > 0) throw new ArgumentException("Field is in use. Used by: " + string.Join(", ", others) + ".");
         var placed = part.Controls.Where(c => ("?" + name).Equals(c.Reference, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (placed.Length == 0) return WriteParameters(part, authoring.Delete(name));
+        if (NativeSubreportLink.Selections(part, rootPart).Any(s => s.Pool == NativeFieldPool.Parameter.Pool && s.Slot == target[0].Slot))
+            throw new ArgumentException("Field is in use. Used by: a subreport link that selects data on this parameter.");
+        if (placed.Length == 0) return RemoveParameter(part, authoring, name, []);
         if (placed.Any(c => !controls.TryGetValue(c.Id, out var obj) || !obj.CanDelete))
             throw new ArgumentException("RptStudio cannot delete a placed field of this parameter. Delete it in SAP Crystal Reports first.");
         var current = this;
@@ -55,7 +57,18 @@ public sealed partial class ReportDocument
         var hooks = NativeConditions.CountUses(placed.SelectMany(c => c.FormatRecords(part.Records)).ToList());
         var kept = NativeConditions.CountUses(remaining.Records);
         var updated = NativeParameterAuthoring.Read(remaining, NativeParameterAuthoring.LinkedIds(current.rootPart!), remaining.Scope.Length > 0);
-        return current.WriteParameters(remaining, updated.Delete(name, hooks.Keys.Except(kept.Keys)));
+        return current.RemoveParameter(remaining, updated, name, hooks.Keys.Except(kept.Keys));
+    }
+
+    // A link in the parent design can select on a later parameter of this subreport. It stores that parameter's slot alone.
+    private byte[] RemoveParameter(ReportDefinitionPart part, NativeParameterAuthoring authoring, string name, IEnumerable<int> removedHooks)
+    {
+        int slot = authoring.Parameters.Single(p => p.Name == name).Slot;
+        byte[] report = WriteParameters(part, authoring.Delete(name, removedHooks, rootPart));
+        var later = NativeSubreportLink.Selections(part, rootPart).Where(s => s.Pool == NativeFieldPool.Parameter.Pool && s.Slot > slot);
+        foreach (var links in later.GroupBy(s => s.Owner))
+            report = Open(report).WriteContents(links.Key, NativeSubreportLink.MoveSelections(links.Key, links, old => old - 1));
+        return report;
     }
 
     private byte[] WriteParameters(ReportDefinitionPart part, NativeParameterAuthoring.Result result) =>

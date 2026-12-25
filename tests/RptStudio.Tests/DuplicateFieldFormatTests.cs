@@ -57,6 +57,22 @@ public class DuplicateFieldFormatTests
         Assert.Equal(["Alder","","","","Birch","","","Cedar"], VisibleNames(fixedSetting.GetPage(1)));
     }
 
+    [Fact]
+    public async Task AConditionWithoutAResultHidesNoDuplicate()
+    {
+        var doc = ReportDocument.Open(Template);
+        var report = doc.SetObjectFormat(new(Target(doc), [new("SuppressDuplicate", Value: "true", Formula: "{customer.credit_limit} > 0", Syntax: "Crystal")]));
+        var rows = JsonSerializer.SerializeToElement(new
+        {
+            rows = new int?[] { 1, null, 2 }.Select((limit, index) => new Dictionary<string, object?>
+            {
+                ["customer.name"] = "Alder", ["customer.tier"] = "A", ["customer.account_code"] = $"C{index + 1}", ["customer.credit_limit"] = limit, ["customer.customer_id"] = index + 1
+            })
+        });
+        using var printed = await Print(report, rows);
+        Assert.Equal(["Alder", "Alder", ""], VisibleNames(printed.GetPage(1)));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("True")]

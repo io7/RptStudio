@@ -210,7 +210,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
 
     internal void SuppressDuplicate(JsonElement value, bool fallback)
     {
-        suppress |= value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.GetBoolean();
+        // Without a value to compare, the condition has no result, and hides nothing.
+        suppress |= value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.ValueKind == JsonValueKind.True;
     }
 
     internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null, bool dropShadowDefault = false)

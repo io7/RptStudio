@@ -34,6 +34,8 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
 {
     public bool CanEditOptions { get; init; } = true;
     internal IReadOnlyList<CrossTabCellLayout> CellLayouts { get; init; } = [];
+    // The objects that hold the headings of each group level and the captions of its totals. Level 0 has only a caption.
+    internal IReadOnlyDictionary<(bool Column, int Level, bool Total), int> Labels { get; init; } = new Dictionary<(bool, int, bool), int>();
     internal string? NumberLanguage { get; init; }
     internal bool HasStoredSummaries { get; init; }
     internal string? SummaryError { get; init; }
@@ -129,9 +131,20 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
         var placements = new Dictionary<(int Row, int Column), List<SummaryPlacement>>();
         (int Row, int Column)? levels = null;
         List<SummaryPlacement> summaryOrder = [];
+        var labels = new Dictionary<(bool Column, int Level, bool Total), int>();
+        int rowLevel = -1, columnLevel = -1;
         for (int i = control.Start + 1; i < control.End; i++)
         {
             var rec = records[i];
+            if (rec.Tag == 206) columnLevel++;
+            if (rec.Tag == 210) rowLevel++;
+            // As the parser reads the formats: the last field of a level is its heading, and the first text is the caption of its total.
+            if (axis != null && currentSummaries == null && rec.Tag is 161 or 167 && fieldsByStart.GetValueOrDefault(i)?.FormatIndex is { } label)
+            {
+                var place = (axis == columns, axis == columns ? columnLevel : rowLevel, rec.Tag == 167);
+                if (rec.Tag == 161) labels[place] = label;
+                else labels.TryAdd(place, label);
+            }
             if (rec.Tag == 215)
             {
                 currentSummaries = [];
@@ -200,7 +213,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
         }).Distinct().ToArray();
         return new(rows, columns, measures, new(control.GridLines ?? grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
             {
-                CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language,
+                CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, Labels = labels, NumberLanguage = language,
                 SummaryOrder = summaryOrder, SummaryPlacements = placements, HasStoredSummaries = stored, SummaryError = error
             };
     }

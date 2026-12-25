@@ -19,6 +19,8 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
     internal (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
 
     internal bool IsStaticBitmap => Size.HasValue;
+    /// <summary>A bitmap or metafile in a storage that holds nothing else.</summary>
+    internal bool IsPictureAlone { get; private init; }
     internal byte[]? TransparentPng { get; private init; }
     internal string? StoredMimeType { get; private init; }
     internal int BudgetLength { get; private init; }
@@ -115,12 +117,15 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             isOle |= ole.Linked;
             if (!isOle) ole = null;
 
+            bool alone = !isOle && storage.EnumerateEntries().All(e => e.Type == EntryType.Stream &&
+                e.Name.ToUpperInvariant() is "CONTENTS" or "\u0001COMPOBJ" or "\u0001OLE");
             var (bytes, mime, problem) = Contents(storage, maxSize, type, ref read);
             bool presentation = bytes == null;
             if (presentation)
             {
                 bytes = NativeOleObject.Presentation(storage, maxSize, ref read, out string? other);
-                if (bytes == null) return new(null, isOle) { Ole = ole, Problem = problem ?? other ?? NoPicture, BudgetLength = read };
+                if (bytes == null) return new(null, isOle) { Ole = ole, Problem = problem ?? other ?? NoPicture, BudgetLength = read,
+                    IsPictureAlone = alone && type == StaticMetafile };
                 mime = "image/bmp";
             }
 
@@ -131,7 +136,7 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             var url = (png == null ? prefix : "data:image/png;base64,") + Convert.ToBase64String(png ?? bytes!);
             return new(url, isOle)
             {
-                Size = size, TransparentPng = png, StoredMimeType = mime, Ole = ole,
+                Size = size, TransparentPng = png, StoredMimeType = mime, Ole = ole, IsPictureAlone = alone && type != Guid.Empty && size.HasValue,
                 BudgetLength = Math.Max(read, Math.Max(url.Length, prefix.Length + (bytes!.Length + 2) / 3 * 4))
             };
         }

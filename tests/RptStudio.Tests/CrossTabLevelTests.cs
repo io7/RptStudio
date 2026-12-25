@@ -66,6 +66,56 @@ public sealed class CrossTabLevelTests
         return table.Rows.Select(r => string.Join(" | ", r)).Prepend(string.Join(" | ", table.Headers)).ToArray();
     }
 
+    // The converter leaves out an object that never prints. The report prints without it.
+    [Theory]
+    [InlineData(true, "Suppress", "true", null, false)]
+    [InlineData(true, "Suppress", null, "1 = 1", false)]
+    [InlineData(true, "Suppress", "false", null, true)]
+    [InlineData(false, "Suppress", "true", null, false)]
+    public async Task ASuppressedGridLeavesTheRestOfTheReport(bool besideAField, string key, string? value, string? formula, bool grid)
+    {
+        var doc = Insert();
+        if (besideAField)
+            doc = ReportDocument.Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "City", new(0, 0, 3000, 240)) { Binding = "Sales.City" }));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Header(doc), "Text", "Title", new(9000, 0, 2000, 240)) { Text = "Heading" }));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Grid(doc).FormatIndex!.Value) { FormatDialog = true }, [new(key, value, formula)])));
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Data(Records) }));
+        Assert.Empty(printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        string text = string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text));
+        Assert.Contains("Heading", text);
+        Assert.Equal(besideAField || grid, text.Contains("Ashby"));
+        Assert.Equal(grid, text.Contains("565.00"));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task AGridInASubreportThatOpensOnDemandPrintsWhenItIsOpened(bool onDemand, bool belowDetails)
+    {
+        var child = Insert();
+        if (belowDetails)
+        {
+            // The converter leaves out a grid that is alone in the report footer below a Details table, and the print puts it back.
+            child = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+            int Section(string name) => child.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+            child = ReportDocument.Open(child.InsertControl(new("", Section("Details"), "Field", "City", new(0, 0, 3000, 240)) { Binding = "Sales.City" }));
+            child = ReportDocument.Open(child.InsertCrossTab(new("", Section("Report footer"), "SalesGrid", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")));
+        }
+        var parent = ReportDocument.Open(ReportDocument.CreateFromTable("Main", [new("id", TableColumnType.Integer)]));
+        parent = ReportDocument.Open(parent.InsertControl(new("", Header(parent), "Subreport", "Child", new(0, 0, 9000, 1500)) { Report = child.SaveDesign(new()), ReportName = "Child.rpt" }));
+        parent = ReportDocument.Open(parent.InsertControl(new("", parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Id", new(0, 0, 3000, 240)) { Binding = "Main.id" }));
+        var placement = parent.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+        byte[] file = onDemand ? parent.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")])) : parent.SaveDesign(new());
+        var data = JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["Main.id"] = 1 } }, subreports = new { Child = Data(Records) } });
+        var printed = await PrintedReport.RenderAsync(file, data);
+        if (onDemand) printed = await SubreportPreview.RenderAsync(file, data, [Assert.Single(printed.Links).Target]);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        Assert.Contains("565.00", string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)));
+    }
+
     [Fact]
     public void ANewGridStoresBothLevelsOfEachAxisAndReopens()
     {
@@ -117,6 +167,35 @@ public sealed class CrossTabLevelTests
             "100.00 0.00 100.00 250.00", "0.00 0.00 0.00 20.00", "100.00 0.00 100.00 270.00",
             "0.00 40.00 40.00 245.00", "60.00 -10.00 50.00 50.00", "60.00 30.00 90.00 295.00",
             "160.00 30.00 190.00 565.00"], Lines(printed.Pdf, 2));
+    }
+
+    // No print from Crystal shows which total a percentage in a cross-tab divides by, so one that shows stops its print.
+    [Fact]
+    public async Task AGridWithoutACalculationStopsOnlyAPrintThatShowsIt()
+    {
+        byte[] Percentage(byte[] report) => NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            foreach (var summary in TslvReader.ReadAll(payload).Where(r => r.Tag == 127))
+                if (NativeDatabaseFields.Nested(summary.Data, 126, out var body)) payload[summary.StreamOffset + 8 + 8 + body.Length - 1] ^= 1;
+            return ContentsCodec.Encode(payload, stored);
+        });
+        var data = JsonSerializer.SerializeToElement(new { rows = Data(Records), subreports = new { Child = Data(Records) } });
+        var rows = JsonSerializer.SerializeToElement(new { rows = Data(Records) });
+        byte[] shown = Percentage(Insert().SaveDesign(new()));
+        Assert.Contains("as a percentage", (await Assert.ThrowsAnyAsync<Exception>(() => PrintedReport.RenderAsync(shown, rows))).Message);
+
+        var doc = Insert();
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Grid(doc).FormatIndex!.Value) { FormatDialog = true }, [new("Suppress", "true")])));
+        Assert.NotEmpty((await PrintedReport.RenderAsync(Percentage(doc.SaveDesign(new())), rows)).Pdf);
+
+        doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Header(doc), "Subreport", "Child", new(0, 0, 9000, 1500)) { Report = shown, ReportName = "Child.rpt" }));
+        var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+        Assert.NotEmpty((await PrintedReport.RenderAsync(doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value) { FormatDialog = true }, [new("Suppress", "true")])), data)).Pdf);
+        byte[] parent = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var printed = await PrintedReport.RenderAsync(parent, data);
+        Assert.Contains("as a percentage", (await Assert.ThrowsAnyAsync<Exception>(() => SubreportPreview.RenderAsync(parent, data, [Assert.Single(printed.Links).Target]))).Message);
     }
 
     // Crystal's Suppress Subtotal: the Int16 that starts 78 bytes before the end of an outer level's condition.
@@ -378,7 +457,8 @@ public sealed class CrossTabLevelTests
     {
         var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
         var before = Surround(Insert());
-        Assert.Contains(before.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.Contains("Row #257 Order", Formulas(before));
+        Assert.DoesNotContain(before.Layout.ReportFields, f => f.Source.EndsWith(" Order", StringComparison.Ordinal));
         var after = ReportDocument.Open(before.DeleteControl(Named(before, "SalesGrid").Id));
 
         // Its four order formulas, four group names and one summary are gone, and only those.
@@ -389,7 +469,7 @@ public sealed class CrossTabLevelTests
             return new[] { NativeFieldPool.Database, NativeFieldPool.Formula, NativeFieldPool.GroupName, NativeFieldPool.Summary }.Select(pool.Count).ToArray();
         }
         Assert.Equal(Census(before).Zip([0, 4, 4, 1], (n, own) => n - own), Census(after));
-        Assert.DoesNotContain(after.Layout.ReportFields, f => f.Source.EndsWith("#257 Order", StringComparison.Ordinal) || f.Source.EndsWith("#258 Order", StringComparison.Ordinal));
+        Assert.DoesNotContain(Formulas(after), f => f.EndsWith("#257 Order", StringComparison.Ordinal) || f.EndsWith("#258 Order", StringComparison.Ordinal));
 
         // The other objects keep their fields and their numbers.
         Assert.Equal(Named(before, "Second").CrossTab!.Description, Named(after, "Second").CrossTab!.Description);
@@ -404,19 +484,44 @@ public sealed class CrossTabLevelTests
         var alone = Insert();
         var empty = ReportDocument.Open(alone.DeleteControl(Grid(alone).Id));
         Assert.Equal(Census(blank), Census(empty));
-        Assert.Contains(ReportDocument.Open(empty.InsertCrossTab(new("", Header(empty), "Again", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")))
-            .Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.Contains("Row #257 Order", Formulas(ReportDocument.Open(empty.InsertCrossTab(new("", Header(empty), "Again", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")))));
+    }
+
+    // The names of all stored formulas, with those that a grid sorts by.
+    private static string[] Formulas(ReportDocument doc)
+    {
+        var payload = Design(doc);
+        return [.. NativeFormula.Read(payload, Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload)).OfType<NativeFormula>().Select(f => f.Name)];
+    }
+
+    // A field in the report footer that shows the order formula of the grid's first row level. An earlier version offered it as a field.
+    private static ReportDocument ShowOrder(ReportDocument doc)
+    {
+        const string own = "Row #999 Order", order = "Row #257 Order";
+        doc = ReportDocument.Open(doc.SetScript(new("", own, "Crystal", "String", "\"x\"")));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] placed = doc.InsertControl(new("", footer, "Field", "RegionOrder", new(0, 0, 1600, 240)) { BindingKind = "Formula", Binding = "@" + own });
+        return ReportDocument.Open(NativeReportFixture.ReplaceContents(placed, "", encoded =>
+        {
+            byte[] payload = ContentsCodec.Decode(encoded);
+            var names = NativeFormula.Read(payload, Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload)).Select(f => f?.Name).ToList();
+            var references = NativeFieldPool.FindReferences(payload, "@" + own, NativeFieldPool.Formula.Pool, names.IndexOf(own));
+            if (references.Count == 0) references = NativeFieldPool.FindReferences(payload, own, NativeFieldPool.Formula.Pool, names.IndexOf(own));
+            Assert.NotEmpty(references);
+            foreach (var reference in references)
+                for (int i = 0; i < order.Length; i++) payload[reference.SlotAt - 2 - order.Length + i] = (byte)(order[i] ^ reference.Mask);
+            NativeFieldPool.Renumber(payload, references, names.IndexOf(order));
+            return ContentsCodec.Encode(payload, encoded);
+        }));
     }
 
     // A field placed elsewhere still shows the order formula, so a deleted grid leaves its entries.
     [Fact]
     public void ADeletedGridLeavesTheEntriesThatAnotherObjectUses()
     {
-        var doc = Insert();
-        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
-        doc = ReportDocument.Open(doc.InsertControl(new("", footer, "Field", "RegionOrder", new(0, 0, 1600, 240)) { BindingKind = "Formula", Binding = "@Row #257 Order" }));
+        var doc = ShowOrder(Insert());
         var deleted = ReportDocument.Open(doc.DeleteControl(Grid(doc).Id));
-        Assert.Contains(deleted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.Contains("Row #257 Order", Formulas(deleted));
         Assert.Equal("@Row #257 Order", Named(deleted, "RegionOrder").Binding);
     }
 
@@ -460,9 +565,7 @@ public sealed class CrossTabLevelTests
     public void LevelsStayWhileAnotherObjectUsesTheGridsFields()
     {
         var doc = Insert();
-        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
-        var shared = ReportDocument.Open(doc.InsertControl(new("", footer, "Field", "RegionOrder", new(0, 0, 1600, 240))
-            { BindingKind = "Formula", Binding = "@Row #257 Order" }));
+        var shared = ShowOrder(doc);
         var error = Assert.Throws<ArgumentException>(() => Change(shared, ("RowLevel1", "Sales.Channel")));
         Assert.Contains("Another object uses", error.Message, StringComparison.Ordinal);
         Assert.Equal(["Sales.Channel", "Sales.City"], Grid(Change(doc, ("RowLevel1", "Sales.Channel"))).CrossTab!.Rows.Select(a => a.Field));
@@ -494,7 +597,7 @@ public sealed class CrossTabLevelTests
         var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
         doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", text) { Ordinal = selection.Ordinal, Kind = selection.Kind }));
         var deleted = ReportDocument.Open(doc.DeleteControl(Grid(doc).Id));
-        Assert.DoesNotContain(deleted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
+        Assert.DoesNotContain("Row #257 Order", Formulas(deleted));
         Assert.Equal(text, deleted.Layout.Scripts.Single(s => s.Kind == "Group selection").Text);
     }
 
@@ -520,8 +623,8 @@ public sealed class CrossTabLevelTests
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
         doc = ReportDocument.Open(doc.SetScript(new("", "Row #257 Order", "Crystal", "String", "\"mine\"")));
         var inserted = ReportDocument.Open(doc.InsertCrossTab(new("", Header(doc), "", 0, 0, ["Sales.Region"], ["Sales.Year"], "Sales.Amount")));
-        Assert.Single(inserted.Layout.ReportFields, f => f.Source == "@Row #257 Order");
-        Assert.Contains(inserted.Layout.ReportFields, f => f.Source == "@Row #513 Order");
+        Assert.Single(Formulas(inserted), "Row #257 Order");
+        Assert.Contains("Row #513 Order", Formulas(inserted));
     }
 
     // A formula made after the insert can take the name of a later level's order formula. Adding that

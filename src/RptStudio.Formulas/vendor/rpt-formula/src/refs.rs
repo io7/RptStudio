@@ -30,7 +30,8 @@ pub fn references(body: &str) -> Vec<Ref> {
 pub fn references_with_syntax(body: &str, syntax: Syntax) -> Vec<Ref> {
     let toks = tokenize(body, syntax);
     let mut out = Vec::new();
-    // One frame per open paren, holding the function name that preceded it (if any).
+    // One frame per open paren, holding the function name that preceded it (if any), and one without
+    // a name per open bracket: `Sum([{f}, 2])` adds the values of this record.
     let mut stack: Vec<Option<String>> = Vec::new();
     // The last identifier seen, skipping whitespace/newlines/comments — the candidate function
     // name when the next significant token is `(`.
@@ -38,7 +39,11 @@ pub fn references_with_syntax(body: &str, syntax: Syntax) -> Vec<Ref> {
     for t in &toks {
         match &t.kind {
             TokenKind::Op(op::LPAREN) => stack.push(prev_ident.take()),
-            TokenKind::Op(op::RPAREN) => {
+            TokenKind::Op(op::LBRACKET) => {
+                stack.push(None);
+                prev_ident = None;
+            }
+            TokenKind::Op(op::RPAREN | op::RBRACKET) => {
                 stack.pop();
                 prev_ident = None;
             }

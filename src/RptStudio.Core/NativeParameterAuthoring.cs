@@ -326,7 +326,7 @@ internal sealed class NativeParameterAuthoring
     }
 
     /// <summary>Delete a parameter that nothing refers to any more; later parameters move down one slot.</summary>
-    internal Result Delete(string name, IEnumerable<int>? removedHooks = null)
+    internal Result Delete(string name, IEnumerable<int> removedHooks, ReportDefinitionPart? root)
     {
         Require();
         var parameter = Find(name);
@@ -342,38 +342,7 @@ internal sealed class NativeParameterAuthoring
         var later = Parameters.Where(p => p.Slot > parameter.Slot).Select(p => ("?" + p.Name, p.Slot)).ToArray();
         foreach (var (reference, slot) in later)
             NativeFieldPool.Renumber(payload, NativeFieldPool.FindReferences(payload, reference, NativeFieldPool.Parameter.Pool, slot), slot - 1);
-        if (removedHooks != null) payload = RemoveConditions(payload, removedHooks);
-        return new(payload, stream);
-    }
-
-    // A placement stores the formula slot twice. Formatting hooks store it once and may omit
-    // the @ prefix. Use the original ordinals until all obsolete records have been removed.
-    private byte[] RemoveConditions(byte[] payload, IEnumerable<int> removedHooks)
-    {
-        var kind = NativeFieldPool.Formula;
-        int count = NativeFieldPool.Locate(Part.Payload, Part.Records)!.Count(kind);
-        var removed = new HashSet<int>();
-        IEnumerable<NativeFieldPool.Reference> References(NativeFormula formula) =>
-            NativeFieldPool.FindReferences(payload, "@" + formula.Name, kind.Pool, formula.Ordinal)
-                .Concat(NativeFieldPool.FindReferences(payload, formula.Name, kind.Pool, formula.Ordinal));
-        foreach (int slot in removedHooks.OrderDescending())
-        {
-            if (slot >= count || Part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 } formula || References(formula).Any()) continue;
-            var pool = NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!;
-            if (!pool.Consistent(kind)) throw new ArgumentException("The report's formula count does not match its formula fields.");
-            payload = pool.Remove(kind, slot);
-            removed.Add(slot);
-        }
-        if (removed.Count == 0) return payload;
-        int shift = 0;
-        for (int slot = 0; slot < count; slot++)
-        {
-            if (removed.Contains(slot)) { shift++; continue; }
-            if (shift == 0) continue;
-            var formula = Part.Formulas[slot] ?? throw new ArgumentException("RptStudio cannot renumber a formula in this report.");
-            NativeFieldPool.Renumber(payload, References(formula), slot - shift);
-        }
-        return payload;
+        return new(NativeFormulaRemoval.Remove(Part, payload, removedHooks, root), stream);
     }
 
     // ---- IDs -----------------------------------------------------------------------------------------------------

@@ -377,10 +377,10 @@ internal sealed partial class PrintVariables
             var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             // A suppressed picture has no image here, nor has one outside the fixed frame of its subreport.
             string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
-            bool HasImage(string name) => rdl.Contains($"<Image Name=\"{name}\"", StringComparison.Ordinal);
+            bool HasImage(string name, string element = "Image") => rdl.Contains($"<{element} Name=\"{name}\"", StringComparison.Ordinal);
             var missing = scope.Definition.Sections.SelectMany((s, section) => s.Objects.OfType<ImageObject>()
                 .Where(p => !HasImage(formats?.PictureName(p) ?? RdlConverter.SubreportRdlName("", p.Name))).Select(p => (section, p.Name, p.Bounds))).ToHashSet();
-            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name))).ToArray();
+            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name, image.Element))).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
@@ -904,7 +904,7 @@ internal sealed partial class PrintVariables
                         continue;
                     }
                     string expr = input.Expression;
-                    string value = input.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
+                    string value = input.Type switch { "DateTime" => $"Format({expr}, \"yyyy-MM-ddTHH':'mm':'ss\")", "Time" => $"Format({expr}, \"HH':'mm':'ss\")", _ => $"CStr({expr})" };
                     expression += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
                 }
                 return expression;
@@ -1049,6 +1049,13 @@ internal sealed partial class PrintVariables
     }
 
     private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false, string? callerName = null, bool neighbor = false)
+    {
+        var input = BindUntyped(scope, fields, ns, doc, name, allowCalculated, callerName, neighbor);
+        // The report engine holds a time as a date and time. The formula engine compares it with a time alone.
+        return input.Type == "DateTime" && scope.Layout.Inputs?.Types.GetValueOrDefault(name) == TimeValues.Kind ? input with { Type = "Time" } : input;
+    }
+
+    private Input BindUntyped(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated, string? callerName, bool neighbor)
     {
         if (name.StartsWith('?'))
         {
@@ -1280,6 +1287,9 @@ internal sealed partial class PrintVariables
             if (scripts.Count == 0) return;
         }
         var occurrences = new List<Occurrence>();
+        // A subreport's frame has a piece on each page that the subreport reaches, and its formulas run once for all of them.
+        var frames = new Dictionary<(int Placement, string Tag), List<PageItem>>();
+        var pieces = new Dictionary<PageItem, List<PageItem>>(ReferenceEqualityComparer.Instance);
         var firstSections = new Dictionary<int, (int Row, int Band)>();
         var sections = new List<SectionMark>();
         try
@@ -1329,6 +1339,17 @@ internal sealed partial class PrintVariables
                         (lastDetails ??= [])[id] = tag.ToString();
                         printedDetails = true;
                         continue;
+                    }
+                    // The engine numbers each further piece of a frame -1 (Rectangle.SplitAcrossPages).
+                    if (cell is PageRectangle)
+                    {
+                        string mark = tag.ToString();
+                        if (cell.ItemNumber == -1 && frames.TryGetValue((id, mark), out var whole))
+                        {
+                            whole.Add(cell);
+                            continue;
+                        }
+                        pieces[cell] = frames[(id, mark)] = [cell];
                     }
                     string? detail = lastDetails?.GetValueOrDefault(id);
                     if (detail != null) tag = detail.AsSpan();
@@ -1583,7 +1604,8 @@ internal sealed partial class PrintVariables
                 bool hidden = site.Suppressed || printed.Values.GetValueOrDefault(SuppressedCell) is true;
                 bool laterOnPage = !measuring && (printed.SymbolUsedByDetails ||
                     !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page)));
-                foreach (var cell in flow.Pieces(printed.Item))
+                var parts = pieces.GetValueOrDefault(printed.Item);
+                foreach (var cell in parts ?? flow.Pieces(printed.Item))
                 {
                     var format = new PrintedCellFormat(cell, hidden, site.EmptyFillHeight);
                     for (int i = 0; i < site.Scripts.Length; i++)
@@ -1593,6 +1615,8 @@ internal sealed partial class PrintVariables
                         if (savedLayoutDefaults.Contains(id)) continue;
                         // A missing display string must leave the field's original text in place.
                         if (script.Property is null or "DisplayString" && Missing(indices[i])) continue;
+                        // As with a fixed line, a frame over several pages opens on the first one and closes on the last.
+                        if (parts != null && (script.Property == "TopLine" && cell != parts[0] || script.Property == "BottomLine" && cell != parts[^1])) continue;
                         if (script.Property == "SuppressDuplicate")
                         {
                             if (repeated) format.SuppressDuplicate(Result(indices[i]), site.DuplicateRule!.DuplicateDefault);
@@ -1606,8 +1630,20 @@ internal sealed partial class PrintVariables
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, Result(indices[i]));
                         // Each further part of a split record starts at its own top.
                         else if (script.Property == "VerticalAlignment" && !ReferenceEquals(cell, printed.Item)) continue;
-                        else if (script.Property != null && PrintObjectLooks.KeepsFrame(cell, script, Result(indices[i]), warnings)) continue;
-                        else if (script.Property != null) format.Set(script.Property, Result(indices[i]), hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
+                        else if (script.Property != null)
+                        {
+                            // As with a record's formula, a result that is no such format leaves the stored one. It must not cost the
+                            // report its other print formulas. Without a value to compare, a condition has no result at all.
+                            var result = Result(indices[i]);
+                            try { format.Set(script.Property, result, hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id)); }
+                            catch (ArgumentException ex)
+                            {
+                                string warning = $"Print variables: @{script.Name}: {ex.Message}";
+                                if (result.ValueKind != JsonValueKind.Null && !warnings.Contains(warning)) warnings.Add(warning);
+                                // The stored shadow waits for its formula.
+                                if (script.Property is "DropShadow" or "DeltaX" or "DeltaWidth") format.Set(script.Property, DefaultAttribute, null, dropShadowDefaults.GetValueOrDefault(id));
+                            }
+                        }
                         else
                         {
                             var value = Format(Result(indices[i]), cell.SI._Format, cell.SI.Language);
