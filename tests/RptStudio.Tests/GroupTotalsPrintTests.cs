@@ -198,13 +198,15 @@ public sealed class GroupTotalsPrintTests
     }
 
     // The total of a group is 75 in North and 53 in South, and the report has 135.
-    [Fact]
-    public async Task ARuleThatHidesTheTotalOfAGroupReadsThatGroup()
+    [Theory]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) > 60", " 53.0")]
+    [InlineData("Sum({ledger.amount}) > 120", "")]
+    public async Task ARuleThatHidesTheTotalOfAGroupReadsTheTotalThatItNames(string rule, string south)
     {
         var doc = ReportDocument.Open(Whole(Summaries(), "Group footer 0", "Sum({ledger.amount}, {ledger.region})"));
         var field = doc.Layout.Sections.Single(s => s.Name == "Group footer 0").Objects.Single();
-        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) > 60"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
-        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00 53.0", await Text(Selected(report)));
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00" + south, await Text(Selected(report)));
     }
 
     // One child in two places. No group prints in either, and the totals below the key are 45 and 85.

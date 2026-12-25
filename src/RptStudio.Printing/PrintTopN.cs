@@ -113,9 +113,10 @@ internal static partial class PrintTopN
     /// groups of each value together.</summary>
     internal static IEnumerable<string> KeepOriginalOrder(ReportDefinition report, ReportLayout layout, RuntimeOverrides data)
     {
-        foreach (var (definition, _) in PrintData.Scopes(report, layout, data))
+        foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
         {
-            if (definition.Groups.Any(Chooses) || definition.Groups.All(g => g.SortOrder != GroupSortOrder.OriginalOrder)) continue;
+            // Beside named groups no group prints in original order, and PrintGroupOrders says so.
+            if (scope.Layout.Groups.Any(g => g.OrderDetails?.Conditions != null) || definition.Groups.Any(Chooses) || definition.Groups.All(g => g.SortOrder != GroupSortOrder.OriginalOrder)) continue;
             foreach (var (group, level) in definition.Groups.Select((g, i) => (g, i)).Where(g => g.g.TopN != null))
             {
                 group.TopN = null;

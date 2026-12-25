@@ -122,6 +122,31 @@ public class GroupSortPrintTests
             "Group 1 ({ledger.region}) prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order."));
     }
 
+    // The formula of the outer group still gives its order when the inner group is in original order: b before a.
+    [Fact]
+    public async Task AnOrderFormulaDecidesWhereTheSortLeaves()
+    {
+        byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        report = GroupOrderPrintTests.SetOrder(GroupOrderPrintTests.SetOrder(report, "Formula", new() { Formula = "crDescendingOrder" }), "Formula", new() { Formula = "crOriginalOrder" }, 1);
+        var rows = Rows([("a", 2, 1m), ("a", 1, 50m), ("a", 2, 3m), ("b", 4, 7m), ("b", 3, 2m)]);
+        string[] lines = await Lines(report, rows);
+        Assert.StartsWith("b", lines[0]);
+        Assert.Equal(lines, await Lines(Sort(Sort(report), level: 1), rows,
+            "Group 1 ({ledger.region}) prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order.",
+            "Group 2 ({ledger.id}) prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order."));
+    }
+
+    // No group prints in original order beside named groups, so the sort stays: b has 7, and a has 3.
+    [Fact]
+    public async Task ASortStaysBesideNamedGroups()
+    {
+        byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        report = GroupOrderPrintTests.SetOrder(report, "Formula", new() { Formula = "crOriginalOrder" });
+        report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("High", "Greater", "2")), 1);
+        Assert.Equal("b The rest a High The rest", await Order(Sort(report), Rows([("a", 1, 1m), ("b", 2, 7m), ("a", 3, 2m)]),
+            "Group 1 ({ledger.region}) prints in the order of its summary: RptStudio cannot print the original order in a report with named groups."));
+    }
+
     // The totals of a, b and c rise, so the lowest first is the order of the names. The print engine draws the chart of a subreport.
     [Fact]
     public async Task AChartOnTheGroupShowsItsGroupsInTheOrderOfTheSort()

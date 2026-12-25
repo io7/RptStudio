@@ -232,7 +232,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         PrintAllRecords? counts = null;
-        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(mainRdl) ?? mainRdl, mainRdl, "Report");
+        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(printModel, mainRdl) ?? mainRdl, mainRdl, "Report");
         mainRdl = formats?.ReleaseSuppress(mainRdl, "Report") ?? mainRdl;
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
@@ -250,7 +250,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 string childRdl = subreportRdls[stem];
                 if (wholeRdls.TryGetValue(stem, out var whole))
                     (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
-                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, formats?.HoldSuppress(subreportRdls[stem]) ?? subreportRdls[stem], childRdl, stem);
+                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, formats?.HoldSuppress(child, subreportRdls[stem]) ?? subreportRdls[stem], childRdl, stem);
                 subreportRdls[stem] = formats?.ReleaseSuppress(subreportRdls[stem], stem) ?? subreportRdls[stem];
                 if (cut == null) childRdl = subreportRdls[stem];
                 else cut = subreportRdls[stem];

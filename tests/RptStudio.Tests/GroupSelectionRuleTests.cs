@@ -95,6 +95,8 @@ public class GroupSelectionRuleTests
     [InlineData(new[] { 9007199254740992.0, -9007199254740990.0 }, 2.0)]
     [InlineData(new[] { 1e15, -5e14, -5e14, 0.01 }, 0.01)]
     [InlineData(new[] { 1000000000000001.0, -1000000000000000.0, 0.01 }, 1.01)]
+    [InlineData(new[] { 1000000000000001.0, -1000000000000000.5, 0.01 }, 0.51)]
+    [InlineData(new[] { 1000000000000010000.0, -1000000000000000000.0, -10000.0 }, 0.0)]
     [InlineData(new[] { 1e300, -1e300, 1e-300 }, 1e-300)]
     [InlineData(new[] { 1e-20, 1.0 }, 1.0)]
     public void ASumOfAmountsIsTheNearestDouble(double[] numbers, double expected)

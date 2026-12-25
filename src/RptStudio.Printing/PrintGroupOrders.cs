@@ -51,8 +51,8 @@ internal static partial class PrintGroupOrders
                 if (placements == null) Place(report, new(data.Parameters.ToDictionary(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), placements = []);
                 var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), definition, placements[definition], scope.Layout, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
-                // A sort by a summary decides the order, but groups in original order are other groups (KeepOriginalOrder).
-                if (group.TopN != null && order != GroupSortOrder.OriginalOrder) continue;
+                // The sort by a summary decides the order.
+                if (group.TopN != null && problem != null) continue;
                 if (problem != null)
                     warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in its stored order, {(stored switch { GroupSortOrder.Descending => "descending",
                         GroupSortOrder.OriginalOrder => "original order", _ => "ascending" })}: its order formula {problem}");
@@ -64,10 +64,13 @@ internal static partial class PrintGroupOrders
                 ordered.TopN = group.TopN;
                 if (kept) continue;
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
-                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in {(group.TopN == null ? "ascending order" : "the order of its summary")}: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
+                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in {Fallback(group)}: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
             }
         return warnings;
     }
+
+    // How a group prints that cannot keep the order of the records.
+    private static string Fallback(GroupDefinition group) => group.TopN == null || PrintTopN.Chooses(group) ? "ascending order" : "the order of its summary";
 
     // The parameter values of one placement of a report, and the parameters whose value changes from record to record.
     private sealed record Placement(Dictionary<string, object?> Values, HashSet<string> Linked);
@@ -239,7 +242,7 @@ internal static partial class PrintGroupOrders
             if (problem != null || Column(item.Name) is not { } name || Column(item.Rank) is not { } rank || item.Value != null && Column(item.Value) == null)
             {
                 item.Report.Groups[item.Index] = Copy(item.Original, item.Original.TableName, item.Original.FieldName, GroupSortOrder.Ascending);
-                warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in ascending order: {problem ?? "RptStudio cannot evaluate the conditions of its named groups."}");
+                warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in {Fallback(item.Original)}: {problem ?? "RptStudio cannot evaluate the conditions of its named groups."}");
                 continue;
             }
             var group = Copy(item.Original, "", name, GroupSortOrder.Ascending, GroupCondition.EachValue);
