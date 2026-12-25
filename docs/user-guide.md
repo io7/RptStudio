@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.278. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.279. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.278`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.279`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -71,7 +71,7 @@ You need x64 Visual Studio 2022 version 17.14 or later, or Visual Studio 2026, a
 2. Select the installation you use and finish the installer.
 3. Start Visual Studio. **Extensions → Manage Extensions** shows **RptStudio Report Editor** with its version.
 
-GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.278. If the installer refuses an older package, uninstall the extension first.
+GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.279. If the installer refuses an older package, uninstall the extension first.
 
 ## 4. Follow an example
 
@@ -139,7 +139,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.278:
+These combinations have not been tested with 0.3.279:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.
