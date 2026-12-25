@@ -1168,8 +1168,10 @@ internal static class PrintConditionalFormats
         var native = rules.Where(r => orderedRules.Contains(r.Id) && ruleSites[r.Id].Rule.Property is "Suppress" or "SectionSuppress")
             .Select(r => (r.Id, Text: r.Formula.Basic || ReadsList(r.Formula) || !ordered.ReportEngineDecides(r.Formula, report) ? null : PrintOrderedFormats.OneExpression(r.Formula.Text)))
             .Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
+        // The same rule for a print without a record, when it reads the position of the record.
+        var withoutRecord = native.Select(r => (r.Key, Text: ordered.WithoutRecord(r.Value))).Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Key, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
-        string? answered = native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
+        string? answered = withoutRecord.Count > 0 || native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
         foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, neighbors.Contains(column));
         plan.NeighborColumns.UnionWith(neighbors);
         foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
@@ -1202,8 +1204,13 @@ internal static class PrintConditionalFormats
         }
 
         // The answer of a suppression, with the report engine's own one where there is none.
-        string Suppression(string key, string column) => native.TryGetValue(key, out var own) &&
-            $"If IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")} Then ({own}\n) Else {{{column}}}" is var both && Converted(both)?.Contains("Fields!" + column, StringComparison.Ordinal) == true ? both : "{" + column + "}";
+        string Suppression(string key, string column)
+        {
+            if (!native.TryGetValue(key, out var own)) return "{" + column + "}";
+            string both = $"If IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")} Then ({own}\n) Else {{{column}}}";
+            if (withoutRecord.TryGetValue(key, out var first)) both = $"If IsNull({{{answered}}}) Or {{{answered}}} <> 1 Then ({first}\n) Else ({both})";
+            return Converted(both)?.Contains("Fields!" + column, StringComparison.Ordinal) == true ? both : "{" + column + "}";
+        }
         string? Converted(string formula) => PrintFieldNames.Convert(report, () => RdlCulture.Convert(() =>
             FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(report, QuotedText.Protect(formula, false)) })));
 

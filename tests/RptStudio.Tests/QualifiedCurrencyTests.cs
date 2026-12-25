@@ -191,9 +191,24 @@ public sealed class QualifiedCurrencyTests
         Assert.Empty(print.Warnings);
     }
 
+    // The table is OrderLines with the alias Orders. Its list of columns can be incomplete, and another table can have the alias OrderLines.
+    [Theory]
+    [InlineData(true, true, "Prices")]
+    [InlineData(false, true, "Prices")]
+    [InlineData(false, false, "OrderLines")]
+    public async Task ASuppressionFindsTheTableOfAFieldWithoutOne(bool alias, bool incomplete, string otherAlias)
+    {
+        var print = await Print(true, false, physical: incomplete, otherSign: "Other", aliasRows: alias, suppress: "{Sign} = \"CC\" And Previous({Sign}) = \"AA\"",
+            incompleteOrders: incomplete, otherAlias: otherAlias);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal((true, false), (text.Contains("12,34", StringComparison.Ordinal), text.Contains("56,78", StringComparison.Ordinal)));
+        Assert.Empty(print.Warnings);
+    }
+
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null, bool noSign = false)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null, bool noSign = false,
+        bool incompleteOrders = false, string otherAlias = "Prices")
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -226,7 +241,7 @@ public sealed class QualifiedCurrencyTests
         tables[0] = new TableDefinition { Name = "OrderLines", Alias = "Orders", Columns = tables[0].Columns };
         tables.Insert(otherFirst ? 0 : tables.Count, new TableDefinition
         {
-            Name = "OtherPrices", Alias = "Prices", Columns = [
+            Name = "OtherPrices", Alias = otherAlias, Columns = [
                 new() { Name = "Amount", DataType = "Double" }, new() { Name = otherSign, DataType = "String" }]
         });
         report.Fields.Clear();
@@ -237,6 +252,9 @@ public sealed class QualifiedCurrencyTests
 
         if (schemaOnly)
             report.Fields.RemoveAll(f => f is DatabaseField { TableName: "Orders" } db && db.ColumnName == sign);
+
+        if (incompleteOrders)
+            tables.Single(t => t.Alias == "Orders").Columns.RemoveAll(c => c.Name == sign);
 
         if (incompleteSchema)
             tables.Single(t => t.Alias == "Prices").Columns.RemoveAll(c => c.Name == "Sign");
@@ -263,11 +281,14 @@ public sealed class QualifiedCurrencyTests
         var rows = JsonSerializer.SerializeToElement(new[] { Row(12.34m, "AA"), Row(56.78m, "CC") });
         Dictionary<string, object> Row(decimal amount, string symbol)
         {
-            var row = new Dictionary<string, object>
+            var row = new Dictionary<string, object>();
+            // A value for a column that this table does not have.
+            if (otherAlias == "OrderLines") row.Add("OrderLines.Sign", "BB");
+            foreach (var (name, value) in new Dictionary<string, object>
             {
                 ["Orders.Amount"] = amount, [(physical && !aliasRows ? "OrderLines." : "Orders.") + sign] = symbol,
-                ["Prices.Amount"] = 99.99m, ["Prices." + otherSign] = "BB"
-            };
+                [otherAlias + ".Amount"] = 99.99m, [otherAlias + "." + otherSign] = "BB"
+            }) row.Add(name, value);
             if (extraColumn != null) row.Add(extraColumn, symbol);
             if (noSign) row.Remove("Orders." + sign);
             return row;

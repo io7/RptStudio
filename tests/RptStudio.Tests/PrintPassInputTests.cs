@@ -109,21 +109,85 @@ public sealed class PrintPassInputTests
         Assert.Empty(warnings);
     }
 
-    // Without records the total has no value. The setting of @Zero belongs to @Zero, so @Share has no value either and does not divide by zero.
+    // Without records the total has no value, and neither has a formula that reads it. A setting for the nulls of the database makes no zero of them,
+    // so @Share does not divide by zero.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ATotalWithoutRecordsIsNoZeroInAReportThatConvertsNulls(bool child)
+    [InlineData(false, "Zero", "Sum({t.amount})")]
+    [InlineData(true, "Zero", "Sum({t.amount})")]
+    [InlineData(false, "Share", "Sum({t.amount})")]
+    [InlineData(true, "Share", "Sum({t.amount})")]
+    [InlineData(false, "Share", "{@Total}")]
+    public async Task ATotalWithoutRecordsIsNoZero(bool child, string defaults, string total)
     {
         var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
-        doc = Open(doc.SetScript(new("", "Zero", "Crystal", "Boolean", "{t.amount} = 0") { DefaultValuesForNulls = true }));
-        doc = Open(doc.SetScript(new("", "Share", "Crystal", "Number", "100 * {t.amount} / Sum({t.amount})")));
+        doc = Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Sum({t.amount})")));
+        doc = Open(doc.SetScript(new("", "Zero", "Crystal", "Boolean", "{t.amount} = 0") { DefaultValuesForNulls = defaults == "Zero" }));
+        doc = Open(doc.SetScript(new("", "Share", "Crystal", "Number", $"100 * {{t.amount}} / {total}") { DefaultValuesForNulls = defaults == "Share" }));
         doc = Open(doc.SetScript(new("", "Before", "Crystal", "Number", "Previous({t.amount})")));
         doc = Open(doc.SetScript(new("", "Same", "Crystal", "String", "If Sum({t.amount}) >= 60 And {@Before} = {@Share} Then \"<y>\" Else \"<n>\"")));
         doc = Open(doc.SetScript(new("", "Twin", "Crystal", "String", "WhilePrintingRecords; NumberVar n := 1; If {@Zero} Then \"<0>\" Else \"<1>\"")));
         doc = Place(Place(doc, "Report footer", "SameField", "@Same", "Formula", 0), "Report footer", "TwinField", "@Twin", "Formula", 2000);
-        var (answers, _) = await Print(Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))), [], [], child: child);
-        Assert.Equal(["n", "0"], answers);
+        // The first two reports convert the nulls of the database. In the others a null ends the formula, and the fields are empty.
+        bool converts = defaults == "Zero";
+        var (answers, _) = await Print(converts ? Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))) : doc, [], [], child: child);
+        Assert.Equal(converts ? ["n", "0"] : [], answers);
+    }
+
+    // When no record is selected, a heading prints as for record 1 of 1, in a suppression as in a field.
+    [Theory]
+    [InlineData("OnFirstRecord")]
+    [InlineData("{@First}")]
+    [InlineData("RecordNumber = 1")]
+    [InlineData("{@Position} < 25 And {@First}")]
+    [InlineData("OnLastRecord")]
+    [InlineData("{@Nested}")]
+    public async Task ASuppressionWithoutARecordReadsThePositionOfAField(string condition)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        doc = Open(doc.SetScript(new("", "First", "Crystal", "Boolean", "OnFirstRecord // \"RecordNumber\"")));
+        doc = Open(doc.SetScript(new("", "Position", "Crystal", "Number", "RecordNumber * 10")));
+        doc = Open(doc.SetScript(new("", "Nested", "Crystal", "Boolean", "{@Position} = 10 And \"RecordNumber\" <> \"\"")));
+        doc = Open(doc.SetScript(new("", "Shown", "Crystal", "String", $"If {condition} Then \"<y>\" Else \"<n>\"")));
+        int top = 0;
+        foreach (string section in new[] { "Page header", "Report header", "Report footer" })
+        {
+            top++;
+            doc = Place(doc, section, "Field" + top, "@Shown", "Formula", 0);
+            foreach (var (name, rule) in new[] { ("yes", $"Not ({condition})"), ("no", condition) })
+            {
+                doc = Open(doc.InsertControl(new("", Section(doc, section), "Text", name + top, new(name == "yes" ? 3000 : 6000, 0, 1900, 240)) { Text = $"<{name}>" }));
+                int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name + top).FormatIndex!.Value;
+                doc = Open(doc.SetObjectFormat(new(new("", index), [new("Suppress", Formula: rule, Syntax: "Crystal")])));
+            }
+        }
+        object[] rows = [new Dictionary<string, object?> { ["t.id"] = 1, ["t.amount"] = 5 }];
+        foreach (bool nulls in new[] { false, true })
+            foreach (bool child in new[] { false, true })
+                foreach (string selection in new[] { "{t.amount} > 1000", "{t.amount} > 0" })
+                {
+                    var selected = Select(doc, selection);
+                    var (answers, warnings) = await Print(nulls ? Open(GroupOrderPrintTests.ConvertNulls(selected.SaveDesign(new()))) : selected, [], rows, child: child);
+                    Assert.Equal(["y", "yes", "y", "yes", "y", "yes"], answers);
+                    Assert.Empty(warnings);
+                }
+    }
+
+    // The data has no column for the amount. A formula reads a null there, also on the record before.
+    [Theory]
+    [InlineData("Previous({@Safe}) = 1")]
+    [InlineData("PageNumber > 0 And Previous({@Safe}) = 1")]
+    [InlineData("Count({t.id}) = 2 And {@Safe} = 1 And RecordNumber = 2")]
+    [InlineData("Count({t.id}) = 2 And IsNull({t.amount}) And RecordNumber = 2")]
+    public async Task AFormatReadsANullForAColumnThatTheDataDoesNotHave(string condition)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        doc = Open(doc.SetScript(new("", "Safe", "Crystal", "Number", "{t.amount} + 1") { DefaultValuesForNulls = true }));
+        doc = Place(doc, "Details", "Mark", "t.id", null, 0);
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", index), [new("DisplayString", Formula: $"If {condition} Then \"<y>\" Else \"<n>\"", Syntax: "Crystal")])));
+        var (answers, warnings) = await Print(doc, [], [new Dictionary<string, object?> { ["t.id"] = 1 }, new Dictionary<string, object?> { ["t.id"] = 2 }]);
+        Assert.Equal(["n", "y"], answers);
+        Assert.Empty(warnings);
     }
 
     // The setting of the formula that reads the records itself.

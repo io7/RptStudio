@@ -127,6 +127,29 @@ internal sealed partial class PrintOrderedFormats
         return open.All(char.IsWhiteSpace) || open.Contains(';') ? null : text;
     }
 
+    /// <summary>The expression for a print without a record, where the report engine has position 0: a heading prints there as for record 1, as a field does.
+    /// Null for one that reads no position.</summary>
+    internal string? WithoutRecord(string text)
+    {
+        var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string result = Read(text);
+        return result == text ? null : result;
+
+        string Read(string part) => PositionOrField().Replace(part, match =>
+        {
+            if (match.Groups["position"].Success) return match.Value.StartsWith("on", StringComparison.OrdinalIgnoreCase) ? "(RecordNumber <= 1)" : "IIF(RecordNumber < 1, 1, RecordNumber)";
+            // The report engine writes the text of a formula in the place of its name.
+            if (match.Groups["formula"].Value.Trim() is not { Length: > 0 } name || !formulas.TryGetValue(name, out var called) || called.Basic || OneExpression(called.Text) is not { } inner || !open.Add(name)) return match.Value;
+            string read = Read(inner);
+            open.Remove(name);
+            return read == inner ? match.Value : "(" + read + ")";
+        });
+    }
+
+    // A text in quotes and a field stay as they are.
+    [GeneratedRegex(@"""[^""]*""|'[^']*'|\{@(?<formula>[^{}]+)\}|\{[^{}]*\}|\b(?<position>OnFirstRecord|RecordNumber)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PositionOrField();
+
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
@@ -196,9 +219,10 @@ internal sealed partial class PrintOrderedFormats
         var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && last.Contains(Column(c.ColumnName))).ToArray();
         // A formula can name a field without its table, or with an alias where the column has the name of the table.
         var shared = PlacedFieldBindings.SharedColumns(report, bareInput: true);
-        var renamed = reads.Where(name => !data.Columns.Contains(name)).Select(name => (Name: name, Column:
-            name.Contains('.') ? PlacedFieldBindings.PhysicalField(report, name) is { } field ? columns.FirstOrDefault(c => c.ColumnName.Equals(field.TableName + "." + field.ColumnName, StringComparison.OrdinalIgnoreCase)) : null
-            : shared.Contains(name) || name[0] is '@' or '#' or '?' || PlacedFieldBindings.Qualified(report, name) is not { Count: > 0 } own ? null : columns.FirstOrDefault(c => own.Contains(c.ColumnName)))).ToArray();
+        var renamed = reads.Where(name => name is not (['@' or '#' or '?', ..] or "") && !data.Columns.Contains(name)).Select(name => (Name: name, Own: PlacedFieldBindings.Qualified(report, Column(name))))
+            .Where(field => field.Name.Contains('.') ? field.Own.Contains(field.Name) : field.Own.Count > 0 && !shared.Contains(field.Name)).Select(field => (field.Name, Column:
+            !field.Name.Contains('.') ? columns.FirstOrDefault(c => field.Own.Contains(c.ColumnName)) : PlacedFieldBindings.PhysicalField(report, field.Name) is { } physical
+                ? columns.FirstOrDefault(c => c.ColumnName.Equals(physical.TableName + "." + physical.ColumnName, StringComparison.OrdinalIgnoreCase)) : null)).ToArray();
         var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
         answered = asked.Inputs?.Bind(answered) ?? answered;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
@@ -354,8 +378,8 @@ internal sealed partial class PrintOrderedFormats
                 // Only a picture's presence can be used by a format formula.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
-            foreach (var (name, column) in renamed)
-                if (column != null) fields[name] = fields.GetValueOrDefault(column.ColumnName);
+            // A field of the report that the data does not have is a null, as in the formula of a record.
+            foreach (var (name, column) in renamed) fields[name] = column == null ? null : fields.GetValueOrDefault(column.ColumnName);
             var raw = JsonSerializer.SerializeToElement(fields);
             return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);

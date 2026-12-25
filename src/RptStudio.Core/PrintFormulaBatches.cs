@@ -38,12 +38,18 @@ internal static partial class FormulaEngine
             Evaluate(start, Math.Min(PrintBatchSize, events.Count - start));
         return results;
 
-        // The default value of a null formula depends on its type, as that of a field does.
+        // The default value of a null formula depends on its type, as that of a field does. A total without records stays a null, also in the formulas that read it.
         static FormulaNulls WithFormulas(ReportLayout scope)
         {
+            var totals = scope.SeparatedTotals.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            for (int before = 0; before < totals.Count;)
+            {
+                before = totals.Count;
+                totals.UnionWith(scope.Formulas.Where(f => !totals.Contains(f.Key) && totals.Any(total => f.Value.Text.Contains("{@" + total + "}", StringComparison.OrdinalIgnoreCase))).Select(f => f.Key).ToArray());
+            }
             var kinds = new Dictionary<string, int>(scope.Inputs?.Nulls?.Fields ?? new Dictionary<string, int>());
             foreach (var (name, formula) in scope.Formulas)
-                if (formula.ResultKind != 0) kinds["@" + name.ToLowerInvariant()] = formula.ResultKind;
+                if (formula.ResultKind != 0 && !totals.Contains(name)) kinds["@" + name.ToLowerInvariant()] = formula.ResultKind;
             return new(kinds, false);
         }
 
