@@ -94,9 +94,8 @@ internal static partial class PrintTimeFunctions
 
     /// <summary>Writes the print's own date and time in a Crystal formula that the report engine evaluates. It has the
     /// computer's date, and no function for the time.</summary>
-    internal static string WithClock(string formula, PrintClock clock) => Clock().Replace(formula, match =>
+    internal static string WithClock(string formula, PrintClock clock) => Outside(formula, false, Clock(), match =>
     {
-        if (!match.Groups[1].Success) return match.Value;
         var now = clock.Moment;
         string date = $"{now.Year}, {now.Month}, {now.Day}", time = $"{now.Hour}, {now.Minute}, {now.Second}";
         return match.Groups[1].Value.ToLowerInvariant() switch
@@ -107,26 +106,48 @@ internal static partial class PrintTimeFunctions
         };
     });
 
-    internal static bool HasDateLiteral(string formula) => DateLiteral().Matches(formula).Any(m => m.Groups[1].Success);
+    internal static bool HasDateLiteral(string formula, bool basic) => formula.Contains('#') && DateLiteral().IsMatch(FormulaCalls.Blanked(formula, basic));
 
     /// <summary>Writes each date literal, such as #1/2/2026 10:30 AM#, as the function that makes the same value. The report
     /// engine has no literal for a date.</summary>
     internal static string WithDates(string formula)
     {
-        if (!HasDateLiteral(formula)) return formula;
-        var literals = DateLiteral().Matches(formula).Where(m => m.Groups[1].Success).Select(m => m.Value).Distinct().ToArray();
-        var sources = literals.Select(text => new ReportFormula(text)).ToArray();
-        var kinds = FormulaEngine.CheckFormulas(sources);
-        var values = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })], new Dictionary<string, ReportFormula>(),
-            sources.Select((source, i) => new FormulaEngine.Rule(literals[i], source)).ToList(), default(DateOnly), false)[0];
+        if (!HasDateLiteral(formula, false)) return formula;
         var written = new Dictionary<string, string>();
-        for (int i = 0; i < literals.Length; i++)
+        return Outside(formula, false, DateLiteral(), match =>
         {
-            if (values[literals[i]] is not { Error: null, Iso: { } iso } || !DateTime.TryParseExact(iso, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)) continue;
-            string date = $"{value.Year}, {value.Month}, {value.Day}", time = $"{value.Hour}, {value.Minute}, {value.Second}";
-            written[literals[i]] = kinds[i].ResultKind switch { 4 => $"Date({date})", TimeValues.Kind => $"Time({time})", _ => $"DateTime({date}, {time})" };
+            string literal = formula.Substring(match.Index, match.Length);
+            if (!written.TryGetValue(literal, out var function)) written.Add(literal, function = Function(literal));
+            return function;
+        });
+    }
+
+    private static string Function(string literal)
+    {
+        var source = new ReportFormula(literal);
+        var answer = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })], new Dictionary<string, ReportFormula>(), [new(literal, source)], default(DateOnly), false)[0][literal];
+        if (answer is not { Error: null, Iso: { } iso } || !DateTime.TryParseExact(iso, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)) return literal;
+        string date = $"{value.Year}, {value.Month}, {value.Day}", time = $"{value.Hour}, {value.Minute}, {value.Second}";
+        // The kind does not see a month by its name: the value has the date.
+        return FormulaEngine.CheckFormulas([source])[0].ResultKind switch
+        {
+            4 when value.TimeOfDay == default => $"Date({date})",
+            TimeValues.Kind when value.Date == TimeValues.Day => $"Time({time})",
+            _ => $"DateTime({date}, {time})"
+        };
+    }
+
+    private static string Outside(string formula, bool basic, Regex pattern, Func<Match, string> change)
+    {
+        if (!pattern.IsMatch(formula)) return formula;
+        var result = new StringBuilder(formula.Length + 32);
+        int from = 0;
+        foreach (Match match in pattern.Matches(FormulaCalls.Blanked(formula, basic)))
+        {
+            result.Append(formula, from, match.Index - from).Append(change(match));
+            from = match.Index + match.Length;
         }
-        return DateLiteral().Replace(formula, match => match.Groups[1].Success ? written.GetValueOrDefault(match.Value, match.Value) : match.Value);
+        return from == 0 ? formula : result.Append(formula, from, formula.Length - from).ToString();
     }
 
     // The arguments of a call whose opening parenthesis follows position at, and the position
@@ -175,17 +196,16 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|Rpt(?:Text|Date)\d\w*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|RptStudio(?:Text|Date)\d\w*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 
-    [GeneratedRegex(@"^(?:c?time|timeserial|timevalue|Rpt(?:Text|Date)\d\w*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:c?time|timeserial|timevalue|RptStudio(?:Text|Date)\d\w*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Replaced();
 
-    // Skip quoted literals, comments and field references, also one without braces such as Today.Units.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(?<!\.)\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?!\s*\.)(?:\s*\(\s*\))?""",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // A field can stand without its braces: Today.Units, @Today.
+    [GeneratedRegex(@"(?<![.@#])\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?!\s*\.)(?:\s*\(\s*\))?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Clock();
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\#[^\#\r\n]+\#)""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"#[^#\r\n]+#", RegexOptions.CultureInvariant)]
     private static partial Regex DateLiteral();
 }

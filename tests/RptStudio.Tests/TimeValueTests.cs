@@ -200,6 +200,8 @@ public sealed class TimeValueTests
     [InlineData("{a#b.c} + {d#e.f} // #1/2/2026#", "{a#b.c} + {d#e.f} // #1/2/2026#")]
     [InlineData("#10:30 PM# > #1/2/2026# And #1/2/2026 1:02:03 AM#", "Time(22, 30, 0) > Date(2026, 1, 2) And DateTime(2026, 1, 2, 1, 2, 3)")]
     [InlineData("#not a date# + 1", "#not a date# + 1")]
+    [InlineData("'Cutoff #1/2/2026#\n(continued' & #1/2/2026#", "'Cutoff #1/2/2026#\n(continued' & Date(2026, 1, 2)")]
+    [InlineData("#January 2 2026 10:30 AM#", "DateTime(2026, 1, 2, 10, 30, 0)")]
     public void OnlyADateLiteralIsWrittenAsAFunction(string formula, string written) => Assert.Equal(written, PrintTimeFunctions.WithDates(formula));
 
     // A prompt without an answer is empty, and the print warns about it. An empty time compares as an empty number does.
@@ -446,6 +448,27 @@ public sealed class TimeValueTests
         Assert.DoesNotContain("K3", text);
     }
 
+    // The names of the functions differ in Basic. A formula that waits for the read pass is calculated in the group selection.
+    [Fact]
+    public async Task AGroupSelectionReadsADateLiteralInBasic()
+    {
+        var doc = Script(Clocks(), "ReadId", "Number", "WhileReadingRecords; {customer.customer_id}");
+        doc = Open(doc.SetScript(new("", "Score", "Basic", "Number", "Formula = {@ReadId} + Year(#1/2/2026#) + Hour(#10:30 AM#)")));
+        doc = Place(Open(doc.InsertGroup(new("", "customer.customer_id", "Ascending", null))), "Details", "ReadField", "@ReadId", "Formula", 0);
+        var (text, _) = await Print(Select(doc, "Sum({@Score}, {customer.customer_id}) = 2038", "Group selection"), Input(ClockRows()));
+        Assert.Contains("2.00 K2", text);
+        Assert.DoesNotContain("K1", text);
+        Assert.DoesNotContain("K3", text);
+    }
+
+    // The brackets are in a text over two lines, and nothing prints the formula.
+    [Fact]
+    public async Task ATextWithBracketsOverTwoLinesDoesNotStopThePrint()
+    {
+        var doc = Script(Shifts(), "Unused", "String", "Time(Count({Shift.Key}), 0, Length('a))\nb')) & \"\"");
+        Assert.Equal("K0 K1 K2 K3 K4", await Keys(doc, Input(ShiftRows())));
+    }
+
     // The read pass and the print both leave out the record without a time: nothing counts it, and nothing divides by its hour.
     [Theory]
     [InlineData("{customer.since_date} < Time(17, 0, 0) - 3600")]
@@ -462,7 +485,7 @@ public sealed class TimeValueTests
     [Fact]
     public void ManyBranchesAroundATimeDoNotMultiplyTheWork()
     {
-        string expression = "RptText5(Fields!At.Value)";
+        string expression = "RptStudioText5(Fields!At.Value)";
         for (int i = 0; i < 60; i++) expression = $"IIf(Fields!Key.Value = {i}, \"{i}\", {expression})";
         string written = PrintTimeFunctions.Expression("=" + expression);
         Assert.StartsWith("=IIf(Fields!Key.Value = 59, \"59\", IIf(", written, StringComparison.Ordinal);
@@ -515,6 +538,7 @@ public sealed class TimeValueTests
     [Theory]
     [InlineData("Today.Units > 1 And CurrentDate = {Today.Day} And today() > PrintDate", "Today.Units > 1 And Date(2026, 3, 29) = {Today.Day} And Date(2026, 3, 29) > Date(2026, 3, 29)")]
     [InlineData("\"PrintTime\" & PrintTime // PrintTime", "\"PrintTime\" & Time(14, 30, 5) // PrintTime")]
+    [InlineData("@Today > Today And 'Today\nToday' > \"\"", "@Today > Date(2026, 3, 29) And 'Today\nToday' > \"\"")]
     [InlineData("CurrentDateTime > {A.PrintDate}", "DateTime(2026, 3, 29, 14, 30, 5) > {A.PrintDate}")]
     public void TheClockOfThePrintIsWrittenOnlyWhereItIsRead(string formula, string written) =>
         Assert.Equal(written, PrintTimeFunctions.WithClock(formula, new(new DateOnly(2026, 3, 29), new TimeOnly(14, 30, 5), default)));

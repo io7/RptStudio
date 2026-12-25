@@ -74,7 +74,7 @@ internal static partial class ReportEngineFormulas
     internal static bool CanRead(string formula) => !Parse(formula, out _).HasErrors();
 
     /// <summary>Whether the report engine cannot read the dates and times of the text as the author wrote them.</summary>
-    internal static bool CalculatesWithDates(string formula, FormulaInputs? inputs) => PrintTimeFunctions.HasDateLiteral(formula) || CalculatesTime(formula, inputs);
+    internal static bool CalculatesWithDates(string formula, FormulaInputs? inputs) => PrintTimeFunctions.HasDateLiteral(formula, false) || CalculatesTime(formula, inputs);
 
     /// <summary>Whether the text adds to a date or a time, or subtracts from one. The report engine cannot do it as written.</summary>
     internal static bool CalculatesTime(string formula, FormulaInputs? inputs)
@@ -89,7 +89,7 @@ internal static partial class ReportEngineFormulas
         return CrystalExpressions.Parse(signs.Count == 0 ? formula : string.Concat(formula.Select((c, i) => signs.Contains(i) ? '*' : c)));
     }
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()]""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|[()]""", RegexOptions.CultureInvariant)]
     private static partial Regex Bracket();
 
     // A node starts after its own opening brackets and ends before its closing ones. Take in those that the part lacks.
@@ -99,8 +99,8 @@ internal static partial class ReportEngineFormulas
         foreach (var bracket in Bracket().Matches(formula[start..end]).Where(m => m.Value is "(" or ")"))
             if (bracket.Value == "(") open++;
             else if (open > 0) open--;
-            else start = formula.LastIndexOf('(', start - 1);
-        for (; open > 0; open--) end = formula.IndexOf(')', end) + 1;
+            else if (start > 0) start = Math.Max(0, formula.LastIndexOf('(', start - 1));
+        for (; open > 0 && formula.IndexOf(')', end) is >= 0 and var close; open--) end = close + 1;
         return (start, end);
     }
 
@@ -113,6 +113,7 @@ internal static partial class ReportEngineFormulas
         var before = new SortedDictionary<int, string>();
         var after = new SortedDictionary<int, string>();
         var replaced = new Dictionary<int, (int Length, string Text)>();
+        bool calculates = false;
         Visit(tree.Root);
         if (before.Count == 0) return formula;
         var result = new StringBuilder();
@@ -122,7 +123,8 @@ internal static partial class ReportEngineFormulas
             if (replaced.TryGetValue(i, out var other)) { result.Append(other.Text); i += other.Length - 1; }
             else if (i < formula.Length) result.Append(formula[i]);
         }
-        return result.ToString();
+        // A bracket in a comment can stand where the end of a side is looked for.
+        return !calculates || CanRead(result.ToString()) ? result.ToString() : formula;
 
         void Visit(ParseTreeNode node)
         {
@@ -146,6 +148,7 @@ internal static partial class ReportEngineFormulas
                 }
                 else if (ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } function)
                 {
+                    calculates = true;
                     int sign = children[1].Span.Location.Position, start = Balanced(children[0].Span.Location.Position, sign).Start,
                         end = Balanced(children[1].Span.EndPosition, children[2].Span.EndPosition).End;
                     before[start] = before.GetValueOrDefault(start) + function + "((";
@@ -164,6 +167,7 @@ internal static partial class ReportEngineFormulas
                 int start = value == children[0] ? Balanced(value.Span.Location.Position, children[1].Span.Location.Position).Start
                     : children.Count == 3 ? children[1].Span.EndPosition : formula.IndexOf('(', children[0].Span.EndPosition) + 1;
                 before[start] = before.GetValueOrDefault(start) + function + "(";
+                calculates = true;
                 ends.Add(Balanced(start, value.Span.EndPosition).End);
             }
             foreach (var child in children) Visit(child);

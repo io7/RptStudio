@@ -81,6 +81,20 @@ internal static class FormulaCalls
     // Of the parts that are skipped, the others are quoted texts.
     private static bool IsComment(string text, int start, bool basic) => basic ? text[start] != '"' : text[start] == '/';
 
+    /// <summary>The formula with blanks in place of its comments, its quoted texts and its fields, so that every other sign keeps its position.</summary>
+    internal static string Blanked(string text, bool basic)
+    {
+        var parts = Skipped(text, basic);
+        var result = text.ToCharArray();
+        for (int i = 0; i < text.Length; i++)
+        {
+            int end = parts.TryGetValue(i, out int length) ? i + length : text[i] == '{' ? text.IndexOf('}', i) + 1 : 0;
+            for (; i < end; i++) if (text[i] is not ('\r' or '\n')) result[i] = ' ';
+            if (end > 0) i--;
+        }
+        return new(result);
+    }
+
     /// <summary>The formula with another text for each call and each field that the functions give one for.</summary>
     internal static string Replace(string text, bool basic, Func<Call, string?> call, Func<string, string?>? field = null)
     {

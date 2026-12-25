@@ -31,7 +31,7 @@ internal static partial class ReportEngineTimes
         bool written = values is [var one] && ReportEngineFormulas.Unwrap(one) is var single && (single.Term.Name == CrystalFormulaGrammar.FieldRefTerm ||
             single.Term.Name == CrystalFormulaGrammar.FuncCallRule && single.ChildNodes[0].FindTokenAndGetText()?.ToLowerInvariant() is not ("minimum" or "maximum"));
         return [.. values.Select(value => (Value: value, Kind: Kind(value, inputs))).Where(v => v.Kind == Date && !written || v.Kind == Time || v.Kind == Number && Calculates(v.Value, inputs))
-            .Select(v => (v.Value, $"RptText{v.Kind}"))];
+            .Select(v => (v.Value, $"RptStudioText{v.Kind}"))];
     }
 
     /// <summary>Whether a sum or a difference in the text has a date or a time.</summary>
@@ -45,10 +45,10 @@ internal static partial class ReportEngineTimes
         int first = Kind(left, inputs), second = Kind(right, inputs);
         bool moment = first is Date or Time or DateTime, other = second is Date or Time or DateTime;
         return moment && second == Number || first == Number && other && sign == "+" || moment && other && sign == "-" && (first == Time) == (second == Time)
-            ? $"RptDate{first}{(sign == "+" ? "Plus" : "Minus")}{second}" : null;
+            ? $"RptStudioDate{first}{(sign == "+" ? "Plus" : "Minus")}{second}" : null;
     }
 
-    [GeneratedRegex(@"^Rpt(?:Text(\d)|Date(\d)(Plus|Minus)(\d))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^RptStudio(?:Text(\d)|Date(\d)(Plus|Minus)(\d))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Written();
 
     /// <summary>What the report engine calculates for one of these functions, or null when the name is another.</summary>
@@ -79,8 +79,10 @@ internal static partial class ReportEngineTimes
     }
 
     /// <summary>The formula with the author's signs and texts again in place of these functions. The formula engine calculates with dates and times itself.</summary>
-    internal static string ForFormulaEngine(string formula, bool basic) => !formula.Contains("Rpt", StringComparison.OrdinalIgnoreCase) ? formula :
-        FormulaCalls.Replace(formula, basic, call => Written().Match(call.Name) is not { Success: true } match || call.Arguments.Length != (match.Groups[1].Success ? 1 : 2) ? null
+    internal static string ForFormulaEngine(string formula, bool basic) => !basic && !formula.Contains("RptStudio", StringComparison.OrdinalIgnoreCase) ? formula :
+        // Basic has other names for the functions that a date literal is written as.
+        FormulaCalls.Replace(formula, basic, call => basic && call.Name is "Date" or "Time" or "DateTime" ? "C" + call.Text
+            : Written().Match(call.Name) is not { Success: true } match || call.Arguments.Length != (match.Groups[1].Success ? 1 : 2) ? null
             : match.Groups[1].Success ? $"({ForFormulaEngine(call.Arguments[0], basic)})"
             : $"({ForFormulaEngine(call.Arguments[0], basic)} {(match.Groups[3].Value.Equals("Plus", StringComparison.OrdinalIgnoreCase) ? "+" : "-")} {ForFormulaEngine(call.Arguments[1], basic)})");
 
