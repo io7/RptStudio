@@ -11,9 +11,6 @@ namespace RptStudio.Printing;
 
 internal static class PrintRecordFormulas
 {
-    // The converter's text of a formula, for the records that the formula engine has no value for.
-    internal const string Fallback = "RptStudioOriginal";
-
     private static IEnumerable<string> Fields(CrossTabObject grid) =>
         grid.RowGroupFields.Concat(grid.ColumnGroupFields).Concat(grid.Cells.Select(c => c.FieldName)).Where(f => f.StartsWith('@'));
 
@@ -286,12 +283,13 @@ internal static class PrintRecordFormulas
             // On an unevaluable row let the renderer read the original expression at that point.
             if (fallbackFlags.TryGetValue(field, out var flag))
             {
-                string fallback = formula.FormulaText;
+                // A Basic formula that got too long for the renderer has its author's text here.
+                string fallback = formula.FormulaText == BasicFormulas.NoValue && layout.Formulas.TryGetValue(formula.Name, out var own) ? own.Text : formula.FormulaText;
                 if (formula.Syntax == FormulaSyntax.Basic || fallback.Contains(';'))
                 {
                     // The renderer can still interpret functions the row interpreter does
                     // not implement. Keep the original statements in their own formula.
-                    string name = Fallback + formula.Name;
+                    string name = "RptStudioOriginal" + formula.Name;
                     while (!used.Add(name)) name += "_";
                     report.Fields.Add(new FormulaField { Name = name, FormulaText = fallback, Syntax = formula.Syntax,
                         ResultType = formula.ResultType, DateOnly = formula.DateOnly, DefaultValuesForNulls = formula.DefaultValuesForNulls });

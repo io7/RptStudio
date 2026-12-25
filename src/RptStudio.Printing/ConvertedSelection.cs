@@ -25,8 +25,10 @@ internal static partial class ConvertedSelection
         "IIf", "IsNothing", "CStr", "CDbl", "CBool", "CDate", "UCase", "LCase", "Trim", "Len", "Abs", "Round", "Year", "Month", "Day"
     };
 
-    /// <summary>Whether the report engine would print other records than those of the selection.</summary>
-    internal static bool Lost(ReportDefinition report, string selection) => LeftOut(report, selection) || Unknown(report, selection, formulas: true) != null;
+    /// <summary>Whether the report engine would print other records than those of the selection. As written: without the whole numbers
+    /// that PrintTimeFunctions puts in for a fraction.</summary>
+    internal static bool Lost(ReportDefinition report, string selection, bool asWritten = true) =>
+        LeftOut(report, selection) || Unknown(report, selection, formulas: true, asWritten) != null;
 
     // The constant True is left out as well, and keeps every record.
     private static bool LeftOut(ReportDefinition report, string selection) =>
@@ -78,7 +80,7 @@ internal static partial class ConvertedSelection
 
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
-    private static string? Unknown(ReportDefinition report, string selection, bool formulas)
+    private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool asWritten = false)
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
         var expressions = new List<string> { Expression(report, selection) };
@@ -99,11 +101,11 @@ internal static partial class ConvertedSelection
             foreach (Match name in Name().Matches(expression).Where(m => m.Groups[1].Success && !Known.Contains(m.Groups[1].Value)))
                 if (name.Groups[2].Success) calls = true;
                 else return $"{name.Groups[1].Value} is not known there.";
-        return calls ? Compile(report, selection, read.Values) : null;
+        return calls ? Compile(report, selection, read.Values, asWritten) : null;
     }
 
     // The report engine looks a function up by its name and the types of its arguments, so let it compile the selection.
-    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas)
+    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool asWritten)
     {
         var detail = new Section { Type = SectionType.Details, HeightTwips = 240 };
         if (report.Fields.OfType<DatabaseField>().FirstOrDefault() is { } field)
@@ -116,7 +118,7 @@ internal static partial class ConvertedSelection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));
-        return SubreportCompilation.Problem(PrintTimeFunctions.Rewrite(rdl, fractions: false));
+        return SubreportCompilation.Problem(PrintTimeFunctions.Rewrite(rdl, fractions: !asWritten));
     }
 
     [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]

@@ -13,7 +13,6 @@ namespace RptStudio.Printing;
 // then throws. Rewrite each call with functions the engine has: the seconds of the day added to
 // 0001-01-01, the day the row interpreter gives a time and the engine's own TimeValue returns.
 // The calls of PrintText get their class here too, and a function that takes a whole number alone gets one of a fraction.
-// Which engine applies a selection does not depend on that: the formula engine keeps those with such a fraction.
 internal static partial class PrintTimeFunctions
 {
     internal static string Rewrite(string rdl, bool fractions = true)

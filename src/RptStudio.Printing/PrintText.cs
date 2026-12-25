@@ -40,8 +40,10 @@ internal static class PrintText
             case ("instr", 4): return Wrapped(0, 3);
             case ("instrrev", 3 or 4): return Wrapped(2, 3);
             case ("replace", 4 or 5 or 6): return Wrapped(3, 4, 5);
-            // The number is the start or, after two texts, the way to compare.
-            case ("instr", 3) when IsComputed(arguments[2]): return Own(nameof(InStr), arguments);
+            // The number is the start or, after two texts, the way to compare. A literal tells which.
+            case ("instr", 3) when arguments[2].StartsWith('"'): return Wrapped(0);
+            case ("instr", 3) when arguments[0].StartsWith('"'): return Wrapped(2);
+            case ("instr", 3) when IsComputed(arguments[0]) && IsComputed(arguments[2]): return Own(nameof(InStr), arguments);
             // The converter writes the places of the author second, and after them the way to round.
             case ("round", 3) when IsComputed(arguments[1]): return Own(nameof(Round), arguments[..2]);
             default: return null;
@@ -57,8 +59,8 @@ internal static class PrintText
         static bool IsComputed(string argument) => !argument.StartsWith('"') && !argument.StartsWith($"{RdlType}.{nameof(Whole)}(", StringComparison.Ordinal) && argument.AsSpan().ContainsAny('!', '(', '.');
     }
 
-    // The formula engine cuts the decimals off as well.
-    public static int Whole(object? value) => Convert.ToDouble(value, CultureInfo.InvariantCulture) is var number && double.IsNaN(number) ? 0 : (int)number;
+    // The formula engine cuts the decimals off as well. A null number is NaN, and an expression that throws has no value.
+    public static int Whole(object? value) => Convert.ToInt32(Math.Truncate(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
 
     // Fewer than no places are tens, hundreds and so on.
     public static decimal Round(object? value, object? places)
@@ -70,8 +72,9 @@ internal static class PrintText
         return Math.Round(number / unit, MidpointRounding.AwayFromZero) * unit;
     }
 
-    public static int InStr(object? first, object? second, object? third) => first is string or char or null
-        ? VBFunctions.InStr(Text(first), Text(second), Whole(third)) : VBFunctions.InStr(Whole(first), Text(second), Text(third));
+    // A null text is in no other one.
+    public static int InStr(object? first, object? second, object? third) => first == null || second == null || third == null ? 0
+        : first is string or char ? VBFunctions.InStr(Text(first), Text(second), Whole(third)) : VBFunctions.InStr(Whole(first), Text(second), Text(third));
 
     /// <summary>A text that the report engine orders as the formula engine orders the value. It has digits alone, which
     /// every language orders alike, after a letter, so that no two of them are compared as numbers.</summary>
