@@ -915,6 +915,7 @@ internal static class PrintConditionalFormats
         bool records = tables.Any(t => t.Rows.Count > 0);
         // A rule or a formula that one names, the rule whose section it stands in, the property that it sets, and whether each record has its
         // own value also in a report header or footer.
+        var neighbors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var answerColumns = new List<(FormulaEngine.Rule Rule, string Site, string Property, string Column)>();
         var parts = new Dictionary<(string Name, (int Level, PrintOrderedFormats.Place Place) At, (int Level, int Step)? Edge, bool Nulls), string>();
         // A number, date or font format cannot call a formula in the print pass, so the ordered pass calculates it.
@@ -1000,12 +1001,13 @@ internal static class PrintConditionalFormats
                     return operation.EndsWith("isnull", StringComparison.Ordinal) ? $"{call.Name}({column})" : $"{part[..bracket]}({call.Name}({column}))";
                 }
 
-                // The value on the record before or after of a formula that needs the order of the print or a time of its own. The print pass has the others itself, as in a field.
+                // The value of a formula on the record before or after. It comes from the same pass as the formula's own value, so both have one type.
+                // The print pass has that of a printed formula, as in a field, if the formula needs no order and has no time of its own.
                 string? Neighbor(string name, string operation)
                 {
-                    if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Print: false } needs || !needs.Order && !FormulaDependencies.MayUsePrintState(called.Text)) return null;
+                    if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Print: false } needs || !needs.Order && !Calls().CanCall(name[1..]) && !FormulaDependencies.MayUsePrintState(called.Text)) return null;
                     string text = $"{operation}({{{name}}})";
-                    return Column(text, new(text), Kind(called), false, plan.NeighborColumns);
+                    return Column(text, new(text), Kind(called), false, neighbors);
                 }
 
                 string? Part(string name, bool nulls)
@@ -1168,7 +1170,8 @@ internal static class PrintConditionalFormats
             .Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
         string? answered = native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
-        foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, plan.NeighborColumns.Contains(column));
+        foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, neighbors.Contains(column));
+        plan.NeighborColumns.UnionWith(neighbors);
         foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
         rules.RemoveAll(rule => orderedRules.Contains(rule.Id));
 
@@ -1200,7 +1203,7 @@ internal static class PrintConditionalFormats
 
         // The answer of a suppression, with the report engine's own one where there is none.
         string Suppression(string key, string column) => native.TryGetValue(key, out var own) &&
-            $"{{{column}}} Or ((IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")}) And ({own}\n))" is var both && Converted(both)?.Contains("Fields!" + column, StringComparison.Ordinal) == true ? both : "{" + column + "}";
+            $"If IsNull({{{column}}}){(answered == null ? "" : $" Or {{{answered}}} <> 1")} Then ({own}\n) Else {{{column}}}" is var both && Converted(both)?.Contains("Fields!" + column, StringComparison.Ordinal) == true ? both : "{" + column + "}";
         string? Converted(string formula) => PrintFieldNames.Convert(report, () => RdlCulture.Convert(() =>
             FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = PrintFieldNames.Text(report, QuotedText.Protect(formula, false)) })));
 

@@ -215,16 +215,16 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
 
     internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null, bool dropShadowDefault = false)
     {
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
+        // A formula without a value keeps the stored setting. An error here would take every formula of the print pass with it.
+        bool none = value.ValueKind == JsonValueKind.Null;
+        if (none || value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
         {
-            if (property == "DisplayString") displayString = "";
+            if (property == "DisplayString" && !none) displayString = "";
             else if (property == "DropShadow") dropShadow = dropShadowDefault;
             else if (property == "DeltaX") { deltaX = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }
             else if (property == "DeltaWidth") { deltaWidth = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }
             return;
         }
-        // A formula without a value keeps the stored setting. An error here would take every formula of the print pass with it.
-        if (value.ValueKind == JsonValueKind.Null) return;
         var answer = new FormulaEngine.Answer(value, null);
         var format = style ??= (StyleInfo)cell.SI.Clone();
         if (property == "FontStyle")

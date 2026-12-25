@@ -18,7 +18,8 @@ internal static partial class FormulaEngine
     {
         var results = new JsonElement[events.Count];
         var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
-        var printNulls = scopes.Select((s, i) => defaultScopes.Contains(i) ? WithFormulas(s) : s.Inputs?.Nulls is { ConvertDatabase: true } n ? n : null).ToArray();
+        // A report that converts nulls converts those of the database only: a total without records stays a null.
+        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { ConvertDatabase: true } n ? n : defaultScopes.Contains(i) ? WithFormulas(s) : null).ToArray();
         var shared = JsonSerializer.SerializeToElement(new { });
         var globals = new Dictionary<(int Scope, int Instance), Globals>();
         var saved = new Dictionary<int, JsonElement>();
@@ -43,7 +44,7 @@ internal static partial class FormulaEngine
             var kinds = new Dictionary<string, int>(scope.Inputs?.Nulls?.Fields ?? new Dictionary<string, int>());
             foreach (var (name, formula) in scope.Formulas)
                 if (formula.ResultKind != 0) kinds["@" + name.ToLowerInvariant()] = formula.ResultKind;
-            return new(kinds, scope.Inputs?.Nulls?.ConvertDatabase == true);
+            return new(kinds, false);
         }
 
         (int Scope, int Instance) Instance(PrintEvent e) => (printScripts[e.Script].Scope, e.Instance);

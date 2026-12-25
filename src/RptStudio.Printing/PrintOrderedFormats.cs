@@ -198,7 +198,7 @@ internal sealed partial class PrintOrderedFormats
         var shared = PlacedFieldBindings.SharedColumns(report, bareInput: true);
         var renamed = reads.Where(name => !data.Columns.Contains(name)).Select(name => (Name: name, Column:
             name.Contains('.') ? PlacedFieldBindings.PhysicalField(report, name) is { } field ? columns.FirstOrDefault(c => c.ColumnName.Equals(field.TableName + "." + field.ColumnName, StringComparison.OrdinalIgnoreCase)) : null
-            : !shared.Contains(name) && columns.Where(c => Column(c.ColumnName).Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray() is [var only] ? only : null)).ToArray();
+            : shared.Contains(name) || name[0] is '@' or '#' or '?' || PlacedFieldBindings.Qualified(report, name) is not { Count: > 0 } own ? null : columns.FirstOrDefault(c => own.Contains(c.ColumnName)))).ToArray();
         var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
         answered = asked.Inputs?.Bind(answered) ?? answered;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
@@ -355,7 +355,7 @@ internal sealed partial class PrintOrderedFormats
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
             foreach (var (name, column) in renamed)
-                if (column != null) fields[name] = fields[column.ColumnName];
+                if (column != null) fields[name] = fields.GetValueOrDefault(column.ColumnName);
             var raw = JsonSerializer.SerializeToElement(fields);
             return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);

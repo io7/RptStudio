@@ -109,6 +109,23 @@ public sealed class PrintPassInputTests
         Assert.Empty(warnings);
     }
 
+    // Without records the total has no value. The setting of @Zero belongs to @Zero, so @Share has no value either and does not divide by zero.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATotalWithoutRecordsIsNoZeroInAReportThatConvertsNulls(bool child)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        doc = Open(doc.SetScript(new("", "Zero", "Crystal", "Boolean", "{t.amount} = 0") { DefaultValuesForNulls = true }));
+        doc = Open(doc.SetScript(new("", "Share", "Crystal", "Number", "100 * {t.amount} / Sum({t.amount})")));
+        doc = Open(doc.SetScript(new("", "Before", "Crystal", "Number", "Previous({t.amount})")));
+        doc = Open(doc.SetScript(new("", "Same", "Crystal", "String", "If Sum({t.amount}) >= 60 And {@Before} = {@Share} Then \"<y>\" Else \"<n>\"")));
+        doc = Open(doc.SetScript(new("", "Twin", "Crystal", "String", "WhilePrintingRecords; NumberVar n := 1; If {@Zero} Then \"<0>\" Else \"<1>\"")));
+        doc = Place(Place(doc, "Report footer", "SameField", "@Same", "Formula", 0), "Report footer", "TwinField", "@Twin", "Formula", 2000);
+        var (answers, _) = await Print(Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))), [], [], child: child);
+        Assert.Equal(["n", "0"], answers);
+    }
+
     // The setting of the formula that reads the records itself.
     [Theory]
     [InlineData("WhileReadingRecords; ")]

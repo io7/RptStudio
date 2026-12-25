@@ -44,6 +44,12 @@ internal static class PlacedFieldBindings
 
     private static string TableName(TableDefinition table) => table.Alias.Length > 0 ? table.Alias : table.Name;
 
+    // The names that the data can have for a column of the report: with the alias or the name of its table.
+    internal static HashSet<string> Qualified(ReportDefinition report, string column) =>
+        report.DataSources.SelectMany(s => s.Tables).Where(t => t.Columns.Any(c => Names.Equals(c.Name, column))).SelectMany(t => new[] { t.Alias, t.Name })
+            .Concat(report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, column)).Select(f => f.TableName))
+            .Where(table => table.Length > 0).Select(table => table + "." + column).ToHashSet(Names);
+
     // Only a unique physical table can stand in for its saved alias.
     internal static DatabaseField? PhysicalField(ReportDefinition report, string source)
     {

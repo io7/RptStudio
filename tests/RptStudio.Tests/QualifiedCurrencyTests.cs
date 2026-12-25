@@ -164,16 +164,28 @@ public sealed class QualifiedCurrencyTests
         Assert.Contains("AA12,34", PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 
-    // The rows have the name of the table, and the formula has the alias or no table.
-    [Theory]
-    [InlineData("NextIsNull({Sign})", true, false)]
-    [InlineData("{Sign} = \"CC\" And Previous({Sign}) = \"AA\"", true, false)]
-    [InlineData("NextIsNull({Orders.Sign})", true, false)]
-    [InlineData("{Orders.Sign} = \"CC\" And Previous({Orders.Sign}) = \"AA\"", true, false)]
-    [InlineData("{Orders.Sign} = Previous({Orders.Sign})", true, true)]
-    public async Task ASuppressionReadsTheNeighborOfAnAliasedField(string suppress, bool first, bool second)
+    // The rows have no value for the field, and a table that the report does not have has one.
+    [Fact]
+    public async Task ASuppressionDoesNotReadTheFieldOfAnotherTable()
     {
-        var print = await Print(true, false, physical: true, otherSign: "Other", suppress: suppress);
+        var print = await Print(true, false, noSign: true, otherSign: "Other", extraColumn: "Stray.Sign", suppress: "Not NextIsNull({Sign})");
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("12,34", text);
+        Assert.Contains("56,78", text);
+    }
+
+    // The rows have the name of the table or its alias, and the formula has the alias or no table.
+    [Theory]
+    [InlineData("NextIsNull({Sign})", true, false, false)]
+    [InlineData("NextIsNull({Sign})", true, false, true)]
+    [InlineData("{Sign} = \"CC\" And Previous({Sign}) = \"AA\"", true, false, false)]
+    [InlineData("{Sign} = \"CC\" And Previous({Sign}) = \"AA\"", true, false, true)]
+    [InlineData("NextIsNull({Orders.Sign})", true, false, false)]
+    [InlineData("{Orders.Sign} = \"CC\" And Previous({Orders.Sign}) = \"AA\"", true, false, false)]
+    [InlineData("{Orders.Sign} = Previous({Orders.Sign})", true, true, false)]
+    public async Task ASuppressionReadsTheNeighborOfAnAliasedField(string suppress, bool first, bool second, bool alias)
+    {
+        var print = await Print(true, false, physical: true, otherSign: "Other", suppress: suppress, aliasRows: alias);
         string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
         Assert.Equal((first, second), (text.Contains("12,34", StringComparison.Ordinal), text.Contains("56,78", StringComparison.Ordinal)));
         Assert.Empty(print.Warnings);
@@ -181,7 +193,7 @@ public sealed class QualifiedCurrencyTests
 
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
-        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null)
+        bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null, bool noSign = false)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -257,6 +269,7 @@ public sealed class QualifiedCurrencyTests
                 ["Prices.Amount"] = 99.99m, ["Prices." + otherSign] = "BB"
             };
             if (extraColumn != null) row.Add(extraColumn, symbol);
+            if (noSign) row.Remove("Orders." + sign);
             return row;
         }
         var originals = new Dictionary<DataRow, JsonElement>();

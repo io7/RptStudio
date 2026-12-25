@@ -671,6 +671,7 @@ public sealed class FormatFormulaTests
     [InlineData("Report footer", "Previous({@Total}) = 35", "3")]
     // The first record of the print is 6, and the one after it is 4. A field in the report header prints the first record of the data, which is 1.
     [InlineData("Report header", "Next({@Total}) = 30", "1")]
+    [InlineData("Report header", "Next({@Twice}) = 8", "1")]
     [InlineData("Details", "{@Twice} > Previous({@Twice})", "5 2 3")]
     [InlineData("Report footer", "{@Twice} > Previous({@Twice})", "3")]
     [InlineData("Details", "{@Total} <> Previous({@Total})", "4 1 3")]
@@ -773,6 +774,40 @@ public sealed class FormatFormulaTests
         doc = Open(doc.SetScript(new("", "Word", "Crystal", "String", "Left(\"word\", 1)")));
         var print = await Print(Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "DisplayString", formula));
         Assert.Equal(printed, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w is "yes" or "no" || w[0] == 'n')));
+        Assert.Empty(print.Warnings);
+    }
+
+    // The data can have a column with the name of a parameter.
+    [Fact]
+    public async Task AParameterKeepsItsAnswerBesideAColumnWithItsName()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("id", TableColumnType.Number)]));
+        doc = FormatSection(Place(Parameter(doc, new() { Name = "Limit", Type = "Number" }), "Details", "Id", "line.id", null, 1500), "Details", "SectionSuppress", "NextIsNull({line.id}) Or {?Limit} = 0");
+        var rows = new[] { 1, 2, 3 }.Select(id => new Dictionary<string, object> { ["line.id"] = id, ["line.?Limit"] = 0 }).ToArray();
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, parameters = new { Limit = 100 } }));
+        Assert.Equal("1.00 2.00", string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries)));
+    }
+
+    // The value beside a record comes from the same place as that of the record itself.
+    [Theory]
+    [InlineData("{@Day} - Previous({@Day}) > 1", "3")]
+    [InlineData("{@Day} = Previous({@Day}) + 1", "2")]
+    [InlineData("{@Clock} > Previous({@Clock})", "2")]
+    [InlineData("{@Clock} - Previous({@Clock}) = 3600", "2")]
+    [InlineData("Previous({@Clock}) = CTime(9, 0, 0)", "2")]
+    [InlineData("PreviousIsNull({@Day})", "1")]
+    [InlineData("Previous({@Margin}) < 0", "3")]
+    [InlineData("Previous({@hour}) = 10", "3")]
+    public async Task ANeighborHasTheTypeOfItsFormula(string condition, string marked)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("id", TableColumnType.Number), new("day", TableColumnType.Number), new("hour", TableColumnType.Number)]));
+        foreach (var (name, type, text) in new[] { ("Day", "Date", "Date(2026, 2, {line.day})"), ("Clock", "Time", "Time({line.hour}, 0, 0)"), ("hour", "Number", "{line.hour}"),
+            ("Two", "Number", "WhilePrintingRecords; 2"), ("Margin", "Number", "3 - {line.id} * {@Two}") })
+            doc = Open(doc.SetScript(new("", name, "Crystal", type, text)));
+        doc = Format(Place(doc, "Details", "Id", "line.id", null, 1500), "Id", "DisplayString", $"If PageNumber > 0 And ({condition}) Then \"yes\" Else \"no\"");
+        var rows = new[] { (1, 9), (2, 10), (5, 8) }.Select((row, i) => new Dictionary<string, object> { ["line.id"] = i + 1, ["line.day"] = row.Item1, ["line.hour"] = row.Item2 }).ToArray();
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Equal(string.Join(" ", new[] { "1", "2", "3" }.Select(id => marked == id ? "yes" : "no")), string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries)));
         Assert.Empty(print.Warnings);
     }
 
