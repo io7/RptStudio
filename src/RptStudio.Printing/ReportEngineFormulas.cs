@@ -9,7 +9,7 @@ using RptStudio.Core;
 namespace RptStudio.Printing;
 
 // The report engine still evaluates a formula that reads a summary, a parent link or an unanswered parameter.
-// Write its text comparisons and percentages so that they mean there what they mean in the formula engine.
+// Write its text comparisons, percentages and calculations with times so that they mean there what they mean in the formula engine.
 internal static partial class ReportEngineFormulas
 {
     // A record selection that only its comparisons, divisions or text positions send to the formula engine.
@@ -73,6 +73,16 @@ internal static partial class ReportEngineFormulas
 
     internal static bool CanRead(string formula) => !Parse(formula, out _).HasErrors();
 
+    /// <summary>Whether the text adds to a date or a time, or subtracts from one. The report engine cannot do it as written.</summary>
+    internal static bool CalculatesTime(string formula, FormulaInputs? inputs)
+    {
+        if (inputs == null || !ReportEngineTimes.MayCalculate(formula, inputs) || Parse(formula, out _) is not { Root: { } root } tree || tree.HasErrors()) return false;
+        return Any(root);
+
+        bool Any(ParseTreeNode node) => node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes is [var left, var sign, var right] &&
+            ReportEngineTimes.Calculation(left, sign.FindTokenAndGetText() ?? "", right, inputs) != null || node.ChildNodes.Any(Any);
+    }
+
     // The converter's grammar has no percent operator. It binds as tightly as a product, so parse it as one.
     private static ParseTree Parse(string formula, out HashSet<int> percents)
     {
@@ -85,7 +95,8 @@ internal static partial class ReportEngineFormulas
 
     internal static string Write(string formula, FormulaInputs? inputs)
     {
-        if (inputs == null || !PrintScripts.MayNeedOperations(formula)) return formula;
+        formula = PrintTimeFunctions.WithDates(formula);
+        if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !ReportEngineTimes.MayCalculate(formula, inputs)) return formula;
         var tree = Parse(formula, out var percents);
         if (tree.Root == null || tree.HasErrors()) return formula;
         var before = new SortedDictionary<int, string>();
@@ -122,10 +133,29 @@ internal static partial class ReportEngineFormulas
                     after[end] = after.GetValueOrDefault(end) + "))";
                     return;
                 }
+                else if (ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } written)
+                {
+                    int start = Opening(children[0].Span.Location.Position, children[1].Span.Location.Position), end = children[2].Span.EndPosition;
+                    before[start] = before.GetValueOrDefault(start) + written.Open;
+                    replaced[children[1].Span.Location.Position] = (children[1].Span.Length, written.Between);
+                    foreach (var child in children) Visit(child);
+                    after[end] = after.GetValueOrDefault(end) + written.Close;
+                    return;
+                }
             }
             else if (node.Term.Name == CrystalFormulaGrammar.SelectExprRule && children.Count >= 2)
                 Compare([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1)).SelectMany(Values)]);
+            var times = ReportEngineTimes.Texts(node, inputs);
+            foreach (var time in times)
+            {
+                // The text of a side starts after the sign or the opening bracket of the call, and on the left where its own brackets open.
+                int start = time.Span.Location.Position;
+                start = time == children[0] ? Opening(start, children[1].Span.Location.Position)
+                    : children.Count == 3 ? children[1].Span.EndPosition : formula.IndexOf('(', children[0].Span.EndPosition) + 1;
+                before[start] = before.GetValueOrDefault(start) + "TimeText(";
+            }
             foreach (var child in children) Visit(child);
+            foreach (var time in times) after[time.Span.EndPosition] = after.GetValueOrDefault(time.Span.EndPosition) + ")";
         }
 
         static IEnumerable<ParseTreeNode> Values(ParseTreeNode node) =>

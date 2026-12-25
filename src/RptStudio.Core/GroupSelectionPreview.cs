@@ -151,14 +151,11 @@ internal static class GroupSelectionPreview
         static string Bare(string field) => field[(field.LastIndexOf('.') + 1)..];
     }
 
-    // The day that the print gives a time without a date.
-    private static readonly DateTime TimeOnlyDay = new(1899, 12, 30);
-
     private static object? Value(JsonElement value, string? date) => value.ValueKind switch
     {
         JsonValueKind.Number => value.TryGetDecimal(out var exact) ? exact : value.GetDouble(),
-        JsonValueKind.String when date == "HH:mm:ss" => TimeOnly.TryParse(value.GetString(), CultureInfo.InvariantCulture, out var time) ? TimeOnlyDay + time.ToTimeSpan()
-            : value.TryGetDateTime(out var moment) ? TimeOnlyDay + moment.TimeOfDay : value.GetString(),
+        JsonValueKind.String when date == "HH:mm:ss" => TimeOnly.TryParse(value.GetString(), CultureInfo.InvariantCulture, out var time) ? TimeValues.OnDay(time)
+            : value.TryGetDateTime(out var moment) ? TimeValues.OnDay(moment) : value.GetString(),
         JsonValueKind.String => date != null && value.TryGetDateTime(out var day) ? day : value.GetString(),
         JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
         JsonValueKind.Null => null,

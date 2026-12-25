@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -10,8 +13,8 @@ namespace RptStudio.Printing;
 // one does not compile: "Function Time is not known." In the main report that message then prints
 // in the field. In a subreport the engine drops the whole subreport, because it compiles every
 // calculated field of a dataset whether or not anything prints it, and printing the subreport
-// then throws. Rewrite each call with functions the engine has: the seconds of the day added to
-// 0001-01-01, the day the row interpreter gives a time and the engine's own TimeValue returns.
+// then throws. Rewrite each call with functions the engine has, on the date that every time has
+// there: TimeValues.Day. The engine's own TimeValue returns a time in the first day of year 1.
 internal static partial class PrintTimeFunctions
 {
     internal static string Rewrite(string rdl)
@@ -59,7 +62,8 @@ internal static partial class PrintTimeFunctions
             int before = start - 1;
             while (before >= 0 && char.IsWhiteSpace(text[before])) before--;
             bool member = before >= 0 && text[before] is '.' or '!';
-            if (!member && Call(text, i) is { } call &&
+            // The report text is written more than once, so a call that already has its date stays.
+            if (!member && !Dated(output) && Call(text, i) is { } call &&
                 Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()) is { } replacement)
             {
                 output.Append(replacement);
@@ -71,13 +75,58 @@ internal static partial class PrintTimeFunctions
         return output.ToString();
     }
 
+    // The days from the first of year 1 to TimeValues.Day.
+    private const string OnDay = "DateAdd(\"d\", 693593, ";
+
+    private static bool Dated(StringBuilder output) => output.Length >= OnDay.Length &&
+        output.ToString(output.Length - OnDay.Length, OnDay.Length) == OnDay;
+
     private static string? Replacement(string name, string[] arguments) => (name.ToLowerInvariant(), arguments.Length) switch
     {
         ("time" or "ctime" or "timeserial", 3) =>
-            $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1, 1, 1))",
-        ("time" or "ctime", 1) => $"TimeValue({arguments[0]})",
+            $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1899, 12, 30))",
+        ("time" or "ctime" or "timevalue", 1) => $"{OnDay}TimeValue({arguments[0]}))",
+        // What the formula engine writes for a time in each language. ReportEngineFormulas asks for it.
+        ("timetext", 1) => $"IIf(IsNothing({arguments[0]}), \"\", Format({arguments[0]}, \"h':'mm':'ss\") & IIf(Hour({arguments[0]}) < 12, \"AM\", \"PM\"))",
         _ => null,
     };
+
+    /// <summary>Writes the print's own date and time in a Crystal formula that the report engine evaluates. It has the
+    /// computer's date, and no function for the time.</summary>
+    internal static string WithClock(string formula, PrintClock clock) => Clock().Replace(formula, match =>
+    {
+        if (!match.Groups[1].Success) return match.Value;
+        var now = clock.Moment;
+        string date = $"{now.Year}, {now.Month}, {now.Day}", time = $"{now.Hour}, {now.Minute}, {now.Second}";
+        return match.Groups[1].Value.ToLowerInvariant() switch
+        {
+            "currenttime" or "printtime" => $"Time({time})",
+            "currentdatetime" => $"DateTime({date}, {time})",
+            _ => $"Date({date})"
+        };
+    });
+
+    internal static bool HasDateLiteral(string formula) => DateLiteral().Matches(formula).Any(m => m.Groups[1].Success);
+
+    /// <summary>Writes each date literal, such as #1/2/2026 10:30 AM#, as the function that makes the same value. The report
+    /// engine has no literal for a date.</summary>
+    internal static string WithDates(string formula)
+    {
+        if (!HasDateLiteral(formula)) return formula;
+        var literals = DateLiteral().Matches(formula).Where(m => m.Groups[1].Success).Select(m => m.Value).Distinct().ToArray();
+        var sources = literals.Select(text => new ReportFormula(text)).ToArray();
+        var kinds = FormulaEngine.CheckFormulas(sources);
+        var values = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })], new Dictionary<string, ReportFormula>(),
+            sources.Select((source, i) => new FormulaEngine.Rule(literals[i], source)).ToList(), default(DateOnly), false)[0];
+        var written = new Dictionary<string, string>();
+        for (int i = 0; i < literals.Length; i++)
+        {
+            if (values[literals[i]] is not { Error: null, Iso: { } iso } || !DateTime.TryParseExact(iso, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)) continue;
+            string date = $"{value.Year}, {value.Month}, {value.Day}", time = $"{value.Hour}, {value.Minute}, {value.Second}";
+            written[literals[i]] = kinds[i].ResultKind switch { 4 => $"Date({date})", TimeValues.Kind => $"Time({time})", _ => $"DateTime({date}, {time})" };
+        }
+        return DateLiteral().Replace(formula, match => match.Groups[1].Success ? written.GetValueOrDefault(match.Value, match.Value) : match.Value);
+    }
 
     // The arguments of a call whose opening parenthesis follows position at, and the position
     // after its closing parenthesis; null when no parenthesis follows or it is never closed.
@@ -125,6 +174,14 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|timetext)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
+
+    // Skip quoted literals, comments and field references.
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?:\s*\(\s*\))?""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Clock();
+
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\#[^\#\r\n]+\#)""", RegexOptions.CultureInvariant)]
+    private static partial Regex DateLiteral();
 }

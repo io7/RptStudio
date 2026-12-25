@@ -76,13 +76,13 @@ public sealed class SubreportTimeFormulaTests
     }
 
     [Theory]
-    [InlineData("=Time(8, 30, 0)", "=DateAdd(\"s\", (8) * 3600 + (30) * 60 + (0), DateSerial(1, 1, 1))")]
+    [InlineData("=Time(8, 30, 0)", "=DateAdd(\"s\", (8) * 3600 + (30) * 60 + (0), DateSerial(1899, 12, 30))")]
     [InlineData("=TimeSerial(h, m, s) & CTime(Fields!Stamp.Value)",
-        "=DateAdd(\"s\", (h) * 3600 + (m) * 60 + (s), DateSerial(1, 1, 1)) & TimeValue(Fields!Stamp.Value)")]
+        "=DateAdd(\"s\", (h) * 3600 + (m) * 60 + (s), DateSerial(1899, 12, 30)) & DateAdd(\"d\", 693593, TimeValue(Fields!Stamp.Value))")]
     [InlineData("=time( Hour(Time(1, 2, 3)), 0, 0)",
-        "=DateAdd(\"s\", (Hour(DateAdd(\"s\", (1) * 3600 + (2) * 60 + (3), DateSerial(1, 1, 1)))) * 3600 + (0) * 60 + (0), DateSerial(1, 1, 1))")]
+        "=DateAdd(\"s\", (Hour(DateAdd(\"s\", (1) * 3600 + (2) * 60 + (3), DateSerial(1899, 12, 30)))) * 3600 + (0) * 60 + (0), DateSerial(1899, 12, 30))")]
     [InlineData("=\"Time(1, 2, 3)\" & Fields!Time.Value & Code.Time(1, 2, 3) & TimeValue(\"8:00\") & Time(1, 2)",
-        "=\"Time(1, 2, 3)\" & Fields!Time.Value & Code.Time(1, 2, 3) & TimeValue(\"8:00\") & Time(1, 2)")]
+        "=\"Time(1, 2, 3)\" & Fields!Time.Value & Code.Time(1, 2, 3) & DateAdd(\"d\", 693593, TimeValue(\"8:00\")) & Time(1, 2)")]
     public void TimeCallsBecomeFunctionsThePrintEngineHas(string expression, string expected) =>
         Assert.Equal(expected, PrintTimeFunctions.Expression(expression));
 

@@ -148,6 +148,7 @@ internal static partial class PrintScripts
             if (!visited.Add(definition)) return;
             PrintChartFields.Apply(definition, scope);
             PrintCrossTabFormats.BindFieldTables(definition, scope);
+            PrintGroupNames.NoteTimeFormulas(definition, scope);
             definition.RecordSelectionFormula = RecordSelection(scope);
             definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = Written(scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text);
@@ -176,7 +177,7 @@ internal static partial class PrintScripts
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
             var sources = fields.Select(f => f.FormulaText).Append(selection);
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
-                sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
+                sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success) || PrintTimeFunctions.HasDateLiteral(text));
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
             bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
@@ -221,10 +222,11 @@ internal static partial class PrintScripts
                         interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
-                    else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
+                    else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]) || PrintTimeFunctions.HasDateLiteral(fields[i].FormulaText), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
-                    if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency")) crystalTypes.Add(fields[i].Name);
+                    // The formula engine knows what a date literal is, as it does for the function that makes the same value.
+                    if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]) || PrintTimeFunctions.HasDateLiteral(fields[i].FormulaText), fields[i].ResultType == "Currency")) crystalTypes.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
                         if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);

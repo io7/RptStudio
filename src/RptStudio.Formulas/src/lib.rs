@@ -729,10 +729,11 @@ fn civil_result(value: &Value) -> Option<(String, String)> {
             format!("{:04}-{:02}-{:02}T00:00:00", d.year, d.month, d.day),
             value.to_string(),
         ),
+        // The date that every time has in the report engine: TimeValues.Day.
         Value::Time(t) => {
             let t = wall_time(t);
             (
-                format!("0001-01-01T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
+                format!("1899-12-30T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
                 Value::Time(t).to_string(),
             )
         }

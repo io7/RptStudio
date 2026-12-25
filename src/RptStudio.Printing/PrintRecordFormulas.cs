@@ -212,7 +212,7 @@ internal static class PrintRecordFormulas
             {
                 if (requested.Count == 0) return;
                 var rows = table.Rows.Cast<DataRow>();
-                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, row, sources, inputs, [], parameters)), layout, requested, printClock, OnFieldError);
+                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, row, sources, inputs, [], parameters)), layout, requested, printClock, OnFieldError, typedDates: true);
                 foreach (var (row, record) in rows.Zip(values)) Store(row, record, requested);
             }
             Project(gridKeys.Except(late, StringComparer.OrdinalIgnoreCase).ToArray(), []);
@@ -244,6 +244,9 @@ internal static class PrintRecordFormulas
                         names.Compared.Contains(field[1..]) && number == decimal.Truncate(number) ? decimal.Truncate(number) : number,
                     JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                     JsonValueKind.String => value.GetString()!,
+                    // The text of a time has no date, and a column of dates would read it as a time of today.
+                    JsonValueKind.Object when value.TryGetProperty("iso", out var iso) => row.Table.Columns[columns[field]]!.DataType == typeof(DateTime) &&
+                        iso.TryGetDateTime(out var moment) ? moment : value.GetProperty("display").GetString()!,
                     _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
             }
         }
@@ -266,7 +269,7 @@ internal static class PrintRecordFormulas
                 {
                     // Only a record that this place selects reports it.
                     if (!table.Rows[index].HasErrors) table.Rows[index].RowError = $"{ranking.GetValueOrDefault(field, field)} on row {index + 1}: {answer.Error}";
-                });
+                }, typedDates: true);
                 foreach (var (row, record) in table.Rows.Cast<DataRow>().Zip(values)) Store(row, record, requested);
             }
         }

@@ -104,7 +104,7 @@ internal static class PrintParameters
                     throw new ArgumentException($"Supply '{field.Name}' in preview data to apply this record selection.");
             }, recordText: new TextRangeSelection(report, overrides));
         return ranges.Select(pair => new RangePrompt(fields[pair.Key].Name, fields[pair.Key].PromptText,
-            ParameterInterval.Kind(fields[pair.Key]), pair.Value)
+            pair.Value.FirstOrDefault()?.KindOf(fields[pair.Key]) ?? ParameterInterval.Kind(fields[pair.Key]), pair.Value)
             {
                 Multiple = prompts?.GetValueOrDefault(pair.Key) is { Multiple: true, Range: true },
                 Discrete = prompts?.GetValueOrDefault(pair.Key)?.Discrete == true
@@ -192,6 +192,24 @@ internal static class PrintParameters
             warnings.AddRange(said);
         }
         return warnings;
+    }
+
+    /// <summary>Gives each answer of a Time parameter, also of a subreport, the date that every time has in the report engine.
+    /// It is read with the date of today, and can come with a date of its own.</summary>
+    internal static void SettleTimes(ReportDefinition report, ReportLayout layout, RuntimeOverrides overrides)
+    {
+        OnDay(layout, overrides.Parameters);
+        var scopes = PrintData.Scopes(report, layout, overrides);
+        foreach (var placement in PrintData.Descendants(report))
+            if (placement.Report != null && scopes.TryGetValue(placement.Report, out var scope)) OnDay(scope.Layout, placement.ParameterValueOverrides);
+
+        static void OnDay(ReportLayout layout, IDictionary<string, object?> answers)
+        {
+            foreach (var (name, answer) in answers.ToArray())
+                if (layout.Inputs?.Types.GetValueOrDefault("?" + name.TrimStart('?')) == TimeValues.Kind &&
+                    (answer is string text ? string.IsNullOrWhiteSpace(text) ? TimeValues.Day : ParameterAnswer.Read("Time", text) : answer) is DateTime moment)
+                    answers[name] = TimeValues.OnDay(moment);
+        }
     }
 
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,

@@ -167,8 +167,6 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page footer", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
-    [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
-    [InlineData("Page header", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
     public async Task UnresolvedConditionalPageSectionSuppressionEmitsOneExplicitWarning(
         string band, string syntax, string formula, bool defaultNulls)
     {
@@ -184,6 +182,19 @@ public sealed class PageSectionVisibilityTests
         string warning = Assert.Single(warnings);
         Assert.StartsWith(band, warning, StringComparison.Ordinal);
         Assert.Contains("suppress condition", warning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The report engine knows the page, and the print writes its own date in the condition.
+    [Theory]
+    [InlineData("Page footer")]
+    [InlineData("Page header")]
+    public async Task APageBandIsHiddenByThePrintDateAndThePage(string band)
+    {
+        const string formula = "PrintDate > Date(2000,1,1) And PageNumber > 1";
+        byte[] report = band == "Page footer" ? InventedReport(pageFooterSuppress: formula) : InventedReport(pageHeaderSuppress: formula);
+        var (shown, warnings) = await PrintVisibility(report, Rows(i => i <= 28 ? "Y" : "X"), band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK");
+        Assert.Equal([true, false, false, false], shown);
+        Assert.Empty(warnings);
     }
 
     [Theory]
