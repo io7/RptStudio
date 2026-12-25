@@ -98,6 +98,28 @@ public sealed class PageBandFormatTests
         }
     }
 
+    // The converter hides each item of the band, and the band itself keeps its height.
+    [Theory]
+    [InlineData("PageNumber = 2", "#FFFF00")]
+    [InlineData("PageNumber = 2", null)]
+    [InlineData("PageNumber <> TotalPageCount", "#FFFF00")]
+    [InlineData("1 = 1", "#FFFF00")]
+    public async Task ASuppressedPageFooterHasNoColour(string rule, string? colour)
+    {
+        var report = Mark("Page footer", "@Fixed");
+        report = Open(report.SetObjectFormat(new(new("", Section: Section(report, "Page footer")), [new("SectionSuppress", Formula: rule, Syntax: "Crystal"),
+            colour != null ? new("SectionBackColor", colour) : new("SectionBackColor", Formula: "If {Crew.Units} > 30 Then crYellow Else crSilver", Syntax: "Crystal")])));
+        var (pages, warnings) = await Print(report, 70);
+        Assert.Empty(warnings);
+        Assert.Equal(3, pages.Count);
+        for (int number = 1; number <= 3; number++)
+        {
+            bool hidden = rule switch { "PageNumber = 2" => number == 2, "1 = 1" => true, _ => number != 3 };
+            Assert.Equal(hidden ? 0 : 1, pages[number - 1].Words.Count(w => w.Text.StartsWith("12", StringComparison.Ordinal)));
+            Assert.Equal(hidden ? 0 : 1, pages[number - 1].Fills.Count);
+        }
+    }
+
     [Fact]
     public async Task AFormulaWithoutARecordKeepsItsFormatWhenNothingIsSelected()
     {
@@ -109,6 +131,23 @@ public sealed class PageBandFormatTests
         // One that reads a record has none to read.
         report = Format(Select(Mark("Page footer", "@Fixed"), "{Crew.Units} > 1000"), new PropertyEdit("FontColor", Formula: "If {Crew.Units} > 0 Then crRed Else crBlue", Syntax: "Crystal"));
         Assert.Equal((0, 0, 0), Colour(Assert.Single(Assert.Single((await Print(report, 5)).Pages).Words)));
+    }
+
+    // One result that is no such format leaves only its own format out. When the group selection leaves no group, the page
+    // has no record: a comparison then has no result, and nothing to warn about.
+    [Theory]
+    [InlineData("Suppress", "{Crew.Units} > 30", true)]
+    [InlineData("FontSize", "PageNumber + 500", false)]
+    public async Task AResultThatIsNoFormatCostsOnlyItsOwnFormat(string property, string rule, bool empty)
+    {
+        // The text reads the page number, so all its formats wait for the page.
+        var report = Place(Open(Plain.Value.SetScript(new("", "Page", "Crystal", "String", "\"12\" + ToText(PageNumber, 0)"))), "Page footer", "Mark", "@Page", "Formula", 3000);
+        if (empty) report = Select(Open(report.InsertGroup(new("", "Crew.Name", "Ascending"))), "Sum({Crew.Units}, {Crew.Name}) > 100000", "Group selection");
+        report = Format(report, new PropertyEdit(property, Formula: rule, Syntax: "Crystal"), new("FontColor", Formula: "If PageNumber = 1 Then crRed Else crBlue", Syntax: "Crystal"));
+        var (pages, warnings) = await Print(report, 5);
+        if (empty) Assert.Empty(warnings);
+        else Assert.Contains(property, Assert.Single(warnings), StringComparison.Ordinal);
+        Assert.Equal((1, 0, 0), Colour(Assert.Single(Assert.Single(pages).Words, w => w.Text.StartsWith("12", StringComparison.Ordinal))));
     }
 
     [Fact]

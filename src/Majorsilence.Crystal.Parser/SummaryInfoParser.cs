@@ -70,6 +70,8 @@ public static class SummaryInfoParser
         int start = Int32(data[44..]);
         if (start < 48 || start > data.Length - 8) return false;
         var set = data[start..];
+        // What stands after the set is not in it. A set that is cut short still has its first properties.
+        if (Int32(set) is >= 8 and var size && size < set.Length) set = set[..size];
         int count = Int32(set[4..]);
         if (count < 0 || count > (set.Length - 8) / 8) return false;
         for (int i = 0; i < count; i++)

@@ -330,6 +330,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             printRdl = pagination.Patterns.Rewrite(printRdl);
             foreach (var name in printed.Keys.ToList()) printed[name] = pagination.Patterns.Rewrite(printed[name]);
         }
+        if (formats != null) PrintObjectLooks.SettleFrames(ref printRdl, printed, rows);
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
         pagination.PaintOrder.Mark(printModel, ref printRdl, printed);

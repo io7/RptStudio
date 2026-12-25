@@ -1,7 +1,6 @@
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -30,8 +29,6 @@ internal sealed class PrintObjectLooks
     {
         internal Dictionary<string, string> Columns { get; init; } = [];
         internal bool Shadow { get; init; }
-        // Only a formula gives this subreport a bottom line.
-        internal bool AddsBottomLine { get; init; }
         // One matrix box prints the values and the totals of a cross-tab, with the line pitch of the values.
         internal double? PitchPerEm { get; init; }
         // The first-line indent needs its own line break when the field can grow.
@@ -170,10 +167,8 @@ internal sealed class PrintObjectLooks
                 plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns });
                 continue;
             }
-            bool addsLine = obj.Format.BorderBottom == 0 && (target.Columns.ContainsKey("BottomLine") || target.Conditions.Any(c => c.Property == "BottomLine"));
-            plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns, Shadow = obj.Format.DropShadow, AddsBottomLine = addsLine });
-            // With a stored bottom line the converter leaves room for it below the last row.
-            obj.Format = obj.Format with { DropShadow = false, BorderBottom = addsLine ? (byte)1 : obj.Format.BorderBottom };
+            plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns, Shadow = obj.Format.DropShadow });
+            obj.Format = obj.Format with { DropShadow = false };
         }
     }
 
@@ -204,20 +199,6 @@ internal sealed class PrintObjectLooks
         image.SetAttributeValue(Site, $"{index},0,0,0");
     }
 
-    // A record's formula that gives no line or color leaves the stored one. So does one that waits for the print:
-    // it must not cost the report its other print formulas, such as one that hides a text.
-    internal static bool KeepsFrame(PageItem item, FormulaEngine.PrintScript script, JsonElement result, List<string> warnings)
-    {
-        if (item is not (PageImage or PageRectangle) || !FramesPicture(script.Property!) || FormatResult.IsDefault(result)) return false;
-        try { FormatResult.Value(script.Property!, new(result, null)); return false; }
-        catch (ArgumentException ex)
-        {
-            string warning = $"Print variables: @{script.Name}: {ex.Message}";
-            if (!warnings.Contains(warning)) warnings.Add(warning);
-            return true;
-        }
-    }
-
     // The converter gives a subreport's frame its lines, and leaves out the background color.
     internal static string FillSubreports(ReportDefinition report, string rdl)
     {
@@ -245,7 +226,6 @@ internal sealed class PrintObjectLooks
     internal void FrameSubreport(int index, XElement frame)
     {
         XNamespace ns = frame.Name.Namespace;
-        if (looks[index].AddsBottomLine) frame.Element(ns + "Style")!.Element(ns + "BorderStyle")!.SetElementValue(ns + "Bottom", "None");
         if (!WithoutRecords(frame))
             foreach (var (property, column) in looks[index].Columns)
             {
@@ -267,6 +247,47 @@ internal sealed class PrintObjectLooks
             parent.Add(child = new XElement(ns + name));
             return child;
         }
+    }
+
+    // A formula that gives a side of a subreport the same line for every record is the fixed setting. Below a fixed bottom line
+    // the converter leaves 2 points in the child, which every record has. So a line that only some records have gets none.
+    internal static void SettleFrames(ref string main, Dictionary<string, string> children, System.Data.DataTable? rows)
+    {
+        if (rows is not { Rows.Count: > 0 } || !main.Contains(Site.LocalName, StringComparison.Ordinal)) return;
+        var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        bool changed = false;
+        var roomy = new HashSet<string>();
+        foreach (var side in doc.Descendants(ns + "Rectangle").Where(frame => frame.Attribute(Site) != null)
+            .SelectMany(frame => frame.Elements(ns + "Style").Elements(ns + "BorderStyle").Elements()).ToArray())
+        {
+            if (!side.Value.StartsWith("=Fields!", StringComparison.Ordinal) || rows.Columns[side.Value["=Fields!".Length..^".Value".Length]] is not { } column) continue;
+            var lines = rows.Rows.Cast<System.Data.DataRow>().Select(row => row[column] as string).Distinct().Take(2).ToArray();
+            if (lines is not [{ Length: > 0 } line]) continue;
+            side.Value = line;
+            changed = true;
+            if (side.Name.LocalName != "Bottom" || line == "None") continue;
+            foreach (string name in side.Ancestors(ns + "Rectangle").First().Descendants(ns + "ReportName").Select(n => n.Value).Where(n => children.ContainsKey(n) && roomy.Add(n)).ToArray())
+                children[name] = AddRoom(children[name]);
+        }
+        if (changed) main = doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    // As the converter does it for a stored line: an empty last row of the last table.
+    private static string AddRoom(string child)
+    {
+        var doc = XDocument.Parse(child, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        if (doc.Root.Element(ns + "Body")?.Element(ns + "ReportItems")?.Elements(ns + "Table").LastOrDefault() is not { } table) return child;
+        var footer = table.Element(ns + "Footer");
+        if (footer == null) (table.Element(ns + "Details") ?? table.Element(ns + "TableGroups") ?? table.Elements().Last()).AddAfterSelf(footer = new XElement(ns + "Footer"));
+        var last = footer.Element(ns + "TableRows");
+        if (last == null) footer.AddFirst(last = new XElement(ns + "TableRows"));
+        int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1;
+        last.Add(new XElement(ns + "TableRow", new XElement(ns + "Height", "2pt"), new XElement(ns + "TableCells", new XElement(ns + "TableCell",
+            columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
+            new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", "RptStudioFrame_Room"), new XElement(ns + "Value", "")))))));
+        return doc.ToString(SaveOptions.DisableFormatting);
     }
 
     // Called for each textbox of a marked object, before its conditional columns are written.

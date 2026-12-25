@@ -123,6 +123,50 @@ public sealed partial class ObjectLookPrintTests
         }
     }
 
+    // A frame over several pages is one object: its formulas run once, it opens on its first page and closes on its last.
+    [Fact]
+    public async Task AFormulaRunsOnceForASubreportOverSeveralPages()
+    {
+        var (pdf, warnings) = await PrintFramed(Framed("Details", Formula("BackColor", "WhilePrintingRecords; NumberVar n; n := n + 1; If n > 2 Then crYellow Else crSilver")), 4, 45);
+        Assert.Empty(warnings);
+        var fills = Inks(pdf).Where(i => i.Fill is "FFFF00" or "C0C0C0").ToArray();
+        Assert.True(fills.Length > 4, $"{fills.Length} pieces");
+        int record = 0;
+        foreach (var line in Lines(pdf).Where(l => l.Text.StartsWith("item", StringComparison.Ordinal)).OrderBy(l => l.Page).ThenBy(l => l.Y))
+        {
+            if (line.Text == "item1") record++;
+            var behind = Assert.Single(fills, f => f.Page == line.Page && f.Top < line.Y && f.Bottom > line.Y);
+            Assert.Equal(record > 2 ? "FFFF00" : "C0C0C0", behind.Fill);
+        }
+        Assert.Equal(4, record);
+    }
+
+    [Fact]
+    public async Task ALineOfThePrintIsAtTheTopAndTheBottomOfTheWholeSubreport()
+    {
+        var (pdf, warnings) = await PrintFramed(Framed("Details", new("BackColor", "#FFFF00"), Formula("TopLine", "WhilePrintingRecords; If RecordNumber > 0 Then crSingleLine Else crNoLine"),
+            Formula("BottomLine", "WhilePrintingRecords; If RecordNumber > 0 Then crSingleLine Else crNoLine")), 1, 45);
+        Assert.Empty(warnings);
+        var fills = Inks(pdf).Where(i => i.Fill == "FFFF00").OrderBy(i => i.Page).ToArray();
+        Assert.Equal(2, fills.Length);
+        var lines = Inks(pdf).Where(i => i.Stroke != null).OrderBy(i => i.Page).ToArray();
+        Assert.Equal([1, 2], lines.Select(l => l.Page));
+        Assert.InRange(lines[0].Top - fills[0].Top, -0.1, 0.1);
+        Assert.InRange(lines[1].Top - fills[1].Bottom, -0.1, 0.1);
+    }
+
+    // The room below a fixed bottom line is in every record. A line that only some records have moves nothing.
+    [Theory]
+    [InlineData("If {sales.amount} > 2 Then crSingleLine Else crNoLine")]
+    [InlineData("WhilePrintingRecords; If RecordNumber > 2 Then crSingleLine Else crNoLine")]
+    [InlineData("crNoLine")]
+    public async Task ABottomLineOfSomeRecordsMovesNothing(string rule)
+    {
+        async Task<string[]> Places(params PropertyEdit[] edits) => Lines((await PrintFramed(Framed("Details", edits))).Pdf).Select(l => $"{l.Page} {l.Text} {l.Y:0.00}").ToArray();
+        Assert.Equal(await Places(), await Places(Formula("BottomLine", rule)));
+        Assert.NotEqual(await Places(), await Places(new PropertyEdit("BottomLine", "1")));
+    }
+
     // The converter draws a shadow at the size of the design. A subreport grows with its lines, on each page that it reaches.
     [Theory]
     [InlineData(false, 2)]

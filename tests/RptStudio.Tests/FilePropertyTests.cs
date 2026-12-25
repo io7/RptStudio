@@ -31,6 +31,7 @@ public sealed class FilePropertyTests
             ("a title at an offset before the stream", "T|Ada Berg|Second print"), ("a title at an offset after the stream", "T|Ada Berg|Second print"),
             ("a title that is longer than the stream", "T|Ada Berg|Second print"), ("a control character in the title", "T|Ada Berg|Second print"),
             ("a control character in the comments", "Crew list|Ada Berg|C"), ("a number for an author", "Crew list|A|Second print"),
+            ("an old title after the end of the set", "T|Ada Berg|Second print"),
             ("a stream longer than the file", "TAC"), ("a stream that starts nowhere", "TAC"), ("a stream that ends too soon", "TAC"), ("a folder", "TAC")
         })
         {
@@ -183,6 +184,7 @@ public sealed class FilePropertyTests
             case "a title at an offset before the stream": Int(-200).CopyTo(set, 68); break;
             case "a title at an offset after the stream": Int(set.Length).CopyTo(set, 68); break;
             case "a title that is longer than the stream": Int(9999).CopyTo(set, 48 + BinaryPrimitives.ReadInt32LittleEndian(set.AsSpan(68)) + 4); break;
+            case "an old title after the end of the set": Int(set.Length - 48).CopyTo(set, 68); set = [.. set, .. Ansi("Old list\0")]; break;
             case "a control character in the title": set[48 + BinaryPrimitives.ReadInt32LittleEndian(set.AsSpan(68)) + 11] = 2; break;
             case "a control character in the comments": set = Set(1252, (2, Ansi("Crew list\0")), (4, Ansi("Ada Berg\0")), (6, Wide("Second\u0002print"))); break;
             case "a number for an author": Int(3).CopyTo(set, 48 + BinaryPrimitives.ReadInt32LittleEndian(set.AsSpan(76))); break;

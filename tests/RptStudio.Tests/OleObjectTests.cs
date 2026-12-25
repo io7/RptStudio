@@ -135,15 +135,50 @@ public sealed class OleObjectTests
             Assert.Equal(Contents(original), Contents(Resize(Resize(resized, 3000, 111), width, height)));
         }
 
-        static byte[] Resize(byte[] file, int width, int height)
-        {
-            var doc = ReportDocument.Open(file);
-            var changes = new DesignChanges();
-            changes.Bounds[Find(doc, "Object").Id] = Find(doc, "Object").Bounds with { Width = width, Height = height };
-            return doc.SaveDesign(changes);
-        }
+    }
 
-        static string Contents(byte[] file) => Convert.ToHexString(NativeReportFixture.Payload(file));
+    private static byte[] Resize(byte[] file, int width, int height)
+    {
+        var doc = ReportDocument.Open(file);
+        var changes = new DesignChanges();
+        changes.Bounds[Find(doc, "Object").Id] = Find(doc, "Object").Bounds with { Width = width, Height = height };
+        return doc.SaveDesign(changes);
+    }
+
+    private static string Contents(byte[] file) => Convert.ToHexString(NativeReportFixture.Payload(file));
+
+    // At an eighth of an inch the scale of either presentation is within one unit, 124 and 125.
+    [Fact]
+    public void AReturnFromASmallSizeFollowsTheNearestPresentation()
+    {
+        byte[] original = Resize(Create(("Object", s =>
+        {
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40)), width: 2558, height: 1270));
+            Add(s, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4, width: 2540, height: 1270));
+        })), 2880, 1440);
+        original = NativeReportFixture.ReplaceContents(original, "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            var scale = TslvReader.ReadAll(payload).Single(r => r.Tag == 9);
+            foreach (int at in new[] { 8, 12 }) BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(scale.StreamOffset + 8 + at), 2000 ^ 0x09090909);
+            return ContentsCodec.Encode(payload, contents);
+        });
+        Assert.Equal(Contents(original), Contents(Resize(Resize(original, 180, 1440), 2880, 1440)));
+    }
+
+    // Only a new size reads the presentations that are not shown.
+    [Fact]
+    public async Task ADamagedPresentationThatIsNotShownLeavesThePicture()
+    {
+        byte[] good = Create(("Sheet", s =>
+        {
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40))));
+            Add(s, "\u0002OlePres001", Presentation(8, Dib(60, 60, (1, 2, 3))));
+        }));
+        byte[] damaged = ChangeEntry(good, "\u0002OlePres001", 0, (file, at) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 116), 0x00fffff0));
+        var picture = ReportDocument.Open(damaged).Layout.Pictures["1"];
+        Assert.Equal((ReportDocument.Open(good).Layout.Pictures["1"].DataUrl, null), (picture.DataUrl, picture.Problem));
+        Assert.Empty((await PrintedReport.RenderAsync(damaged, Rows)).Warnings);
     }
 
     [Fact]

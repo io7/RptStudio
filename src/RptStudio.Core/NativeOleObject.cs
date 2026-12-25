@@ -48,11 +48,16 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         Extent? extents = null;
         for (int i = MaxPresentations - 1; i >= 0; i--)
         {
-            var data = new Cursor(Load(storage, PresentationName(i), MaxHeader, ref read));
-            if (Header(ref data, out _) == null) continue;
-            data.Take(12); // Index, flags and a reserved field
-            var (width, height) = (data.Int32(), data.Int32());
-            if (!data.Failed && width > 0 && height > 0) extents = new(width, height, extents);
+            try
+            {
+                var data = new Cursor(Load(storage, PresentationName(i), MaxHeader, ref read));
+                if (Header(ref data, out _) == null) continue;
+                data.Take(12); // Index, flags and a reserved field
+                var (width, height) = (data.Int32(), data.Int32());
+                if (!data.Failed && width > 0 && height > 0) extents = new(width, height, extents);
+            }
+            // Only a new size needs these. The picture itself can be in another stream.
+            catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException) { }
         }
         return extents;
     }

@@ -103,8 +103,15 @@ internal sealed class NativePictureFormat
     {
         if (control.Embedding is not int slot || part.Pictures.GetValueOrDefault(slot)?.IsOle != true ||
             !FindScale(part, control, out var rec) || rec == null) return;
-        var shown = part.Pictures[slot].Ole?.Extents;
-        while (shown != null && !(Along(shown.Width, 8).Matches(control.Bounds.Width) && Along(shown.Height, 12).Matches(control.Bounds.Height))) shown = shown.Next;
+        NativeOleObject.Extent? shown = null;
+        for (var (extent, best) = (part.Pictures[slot].Ole?.Extents, long.MaxValue); extent != null; extent = extent.Next)
+        {
+            var (width, height) = (Along(extent.Width, 8), Along(extent.Height, 12));
+            if (!width.Matches(control.Bounds.Width) || !height.Matches(control.Bounds.Height)) continue;
+            // At a small size, more than one can be within a unit. The nearest is the one that is shown.
+            long off = Math.Abs((long)width.ScaleFor(control.Bounds.Width) - width.Scale) + Math.Abs((long)height.ScaleFor(control.Bounds.Height) - height.Scale);
+            if (off < best) (shown, best) = (extent, off);
+        }
         Axis Along(int extent, int at) => new(extent * 1440m / 2540, rec.ReadInt32BE(at)); // In 0.01 mm
         void ResizeAxis(int at, int previous, int next)
         {
