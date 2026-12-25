@@ -67,29 +67,19 @@ internal static class BasicFormulas
     internal static bool Unreadable(ReportFormula formula, ReportLayout layout, string name) =>
         formula.Basic && Restated(formula, ResultType(layout, name), readsBranches: true) is null or { Basic: true, Text: NoValue };
 
-    /// <summary>Whether the converter has the value of a Basic formula only from this class. A record selection that reads one stays
-    /// with the formula engine, which has the types and the nulls of the author's text.</summary>
-    internal static bool Restates(ReportFormula formula)
-    {
-        if (!formula.Basic) return false;
-        try
-        {
-            var tokens = Tokens(FormulaCalls.WithoutComments(formula.Text, basic: true));
-            return !IsPlain(formula.Text, tokens, new Reader(tokens).Formula());
-        }
-        catch (Unread) { return false; }
-    }
-
     /// <summary>The formulas that would print an empty field for that reason, because they read a total or a page and the formula
     /// engine has no value for them.</summary>
     internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout)
     {
         var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, layout, f.Name)).ToArray();
-        if (fields.Length == 0) return [];
+        // The formula engine had no value of these for some record, and the converter has none either.
+        var fallbacks = report.Fields.OfType<FormulaField>().Where(f => f is { Syntax: FormulaSyntax.Basic, FormulaText: NoValue } &&
+            f.Name.StartsWith(PrintRecordFormulas.Fallback, StringComparison.Ordinal)).Select(f => f.Name[PrintRecordFormulas.Fallback.Length..]).ToArray();
+        if (fields.Length + fallbacks.Length == 0) return [];
         var used = PrintScripts.Used(report, layout);
-        return fields.Where(f => used.Contains(f.Name) && PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
-                checks.Any(PrintScripts.NeedsPrintContext))
-            .Select(f => $"@{f.Name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
+        return fields.Where(f => PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
+                checks.Any(PrintScripts.NeedsPrintContext)).Select(f => f.Name).Concat(fallbacks).Where(used.Contains)
+            .Select(name => $"@{name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
     }
 
     // Null: text that is no valid Basic, or too long an expression.
@@ -144,18 +134,18 @@ internal static class BasicFormulas
         };
     }
 
-    // One value, or an If with one value in each branch. The converter reads that itself, and its print stays as it is. Of the
-    // comments it takes out those on a line of their own.
+    // An If with one value in each branch. The converter reads that itself, and its print stays as it is. Of the comments it takes
+    // out those on a line of their own.
     private static bool IsPlain(string text, List<Token> tokens, List<Statement> steps)
     {
         string kept = string.Join('\n', text.Split('\n').Where(line => !line.TrimStart().StartsWith('\'')));
         return FormulaCalls.WithoutComments(kept, basic: true) == kept && !tokens.Any(t => t.Text == ":") &&
-            (steps is [Result value] && IsOwn(value.Value) || steps is [Choice choice] && IsChain(choice) && tokens.First(t => !t.EndsStatement).Is("If"));
+            steps is [Choice choice] && IsChain(choice) && tokens.First(t => !t.EndsStatement).Is("If");
 
         static bool IsChain(Choice choice) => IsOwn(choice.Test) && choice.Then is [Result then] && IsOwn(then.Value) &&
             (choice.Else is [] || choice.Else is [Result other] && IsOwn(other.Value) || choice.Else is [Choice next] && IsChain(next));
 
-        static bool IsOwn(List<Token> value) => !value.Any(t => t.Is("Formula"));
+        static bool IsOwn(List<Token> value) => !value.Any(t => t.Is("Formula") || t.Is("Array"));
     }
 
     private static bool HasVariables(List<Statement> steps) => steps.Any(step => step is Step || step is Choice choice && (HasVariables(choice.Then) || HasVariables(choice.Else)));
@@ -543,10 +533,11 @@ internal static class BasicFormulas
         "PercentOfSum", "PercentOfCount", "PercentOfAverage", "PercentOfMaximum", "PercentOfMinimum", "PercentOfDistinctCount", "GroupName"
     };
 
-    // The fields that an expression always reads. Crystal skips the right side of And and Or once the left side decides.
+    // The fields that an expression always reads. Crystal skips the right side of And and Or once the left side decides, and
+    // IIf(IsNull({a}), 0, {a}) has a value for a null.
     private static List<string> Fields(List<Token> tokens)
     {
-        var fields = new List<string>();
+        List<string> fields = [], asked = [];
         int depth = 0, skipped = int.MaxValue;
         bool decided = false;
         for (int i = 0; i < tokens.Count; i++)
@@ -556,10 +547,13 @@ internal static class BasicFormulas
             else if (text == ")" && --depth < skipped) skipped = int.MaxValue;
             // The next argument has a value of its own.
             else if (text == "," && decided && depth == skipped) skipped = int.MaxValue;
-            else if (depth >= skipped) continue;
+            else if (depth >= skipped)
+            {
+                if (i > 1 && tokens[i - 2].Is("IsNull")) asked.Add(text);
+            }
             else if (tokens[i].Is("And") || tokens[i].Is("Or")) (skipped, decided) = (depth, true);
             else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") (skipped, decided) = (depth + 1, false);
-            else if (text[0] == '{' && text[1] is not ('?' or '#')) fields.Add(text);
+            else if (text[0] == '{' && text[1] is not ('?' or '#') && !asked.Contains(text, StringComparer.OrdinalIgnoreCase)) fields.Add(text);
         }
         return fields;
     }

@@ -116,7 +116,7 @@ internal static partial class ConvertedSelection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));
-        return SubreportCompilation.Problem(PrintTimeFunctions.Rewrite(rdl));
+        return SubreportCompilation.Problem(PrintTimeFunctions.Rewrite(rdl, fractions: false));
     }
 
     [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]
