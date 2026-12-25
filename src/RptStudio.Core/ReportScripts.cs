@@ -206,7 +206,9 @@ internal static class ReportScripts
         IReadOnlyDictionary<string, ReportFormula> functions, ReportDefinitionPart? root)
     {
         bool function = edited.Purpose == 11;
-        var fields = RunningTotalFormulas.Named(part).Values.Where(f => f.Ordinal != edited.Ordinal && ResultKind(f.ResultCode) != 0).ToArray();
+        int listed = StoredFormulaFields.Listed(part);
+        var fields = RunningTotalFormulas.Named(part).Values.Where(f => f.Ordinal != edited.Ordinal && ResultKind(f.ResultCode) != 0 &&
+            StoredFormulaFields.Selects(f, listed) == 0).ToArray();
         var before = FormulaEvaluationTime.CheckAll(part, fields.Select(f => f.Expression).ToArray());
         var calls = function ? functions.Where(f => !f.Key.Equals(edited.Name, StringComparison.OrdinalIgnoreCase)).ToArray() : [];
         var callChecks = FormulaEvaluationTime.CheckAll(part, calls.Select(f => f.Value with { FunctionName = f.Key }).ToArray());
@@ -264,31 +266,40 @@ internal static class ReportScripts
                 throw new ArgumentException($"{{@{field.Name}}} takes its result type from this {(function ? "function" : "formula")}. It is used by a subreport link and cannot change its result type.");
             retyped.Add(new(field, Storage(type)));
         }
-        CheckOtherReaders(part, types, functions, function ? "this function" : "this formula");
+        CheckOtherReaders(part, types, functions, function);
         return retyped;
     }
 
     // The selections and conditions are no fields, and nothing takes a type from them. They can compare the edited formula
     // with a value of its old type.
     private static void CheckOtherReaders(ReportDefinitionPart part, IReadOnlyDictionary<string, int> types,
-        IReadOnlyDictionary<string, ReportFormula> functions, string edited)
+        IReadOnlyDictionary<string, ReportFormula> functions, bool function)
     {
+        string edited = function ? "this function" : "this formula";
+        int listed = StoredFormulaFields.Listed(part);
         var uses = NativeConditions.CountUses(part.Records);
         var others = part.Formulas.OfType<NativeFormula>().Where(f => f.Text.Length > 0 &&
-            (f.Purpose is 1 or 2 or 23 or RunningTotalCondition or NativeGroupCondition.SortFormulaPurpose || f.Purpose == 6 && uses.ContainsKey(f.Ordinal))).ToArray();
+            (StoredFormulaFields.Selects(f, listed) != 0 || f.Purpose is 23 or RunningTotalCondition or NativeGroupCondition.SortFormulaPurpose || f.Purpose == 6 && uses.ContainsKey(f.Ordinal))).ToArray();
         var before = FormulaEvaluationTime.CheckAll(part, others.Select(f => f.Expression).ToArray());
         var after = FormulaEvaluationTime.CheckAll(part, others.Select(f => f.Expression).ToArray(), types, functions);
         for (int i = 0; i < others.Length; i++)
         {
             string? problem = after[i].NewTypeProblem(before[i])?.Message;
+            // A function that loses a parameter breaks its callers whatever the types are. They are edited after it.
+            if (problem == null && before[i].Error == null && after[i].Error is { } failure &&
+                (!function || FormulaEvaluationTime.CheckAll(part, [others[i].Expression], functions: functions)[0].Error == null)) problem = failure.TrimEnd('.');
+            int selects = StoredFormulaFields.Selects(others[i], listed);
             // What a selection or a condition gives has one type, such as true or false. The edit can change it. A group
             // keeps its stored order when its formula gives none, and the preview says so.
             if (problem == null && others[i].Purpose != NativeGroupCondition.SortFormulaPurpose && before[i].Error == null && after[i].Error == null &&
-                before[i].ResultKind is > 0 and var was && after[i].ResultKind is > 0 and var now && was < Types.Length && now < Types.Length &&
-                was != now && !(Numeric(was) && Numeric(now)))
-                problem = $"it would give a value of type {Types[now]} instead of {Types[was]}";
+                before[i].ResultKind is > 0 and var was && after[i].ResultKind is > 0 and var now && was < Types.Length && now < Types.Length && !Same(was, now))
+            {
+                int needed = selects != 0 || others[i].Purpose is 23 or RunningTotalCondition ? 3 : ResultKind(others[i].ResultCode);
+                // An edit that gives the right type repairs the report.
+                if (!Same(needed, now)) problem = $"it would give a value of type {Types[now]} instead of {Types[needed == 0 ? was : needed]}";
+            }
             if (problem == null) continue;
-            string name = others[i].Purpose switch
+            string name = (selects == 0 ? others[i].Purpose : selects) switch
             {
                 1 => "The record selection", 2 => "The group selection", 23 => "The saved data selection", 6 => $"The condition {others[i].Name}",
                 RunningTotalCondition => "The condition of a running total", _ => "The order formula of a group"
@@ -296,6 +307,8 @@ internal static class ReportScripts
             throw new ArgumentException($"{name} uses {edited} and does not work with its new result type: {problem}. Change {char.ToLowerInvariant(name[0])}{name[1..]} first.");
         }
     }
+
+    private static bool Same(int one, int other) => one == other || one is 1 or 2 && other is 1 or 2;
 
     // A new type takes the bytes of the old one, so every offset in the payload stays valid.
     private static byte[] Retype(byte[] payload, IReadOnlyList<Retyped> readers)

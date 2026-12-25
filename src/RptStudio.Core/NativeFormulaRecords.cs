@@ -154,8 +154,8 @@ internal sealed class NativeFormula
         var checks = FormulaEngine.CheckFormulas([new(text, Basic), new(Text, Basic)]);
         if (checks[0].Error is { } error) throw new ArgumentException($"The {dialect} formula is not valid: {error.TrimEnd('.')}. The saved condition is unchanged.");
         var typed = FormulaEvaluationTime.CheckAll(part, [new(text, Basic), Expression]);
-        if (typed[0].NewTypeProblem(typed[1]) is { } mismatch)
-            throw new ArgumentException($"The {dialect} formula is not valid: {mismatch.Message}. The saved condition is unchanged.");
+        if ((typed[0].NewTypeProblem(typed[1])?.Message ?? (typed[1].Error == null ? typed[0].Error : null)) is { } mismatch)
+            throw new ArgumentException($"The {dialect} formula is not valid: {mismatch.TrimEnd('.')}. The saved condition is unchanged.");
         var before = checks[1];
         var summaries = before.References.Where(r => r.Summary != null)
             .Select(r => (r.Summary!, r.Name.ToLowerInvariant())).ToHashSet();

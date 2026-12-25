@@ -107,6 +107,7 @@ public sealed class FormulaEvaluationTimeTests
     [InlineData("Group selection", "{@Later} > 1", "RecordNumber", "{@Later}, which uses RecordNumber", "It has a value for one record, and the selection reads a group.")]
     [InlineData("Group selection", "Sum({@Later}, {ledger.region}) > 1", "RecordNumber", "the summary Sum({@Later})", "RptStudio totals a formula there only when it has its value on each record before the report prints.")]
     [InlineData("Record selection", "{@Later} > 1", "Rnd", "{@Later}, which uses Rnd", "RptStudio cannot calculate it there, and the print of a record would stop.")]
+    [InlineData("Group selection", "Sum({@Later}, {ledger.region}) > 1", "Rnd", "{@Later}, which uses Rnd", "RptStudio cannot calculate it there, and the print of a record would stop.")]
     public async Task AFormulaCannotGiveASelectionWhatThePrintHasNoValueFor(string kind, string selection, string text, string value, string reason)
     {
         const string first = "{ledger.id} + 1";
@@ -122,6 +123,23 @@ public sealed class FormulaEvaluationTimeTests
         var rows = JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["ledger.id"] = 5, ["ledger.region"] = "West", ["ledger.amount"] = 3 } } });
         await Assert.ThrowsAnyAsync<Exception>(() => PrintedReport.RenderAsync(doc.SaveDesign(new()), rows));
         Assert.NotEmpty(doc.SetScript(Edit(text + " + 1")));
+    }
+
+    // The print calculates these while it reads the records: 2 for West and 1 for North.
+    [Theory]
+    [InlineData("WhileReadingRecords; Global NumberVar n; n := n + 1; If {ledger.region} = \"West\" Then 2 Else 1")]
+    [InlineData("WhileReadingRecords; If RecordNumber > 1 Then 2 Else 1")]
+    [InlineData("Global NumberVar Array a := [1, 2]; If {ledger.region} = \"West\" Then a[2] Else a[1]")]
+    public async Task AGroupSelectionTotalsAFormulaThatIsCalculatedAsTheRecordsAreRead(string text)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Place", "Crystal", "Number", text)));
+        doc = ReportDocument.Open(doc.SetScript(Selection(doc, "Group selection", "Sum({@Place}, {ledger.region}) > 1")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Region", new(0, 0, 3000, 240)) { Binding = "ledger.region" }));
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { ("North", 1), ("West", 2) }.Select(r => new Dictionary<string, object> { ["ledger.id"] = r.Item2, ["ledger.region"] = r.Item1, ["ledger.amount"] = 3 }) });
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), rows)).Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
+        Assert.Contains("West", words);
+        Assert.DoesNotContain("North", words);
     }
 
     [Theory]

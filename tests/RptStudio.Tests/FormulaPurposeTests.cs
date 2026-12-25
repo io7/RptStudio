@@ -70,6 +70,8 @@ public sealed class FormulaPurposeTests
     [Theory]
     [InlineData("Plain")]
     [InlineData("Font_Underline")]
+    [InlineData("Font_Size")]
+    [InlineData("Total_Visibility")]
     public async Task ACustomFunctionOfATotalPrints(string name)
     {
         var doc = Open(Table().SetScript(new("", "Twice", "Crystal", "Auto", "Function (NumberVar n) n * 2") { Kind = "Custom function" }));

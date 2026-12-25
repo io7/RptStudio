@@ -129,6 +129,42 @@ public sealed class FormulaOperandTypeTests
         }
     }
 
+    // An earlier version saved it. The edit that gives the selection its type again is no new problem.
+    [Fact]
+    public void ASelectionThatGivesATextCanBeRepaired()
+    {
+        var doc = Set(Set(Set(Table(), "Keep", "\"no\""), "Good", "{sales.amount} > 1"), "", "{@Good}", "Boolean", "Record selection");
+        doc = Open(NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            var selection = StoredFormula.Read(TslvReader.ReadAll(payload)).Single(f => f.Formula.Text == "{@Good}");
+            Assert.Equal("Record Selection", selection.Name);
+            for (int mask = 0; mask < 256; mask++)
+                for (int at; (at = payload.AsSpan().IndexOf("{@Good}"u8.ToArray().Select(b => (byte)(b ^ mask)).ToArray())) >= 0;)
+                    for (int i = 0; i < 4; i++) payload[at + 2 + i] = (byte)("Keep"[i] ^ mask);
+            return ContentsCodec.Encode(payload, stored);
+        }));
+        Assert.Equal("{@Keep}", doc.Layout.Selections.Record);
+        Assert.Equal("Boolean", Set(doc, "Keep", "{sales.amount} > 1").Layout.Scripts.Single(s => s.Name == "Keep").ResultType);
+        Assert.Contains("a value of type Number instead of Boolean", Refusal(doc, Change(doc, "Keep", "5")));
+    }
+
+    [Fact]
+    public void ABranchCannotBringATextIntoATotal()
+    {
+        var doc = Set(Set(Table(), "Num", "{sales.amount} * 2"), "Copy", "If {sales.amount} > 0 Then 0 Else {@Num}");
+        doc = Open(doc.InsertRunningTotal(new("", "Total", "@Copy", "Sum")));
+        Assert.Contains("one branch gives a number and another a string", Refusal(doc, Change(doc, "Num", "\"abc\"")));
+    }
+
+    [Fact]
+    public void AConditionKeepsTheArgumentThatItsFunctionTakes()
+    {
+        var doc = Set(Table(), "Label", "{sales.city} & \"!\"");
+        doc = Open(doc.InsertRunningTotal(new("", "Named", "sales.amount", "Sum", Evaluate: new() { Formula = "Length({@Label}) > 3", Syntax = "Crystal" })));
+        Assert.Contains("The condition of a running total uses this formula and does not work with its new result type: ", Refusal(doc, Change(doc, "Label", "5")));
+    }
+
     // Crystal adds 0 for a text, so the total would lose its values.
     [Theory]
     [InlineData(false)]

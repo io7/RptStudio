@@ -9,13 +9,41 @@ use std::collections::HashMap;
 pub(super) struct Problem {
     pub(super) message: String,
     pub(super) start: usize,
+    end: usize,
 }
 
 // These calculate with a number, or with the numbers of a field.
 const NUMBER_FUNCTIONS: &[&str] = &[
-    "abs", "atn", "average", "ceiling", "correlation", "cos", "covariance", "exp", "fix", "floor", "int", "log",
-    "median", "mround", "percentofaverage", "percentofsum", "popstddev", "popvariance", "remainder", "round", "roundup",
-    "sgn", "sin", "sqr", "stddev", "sum", "tan", "truncate", "variance", "weightedaverage",
+    "abs",
+    "atn",
+    "average",
+    "ceiling",
+    "correlation",
+    "cos",
+    "covariance",
+    "exp",
+    "fix",
+    "floor",
+    "int",
+    "log",
+    "median",
+    "mround",
+    "percentofaverage",
+    "percentofsum",
+    "popstddev",
+    "popvariance",
+    "remainder",
+    "round",
+    "roundup",
+    "sgn",
+    "sin",
+    "sqr",
+    "stddev",
+    "sum",
+    "tan",
+    "truncate",
+    "variance",
+    "weightedaverage",
 ];
 
 /// `untyped` tells whether a declaration names no type for the variable at this place in its list. The parser gives
@@ -25,11 +53,13 @@ pub(super) fn problems(
     lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
     untyped: &dyn Fn(&Node, usize) -> bool,
     custom: &dyn Fn(&str) -> bool,
+    basic: bool,
 ) -> Vec<Problem> {
     let mut walk = Walk {
         lookup,
         untyped,
         custom,
+        basic,
         variables: HashMap::new(),
         found: Vec::new(),
     };
@@ -41,20 +71,25 @@ struct Walk<'a> {
     lookup: &'a dyn Fn(RefKind, &str) -> Option<ResultKind>,
     untyped: &'a dyn Fn(&Node, usize) -> bool,
     custom: &'a dyn Fn(&str) -> bool,
+    basic: bool,
     variables: HashMap<String, ResultKind>,
     found: Vec<Problem>,
 }
 
 impl Walk<'_> {
     fn report(&mut self, message: String, node: &Node) {
-        let start = node.span.start;
+        let (start, end) = (node.span.start, node.span.end);
         // A Select Case compares its value once for each case.
         if !self
             .found
             .iter()
-            .any(|p| p.start == start && p.message == message)
+            .any(|p| p.start == start && p.end == end && p.message == message)
         {
-            self.found.push(Problem { message, start });
+            self.found.push(Problem {
+                message,
+                start,
+                end,
+            });
         }
     }
 
@@ -80,6 +115,30 @@ impl Walk<'_> {
         if kind == ResultKind::String || temporal(kind) {
             self.report(format!("a condition cannot be {}", noun(kind)), node);
         }
+    }
+
+    // Every branch of an If or a Select in Crystal syntax gives the value of the formula, so all have one type.
+    fn branch(
+        &mut self,
+        kind: ResultKind,
+        value: bool,
+        next: ResultKind,
+        body: &Node,
+    ) -> (ResultKind, bool) {
+        let both = value && gives_value(body);
+        if both
+            && !self.basic
+            && let (Some(one), Some(other)) = (family(kind), family(next))
+            && one != other
+        {
+            self.report(format!("one branch gives {one} and another {other}"), body);
+        }
+        let kind = if kind == ResultKind::Unknown {
+            next
+        } else {
+            kind
+        };
+        (kind, both)
     }
 
     fn visit(&mut self, node: &Node) -> ResultKind {
@@ -179,10 +238,7 @@ impl Walk<'_> {
                         left: operand(l),
                         right: operand(r),
                     };
-                    let known = validate(
-                        &Node::new(equal, node.span),
-                        &ValidationContext::new(),
-                    );
+                    let known = validate(&Node::new(equal, node.span), &ValidationContext::new());
                     if !known.is_empty() {
                         let (l, r) = (noun(l.to_scalar()), noun(r.to_scalar()));
                         self.report(
@@ -190,14 +246,30 @@ impl Walk<'_> {
                             node,
                         );
                     }
-                } else if !(*code == op::PLUS
-                    && temporal(l.to_scalar())
-                    && temporal(r.to_scalar()))
+                } else if !(*code == op::PLUS && temporal(l.to_scalar()) && temporal(r.to_scalar()))
                     && !(l.to_scalar() == ResultKind::Boolean
                         && r.to_scalar() == ResultKind::Boolean)
                 {
                     // Whether Crystal adds a date and a time, or orders True and False, is not known.
                     self.check(shallow.clone(), node);
+                    // No type of the other operand makes `"a" * x` right.
+                    let known = match (l, r) {
+                        (ResultKind::Unknown, kind) | (kind, ResultKind::Unknown) => kind,
+                        _ => ResultKind::Unknown,
+                    };
+                    if known == ResultKind::String || temporal(known) {
+                        let alike = NodeKind::Binary {
+                            op: *code,
+                            left: operand(known),
+                            right: operand(known),
+                        };
+                        for problem in
+                            validate(&Node::new(alike, node.span), &ValidationContext::new())
+                        {
+                            let one = problem.message.rsplit_once(" and ").map(|(one, _)| one);
+                            self.report(one.unwrap_or(&problem.message).to_owned(), node);
+                        }
+                    }
                 }
                 self.shallow(shallow, node)
             }
@@ -237,18 +309,15 @@ impl Walk<'_> {
             } => {
                 self.condition(cond);
                 let mut kind = self.visit(then);
+                let mut value = gives_value(then);
                 for (cond, body) in elifs {
                     self.condition(cond);
                     let next = self.visit(body);
-                    if kind == ResultKind::Unknown {
-                        kind = next;
-                    }
+                    (kind, value) = self.branch(kind, value, next, body);
                 }
                 if let Some(body) = els {
                     let next = self.visit(body);
-                    if kind == ResultKind::Unknown {
-                        kind = next;
-                    }
+                    (kind, _) = self.branch(kind, value, next, body);
                 }
                 kind
             }
@@ -284,6 +353,36 @@ fn temporal(kind: ResultKind) -> bool {
     )
 }
 
+// What a single value is, or nothing for a list, a range or an unknown type.
+fn family(kind: ResultKind) -> Option<&'static str> {
+    let single = matches!(
+        kind,
+        ResultKind::Number | ResultKind::Currency | ResultKind::Boolean | ResultKind::String
+    ) || temporal(kind);
+    single.then(|| noun(kind))
+}
+
+// A branch can also be a step, such as an assignment. Whether its type counts is not known.
+fn gives_value(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Assign { .. }
+        | NodeKind::AssignIndex { .. }
+        | NodeKind::Declare { .. }
+        | NodeKind::ReDim { .. }
+        | NodeKind::Seq(_)
+        | NodeKind::For { .. }
+        | NodeKind::While { .. } => false,
+        NodeKind::If {
+            then, elifs, els, ..
+        } => {
+            gives_value(then)
+                && elifs.iter().all(|(_, body)| gives_value(body))
+                && els.as_ref().is_none_or(|body| gives_value(body))
+        }
+        _ => true,
+    }
+}
+
 fn noun(kind: ResultKind) -> &'static str {
     match kind {
         ResultKind::Number | ResultKind::Currency => "a number",
@@ -299,8 +398,13 @@ mod tests {
     use serde_json::json;
 
     fn problems(text: &str, basic: bool) -> Vec<String> {
+        problems_beside(json!({}), text, basic)
+    }
+
+    fn problems_beside(functions: serde_json::Value, text: &str, basic: bool) -> Vec<String> {
         let request = json!({
             "rows": [], "definitions": {}, "rules": [], "preferInputs": false,
+            "functions": functions,
             "types": {"sales.city": 7, "sales.amount": 1, "sales.day": 4, "sales.clock": 5, "sales.paid": 3, "@num": 1,
                 "@text": 7, "?names": 21, "?limits": 22},
             "checks": [{"text": text, "basic": basic}],
@@ -313,6 +417,71 @@ mod tests {
             .iter()
             .map(|p| p["message"].as_str().unwrap_or("").to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_function_of_the_report_has_no_type_of_its_own() {
+        let own = |text: &str| {
+            let functions = json!({"Twice": {"text": "Function (NumberVar n) n * 2", "basic": false},
+                "Round": {"text": "Function (StringVar s) Length(s)", "basic": false}});
+            problems_beside(functions, text, false)
+        };
+        for text in [
+            "Round({sales.city}) * 2",
+            "Twice({sales.amount}) & {sales.city}",
+            "Twice({sales.amount}) > {sales.city}",
+        ] {
+            assert_eq!(own(text), [] as [&str; 0], "{text}");
+        }
+        // No type that it can have makes this one right.
+        assert_eq!(
+            own("Round({sales.city}) * {sales.city}"),
+            ["operator `*` cannot be applied to a string"]
+        );
+    }
+
+    #[test]
+    fn each_calculation_counts() {
+        let message = "operator `*` cannot be applied to a number and a string";
+        assert_eq!(
+            problems("{sales.amount} * {sales.city} * {@text}", false),
+            [message, message]
+        );
+    }
+
+    #[test]
+    fn the_branches_of_a_formula_give_one_type() {
+        let message = "one branch gives a number and another a string";
+        assert_eq!(
+            problems("If {sales.paid} Then 0 Else {@text}", false),
+            [message]
+        );
+        assert_eq!(
+            problems(
+                "If {sales.paid} Then 0 Else If {sales.amount} > 1 Then 1 Else {@text}",
+                false
+            ),
+            [message]
+        );
+        assert_eq!(
+            problems("Select {sales.amount} Case 1: 0 Default: {@text}", false),
+            [message]
+        );
+        for text in [
+            "If {sales.paid} Then 0 Else {@num}",
+            "If {sales.paid} Then 0 Else CCur(1)",
+            "If {sales.paid} Then CurrentDate Else CurrentDateTime",
+            "NumberVar n; StringVar s; If {sales.paid} Then n := 1 Else s := \"a\"; n",
+        ] {
+            assert_eq!(problems(text, false), Vec::<String>::new(), "{text}");
+        }
+        assert_eq!(
+            problems(
+                "If {sales.paid} Then\nformula = 1\nElse\nformula = 2\nEnd If",
+                true
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -334,7 +503,10 @@ mod tests {
                 "{sales.amount} + \"x\"",
                 "operator `+` cannot be applied to a number and a string",
             ),
-            ("-{sales.city}", "operator `-` cannot be applied to a string"),
+            (
+                "-{sales.city}",
+                "operator `-` cannot be applied to a string",
+            ),
             (
                 "{sales.paid} = 1",
                 "operator `=` cannot be applied to a boolean and a number",

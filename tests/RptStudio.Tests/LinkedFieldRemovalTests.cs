@@ -51,10 +51,13 @@ public sealed class LinkedFieldRemovalTests
     }
 
     // An earlier version offered the condition of a format as a field to link on. Such a link can still be changed and removed.
-    [Fact]
-    public void ALinkThatSelectsOnAConditionCanBeRemoved()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALinkThatSelectsOnAConditionCanBeRemoved(bool twoOfTheName)
     {
         var doc = Open(WithSubreport("Key").SetScript(new(Child, "Twice", "Crystal", "Number", "{sales.amount} * 2")));
+        doc = Open(doc.SetScript(new(Child, "Twicf", "Crystal", "Number", "{sales.amount} * 2")));
         doc = Open(doc.SetSubreportLink(new(Subreport(doc).Id, "Key", "sales.amount", "Add") { SelectData = true, SelectionField = "@Twice" }));
         doc = Open(NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "Subdocument 1", stored =>
         {
@@ -63,12 +66,16 @@ public sealed class LinkedFieldRemovalTests
             byte[] text = [.. System.Text.Encoding.UTF8.GetBytes("{sales.amount} * 2"), 0, 0];
             for (int mask = 0; mask < 256; mask++)
                 for (int at; (at = payload.AsSpan().IndexOf(text.Select(b => (byte)(b ^ mask)).ToArray())) >= 0;) payload[at + text.Length - 1] = (byte)(6 ^ mask);
+            // Each object can have a condition of the same name.
+            byte[] name = System.Text.Encoding.UTF8.GetBytes("Twicf");
+            for (int mask = 0; mask < 256 && twoOfTheName; mask++)
+                for (int at; (at = payload.AsSpan().IndexOf(name.Select(b => (byte)(b ^ mask)).ToArray())) >= 0;) payload[at + 4] = (byte)('e' ^ mask);
             return ContentsCodec.Encode(payload, stored);
         }));
-        Assert.Equal(6, Scope(doc, Child).Part.Formulas.OfType<NativeFormula>().Single(f => f.Name == "Twice").Purpose);
+        Assert.Equal(6, Scope(doc, Child).Part.Formulas.OfType<NativeFormula>().First(f => f.Name == "Twice").Purpose);
         Assert.DoesNotContain(doc.Layout.Subreports.Single().Layout.ReportFields, f => f.Source == "@Twice");
         Assert.Equal(("@Twice", true, true), (Link(doc).SelectionField, Link(doc).CanRemove, Link(doc).CanSetSelection));
-        Assert.Empty(Subreport(Open(doc.SetSubreportLink(new(Subreport(doc).Id, "Key", null, "Remove")))).SubreportLinks!);
+        Assert.Empty(Subreport(Open(doc.SetSubreportLink(new(Subreport(doc).Id, "Key", null, "Remove")))).SubreportLinks ?? []);
     }
 
     [Fact]

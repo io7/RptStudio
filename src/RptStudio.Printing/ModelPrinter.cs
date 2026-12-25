@@ -118,9 +118,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         }
     }
 
-    // Whether this print shows a design. A subreport that opens on demand prints in a report of its own.
+    // Whether this print shows a design. A subreport that opens on demand prints in a report of its own, and a hidden one never.
     private static bool Prints(ReportDefinition report, ReportDefinition design) => report == design ||
-        report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Any(s => !s.OnDemand && s.Report != null && Prints(s.Report, design));
+        report.Sections.Where(s => !PrintMissingColumns.Hidden(s)).SelectMany(s => s.Objects).OfType<SubreportObject>()
+            .Any(s => !s.OnDemand && !PrintMissingColumns.Hidden(s) && s.Report != null && Prints(s.Report, design));
 
     // Prepare the model and row bindings once. Only the engine report is recreated between passes.
     private async Task<PrintPagination.Plan> PrepareAsync(string tempDir, PrintPagination pagination)

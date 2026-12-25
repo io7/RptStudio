@@ -80,7 +80,6 @@ internal static class NativeSubreportLink
             .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         var targets = named.Values.Where(p => (p.ScalarType ?? p.PmType).HasValue).ToArray();
         var selection = NativeSubreportSelection.Formula(child);
-        var conditions = part.ReportFields.LinkedConditions.ToDictionary(f => f.Source, StringComparer.OrdinalIgnoreCase);
         var found = new List<SubreportFieldLink>();
         for (int i = start + 1; i < end; i++)
         {
@@ -93,8 +92,13 @@ internal static class NativeSubreportLink
             // A direct link ends at the flag. A filtered link also carries a child field handle.
             bool direct = tail.Length == 5 && tail[3] == 0 && tail[4] == 1;
             bool filtered = tail.Length == 8 && tail[3] == 0 && tail[4] == 0 && tail[5] is 0 or 1 or 5;
-            if (!(direct || filtered) || !(sources.TryGetValue(name, out var field) || conditions.TryGetValue(name, out field)) || field.Pool != tail[0] ||
-                field.Slot != BinaryPrimitives.ReadUInt16BigEndian(tail[1..])) continue;
+            if (!(direct || filtered)) continue;
+            byte pool = tail[0];
+            int slot = BinaryPrimitives.ReadUInt16BigEndian(tail[1..]);
+            var field = sources.GetValueOrDefault(name);
+            if (field == null || field.Pool != pool || field.Slot != slot)
+                field = part.ReportFields.LinkedConditions.FirstOrDefault(f => f.Pool == pool && f.Slot == slot && f.Source.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (field == null) continue;
             var matches = byId[BinaryPrimitives.ReadUInt16BigEndian(r.Data)].Take(2).ToArray();
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
@@ -102,10 +106,10 @@ internal static class NativeSubreportLink
             SubreportLinkField? selected = null;
             if (filtered)
             {
-                int pool = tail[5], slot = BinaryPrimitives.ReadUInt16BigEndian(tail[6..]);
+                (pool, slot) = (tail[5], BinaryPrimitives.ReadUInt16BigEndian(tail[6..]));
                 selectionField = pool == 0 ? child.DatabaseFields.Declared.FirstOrDefault(f => f.Slot == slot)?.Source
                     : child.ReportFields.LinkSources.Concat(child.ReportFields.LinkedConditions).FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
-                if (selectionField != null) selected = new(selectionField, field.Type) { Pool = (byte)pool, Slot = slot };
+                if (selectionField != null) selected = new(selectionField, field.Type) { Pool = pool, Slot = slot };
             }
             bool canSelect = selection != null && (direct || selectionField != null &&
                 NativeSubreportSelection.Find(selection.Text, selectionField, matches[0].Name) != null);

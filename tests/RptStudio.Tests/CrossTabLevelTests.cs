@@ -192,6 +192,7 @@ public sealed class CrossTabLevelTests
         doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
         doc = ReportDocument.Open(doc.InsertControl(new("", Header(doc), "Subreport", "Child", new(0, 0, 9000, 1500)) { Report = shown, ReportName = "Child.rpt" }));
         var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+        Assert.NotEmpty((await PrintedReport.RenderAsync(doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value) { FormatDialog = true }, [new("Suppress", "true")])), data)).Pdf);
         byte[] parent = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
         var printed = await PrintedReport.RenderAsync(parent, data);
         Assert.Contains("as a percentage", (await Assert.ThrowsAnyAsync<Exception>(() => SubreportPreview.RenderAsync(parent, data, [Assert.Single(printed.Links).Target]))).Message);

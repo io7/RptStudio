@@ -1073,7 +1073,7 @@ fn check(
                         .is_some_and(|text| text.to_lowercase().contains(" as ")))
         };
         let own = |name: &str| functions.keys().any(|key| key.eq_ignore_ascii_case(name));
-        operand_types::problems(&ast, &lookup, &untyped, &own)
+        operand_types::problems(&ast, &lookup, &untyped, &own, formula.basic)
             .into_iter()
             .map(|p| json!({"message": p.message, "place": place(p.start)}))
             .collect()

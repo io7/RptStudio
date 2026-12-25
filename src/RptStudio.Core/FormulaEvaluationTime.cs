@@ -63,7 +63,8 @@ internal static partial class FormulaEvaluationTime
         }
 
         /// <summary>Whether a formula field has its value on each record before the report prints, also through what it calls.
-        /// A total in a selection needs that.</summary>
+        /// A total in a selection needs that. The print calculates a formula with a directive while it reads the records, and
+        /// then totals the result.</summary>
         internal bool HasRecordValue(string field)
         {
             var pending = new Queue<string>(["@" + field]);
@@ -72,8 +73,10 @@ internal static partial class FormulaEvaluationTime
             {
                 if (!visited.Add(node)) continue;
                 var check = node[0] == '@' ? Named.TryGetValue(node[1..], out var called) ? Formula(called) : null : Function(node[2..])?.Check;
-                if (check == null) continue;
-                if (!GroupSelection.HasRecordValue(check with { Error = null })) return false;
+                if (check == null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) continue;
+                // A formula with a global list is calculated there too.
+                var variables = check.Variables.Where(v => !(v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15)).ToArray();
+                if (!GroupSelection.HasRecordValue(check with { Error = null, Variables = variables })) return false;
                 foreach (string next in Next(check, references: node[0] == '@')) pending.Enqueue(next);
             }
             return true;
@@ -334,13 +337,14 @@ internal static partial class FormulaEvaluationTime
     /// calculate there. What the selection could not use before the edit is left as it is.</summary>
     internal static void CheckSelectionsWith(ReportDefinitionPart part, NativeFormula edited, ReportFormula formula, FormulaEngine.Check check)
     {
-        var selections = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose is 1 or 2 && !string.IsNullOrWhiteSpace(f.Text)).ToArray();
+        int listed = StoredFormulaFields.Listed(part);
+        var selections = part.Formulas.OfType<NativeFormula>().Where(f => StoredFormulaFields.Selects(f, listed) != 0 && !string.IsNullOrWhiteSpace(f.Text)).ToArray();
         if (selections.Length == 0) return;
         var texts = CheckAll(part, selections.Select(f => f.Expression).ToArray());
         Known known = Known.With(part, edited, formula, check), stored = new(part);
         for (int i = 0; i < selections.Length; i++)
         {
-            var (selection, groups) = (selections[i], selections[i].Purpose == 2);
+            var (selection, groups) = (selections[i], StoredFormulaFields.Selects(selections[i], listed) == 2);
             var values = Uncalculated(selection.Expression, texts[i], known, groups);
             if (values.Count > 0) values = Added(values, Uncalculated(selection.Expression, texts[i], stored, groups));
             if (values.FirstOrDefault() is { } first)
@@ -382,12 +386,13 @@ internal static partial class FormulaEvaluationTime
         // The values of the selection's own text, and those of each formula field and custom function that it calls.
         IEnumerable<Missing> Walk(ReportFormula root, FormulaEngine.Check rootCheck)
         {
-            foreach (var (name, reason) in Values(rootCheck, root: true)) yield return new(name, name, reason);
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var pending = new Queue<string>(Called(rootCheck, references: root.FunctionName == null));
-            while (pending.TryDequeue(out var node))
+            foreach (var (name, reason) in Values(rootCheck, root: true, total: false)) yield return new(name, name, reason);
+            var visited = new HashSet<(string Node, bool Total)>();
+            var pending = new Queue<(string Node, bool Total)>(Called(rootCheck, references: root.FunctionName == null, total: false));
+            while (pending.TryDequeue(out var next))
             {
-                if (!visited.Add(node)) continue;
+                var (node, total) = next;
+                if (!visited.Add((node.ToLowerInvariant(), total))) continue;
                 FormulaEngine.Check called;
                 string label;
                 if (node[0] == '@')
@@ -397,16 +402,17 @@ internal static partial class FormulaEvaluationTime
                 }
                 else if (known.Function(node[2..]) is var (function, functionCheck)) (called, label) = (functionCheck, $"the custom function {function.FunctionName ?? node[2..]}");
                 else continue;
-                foreach (var (name, reason) in Values(called, root: false)) yield return new(node + " " + name, $"{label}, which uses {name}", reason);
-                foreach (string next in Called(called, references: node[0] == '@')) pending.Enqueue(next);
+                foreach (var (name, reason) in Values(called, root: false, total)) yield return new(node + " " + name, $"{label}, which uses {name}", reason);
+                foreach (var inner in Called(called, references: node[0] == '@', total)) pending.Enqueue(inner);
             }
         }
 
-        // A total reads its formula on each record, where that formula has its value.
-        static IEnumerable<string> Called(FormulaEngine.Check read, bool references) =>
-            Next(read with { References = [.. read.References.Where(r => r.Summary == null)] }, references);
+        // A total reads its formula on each record. A record selection has no totals.
+        IEnumerable<(string Node, bool Total)> Called(FormulaEngine.Check read, bool references, bool total) =>
+            Next(read with { References = [.. read.References.Where(r => r.Summary == null)] }, references).Select(node => (node, total))
+                .Concat(read.References.Where(r => groups && references && r.Summary != null && r.Name.StartsWith('@')).Select(r => (r.Name, true)));
 
-        IEnumerable<(string Name, string Reason)> Values(FormulaEngine.Check read, bool root)
+        IEnumerable<(string Name, string Reason)> Values(FormulaEngine.Check read, bool root, bool total)
         {
             // A variable or a custom function can have one of these names.
             bool Reads(string name) => read.Identifiers.Contains(name, StringComparer.OrdinalIgnoreCase) &&
@@ -415,11 +421,12 @@ internal static partial class FormulaEvaluationTime
             // The converter has these for the selection's own text.
             if (!(groups && root) && Reads("DefaultAttribute")) yield return ("DefaultAttribute", NoValue);
             foreach (string name in new[] { "GroupingLevel", "HierarchyLevel" }) if ((groups || !root) && Reads(name)) yield return (name, NoValue);
-            if (!groups) yield break;
+            if (total && Reads("CurrentFieldValue")) yield return ("CurrentFieldValue", NoValue);
+            if (!groups || total) yield break;
             foreach (string name in OfOneRecord.Where(Reads)) yield return (name, OneRecord);
             foreach (var adjacent in read.Adjacent) yield return ($"the value of {{{adjacent.Name}}} in another record", OneRecord);
-            foreach (var total in read.References.Where(r => r.Summary != null && r.Name.StartsWith('@') && !known.HasRecordValue(r.Name[1..])))
-                yield return ($"the summary {SummaryNames.GetValueOrDefault(total.Summary!, total.Summary!)}({{{total.Name}}})", NoRecordValue);
+            foreach (var summary in read.References.Where(r => r.Summary != null && r.Name.StartsWith('@') && !known.HasRecordValue(r.Name[1..])))
+                yield return ($"the summary {SummaryNames.GetValueOrDefault(summary.Summary!, summary.Summary!)}({{{summary.Name}}})", NoRecordValue);
         }
     }
 }

@@ -44,7 +44,7 @@ internal sealed class NativeReportFields
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
         .Select(LinkField);
 
-    /// <summary>The conditions that a stored link can name, by a name that no other field or condition has.</summary>
+    /// <summary>The conditions, which a stored link can name. Several can have the same name, so the slot tells which one it is.</summary>
     internal IEnumerable<SubreportLinkField> LinkedConditions => conditions.Where(f => f.ScalarType.HasValue).Select(LinkField);
 
     private static SubreportLinkField LinkField(Entry f) => new(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot, Range = f.Range };
@@ -133,8 +133,7 @@ internal sealed class NativeReportFields
         ReadPool(128, 14, 9, "Running total", (r, _) => Named(r, 126, totals, "#"));
         foreach (var group in candidates.GroupBy(e => e.Choice.Source, StringComparer.OrdinalIgnoreCase))
             if (group.Count() == 1) result.fields.Add(group.Key, group.First());
-        result.conditions = conditions.GroupBy(e => e.Choice.Source, StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Count() == 1 && !candidates.Any(c => c.Choice.Source.Equals(g.Key, StringComparison.OrdinalIgnoreCase))).Select(g => g.First()).ToArray();
+        result.conditions = conditions;
         return result;
 
         NativeDatabaseFields.Field? Declared(NativeSummaryDefinition.Reference reference) =>
