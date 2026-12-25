@@ -492,12 +492,14 @@ EndGlobal
     $saved = (Read-Report $shiftedReport).Sections.Objects | Where-Object Name -ceq 'Text4'
     if ($saved.Id -ceq $second.Id -or $saved.Text -cne 'Customer display name') { throw 'Saving the extra paragraph did not move the second caption as expected.' }
     $laterNode = 'RptStudioObject' + $saved.Id
+    # Undo of a caption goes back to the report before the save, where the object has its earlier ID.
+    $earlierNode = 'RptStudioObject' + $second.Id
     Wait-For { Find-Label 'Customer display name' } 'selection retained after the earlier paragraph changed' | Out-Null
     function Is-Selected([string]$name) { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') }
     function Label-Lines { (Find-Label).Current.Value -replace "`r`n", "`n" }
     Invoke-DesignerHistory 'Edit.Undo' $laterNode
     Wait-For { (Is-Selected 'Text4') -and (Find-Label $second.Text) -and !$ide.ActiveDocument.Saved } 'undo on the same second object after its ID changed' | Out-Null
-    Invoke-DesignerHistory 'Edit.Redo' $laterNode
+    Invoke-DesignerHistory 'Edit.Redo' $earlierNode
     Wait-For { (Is-Selected 'Text4') -and (Find-Label 'Customer display name') -and $ide.ActiveDocument.Saved } 'redo to the saved second caption' | Out-Null
     # The multiline caption was entered with CRLF and is inspected with LF. Undo and Redo of both
     # steps after Save return to the saved file, on the same objects.
@@ -508,7 +510,7 @@ EndGlobal
     Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq $first.Text -and !$ide.ActiveDocument.Saved } 'multiline caption Undo after Save' | Out-Null
     Invoke-DesignerHistory 'Edit.Redo' $firstNode
     Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq "Customer ID`nSecond line" -and !$ide.ActiveDocument.Saved } 'multiline caption Redo with the second still undone' | Out-Null
-    Invoke-DesignerHistory 'Edit.Redo' $laterNode
+    Invoke-DesignerHistory 'Edit.Redo' $earlierNode
     Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq 'Customer display name' -and $ide.ActiveDocument.Saved } 'Redo of both captions to the saved file' | Out-Null
     # Saving the undone captions removes the paragraph, so Text4 gets its earlier record ID back.
     Invoke-DesignerHistory 'Edit.Undo' $laterNode
