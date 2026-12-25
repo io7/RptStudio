@@ -56,7 +56,7 @@ internal static class BasicFormulas
     /// engine has no value for them.</summary>
     internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout)
     {
-        var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, null)).ToArray();
+        var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, ResultType(layout, f.Name))).ToArray();
         if (fields.Length == 0) return [];
         var used = PrintScripts.Used(report, layout);
         return fields.Where(f => used.Contains(f.Name) && PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
@@ -293,9 +293,6 @@ internal static class BasicFormulas
         // not from another formula or another If. A date has none.
         string? unset = type switch { "Number" => "0", "Currency" => "CCur(0)", "Boolean" => "False", "String" => "\"\"", _ => null };
         string otherwise = unset == null ? "" : " Else " + unset;
-        // The report engine gives an If the type of its first value, and beside a whole number it rounds the other one. Only the
-        // converter knows a number that stands alone. A lone If is what the converter reads itself, and its print stays as it is.
-        bool lone = steps is [Choice { Then: [Result], Else: [Result] }];
         // The value where it is a sum or a text of parts already. One bracket around each step would nest too deeply.
         string? joined = null;
         var times = new StringBuilder();
@@ -318,12 +315,12 @@ internal static class BasicFormulas
                 switch (step)
                 {
                     case EvaluationTime time when !inBranch: times.Append(Write(time.Text)).Append("; "); break;
+                    case Result or Choice when value != null && Added(value, step, inBranch) is { } longer:
+                        value = joined = longer;
+                        break;
                     case Result result:
                         Read(result.Value, inBranch);
                         value = InCrystal(result.Value, value ?? unset);
-                        break;
-                    case Choice choice when value != null && Added(value, choice, inBranch) is { } longer:
-                        value = joined = longer;
                         break;
                     case Choice choice:
                         Read(choice.Test, inBranch);
@@ -333,8 +330,8 @@ internal static class BasicFormulas
                             (null, null) => null,
                             (null, { } other) => $"If Not ({test}) Then {Branch(other)}{otherwise}",
                             ({ } then, null) => $"If {test} Then {Branch(then)}{otherwise}",
-                            ({ } then, { } other) when type == "Number" && !lone && !(IsNumber(then) || other.All(char.IsAsciiDigit)) =>
-                                $"(If {test} Then {Branch(then)} Else 0) + (If Not ({test}) Then {Branch(other)} Else 0)",
+                            // The converter knows the type of a number that stands alone, and a whole number fits in each type.
+                            ({ } then, { } other) when type == "Number" && !IsNumber(then) && !other.All(char.IsAsciiDigit) => $"If {test} Then {Unrounded(then)} Else {Unrounded(other)}",
                             ({ } then, { } other) => $"If {test} Then {Branch(then)} Else {other}"
                         };
                         break;
@@ -345,41 +342,31 @@ internal static class BasicFormulas
             return value;
         }
 
-        // The value with what a choice adds to it, or null where the choice does something else. Each If that repeats the value
-        // doubles the text, and an address or a score has many of them. The report engine gives an If the type of its first value,
-        // so each part of a text is a text. A part of a number stands beside 0 alone, where it keeps its fraction.
-        string? Added(string value, Choice choice, bool inBranch)
+        // The value with what a step adds to it, or null where the step does something else. Each If that repeats the value
+        // doubles the text, and an address or a score has many of them. So the If chooses the part alone.
+        string? Added(string value, Statement step, bool inBranch)
         {
-            string start = value == joined ? value : $"({value})";
-            if (type == "Number" && Adds([choice], "+")) return string.Join(" + ", Terms([choice], inBranch).Prepend(start));
-            return type == "String" && (Adds([choice], "&") || Adds([choice], "+")) ? $"{start} & {Part([choice], inBranch)}" : null;
+            string sign = type == "String" ? "&" : "+";
+            if (type is not ("String" or "Number") || !Adds([step], sign) && !Adds([step], "+")) return null;
+            return $"{(value == joined ? value : $"({value})")} {sign} {(step is Result result ? More(result, inBranch) : Part([step], inBranch))}";
+
+            string More(Result result, bool inBranch)
+            {
+                Read(result.Value, inBranch);
+                return InCrystal(result.Value[2..], null);
+            }
 
             string Part(List<Statement> block, bool inBranch)
             {
+                string none = type == "String" ? "\"\"" : "0";
                 switch (block)
                 {
-                    case [Result { Value: [_, _, .. var more] }]:
-                        Read(more, inBranch);
-                        return "\"\" & " + InCrystal(more, null);
+                    case [Result result]: return type == "String" ? "\"\" & " + More(result, inBranch) : Unrounded(More(result, inBranch));
                     case [Choice next]:
                         Read(next.Test, inBranch);
-                        return $"(If {InCrystal(next.Test, null)} Then {Part(next.Then, true)} Else {Part(next.Else, true)})";
-                    default: return "\"\"";
-                }
-            }
-
-            IEnumerable<string> Terms(List<Statement> block, bool inBranch)
-            {
-                switch (block)
-                {
-                    case [Result { Value: [_, _, .. var more] }]:
-                        Read(more, inBranch);
-                        return [InCrystal(more, null)];
-                    case [Choice next]:
-                        Read(next.Test, inBranch);
-                        string test = InCrystal(next.Test, null);
-                        return [.. Terms(next.Then, true).Select(term => $"(If {test} Then {term} Else 0)"), .. Terms(next.Else, true).Select(term => $"(If Not ({test}) Then {term} Else 0)")];
-                    default: return [];
+                        var (then, other) = (Part(next.Then, true), Part(next.Else, true));
+                        return then == none && other == none ? none : $"(If {InCrystal(next.Test, null)} Then {then} Else {other})";
+                    default: return none;
                 }
             }
 
@@ -404,6 +391,10 @@ internal static class BasicFormulas
         static string Branch(string value) => IsIf(value) ? "(" + value + ")" : value;
 
         static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
+
+        // The report engine gives an If the type of its first value. Beside a whole number it rounds the other one, and it fails on a
+        // null. Choose has the type of its first choice, a fraction here, and leaves the one that it takes as it is.
+        static string Unrounded(string value) => $"Choose(2, 0.5, {Branch(value)})";
 
         static bool IsNumber(string value) => value.All(c => char.IsAsciiDigit(c) || c == '.');
     }

@@ -126,11 +126,36 @@ public sealed class BasicFormulaPrintTests
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 5.0\nElse\n formula = formula + 7.5\nEnd If", "17.50", "205.00", "40.00")]
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then formula = formula + 7 \\ 2 Else formula = formula + 7.5", "17.50", "203.00", "43.00")]
     [InlineData("Number", "formula = 1\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = 7 \\ 2 Else formula = Weekday(CDate(2026, 12, 25))\nElse\n formula = 2.5\nEnd If", "2.50", "3.00", "6.00")]
+    [InlineData("Number", "If Sum({sales.amount}) > 1000 Then\n formula = Count({sales.amount})\nElse\n formula = 1.25\nEnd If", "1.25", "1.25", "1.25")]
+    [InlineData("Number", "formula = formula + Count({sales.amount})\nIf {sales.amount} > 20 Then formula = formula + 0.5", "3.00", "3.50", "3.50")]
     [InlineData("Number", "formula = 2\nIf {sales.amount} > 20 Then formula = formula + 0.5 - 1.25 Else formula = formula + Count({sales.amount})", "5.00", "1.25", "1.25")]
     [InlineData("Number", "formula = 2\nIf {sales.amount} > 100 Then\n formula = formula + Count({sales.amount})\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "2.00", "5.00", "9.50")]
     public async Task AStepAddsToTheValue(string type, string text, string oslo, string bergen, string rome)
     {
         var doc = Shown(type, text);
+        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}", await Print(report));
+        // A number in a text follows the language.
+        if (type == "Number") await SubreportComparisonTests.InEachLanguage(async () => Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}", await Print(doc)));
+    }
+
+    // A group without an amount has no maximum. It is no zero in either branch.
+    [Theory]
+    [InlineData("If {?Limit} = 20 Then formula = Maximum({sales.amount}, {sales.city}) Else formula = Count({sales.amount}, {sales.city})")]
+    [InlineData("If {?Limit} <> 20 Then formula = Count({sales.amount}, {sales.city}) Else formula = Maximum({sales.amount}, {sales.city})")]
+    [InlineData("If {?Limit} = 5 Then\n formula = 7 \\ 2\nElseIf {?Limit} = 20 Then\n formula = Maximum({sales.amount}, {sales.city})\nElse\n formula = 0.5\nEnd If")]
+    public async Task ATotalOfNothingIsEmptyInABranch(string text)
+    {
+        var doc = Shown("Number", text, doc: Open(Plain.Value.InsertGroup(new("", "sales.city", "Ascending", null))));
+        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Bergen Bergen Oslo Oslo 10.00", await Print(report, [("Oslo", 10, "x"), ("Bergen", null, "x")]));
+    }
+
+    // The converter has no expression for the shared variable. The print pass gives the value on the finished page.
+    [Theory]
+    [InlineData("formula = {sales.amount}\nIf {@Large} Then formula = formula * 0.5", "10.00", "200.00", "40.00")]
+    [InlineData("formula = {sales.amount}\nIf {@Large} Then formula = formula + 1.5 Else formula = formula + 0.5", "10.50", "200.50", "40.50")]
+    public async Task AStepCanAskASharedVariable(string text, string oslo, string bergen, string rome)
+    {
+        var doc = Shown("Number", text, doc: Write(Plain.Value, "Large", "Boolean", "WhilePrintingRecords; Shared BooleanVar large; large", "Crystal"));
         foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}", await Print(report));
     }
 
@@ -150,9 +175,23 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal("Oslo 259.00 Bergen 390.00 Rome 289.00", await Print(Shown("Number", "formula = Sum({sales.amount})\n" + points)));
         var best = Open(Shown("Number", "formula = 0\n" + points).InsertGroup(new("", "sales.city", "Ascending", null)));
         Assert.Equal("Bergen Bergen 140.00", await Print(Select(best, "Maximum({@F}, {sales.city}) > 100", "Group selection")));
+        string lines = string.Join("\n", Enumerable.Repeat("If formula > 0 Then formula = 2 * 1 Else formula = 0.25", 11));
+        Assert.Equal("Oslo 2.00 Bergen 2.00 Rome 2.00", await Print(Shown("Number", "formula = Sum({sales.amount})\n" + lines)));
         // One that also reads a total has no value there, and a warning names it.
         var lost = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
         Assert.Equal("Oslo Bergen Rome", await Print(lost, warning: "@F: print preview cannot read this formula in Basic syntax. Its field is empty."));
+    }
+
+    // A group selection has the same values as the print, also where Formula has none of its own.
+    [Theory]
+    [InlineData("If {sales.amount} > 20 Then formula = {@G}", "Count({@F}, {sales.city}) > 0", "Bergen Bergen 201.00 Oslo Oslo 0.00 Rome Rome 41.00")]
+    [InlineData("If {sales.amount} > 20 Then formula = 5\nformula = formula + 1", "Sum({@F}, {sales.city}) < 6", "Oslo Oslo 1.00")]
+    [InlineData("If {sales.amount} > 20 Then formula = 0.5 Else formula = Len({sales.city})", "Sum({@F}, {sales.city}) = 0.5", "Bergen Bergen 0.50 Rome Rome 0.50")]
+    public async Task AGroupSelectionReadsABasicFormula(string text, string selection, string expected)
+    {
+        var doc = Shown("Number", text, doc: Write(Plain.Value, "G", "Number", "formula = {sales.amount} + 1"));
+        doc = Open(doc.InsertGroup(new("", "sales.city", "Ascending", null)));
+        Assert.Equal(expected, await Print(Select(doc, selection, "Group selection")));
     }
 
     // The type of the script decides, because the text of the other formula does not show it here.

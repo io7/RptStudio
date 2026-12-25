@@ -161,7 +161,18 @@ impl Source<'_> {
                     };
                     self.sequence([&**left, &**right], zero)
                 }
-                _ => self.sequence([&**left, &**right], String::new()),
+                // A long sum is one sequence. Pair by pair, the fields of its first part are read again for each other part.
+                _ => {
+                    let (mut first, mut parts) = (&**left, vec![&**right]);
+                    while let NodeKind::Binary { op, left, right } = &first.kind
+                        && matches!(*op, op::PLUS | op::MINUS | op::AMP)
+                    {
+                        parts.push(right);
+                        first = left;
+                    }
+                    parts.push(first);
+                    self.sequence(parts.into_iter().rev(), String::new())
+                }
             },
             NodeKind::If {
                 cond,

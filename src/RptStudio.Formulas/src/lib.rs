@@ -626,9 +626,33 @@ fn result_type(
     variables.get("formula").copied()
 }
 
+// Whether a Basic formula reads the value so far. The word can also begin an assignment.
+fn reads_result(text: &str) -> bool {
+    let mut start = true;
+    let mut tokens = tokenize(text, Syntax::Basic)
+        .into_iter()
+        .filter(|token| token.kind != TokenKind::Comment)
+        .peekable();
+    while let Some(token) = tokens.next() {
+        let assigned = start
+            && tokens
+                .peek()
+                .is_some_and(|next| next.kind == TokenKind::Op(rpt_formula::op::EQ));
+        if token.kind == TokenKind::Ident && is_result(&token.text) && !assigned {
+            return true;
+        }
+        start = matches!(
+            token.kind,
+            TokenKind::Newline | TokenKind::Op(rpt_formula::op::COLON)
+        ) || token.kind == TokenKind::Ident
+            && (token.text.eq_ignore_ascii_case("then") || token.text.eq_ignore_ascii_case("else"));
+    }
+    false
+}
+
 // Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
-// Crystal syntax. Give it that value first where the statements can leave it unassigned.
-fn start_result(ast: &mut Node, kind: Option<ResultKind>) {
+// Crystal syntax. Give it that value first where the statements can leave it unassigned or read it.
+fn start_result(ast: &mut Node, kind: Option<ResultKind>, read: bool) {
     let span = ast.span;
     let NodeKind::Seq(parts) = &mut ast.kind else {
         return;
@@ -636,7 +660,9 @@ fn start_result(ast: &mut Node, kind: Option<ResultKind>) {
     let [body, result] = parts.as_slice() else {
         return;
     };
-    if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) || always_assigned(body) {
+    if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name))
+        || !read && always_assigned(body)
+    {
         return;
     }
     let value = match kind {
@@ -704,11 +730,13 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &lookup,
                 row.culture.is_some(),
             )?;
-            // A custom function has a type once its body stands in its place, and it can have the name of a function of Crystal.
-            // What stands in the place of some functions of Crystal has none.
+            // A condition has no type of its own. A custom function has one once its body stands in its place, and it can have the
+            // name of a function of Crystal. What stands in the place of some functions of Crystal has none.
             if formula.basic {
-                let kind = result_type(&ast, &lookup).or(named);
-                start_result(&mut ast, kind);
+                let kind = ResultKind::from_raw(formula.result_kind)
+                    .filter(|kind| *kind != ResultKind::Unknown)
+                    .or_else(|| result_type(&ast, &lookup).or(named));
+                start_result(&mut ast, kind, reads_result(&formula.text));
             }
             Ok(ast)
         });
@@ -1482,8 +1510,16 @@ mod array_tests {
             assert_eq!(record(&text)["value"], expected, "{text}");
             assert_eq!(record(&text)["error"], Json::Null, "{text}");
         }
-        let text = "Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i";
-        assert_eq!(record(text)["value"], json!(0.0));
+        for (text, expected) in [
+            ("Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i", json!(0.0)),
+            // An assignment can read the value before it.
+            ("If 1 > 2 Then formula = 5\nformula = formula + 1", json!(1.0)),
+            ("If formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
+            ("formula = formula & \"x\" ' formula", json!("x")),
+            ("formula = 1\nformula = CStr(formula, 0)", json!("1")),
+        ] {
+            assert_eq!(record(text)["value"], expected, "{text}");
+        }
         let request = json!({
             "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
             "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}, "space": {"text": "Function (NumberVar n) n * 2", "basic": false}},
@@ -1491,12 +1527,14 @@ mod array_tests {
                 {"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}},
                 {"id": "own", "formula": {"text": "If 1 > 2 Then formula = Space(5)", "basic": true}},
                 {"id": "test", "formula": {"text": "If IsBig(5) Then formula = HasLowerBound(2 To 8)", "basic": true}},
+                {"id": "typed", "formula": {"text": "If 1 > 2 Then formula = {@Other}", "basic": true, "resultKind": 1}},
             ],
         });
         let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
         assert_eq!(answer["results"][0]["case"]["value"], json!(false));
         assert_eq!(answer["results"][0]["own"]["value"], json!(0.0));
         assert_eq!(answer["results"][0]["test"]["value"], json!(false));
+        assert_eq!(answer["results"][0]["typed"]["value"], json!(0.0));
         let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
         assert_eq!(record(text)["value"], json!(2.0));
     }
