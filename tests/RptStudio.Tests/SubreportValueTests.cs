@@ -266,6 +266,38 @@ public sealed class SubreportValueTests
         Assert.EndsWith("hasOslo", Text(await Print(shown, "alone")));
     }
 
+    // The main report's parameter takes a list, and the subreport's one value. Nothing in the subreport may read that list.
+    [Theory]
+    [InlineData("alone")]
+    [InlineData("linked")]
+    public async Task AListInTheMainReportStopsNoFormulaOfTheSubreport(string place)
+    {
+        var child = Child(("Same", "Number", "If {line.city} = {?Word} Then 1 Else 2"), ("Total", "Number", "Sum({line.amount})"), ("Town", "String", "UpperCase({line.city})"));
+        child = Place(Place(child, "Details", "SameField", "@Same", "Formula", 4000), "Report footer", "TotalField", "@Total", "Formula", 4000);
+        child = Open(Groups(child, "line.city").InsertRunningTotal(new("", "Run", "line.amount", "Sum")));
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "RunField", new(6000, 0, 1500, 240)) { Binding = "#Run", BindingKind = "Running total" }));
+        child = Select(Select(child, "Sum({line.amount}, {line.city}) > 20", "Group selection"), "{@Town} <> \"PARIS\"");
+        var print = await Print(child, place, [.. Lines, ("Paris", 90)], list: true, own: Own);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        // The groups Bergen 200 and Rome 40 stay. The first record of the main report links Oslo, the second one Rome.
+        string[] numbers = [.. pdf.GetPages().SelectMany(p => p.GetWords().OrderByDescending(w => Math.Round(w.Letters[0].StartBaseLine.Y)).ThenBy(w => w.BoundingBox.Left)).Where(w => w.Text is "1.00" or "2.00").Select(w => w.Text)];
+        Assert.Equal(place == "linked" ? ["2.00", "2.00", "2.00", "1.00"] : ["2.00", "1.00", "2.00", "1.00"], numbers);
+    }
+
+    // The band of a record that is not there has no Boolean. The report engine stopped the whole print for it.
+    [Theory]
+    [InlineData("{?Limit} = 15 And {@Large}")]
+    [InlineData("{@Large} Or {?Limit} = 99")]
+    [InlineData("Not (Not {@Large})")]
+    public async Task AColorThatNeedsABooleanPrintsWithoutRecords(string rule)
+    {
+        var child = Band(Child(("Large", "Boolean", "{line.amount} > 20")), "Details", "SectionBackColor", "If " + rule + " Then crRed Else crYellow");
+        foreach (string place in new[] { "alone", "linked" }) Assert.Equal("Alpha Beta", Text(await Print(child, place, [], own: Own)));
+        // Oslo 10, Rome 40, Oslo 5 and Bergen 200, with the limit 15.
+        Assert.Equal("YRYRYRYR", Fills(await Print(child, "alone", own: Own)));
+    }
+
     // Sums: Bergen 200, Oslo 15, Rome 40 and 255 in all. The limit is 3 times 1 or 15.
     [Theory]
     [InlineData("alone", "200 255 200 255", "200 255 200 255")]

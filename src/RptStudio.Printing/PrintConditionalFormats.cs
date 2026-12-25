@@ -930,6 +930,9 @@ internal static class PrintConditionalFormats
             return FormulaEngine.EvaluateRows([values], layout.Formulas, conditions, printClock, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         }
+        bool IsBoolean(string name) => report.Fields.Any(f =>
+            f is DatabaseField { DataType: "Boolean" } column && name.Equals(column.TableName.Length == 0 ? column.ColumnName : column.TableName + "." + column.ColumnName, StringComparison.OrdinalIgnoreCase) ||
+            f is FormulaField { ResultType: "Boolean" } && name.Equals("@" + f.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase));
         if (!tables.Any(t => t.Rows.Count > 0))
         {
             // Report and page headers may still print on an empty dataset. Apply expressions
@@ -971,6 +974,12 @@ internal static class PrintConditionalFormats
                     case "DropShadow": obj.Format = obj.Format with { DropShadow = value == "true" }; break;
                 }
             }
+            // The report engine writes Nothing for a field without a record, and cannot take that for a Boolean: a subreport would stop the
+            // print. A comparison with Nothing it can take.
+            if (!mainReport)
+                foreach (var (fileIndex, _, rule, _) in sectionTargets.Where(t => t.Rule.Property == "SectionBackColor" && !t.Rule.Expression.Basic))
+                    if (report.Sections[fileIndex] is { BackColorFormula: { } color } band)
+                        ReplaceSection(report, fileIndex, band.Suppress, band.SuppressFormula, FormulaCalls.Replace(color, false, _ => null, field => IsBoolean(field[1..^1]) ? $"({field} = True)" : null));
             foreach (var (fileIndex, section, rule, key) in sectionTargets)
             {
                 if (rule.Property != "SectionSuppress" ||
