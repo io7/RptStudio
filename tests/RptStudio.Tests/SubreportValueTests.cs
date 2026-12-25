@@ -724,6 +724,14 @@ public sealed class SubreportValueTests
         Assert.Equal("Subreport Lines: @Part on row 1: Division by zero.", error.Message);
     }
 
+    // Nobody answers All, so the city decides, and the division is for a record of another parent.
+    [Fact]
+    public async Task AnUnansweredParameterBringsNoRecordOfAnotherParent()
+    {
+        var child = Select(Parameter(Child(), new() { Name = "All", Type = "Number", Optional = true }), "If HasValue({?All}) Then True Else (100 / {line.amount} > 0 And {line.city} = {?Word})");
+        Assert.Equal("Alpha Oslo Beta Rome", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", 20), Row("Bergen", 0)], linked: true)));
+    }
+
     // An empty link has a value too, so these selections take every record, and the colour rule reaches them all.
     [Theory]
     [InlineData("HasValue({?Limit}) Or {line.city} = {?Word}")]

@@ -38,15 +38,15 @@ internal static partial class PrintOpeningErrors
                 .Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => text!)];
             string? Together(Func<string, string> written) => selections.Length == 0 ? null
                 : string.Join(" And ", selections.Select(s => ConvertedSelection.Operand(written(s))).Select(s => selections.Length == 1 ? s : $"({s})"));
-            string? selection = Together(text => text);
+            string? selection = Together(text => text), evaluated = Together(Folded);
             var formulas = PrintRecordFormulas.ReadForEveryRecord(definition, own).Where(name => own.Formulas.ContainsKey(name[1..]) && pass?.Columns.ContainsKey(name) != true)
-                .Select(name => new FormulaEngine.Rule(name, new("{" + name + "}"))).Where(rule => CanFail(rule.Formula)).ToList();
+                .Select(name => new FormulaEngine.Rule(name, new("{" + name + "}"))).Where(rule => CanFail(rule.Formula, rule.Formula)).ToList();
             // The print checks a selection before it opens the subreport when only the link reads a parameter.
             string? unlinked = selection == null ? null : PrintSubreportParameters.SeparateLink(selection,
                 placements.SelectMany(s => s.Links.Keys))?.Other ?? selection;
             // A record that one part leaves out is not in the subreport, whatever the other parts are: it can belong to another parent.
-            FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked))
-                ? [.. PrintSubreportParameters.Conditions(Together(Folded)!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
+            FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked), new(evaluated!))
+                ? [.. PrintSubreportParameters.Conditions(evaluated!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
             // The report engine decides about a part that makes a text, because the two engines can write a number or a date in different ways.
             var onText = conditions.Where(c => MakesText(c.Formula)).ToArray();
             // They are needed only beside a part that fails, so a long text that only they read stays out of the first request.
@@ -140,12 +140,13 @@ internal static partial class PrintOpeningErrors
                 record.EnumerateObject().Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
             // Crystal evaluates it for each record, so it must not need the printed order, a total or a page. The check before the print
-            // leaves out a formula that reads a parameter as it is stored, also when HasValue is all that reads one.
-            bool CanFail(ReportFormula formula)
+            // leaves out a formula that reads a parameter as it is stored, also when HasValue is all that reads one. The division can be in the
+            // branch that HasValue closes, and then there is nothing to evaluate.
+            bool CanFail(ReportFormula formula, ReportFormula folded)
             {
                 var checks = PrintGroupSelection.Dependencies(formula, stored.Formulas, stored.Functions).ToArray();
                 return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?') || pass?.IsColumn(r.Name) == true)) && checks.Any(Divides) &&
-                    checks.All(PrintConditionalFormats.HasRecordInputs);
+                    checks.All(PrintConditionalFormats.HasRecordInputs) && PrintGroupSelection.Dependencies(folded, own.Formulas, own.Functions).Any(Divides);
             }
 
             JsonElement Inputs(DataRow row, (string Name, DataColumn? Column)[] columns, JsonElement answers)
