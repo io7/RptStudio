@@ -37,10 +37,13 @@ internal static class PrintRecordFormulas
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
         {
             string prefix = SubreportMessages.Prefix(report, definition);
+            var asked = reading?.GetValueOrDefault(scope.Layout)?.Source ?? scope.Layout;
+            var answers = definition == report ? data.Parameters : SubreportAnswers.Typed(definition, asked, SubreportAnswers.Known(report, definition, asked, data.Parameters));
             SubreportMessages.Run(prefix, () => Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
-                scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
+                scripts?.GetValueOrDefault(definition) ?? new(), answers, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
                 ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null, Unanswered(definition),
-                openings == null ? null : open => AddOpening(openings, definition, open), prefix));
+                openings == null ? null : open => AddOpening(openings, definition, (source, opened, own) =>
+                    open(source, opened, SubreportAnswers.Typed(definition, asked, own))), prefix));
         }
         return errors;
 

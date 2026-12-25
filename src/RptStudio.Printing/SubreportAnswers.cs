@@ -59,6 +59,10 @@ internal static class SubreportAnswers
         return asked.Inputs?.Bind(raw) ?? raw;
     }
 
+    /// <summary>The same values by the name of their parameter, for a caller that adds them to the fields of a record.</summary>
+    internal static Dictionary<string, object?> Typed(ReportDefinition definition, ReportLayout asked, IReadOnlyDictionary<string, object?> answers) =>
+        Bind(definition, asked, answers).EnumerateObject().ToDictionary(p => p.Name.TrimStart('?'), p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Whether a record can be in a subreport that its record selection links to the main report. Only a link of a column
     /// to a parameter counts, and only values that no comparison takes as equal leave a record out.</summary>
     internal static Func<DataRow, bool> MayBeLinked(ReportDefinition definition, DataTable table, IReadOnlyDictionary<string, object?> answers)
