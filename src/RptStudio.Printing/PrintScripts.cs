@@ -390,8 +390,10 @@ internal static partial class PrintScripts
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);
                     else if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) || check.Error != null || ReportEngineFormulas.Lacks(scope.Formulas[field.Name]))
                     {
-                        string text = check.NumericText ? ReportEngineFormulas.RoundedTexts(field.FormulaText, field.Syntax == FormulaSyntax.Basic) : field.FormulaText;
-                        field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(text, scope.Inputs) : ReportEngineFormulas.Write(text, scope.Inputs);
+                        bool basic = field.Syntax == FormulaSyntax.Basic;
+                        string text = check.NumericText ? ReportEngineFormulas.RoundedTexts(field.FormulaText, basic) : field.FormulaText;
+                        if (ConvertsNulls(field) && check.Error == null) text = ReportEngineFormulas.WithZeros(text, basic, scope.Inputs);
+                        field.FormulaText = basic ? ReportEngineFormulas.WriteBasic(text, scope.Inputs) : ReportEngineFormulas.Write(text, scope.Inputs);
                     }
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
