@@ -55,9 +55,9 @@ internal static class BasicFormulas
         var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, null)).ToArray();
         if (fields.Length == 0) return [];
         var used = PrintScripts.Used(report, layout);
-        return fields.Zip(FormulaEngine.CheckFormulas(fields.Select(f => layout.Formulas[f.Name]).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .Where(p => p.Second.Error == null && p.Second.Variables.Count == 0 && used.Contains(p.First.Name))
-            .Select(p => $"@{p.First.Name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
+        return fields.Where(f => used.Contains(f.Name) && PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
+                checks.Any(PrintScripts.NeedsPrintContext))
+            .Select(f => $"@{f.Name}: print preview cannot read this formula in Basic syntax. Its field is empty.");
     }
 
     // Null: text that is no valid Basic, or too long an expression.
@@ -313,11 +313,8 @@ internal static class BasicFormulas
                         Read(result.Value, inBranch);
                         value = InCrystal(result.Value, value ?? unset);
                         break;
-                    case Choice choice when value != null && (type == "String" && Added(choice, "&") is { } text):
+                    case Choice choice when type == "String" && value != null && Added(choice, inBranch) is { } text:
                         value = $"({value}) & {text}";
-                        break;
-                    case Choice choice when value != null && (type is "String" or "Number" && Added(choice, "+") is { } sum):
-                        value = $"({value}) + {sum}";
                         break;
                     case Choice choice:
                         Read(choice.Test, inBranch);
@@ -337,24 +334,24 @@ internal static class BasicFormulas
             return value;
         }
 
-        // What a choice adds to the value so far, or null where it does something else with it. Each If that repeats the value
-        // doubles the text, and an address has many of them.
-        string? Added(Choice choice, string sign)
+        // What a choice adds to the text so far, or null where it does something else with it. Each If that repeats the value
+        // doubles the text, and an address has many of them. The report engine gives an If the type of its first value, so each
+        // part is a text.
+        string? Added(Choice choice, bool inBranch)
         {
-            if (!Adds([choice], sign)) return null;
-            return Part([choice]);
+            return Adds([choice], "&") || Adds([choice], "+") ? Part([choice], inBranch) : null;
 
-            string Part(List<Statement> block)
+            string Part(List<Statement> block, bool inBranch)
             {
                 switch (block)
                 {
                     case [Result { Value: [_, _, .. var more] }]:
-                        Read(more, inBranch: true);
-                        return InCrystal(more, null);
+                        Read(more, inBranch);
+                        return "\"\" & " + InCrystal(more, null);
                     case [Choice next]:
-                        Read(next.Test, inBranch: true);
-                        return $"(If {InCrystal(next.Test, null)} Then {Part(next.Then)} Else {Part(next.Else)})";
-                    default: return unset!;
+                        Read(next.Test, inBranch);
+                        return $"(If {InCrystal(next.Test, null)} Then {Part(next.Then, true)} Else {Part(next.Else, true)})";
+                    default: return "\"\"";
                 }
             }
         }

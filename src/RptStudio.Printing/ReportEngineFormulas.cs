@@ -52,13 +52,20 @@ internal static partial class ReportEngineFormulas
         }
     }
 
-    /// <summary>The text of a formula for the formula engine. It does not know every function that <see cref="Write"/> can put in one.</summary>
-    internal static string Authored(FormulaField field, ReportLayout? layout)
-    {
-        if (layout?.Formulas.GetValueOrDefault(field.Name) is not { } own) return field.FormulaText;
-        own = BasicFormulas.ForConverter(own, layout.Scripts.FirstOrDefault(s => s.Kind == "Formula field" && s.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase))?.ResultType);
-        return own.Basic == (field.Syntax == FormulaSyntax.Basic) && field.FormulaText == (own.Basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs)) ? own.Text : field.FormulaText;
-    }
+    /// <summary>The formula with Crystal's own words again in place of the functions that <see cref="Write"/> puts in. The formula engine
+    /// does not know them.</summary>
+    internal static string ForFormulaEngine(string formula, bool basic) => !formula.Contains("RptStudio", StringComparison.Ordinal) ? formula :
+        FormulaCalls.Replace(formula, basic, call =>
+        {
+            if (call.Name is not (PrintText.Key or PrintText.Start or PrintText.Range)) return null;
+            var parts = call.Arguments.Select(part => ForFormulaEngine(part.Trim(), basic)).ToArray();
+            return call.Name switch
+            {
+                PrintText.Key => $"({parts[0]})",
+                PrintText.Start => $"(({parts[0]}) StartsWith ({parts[1]}))",
+                _ => $"(({parts[0]}) In ({parts[1]}) {(parts[3] == "True" ? "To" : "_To")}{(parts[4] == "True" ? "" : "_")} ({parts[2]}))"
+            };
+        });
 
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
@@ -117,16 +124,16 @@ internal static partial class ReportEngineFormulas
             .Any(m => m.Groups[1].Success && (!formula.Basic || m.Value != "%"));
 
     // Skip quoted literals, comments and field references.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LackingWord();
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\bin\s*(\()""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|\bin\s*(\()""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OpenedRange();
 
     [GeneratedRegex("""\G\s*(_?to_?)\b""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RangeWord();
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()\[\],]""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|[()\[\],]""", RegexOptions.CultureInvariant)]
     private static partial Regex Bracket();
 
     // Functions with a text for an answer.

@@ -60,6 +60,10 @@ public sealed class ComputedOperandTests
     [InlineData("If Sum({Crew.Low}) <> 0 Then\n Formula = {@Rate}\nElse\n Formula = 7\nEnd If", "7.00")]
     [InlineData("If Sum({Crew.Low}) <> 0 Then ' It's safe\n Formula = {@Rate}\nElse\n Formula = 7\nEnd If", "7.00")]
     [InlineData("If Sum({Crew.Low}) = 0 Then\n Formula = 100 / Sum({Crew.Low})\nElse\n Formula = 1\nEnd If\nFormula = 7", null)]
+    // Units adds up to 63 and Low to 0.
+    [InlineData("Formula = Sum({Crew.Units})\nIf Formula > 1000 Then Formula = Formula / Sum({Crew.Low})", "63.00")]
+    [InlineData("Formula = Sum({Crew.Low})\nFormula = 100 / Formula", null)]
+    [InlineData("If {Crew.Key}(1) > \" \" Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", null)]
     public async Task ABasicDivisionStopsOnlyWhereItRuns(string formula, string? expected)
     {
         var doc = Formula(Open(New.SetScript(new("", "Rate", "Crystal", "Number", "100 / Sum({Crew.Low})"))), "Number", formula, "Basic", "Report footer");
@@ -562,6 +566,8 @@ public sealed class ComputedOperandTests
         var doc = Formula(New, "String", "If {Crew.Name} In [\"ADA\"] Then \"YES\" Else \"NO\"");
         foreach (var (name, text) in new[] { ("Unused", "{Crew.Name} In [\"ADA\"]"), ("Ratio", "{Crew.Units} / {Crew.Low}"), ("Inner", "{Crew.Name} < \"BEA\"") })
             doc = Open(doc.SetScript(new("", name, "Crystal", name == "Ratio" ? "Number" : "Boolean", text)));
+        // The converter gets no expression of this one, so the formula engine would calculate it.
+        doc = Open(doc.SetScript(new("", "Long", "Basic", "String", "Formula = {Crew.Name}" + string.Concat(Enumerable.Repeat("\nIf {Crew.Units} > 0 Then Formula = \"x\" & Formula", 16)))));
         doc = Place(Open(doc.SetScript(new("", "Shown", "Crystal", "Boolean", "RecordNumber > 0 And {@Inner}"))), "Details", "ShownField", "@Shown", "Formula", 3000);
         byte[] file = doc.SaveDesign(new());
         var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(file)).Report!;

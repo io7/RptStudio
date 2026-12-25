@@ -278,10 +278,15 @@ public sealed class SubreportComparisonTests
     [Theory]
     [InlineData("Crystal", "If {sales.city} > {?Word} Then 1 Else 2")]
     [InlineData("Crystal", "If {sales.city} StartsWith \"O\" And {?Limit} > 0 Then 1 Else 2")]
+    [InlineData("Crystal", "If {sales.city} In \"C\" _To_ \"Z\" And {?Limit} > 0 Then 1 Else 2")]
+    [InlineData("Crystal", "If ({sales.amount} In 5 To_ {?Limit}) And {sales.city} > {?Word} Then 1 Else 2")]
     [InlineData("Basic", "If {sales.city} > {?Word} Then ' it's later\n formula = 1\nElse\n formula = 2\nEnd If")]
+    [InlineData("Basic", "Dim n As Number\nn = 2\nIf {sales.city} StartsWith \"O\" And {?Limit} > 0 Then n = 1\nformula = n")]
+    // Nothing answers this one, so the print takes its part out of the formula.
+    [InlineData("Crystal", "If HasValue({?Tag}) And {sales.city} > {?Tag} Then 3 Else If {sales.city} > {?Word} Then 1 Else 2")]
     public async Task AGroupSelectionReadsAFormulaOfTheReportEngine(string syntax, string text)
     {
-        var doc = Open(Report().SetScript(new("", "Part", syntax, "Number", text)));
+        var doc = Open(Parameter(Report(), new() { Name = "Tag", Type = "String", Optional = true }).SetScript(new("", "Part", syntax, "Number", text)));
         doc = Place(Open(doc.InsertGroup(new("", "sales.city", "Ascending", "sales.amount"))), "Details", "Part", "@Part", "Formula", 4000);
         doc = Select(doc, "Minimum({@Part}, {sales.city}) = 1", "Group selection");
         await InEachLanguage(async () =>
@@ -309,6 +314,8 @@ public sealed class SubreportComparisonTests
     [InlineData("If {sales.city} StartsWith \"B\" Then Sum({sales.amount}) Else 0", "0.00", "250.00", "0.00")]
     [InlineData("If {sales.city} > \"B\" Then Sum({sales.amount}) Else Sgn(-{sales.amount})", "250.00", "250.00", "-1.00")]
     [InlineData("If {sales.amount} In 10 _To_ Sum({sales.amount}) Then 1 Else 2", "2.00", "1.00", "1.00")]
+    // A text can go over two lines and have a bracket.
+    [InlineData("If {sales.city} StartsWith 'B' Then Sum({sales.amount}) Else Len('a (\n%b')", "6.00", "250.00", "6.00")]
     [InlineData("Select {sales.city}\n Case \"A\" To \"C\": Sum({sales.amount})\n Default: 1", "1.00", "250.00", "250.00")]
     public async Task AComparisonBesideATotalHasTheSameRule(string text, string oslo, string bergen, string aardal)
     {

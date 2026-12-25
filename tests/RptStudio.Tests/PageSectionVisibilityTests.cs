@@ -89,6 +89,10 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page header", "Formula = PageNumber = _\n 1", new[] { false, true, true, true }, "Basic")]
     [InlineData("Page footer", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", new[] { true, false, false, false }, "Basic")]
     [InlineData("Page header", "Formula = {Ledger.Status} = \"X\" And PageNumber > 1", new[] { true, false, false, false }, "Basic")]
+    [InlineData("Page footer", "{Ledger.Status} > \"W\" And PageNumber > 1", new[] { true, false, false, false })]
+    [InlineData("Page header", "{Ledger.Status} > \"W\" And PageNumber > 1", new[] { true, false, false, false })]
+    [InlineData("Page footer", "{Ledger.Status} StartsWith \"X\" And PageNumber > 1", new[] { true, false, false, false })]
+    [InlineData("Page header", "Formula = {Ledger.Status} StartsWith \"X\" And PageNumber > 1 ' not the first", new[] { true, false, false, false }, "Basic")]
     [InlineData("Page footer", "If {Ledger.Status} = \"X\" Then\nFormula = PageNumber > 1\nElse\nFormula = False\nEnd If", new[] { true, false, false, false }, "Basic")]
     public async Task HandledPageOnlyConditionsPreserveMultiPageOutputWithoutWarnings(string band, string formula, bool[] expected, string syntax = "Crystal")
     {

@@ -617,8 +617,13 @@ fn is_result(name: &str) -> bool {
 }
 
 // Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
-// Crystal syntax. Give it that value first where the statements can leave it unassigned.
-fn start_result(ast: &mut Node, lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>) {
+// Crystal syntax. Give it that value first where the statements can leave it unassigned. Without the type of the result
+// nothing changes, unless this is the last chance to give it a value.
+fn start_result(
+    ast: &mut Node,
+    lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
+    last: bool,
+) {
     let span = ast.span;
     let NodeKind::Seq(parts) = &mut ast.kind else {
         return;
@@ -639,6 +644,7 @@ fn start_result(ast: &mut Node, lookup: &dyn Fn(RefKind, &str) -> Option<ResultK
         },
         Some(ResultKind::Boolean) => NodeKind::Bool(false),
         Some(ResultKind::String) => NodeKind::Str(String::new()),
+        _ if !last => return,
         _ => NodeKind::Empty,
     };
     let start = NodeKind::Assign {
@@ -685,7 +691,9 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
             }
-            // A custom function has a type once its body stands in its place.
+            if formula.basic {
+                start_result(&mut ast, &lookup, false);
+            }
             let mut ast = functions::compile(
                 ast,
                 row.functions,
@@ -696,8 +704,9 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &lookup,
                 row.culture.is_some(),
             )?;
+            // A custom function has a type once its body stands in its place.
             if formula.basic {
-                start_result(&mut ast, &lookup);
+                start_result(&mut ast, &lookup, true);
             }
             Ok(ast)
         });
@@ -1465,6 +1474,7 @@ mod array_tests {
             ("7", json!(0.0)),
             ("\"x\"", json!("")),
             ("True", json!(false)),
+            ("HasLowerBound(2 To 8)", json!(false)),
         ] {
             let text = format!("If 1 > 2 Then\n formula = {value}\nEnd If");
             assert_eq!(record(&text)["value"], expected, "{text}");
@@ -2389,6 +2399,11 @@ mod operation_tests {
             ("1 / ((Sum({t.a}) - 1) * (2))", false, json!("(Not IsNull((Sum({t.a}) - 1) * (2)) And ((Sum({t.a}) - 1) * (2)) = 0)")),
             ("Previous({t.b}) / {t.a}", false, Json::Null),
             ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
+            // The report engine has no value for the word Formula.
+            ("Formula = {t.a}\nFormula = 1 / Formula", true, Json::Null),
+            ("Formula = {t.a}\nIf Formula > 5 Then Formula = 1 / {t.a}", true, Json::Null),
+            // A null that an earlier statement reads ends the formula too.
+            ("Formula = {t.b}\nFormula = 1 / Sum({t.a})", true, json!("(Not IsNull({t.b}) And (Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0))")),
         ] {
             let request = json!({
                 "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",

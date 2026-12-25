@@ -32,7 +32,7 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
-    // A Basic comment or continued line has no place in the condition. The text of a node leaves out
+    // A Basic comment, a continued line or the value so far has no place in the condition. The text of a node leaves out
     // the brackets around it, also where they are around a part of it alone, as in (a) Or (b).
     fn text(&self, node: &Node) -> Option<String> {
         let text = self
@@ -45,6 +45,7 @@ impl Source<'_> {
                 TokenKind::Op(op::LPAREN) => open += 1,
                 TokenKind::Op(op::RPAREN) if open > 0 => open -= 1,
                 TokenKind::Op(op::RPAREN) => before += 1,
+                TokenKind::Ident if self.basic && super::is_result(&token.text) => return None,
                 _ => {}
             }
         }
@@ -91,6 +92,12 @@ impl Source<'_> {
                 }
             }
             NodeKind::If { cond, .. } => self.reads(cond, fields)?,
+            NodeKind::Assign { value, .. } => self.reads(value, fields)?,
+            NodeKind::Seq(nodes) => {
+                for node in nodes {
+                    self.reads(node, fields)?;
+                }
+            }
             NodeKind::Unary { expr, .. } => self.reads(expr, fields)?,
             NodeKind::Call { name, args } => match name.to_lowercase().as_str() {
                 "iif" | "switch" | "choose" => self.reads(args.first()?, fields)?,
