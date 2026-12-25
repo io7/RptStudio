@@ -30,8 +30,8 @@ internal static class PrintGroupNames
         {
             bool timeOfDay = group.Condition is GroupCondition.BySecond or GroupCondition.ByMinute or
                 GroupCondition.ByHour or GroupCondition.ByAmPm;
-            // A Time column has no date of its own, so its interval is named by the time
-            // alone instead of the converter's 1899 base date and the time.
+            // A time has no date of its own, so its interval is named by the time alone
+            // instead of the date that every time has in the report engine and the time.
             if (timeOfDay && TimeOnly(report, group))
             {
                 var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
@@ -69,7 +69,24 @@ internal static class PrintGroupNames
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
-    private static bool TimeOnly(ReportDefinition report, GroupDefinition group) => report.Fields.OfType<DatabaseField>().Any(f =>
+    // The model has one type for a time and for a date and time, and only a column of the data says which it is.
+    private static readonly ConditionalWeakTable<GroupDefinition, object> TimeFormulas = new();
+
+    internal static void NoteTimeFormulas(ReportDefinition report, ReportLayout layout)
+    {
+        foreach (var group in report.Groups)
+            if (group.FieldName.StartsWith('@') && layout.Formulas.GetValueOrDefault(group.FieldName[1..])?.ResultKind == TimeValues.Kind)
+                TimeFormulas.AddOrUpdate(group, group);
+    }
+
+    /// <summary>A group that takes the place of another one on the same field has values of the same type.</summary>
+    internal static GroupDefinition Replacing(GroupDefinition group, GroupDefinition replacement)
+    {
+        if (replacement.FieldName == group.FieldName && TimeFormulas.TryGetValue(group, out _)) TimeFormulas.AddOrUpdate(replacement, replacement);
+        return replacement;
+    }
+
+    private static bool TimeOnly(ReportDefinition report, GroupDefinition group) => TimeFormulas.TryGetValue(group, out _) || report.Fields.OfType<DatabaseField>().Any(f =>
         f.TimeOnly && f.ColumnName.Equals(group.FieldName, StringComparison.OrdinalIgnoreCase) &&
         f.TableName.Equals(group.TableName, StringComparison.OrdinalIgnoreCase));
 

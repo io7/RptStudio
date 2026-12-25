@@ -64,7 +64,7 @@ internal sealed class ReadTimeFormulas
     }
 
     private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation,
-        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse)
+        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse, PrintClock clock)
     {
         this.perInvocation = perInvocation;
         this.tables = tables;
@@ -76,14 +76,24 @@ internal sealed class ReadTimeFormulas
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
         string? filter = PrintScripts.RecordSelection(layout);
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
-        if (orderModel?.RecordSelectionFormula is { } written && ConvertedSelection.Lost(orderModel, written))
+        if (orderModel?.RecordSelectionFormula is { } written)
         {
-            selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
-            orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
+            var calculated = new Field("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
+            // The print has chosen its engine by now, and both must read the same records. The read pass does not know an answer on a record, a part
+            // that an optional answer switches off, or a column by a part of its name. There it tests the text that the author wrote.
+            bool known = calculated.Check.References.All(r => !r.Name.StartsWith('?') ? r.Name.Contains('.')
+                : layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional != true && !tables.Any(t => t.Columns.Contains(r.Name)));
+            if (known && PrintScripts.CalculatesSelection(report) || ConvertedSelection.Lost(orderModel, ReportEngineFormulas.Write(filter!, layout.Inputs, dates: false)))
+            {
+                selection = calculated;
+                orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
+            }
+            // The report engine has the clock of the computer, and the formula engine that of the print.
+            else orderModel.RecordSelectionFormula = PrintTimeFunctions.WithClock(written, clock);
         }
         if (orderModel == null) return;
         PrintFieldNames.Choose(orderModel);
-        orderRdl = PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel));
+        orderRdl = PrintTimeFunctions.Rewrite(PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel)));
     }
 
     private static bool MayRead(ReportFormula formula) =>
@@ -141,7 +151,7 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals);
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals, clock);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(placements, tables, definition == report);

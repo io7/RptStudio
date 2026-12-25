@@ -600,8 +600,8 @@ public sealed class RunningTotalPageFooterTests
         var (_, page1Sum, page1Cnt) = Page1Expectation(timeLines, rows);
         string p1Time = Assert.Single(NonDetailLines(timeLines, "1 "));
         Assert.DoesNotContain("Function Time is not known", p1Time, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains($"10:30:00 AM | {page1Sum.ToString("#,##0.00", CultureInfo.InvariantCulture)}", p1Time);
-        Assert.Contains($"10:30:00 AM | {page1Cnt}", p1Time);
+        Assert.Contains($"10:30:00AM | {page1Sum.ToString("#,##0.00", CultureInfo.InvariantCulture)}", p1Time);
+        Assert.Contains($"10:30:00AM | {page1Cnt}", p1Time);
 
         // 2. Direct PrintRunningTotals.RewriteAsync on un-rewritten RDL still rewrites Time() inside its probe.
         var previous = CultureInfo.CurrentCulture;

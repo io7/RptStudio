@@ -62,7 +62,7 @@ internal sealed class PrintDrilldowns
                     if (fields.TryGetValue(key, out var field) && !sub.ParameterValueOverrides.ContainsKey(field.Name))
                     {
                         string value = expression.TrimStart('=');
-                        if (field.DataType is "Date" or "DateTime" or "Time") value = $"Format({value}, \"yyyy-MM-ddTHH:mm:ss\")";
+                        if (field.DataType is "Date" or "DateTime" or "Time") value = $"Format({value}, \"yyyy-MM-ddTHH':'mm':'ss\")";
                         bindings[field.Name] = value;
                     }
                 plan.sites.Add(new(section, i, sub, s, ordinal, design, design.Text, bindings));

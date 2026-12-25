@@ -904,7 +904,7 @@ internal sealed partial class PrintVariables
                         continue;
                     }
                     string expr = input.Expression;
-                    string value = input.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
+                    string value = input.Type switch { "DateTime" => $"Format({expr}, \"yyyy-MM-ddTHH':'mm':'ss\")", "Time" => $"Format({expr}, \"HH':'mm':'ss\")", _ => $"CStr({expr})" };
                     expression += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
                 }
                 return expression;
@@ -1049,6 +1049,13 @@ internal sealed partial class PrintVariables
     }
 
     private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false, string? callerName = null, bool neighbor = false)
+    {
+        var input = BindUntyped(scope, fields, ns, doc, name, allowCalculated, callerName, neighbor);
+        // The report engine holds a time as a date and time. The formula engine compares it with a time alone.
+        return input.Type == "DateTime" && scope.Layout.Inputs?.Types.GetValueOrDefault(name) == TimeValues.Kind ? input with { Type = "Time" } : input;
+    }
+
+    private Input BindUntyped(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated, string? callerName, bool neighbor)
     {
         if (name.StartsWith('?'))
         {

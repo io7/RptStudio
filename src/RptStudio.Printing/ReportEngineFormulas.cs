@@ -9,7 +9,7 @@ using RptStudio.Core;
 namespace RptStudio.Printing;
 
 // The report engine still evaluates a formula that reads a summary, a parent link or an unanswered parameter.
-// Write its text comparisons and percentages so that they mean there what they mean in the formula engine.
+// Write its text comparisons, percentages and calculations with times so that they mean there what they mean in the formula engine.
 internal static partial class ReportEngineFormulas
 {
     // A record selection that only its comparisons, divisions or text positions send to the formula engine.
@@ -73,6 +73,15 @@ internal static partial class ReportEngineFormulas
 
     internal static bool CanRead(string formula) => !Parse(formula, out _).HasErrors();
 
+    /// <summary>Whether the report engine cannot read the dates and times of the text as the author wrote them.</summary>
+    internal static bool CalculatesWithDates(string formula, FormulaInputs? inputs) => PrintTimeFunctions.HasDateLiteral(formula, false) || CalculatesTime(formula, inputs);
+
+    /// <summary>Whether the text adds to a date or a time, or subtracts from one. The report engine cannot do it as written.</summary>
+    internal static bool CalculatesTime(string formula, FormulaInputs? inputs)
+    {
+        return inputs != null && ReportEngineTimes.MayCalculate(formula, inputs) && Parse(formula, out _) is { Root: { } root } tree && !tree.HasErrors() && ReportEngineTimes.Calculates(root, inputs);
+    }
+
     // The converter's grammar has no percent operator. It binds as tightly as a product, so parse it as one.
     private static ParseTree Parse(string formula, out HashSet<int> percents)
     {
@@ -80,17 +89,32 @@ internal static partial class ReportEngineFormulas
         return CrystalExpressions.Parse(signs.Count == 0 ? formula : string.Concat(formula.Select((c, i) => signs.Contains(i) ? '*' : c)));
     }
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()]""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|[()]""", RegexOptions.CultureInvariant)]
     private static partial Regex Bracket();
 
-    internal static string Write(string formula, FormulaInputs? inputs)
+    // A node starts after its own opening brackets and ends before its closing ones. Take in those that the part lacks.
+    private static (int Start, int End) Balanced(string formula, int start, int end)
     {
-        if (inputs == null || !PrintScripts.MayNeedOperations(formula)) return formula;
+        int open = 0;
+        foreach (var bracket in Bracket().Matches(formula[start..end]).Where(m => m.Value is "(" or ")"))
+            if (bracket.Value == "(") open++;
+            else if (open > 0) open--;
+            else if (start > 0) start = Math.Max(0, formula.LastIndexOf('(', start - 1));
+        for (; open > 0 && formula.IndexOf(')', end) is >= 0 and var close; open--) end = close + 1;
+        return (start, end);
+    }
+
+    /// <summary>The formula as the report engine reads it. Without dates, those and their calculations stay as the author wrote them.</summary>
+    internal static string Write(string formula, FormulaInputs? inputs, bool dates = true)
+    {
+        if (dates) formula = PrintTimeFunctions.WithDates(formula);
+        if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !(dates && ReportEngineTimes.MayCalculate(formula, inputs))) return formula;
         var tree = Parse(formula, out var percents);
         if (tree.Root == null || tree.HasErrors()) return formula;
         var before = new SortedDictionary<int, string>();
         var after = new SortedDictionary<int, string>();
         var replaced = new Dictionary<int, (int Length, string Text)>();
+        bool calculates = false;
         Visit(tree.Root);
         if (before.Count == 0) return formula;
         var result = new StringBuilder();
@@ -100,7 +124,8 @@ internal static partial class ReportEngineFormulas
             if (replaced.TryGetValue(i, out var other)) { result.Append(other.Text); i += other.Length - 1; }
             else if (i < formula.Length) result.Append(formula[i]);
         }
-        return result.ToString();
+        // A bracket in a comment can stand where the end of a side is looked for.
+        return !calculates || CanRead(result.ToString()) ? result.ToString() : formula;
 
         void Visit(ParseTreeNode node)
         {
@@ -115,9 +140,20 @@ internal static partial class ReportEngineFormulas
                 else if (op == "*" && percents.Contains(children[1].Span.Location.Position))
                 {
                     // Outer brackets open before inner ones and close after them.
-                    int start = Opening(children[0].Span.Location.Position, children[1].Span.Location.Position), end = children[2].Span.EndPosition;
+                    int start = Balanced(children[0].Span.Location.Position, children[1].Span.Location.Position).Start, end = children[2].Span.EndPosition;
                     before[start] = before.GetValueOrDefault(start) + "(100 * (";
                     replaced[children[1].Span.Location.Position] = (children[1].Span.Length, ") / (");
+                    foreach (var child in children) Visit(child);
+                    after[end] = after.GetValueOrDefault(end) + "))";
+                    return;
+                }
+                else if (dates && ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } function)
+                {
+                    calculates = true;
+                    int sign = children[1].Span.Location.Position, start = Balanced(children[0].Span.Location.Position, sign).Start,
+                        end = Balanced(children[1].Span.EndPosition, children[2].Span.EndPosition).End;
+                    before[start] = before.GetValueOrDefault(start) + function + "((";
+                    replaced[sign] = (children[1].Span.Length, "), (");
                     foreach (var child in children) Visit(child);
                     after[end] = after.GetValueOrDefault(end) + "))";
                     return;
@@ -125,7 +161,18 @@ internal static partial class ReportEngineFormulas
             }
             else if (node.Term.Name == CrystalFormulaGrammar.SelectExprRule && children.Count >= 2)
                 Compare([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1)).SelectMany(Values)]);
+            var ends = new List<int>();
+            foreach (var (value, function) in dates ? ReportEngineTimes.Texts(node, inputs) : [])
+            {
+                // The text of a side starts after the sign or the opening bracket of the call, and on the left where its own brackets open.
+                int start = value == children[0] ? Balanced(value.Span.Location.Position, children[1].Span.Location.Position).Start
+                    : children.Count == 3 ? children[1].Span.EndPosition : formula.IndexOf('(', children[0].Span.EndPosition) + 1;
+                before[start] = before.GetValueOrDefault(start) + function + "(";
+                calculates = true;
+                ends.Add(Balanced(start, value.Span.EndPosition).End);
+            }
             foreach (var child in children) Visit(child);
+            foreach (int end in ends) after[end] = after.GetValueOrDefault(end) + ")";
         }
 
         static IEnumerable<ParseTreeNode> Values(ParseTreeNode node) =>
@@ -149,23 +196,14 @@ internal static partial class ReportEngineFormulas
             }
         }
 
-        // A node starts after its own opening brackets. Go back to those that close before the operator.
-        int Opening(int start, int sign)
-        {
-            int open = 0;
-            foreach (var bracket in Bracket().Matches(formula[start..sign]).Where(m => m.Value is "(" or ")"))
-                if (bracket.Value == "(") open++;
-                else if (open > 0) open--;
-                else start = formula.LastIndexOf('(', start - 1);
-            return start;
-        }
+        (int Start, int End) Balanced(int start, int end) => ReportEngineFormulas.Balanced(formula, start, end);
 
         static bool IsLiteral(ParseTreeNode node) => Unwrap(node).Token?.Terminal.Name is CrystalFormulaGrammar.StringDqTerm or CrystalFormulaGrammar.StringSqTerm;
+    }
 
-        static ParseTreeNode Unwrap(ParseTreeNode node)
-        {
-            while (node.Token == null && node.ChildNodes.Count == 1) node = node.ChildNodes[0];
-            return node;
-        }
+    internal static ParseTreeNode Unwrap(ParseTreeNode node)
+    {
+        while (node.Token == null && node.ChildNodes.Count == 1) node = node.ChildNodes[0];
+        return node;
     }
 }

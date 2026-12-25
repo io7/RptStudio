@@ -820,7 +820,8 @@ internal static class PrintConditionalFormats
         // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
         var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && PrintScripts.MayNeedOperations(r.Formula.Text)).ToArray();
         var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .Where(p => PrintScripts.NeedsTextRule(p.Second) || !p.First.Formula.Basic && PrintScripts.PercentSigns(p.First.Formula.Text).Any()).Select(p => p.First.Id).ToHashSet();
+            .Where(p => PrintScripts.NeedsTextRule(p.Second) || !p.First.Formula.Basic && PrintScripts.PercentSigns(p.First.Formula.Text).Any() ||
+                ReportEngineFormulas.CalculatesWithDates(p.First.Formula.Text, layout.Inputs)).Select(p => p.First.Id).ToHashSet();
         bool ReadsParameter(ReportFormula formula) => childReading?.WaitsForOpening(formula, layout) == true ||
             PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(check => check.References.Any(input => input.Name.StartsWith('?')));
         var comparedSuppression = suppressions.Where(r => writtenSuppression.Contains(r.Id) && (mainReport || !ReadsParameter(r.Formula)))

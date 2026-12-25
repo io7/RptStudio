@@ -102,6 +102,9 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var answerWarnings = PrintParameters.Settle(parsed.Report, overrides, rangeNames);
+        PrintParameters.SettleTimes(parsed.Report, layout, overrides);
+        foreach (var sub in PrintData.Descendants(parsed.Report).Select(placement => placement.Report).Distinct())
+            if (sub?.RecordSelectionFormula is { } selection) sub.RecordSelectionFormula = PrintTimeFunctions.WithClock(selection, printClock);
         var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock);
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);

@@ -113,7 +113,7 @@ internal static class PrintPageFooter
             if (source.StartsWith("{RptStudioFormatValue", StringComparison.Ordinal) && source.EndsWith("}", StringComparison.Ordinal))
                 continue;
 
-            var root = new ReportFormula(source, basic) { DefaultValuesForNulls = defaultNulls };
+            var root = new ReportFormula(ReportEngineTimes.ForFormulaEngine(source, basic), basic) { DefaultValuesForNulls = defaultNulls };
             var checks = Dependencies(root, layout);
             if (!checks.Any(FormulaDependencies.UsesPage))
                 continue;

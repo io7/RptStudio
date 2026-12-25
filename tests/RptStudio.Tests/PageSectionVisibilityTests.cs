@@ -186,6 +186,19 @@ public sealed class PageSectionVisibilityTests
         Assert.Contains("suppress condition", warning, StringComparison.OrdinalIgnoreCase);
     }
 
+    // The report engine adds the days to the date, and that is no reason for a warning.
+    [Theory]
+    [InlineData("Page footer")]
+    [InlineData("Page header")]
+    public async Task APageBandFollowsASumOfADateAndDays(string band)
+    {
+        const string formula = "Date(2000,1,1) + 30 < Date(2000,3,1) And PageNumber > 1";
+        byte[] report = band == "Page footer" ? InventedReport(pageFooterSuppress: formula) : InventedReport(pageHeaderSuppress: formula);
+        var (shown, warnings) = await PrintVisibility(report, Rows(i => i <= 28 ? "Y" : "X"), band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK");
+        Assert.Equal([true, false, false, false], shown);
+        Assert.Empty(warnings);
+    }
+
     [Theory]
     [InlineData("Page footer", "{Ledger.Status} = \"X\" And PageNumber = TotalPageCount", false)]
     [InlineData("Page footer", "{Ledger.Status} = \"X\" And TotalPageCount = 1", false)]
