@@ -369,6 +369,20 @@ public sealed class LostSelectionTests
         Assert.Equal("10 1 30 2 n2 n0 200 1 n1", text);
     }
 
+    // The selection that was saved with the data can read a formula of the read pass, and that has its value after it.
+    [Fact]
+    public async Task AParameterWithoutAnAnswerChangesNoSavedSelection()
+    {
+        var child = Parameter(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), new() { Name = "Note", Type = "String", Optional = true });
+        child = Script(Select(child, "{sales.city} = {?Town}"), "Score", "Number", "WhileReadingRecords; {sales.amount} + 1");
+        child = Select(child, "{@Score} = 11", "Saved data selection");
+        var doc = Inside(child, "lead", TableColumnType.Text);
+        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Town", "lead.id", "Add")]));
+        var (text, _) = await Print(doc, new { rows = new[] { "Oslo", "Bergen" }.Select(c => new Dictionary<string, object?> { ["lead.id"] = c }),
+            subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } }, saved: true);
+        Assert.Equal("10", text);
+    }
+
     // These formulas run while the records are read, so only for the records that the selection keeps.
     [Theory]
     [InlineData("Sqr({sales.amount} * 10) = 10 Or Exp({sales.amount} - 30) = 1", "10 1 30 2")]

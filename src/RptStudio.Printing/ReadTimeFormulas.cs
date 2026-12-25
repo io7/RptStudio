@@ -29,6 +29,7 @@ internal sealed class ReadTimeFormulas
     private readonly IReadOnlySet<DataTable> tables;
     private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
+    private readonly Dictionary<string, string> linkedOrders = [];
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
     private readonly ReportDefinition? orderModel;
@@ -205,13 +206,11 @@ internal sealed class ReadTimeFormulas
         if (orderModel != null && rows.Length > 0)
         {
             var bound = ParameterCoercion.Coerce(orderModel, Answered(source.Inputs, supplied, ranges)).Values;
-            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
+            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, printedRdl == null ? orderRdl! : OrderOf(printedRdl), TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
-        // The order model lets every record through for a parameter without a value, but a link without one selects no record.
-        bool open = orderModel?.RecordSelectionFormula != null && supplied.Any(p => p.Value == null && !ranges.Contains(p.Key));
-        if (printedRdl == null || selection == null && !open) rows = Selected(rows, names, supplied, ranges, clock);
+        if (selection == null || printedRdl == null) rows = Selected(rows, names, supplied, ranges, clock);
         else
         {
             var answers = new Hashtable(StringComparer.OrdinalIgnoreCase);
@@ -225,6 +224,14 @@ internal sealed class ReadTimeFormulas
         var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
         return events;
+    }
+
+    // The converter lets every record through for a parameter without a value. A link without one selects no record, as in the print.
+    private string OrderOf(string printedRdl)
+    {
+        if (!linkedOrders.TryGetValue(printedRdl, out var rdl))
+            linkedOrders[printedRdl] = rdl = PrintSubreportParameters.RequireKeys(PrintSubreportParameters.RequiredKeys(printedRdl), orderRdl!);
+        return rdl;
     }
 
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
