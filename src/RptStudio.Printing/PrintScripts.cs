@@ -366,7 +366,7 @@ internal static partial class PrintScripts
                     }
                 }
                 // The report engine also gets the text of an interpreted formula, where there is no record or none has a value. That is the
-                // author's text, unless the converter lacks a word of it.
+                // author's text, unless the converter lacks a word of it or the formula engine does.
                 foreach (var (field, check) in fields.Zip(checks))
                     if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) && !timed.Contains(field.Name) &&
                         (unknown.Contains(field.Name) || printText.Contains(field.Name) || unreadable.Contains(field.Name)) &&
@@ -374,7 +374,7 @@ internal static partial class PrintScripts
                         (field.FormulaText, field.Syntax) = (call, FormulaSyntax.Crystal);
                     else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2) && !ReportEngineFormulas.Compiles(scope.Formulas[field.Name]))
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);
-                    else if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) || ReportEngineFormulas.Lacks(scope.Formulas[field.Name]))
+                    else if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) || check.Error != null || ReportEngineFormulas.Lacks(scope.Formulas[field.Name]))
                         field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
                             : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);

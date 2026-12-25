@@ -3,48 +3,67 @@ using Majorsilence.Crystal.Converter.Formula;
 
 namespace RptStudio.Printing;
 
-// Whether a formula calculates with a text, which a file has where its column was a number once: {text} * 2, Sum({text}) or an If
-// that gives the text beside a number. Crystal does not take such a formula. The print has a number for it (PrintNullGuards).
+// Finds the text columns that stand where a formula needs a number: {text} * 2, Sum({text}) or an If that gives the text beside a
+// number. Crystal does not take such a formula. A file has one where the column was a number once.
 internal sealed class TextAsNumber(Func<string, TextAsNumber.Kind> type)
 {
     internal enum Kind { Unknown, Number, Text }
 
     // These need a number.
     private static readonly HashSet<string> Calculations = new(StringComparer.OrdinalIgnoreCase)
-        { "Abs", "Average", "Ceiling", "Fix", "Floor", "Int", "Remainder", "Round", "Sgn", "Sqr", "Sum", "Truncate" };
+        { "Abs", "Average", "Ceiling", "Fix", "Floor", "Int", "MRound", "Remainder", "Round", "RoundUp", "Sgn", "Sqr", "Sum", "Truncate" };
+    private static readonly HashSet<string> Texts = new(StringComparer.OrdinalIgnoreCase) { "Chr", "ChrW", "MonthName", "Space", "ToWords", "WeekdayName" };
     // These have the type of what they read.
     private static readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase) { "Maximum", "Minimum", "Next", "NextValue", "Previous", "PreviousValue" };
     private static readonly HashSet<string> Numbers = new(StringComparer.OrdinalIgnoreCase)
         { "Asc", "AscW", "CCur", "CDbl", "Count", "DateDiff", "DatePart", "Day", "DistinctCount", "Hour", "InStr", "InStrRev", "Len", "Length", "Minute", "Month", "Second", "ToNumber", "Val", "WeekDay", "Year" };
 
-    /// <summary>Whether the formula, or a part of it, has a text where it needs a number.</summary>
-    internal bool Calculates(ParseTreeNode formula, bool number) => number && Of(formula) == Kind.Text || Calculates(formula);
+    /// <summary>The columns, or parts of them. With <paramref name="number"/>, the formula itself is a number.</summary>
+    internal ParseTreeNode[] Find(ParseTreeNode formula, bool number) => [.. (number ? Columns(formula) : []).Concat(Find(formula)).Distinct()];
 
-    private bool Calculates(ParseTreeNode node)
+    private IEnumerable<ParseTreeNode> Find(ParseTreeNode node)
     {
         node = PrintNullGuards.Unwrap(node);
         var children = node.ChildNodes;
-        return node.Term.Name switch
+        IEnumerable<ParseTreeNode> found = node.Term.Name switch
         {
             CrystalFormulaGrammar.ExprRule => PrintNullGuards.Operator(node) switch
             {
-                "-" or "*" or "/" or "\\" or "^" or "mod" => children.Any(child => Of(child) == Kind.Text),
-                "and" or "or" or "not" or "xor" or "eqv" or "imp" or "&" => false,
+                "-" or "*" or "/" or "\\" or "^" or "mod" => children.SelectMany(Columns),
+                "and" or "or" or "not" or "xor" or "eqv" or "imp" or "&" => [],
                 _ => Mixed(children)
             },
             CrystalFormulaGrammar.SelectExprRule => Mixed([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1))]),
-            CrystalFormulaGrammar.FuncCallRule => Calculations.Contains(Function(node)) && Of(children[^1]) == Kind.Text,
-            _ => false
-        } || Mixed(WholeNumbers.Values(node)) || children.Any(Calculates);
+            CrystalFormulaGrammar.FuncCallRule when Calculations.Contains(Function(node)) || Texts.Contains(Function(node)) => Columns(Argument(node)),
+            _ => []
+        };
+        return found.Concat(Mixed(WholeNumbers.Values(node))).Concat(children.SelectMany(Find));
     }
 
-    private bool Mixed(IEnumerable<ParseTreeNode> values)
-    {
-        var kinds = values.Select(Of).ToHashSet();
-        return kinds.Contains(Kind.Text) && kinds.Contains(Kind.Number);
-    }
+    private IEnumerable<ParseTreeNode> Mixed(IReadOnlyCollection<ParseTreeNode> values) => values.Any(value => Of(value) == Kind.Number) ? values.SelectMany(Columns) : [];
 
     private static string Function(ParseTreeNode call) => call.ChildNodes[0].FindTokenAndGetText() ?? "";
+
+    // The first argument, or the call itself where it has none.
+    private static ParseTreeNode Argument(ParseTreeNode call) =>
+        call.ChildNodes[^1] is { Term.Name: CrystalFormulaGrammar.ArgListRule, ChildNodes: [var first, ..] } ? first : call.ChildNodes[^1];
+
+    // The text columns that give a node its value.
+    private IEnumerable<ParseTreeNode> Columns(ParseTreeNode node)
+    {
+        node = PrintNullGuards.Unwrap(node);
+        if (PrintNullGuards.Reference(node) is { } name) return name[0] is not ('@' or '?' or '#') && type(name) == Kind.Text ? [node] : [];
+        if (WholeNumbers.Values(node) is { Count: > 0 } values) return values.SelectMany(Columns);
+        return node.Term.Name switch
+        {
+            CrystalFormulaGrammar.StmtListRule => Columns(node.ChildNodes[^1]),
+            CrystalFormulaGrammar.SliceExprRule or CrystalFormulaGrammar.ArrayIndexExprRule => Columns(node.ChildNodes[0]).Any() ? [node] : [],
+            CrystalFormulaGrammar.FuncCallRule => Reading.Contains(Function(node)) ? Columns(Argument(node)) : [],
+            CrystalFormulaGrammar.ExprRule => PrintNullGuards.Operator(node) == "+" ? node.ChildNodes.SelectMany(Columns) : [],
+            // A list or a range.
+            _ => node.ChildNodes.SelectMany(Columns)
+        };
+    }
 
     private Kind Of(ParseTreeNode node)
     {
@@ -56,14 +75,13 @@ internal sealed class TextAsNumber(Func<string, TextAsNumber.Kind> type)
             CrystalFormulaGrammar.NumberTerm => Kind.Number,
             CrystalFormulaGrammar.StmtListRule => Of(node.ChildNodes[^1]),
             CrystalFormulaGrammar.FuncCallRule => Numbers.Contains(Function(node)) || Calculations.Contains(Function(node)) ? Kind.Number
-                : Reading.Contains(Function(node)) ? Of(node.ChildNodes[^1]) : Kind.Unknown,
+                : Reading.Contains(Function(node)) ? Of(Argument(node)) : Kind.Unknown,
             CrystalFormulaGrammar.ExprRule => PrintNullGuards.Operator(node) switch
             {
                 "-" or "*" or "/" or "\\" or "^" or "mod" => Kind.Number,
                 "+" => First(node.ChildNodes),
                 _ => Kind.Unknown
             },
-            // The arguments of a call, a list or a range.
             _ => First(node.ChildNodes)
         };
     }

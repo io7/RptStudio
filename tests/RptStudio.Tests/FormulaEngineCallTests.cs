@@ -157,6 +157,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("String", "If {Crew.Units} % 50 > 3 Then {Crew.Name} Else {Crew.Key}", "K0 | Bea | Cia")]
     [InlineData("String", "If Sum({Crew.Units}) / 2 > {Crew.Units} Then {Crew.Name} Else {Crew.Key}", "Ada | Bea | K2")]
     [InlineData("String", "If {Crew.Units} * 2 > 3 Then Maximum({Crew.Name}) Else {Crew.Name} + {Crew.Key}", "AdaK0 | Cia | Cia")]
+    [InlineData("String", "If {Crew.Units} * 2 > 3 Then Chr(65) + Chr(66) Else {Crew.Name}", "Ada | AB | AB")]
     [InlineData("Number", "Len({Crew.Name}) * 2", "6.00 | 6.00 | 6.00")]
     [InlineData("Number", "-Len({Crew.Name})", "-3.00 | -3.00 | -3.00")]
     [InlineData("Number", "Len({Crew.Name}) / {Crew.Units}", "3.00 | 1.50 | 0.75")]
@@ -167,8 +168,8 @@ public sealed class FormulaEngineCallTests
         Assert.Equal(expected, Lines((await InSubreport(doc, [.. Rows().Take(3)])).Text));
     }
 
-    // Crystal takes no text here. A file has one where its column was a number once, and the print calculates with it. The editor
-    // writes the number Low, and the file gets the text Key in its place. ToNumber has no value for a word, as without the product.
+    // Crystal takes no text here. A file has one where its column was a number once, and the print calculates with it. ToNumber has no
+    // value for a word, as without the product.
     [Theory]
     [InlineData("{Crew.Low} * 2", "24.00 | 14.00 | 0.00")]
     [InlineData("-{Crew.Low}", "-12.00 | -7.00 | 0.00")]
@@ -179,25 +180,52 @@ public sealed class FormulaEngineCallTests
     [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else 1", "1.00 | 7.00 | 0.00")]
     [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else {Crew.Low}", "12.00 | 7.00 | 0.00")]
     [InlineData("If {Crew.Low} > 7 Then {Crew.Units} * 2 Else 0", "2.00 | 0.00 | 0.00")]
+    [InlineData("If {Crew.Low} > {?Top} Then {Crew.Units} * 2 Else 0", "2.00 | 0.00 | 0.00")]
+    [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else {#Rows}", "1.00 | 7.00 | 0.00")]
     [InlineData("Val({Crew.Key}) * 2", "24.00 | 14.00 | 0.00")]
     [InlineData("ToNumber({Crew.Key}) * 2", "24.00 | 14.00 | ")]
     [InlineData("If IsNumeric({Crew.Key}) Then ToNumber({Crew.Key}) * 2 Else -1", "24.00 | 14.00 | -1.00")]
-    public async Task ANumberThatIsStoredAsATextStillCounts(string formula, string expected)
+    public async Task ANumberThatIsStoredAsATextStillCounts(string formula, string expected) => Assert.Equal(expected, await StoredAsText("Number", formula, ["12", "7", "x"]));
+
+    // The other texts of such a formula are texts, and a null ends it.
+    [Theory]
+    [InlineData("Number", "If {Crew.Units} * 2 > 3 Then {Crew.Low} Else 1", "1.00 |  | 7.00")]
+    [InlineData("Number", "If IsNull({Crew.Low}) Then -1 Else {Crew.Low}", "12.00 | -1.00 | 7.00")]
+    [InlineData("Number", "If {Crew.Low} * 2 > 20 Then Len({Crew.Name}) * 2 Else 0", "6.00 |  | 0.00")]
+    [InlineData("String", "If {Crew.Low} * 2 > 20 Then {Crew.Name} Else UCase({Crew.Name})", "Ada |  | CIA")]
+    public async Task ANullThatIsStoredAsATextEndsTheFormula(string type, string formula, string expected) => Assert.Equal(expected, await StoredAsText(type, formula, ["12", null, "7"]));
+
+    // The editor writes the number Low, and the file gets the text Key in its place.
+    private static async Task<string> StoredAsText(string type, string formula, string?[] keys)
     {
         var rows = Rows().Take(3).ToArray();
-        foreach (var (row, key) in rows.Zip(["12", "7", "x"])) row["Crew.Key"] = key;
-        byte[] file = NativeReportFixture.ReplaceContents(Formula(New, "Number", formula).SaveDesign(new()), "", contents =>
-        {
-            byte[] raw = ContentsCodec.Decode(contents);
-            // Each record has a mask of its own over its bytes.
-            byte[] Masked(string text, int mask) => [.. text.Select(c => (byte)(c ^ mask))];
-            for (int mask = 0, at; mask < 256; mask++)
-                while ((at = raw.AsSpan().IndexOf(Masked("{Crew.Low}", mask))) >= 0) Masked("{Crew.Key}", mask).CopyTo(raw, at);
-            return ContentsCodec.Encode(raw, contents);
-        });
-        Assert.DoesNotContain("{Crew.Low}", Open(file).Layout.Formulas["Answer"].Text);
-        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(file, Data(rows: rows))).Text.Split('\n').Select(line => line.Contains(' ') ? line[..line.LastIndexOf(' ')] : "")));
+        foreach (var (row, key) in rows.Zip(keys)) row["Crew.Key"] = key;
+        var doc = Open(Parameter(New, new() { Name = "Top", Type = "Number" }).InsertRunningTotal(new("", "Rows", "Crew.Units", "Count")));
+        doc = Place(Formula(doc, type, formula), "Details", "UnitsField", "Crew.Units", null, 10000);
+        var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = 7 };
+        // The value, the key and the units on one line.
+        var lines = (await PrintAsync(Stored(doc, "{Crew.Low}", "{Crew.Key}"), Data(answers, rows))).Text.Split('\n').Zip(keys, (line, key) => line[..Math.Max(0, line.LastIndexOf(' '))] is var left && key != null ? left[..^key.Length] : left);
+        return string.Join(" | ", lines.Select(line => line.Trim()));
     }
+
+    // The formula engine has no Picture, and the editor refuses it. The report engine still ignores the case of the other text.
+    [Fact]
+    public async Task AFunctionThatOnlyTheReportEngineHasPrints()
+    {
+        var doc = Formula(New, "String", "If {Crew.Name} = {?One} Then {Crew.Key} & StrCmp ({Crew.Name}, \"x-xx\") Else {Crew.Name}");
+        var answers = new { One = "ADA", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" } };
+        Assert.Equal("K0A-da | Bea | ", Lines((await PrintAsync(Stored(doc, "StrCmp (", "Picture("), Data(answers, Rows(["Ada", "Bea", null])))).Text));
+    }
+
+    // A file with another text of the same length in its formulas. Each record has a mask of its own over its bytes.
+    private static byte[] Stored(ReportDocument doc, string from, string to) => NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", contents =>
+    {
+        byte[] raw = ContentsCodec.Decode(contents);
+        byte[] Masked(string text, int mask) => [.. text.Select(c => (byte)(c ^ mask))];
+        for (int mask = 0, at; mask < 256; mask++)
+            while ((at = raw.AsSpan().IndexOf(Masked(from, mask))) >= 0) Masked(to, mask).CopyTo(raw, at);
+        return ContentsCodec.Encode(raw, contents);
+    });
 
     private static ReportDocument Headed => Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
 

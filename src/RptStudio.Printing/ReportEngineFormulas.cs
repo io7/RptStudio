@@ -155,7 +155,7 @@ internal static partial class ReportEngineFormulas
     {
         "Abs", "Asc", "AscW", "Ceiling", "Fix", "Floor", "Int", "Remainder", "Round", "Sgn", "Truncate",
         "CBool", "CCur", "CDbl", "CInt", "CLng", "CStr", "ToNumber", "ToText", "ToWords", "Val",
-        "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
+        "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "Picture", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
         "Space", "StrCmp", "StrReverse", "Trim", "TrimLeft", "TrimRight", "UCase", "UpperCase",
         "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateTime", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
         "Month", "MonthName", "Second", "Time", "TimeSerial", "TimeValue", "WeekDay", "WeekdayName", "Year",
@@ -264,8 +264,8 @@ internal static partial class ReportEngineFormulas
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex WholeCompared();
 
-    // The converter reads no $5 and no list after Like.
-    [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The converter reads no $5 and no list after Like. The report engine cannot add two characters.
+    [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]|\bchrw?\s*\([^()]*\)\s*\+\s*chrw?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Literal();
 
     [GeneratedRegex(@"\b(?:if|select)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
