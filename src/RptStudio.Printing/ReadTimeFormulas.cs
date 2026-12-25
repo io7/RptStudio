@@ -81,8 +81,8 @@ internal sealed class ReadTimeFormulas
             var calculated = new Field("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
             // The print has chosen its engine by now, and both must read the same records. The read pass does not know an answer on a record, a part
             // that an optional answer switches off, or a column by a part of its name. There it tests the text that the author wrote.
-            bool known = !tables.Any(t => t.Columns.Cast<DataColumn>().Any(c => c.ColumnName.StartsWith('?'))) && calculated.Check.References.All(r =>
-                r.Name.StartsWith('?') ? layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional != true : r.Name.Contains('.'));
+            bool known = calculated.Check.References.All(r => !r.Name.StartsWith('?') ? r.Name.Contains('.')
+                : layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional != true && !tables.Any(t => t.Columns.Contains(r.Name)));
             if (known && PrintScripts.CalculatesSelection(report) || ConvertedSelection.Lost(orderModel, ReportEngineFormulas.Write(filter!, layout.Inputs, dates: false)))
             {
                 selection = calculated;
