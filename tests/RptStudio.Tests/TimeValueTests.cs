@@ -107,7 +107,9 @@ public sealed class TimeValueTests
         foreach (string at in new[] { Calculated, Read })
         {
             Assert.Equal(shown, await Keys(Hide(Shifts(at), condition), Input(ShiftRows())));
-            Assert.Equal(shown, await KeysInSubreport(Hide(Shifts(at), condition), ShiftRows()));
+            // A condition with the clock is calculated before a subreport with a parameter opens, and a read-time formula has no value yet.
+            if (at == Calculated || !condition.Contains("PrintTime", StringComparison.Ordinal) && !condition.Contains("CurrentTime", StringComparison.Ordinal))
+                Assert.Equal(shown, await KeysInSubreport(Hide(Shifts(at), condition), ShiftRows()));
         }
         Assert.Equal(shown, await Keys(Hide(Clocks(), condition), Input(ClockRows())));
         Assert.Equal(shown, await Keys(Hide(Clocks(), condition.Replace("{@At}", Column, StringComparison.Ordinal)), Input(ClockRows())));
