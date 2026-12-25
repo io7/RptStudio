@@ -1,0 +1,214 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+// The report engine's converter reads Crystal syntax. The print restates a formula in Basic syntax for it.
+public sealed class BasicFormulaPrintTests
+{
+    private static readonly Lazy<ReportDocument> Plain = new(() =>
+    {
+        var doc = Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number), new("note", TableColumnType.Text)]));
+        return Place(Parameter(doc, new() { Name = "Limit", Type = "Number" }), "Details", "City", "sales.city", null, 0);
+    });
+
+    private static readonly (string City, int? Amount, string? Note)[] Sales = [("Oslo", 10, "x"), ("Bergen", 200, null), ("Rome", 40, "it's")];
+
+    private static ReportDocument Write(ReportDocument doc, string name, string type, string text, string syntax = "Basic") => Open(doc.SetScript(new("", name, syntax, type, text)));
+
+    private static ReportDocument Shown(string type, string text, string section = "Details", string syntax = "Basic", ReportDocument? doc = null) =>
+        Place(Write(doc ?? Plain.Value, "F", type, text, syntax), section, "FField", "@F", "Formula", 5000);
+
+    private static ReportDocument Inside(ReportDocument child)
+    {
+        var main = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+        return Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+    }
+
+    private static async Task<string> Print(ReportDocument doc, (string City, int? Amount, string? Note)[]? sales = null, string? warning = null)
+    {
+        var rows = (sales ?? Sales).Select(r => new Dictionary<string, object?> { ["sales.city"] = r.City, ["sales.amount"] = r.Amount, ["sales.note"] = r.Note }).ToArray();
+        var answers = new { Limit = 20 };
+        object data = doc.Layout.Subreports.Count == 0 ? new { rows, parameters = answers }
+            : new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 7 } }, subreports = new { Lines = rows }, subreportParameters = new { Lines = answers } };
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+        if (warning == null) Assert.Empty(print.Warnings);
+        else Assert.Contains(warning, Assert.Single(print.Warnings), StringComparison.Ordinal);
+        return Regex.Replace(PrintedReport.ReadPage(print.Pdf, 1).Text, @"\s+", " ").Trim();
+    }
+
+    [Theory]
+    // " _" joins two lines: in an assignment, before and after an operator, in a call and in an If.
+    [InlineData("Number", "formula = _\n {sales.amount} + 1", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "formula = {sales.amount} _\n + 1", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "formula = {sales.amount} + _\n 1 + _  \n 2", "13.00", "203.00", "43.00")]
+    [InlineData("Number", "formula = Round({sales.amount} / 4, _\n 0)", "3.00", "50.00", "10.00")]
+    [InlineData("String", "If {sales.amount} > 20 _\n And {sales.amount} < 100 Then\n formula = \"mid\"\nElse\n formula = _\n \"other\"\nEnd If", "other", "other", "mid")]
+    [InlineData("String", "If {sales.amount} > 20 Then _\n formula = \"big\" _\n Else formula = \"small\"", "small", "big", "big")]
+    [InlineData("String", "If {sales.city} = \"oslo\" _\n Then formula = \"A\" Else formula = \"B\"", "A", "B", "B")]
+    [InlineData("Number", "formula = 100 * {sales.amount} _\n / Sum({sales.amount})", "4.00", "80.00", "16.00")]
+    // A quoted text and the comment before a join are no part of it. A comment goes on after a join.
+    [InlineData("String", "formula = \"a_\" & \"b _\" & _\n {sales.city}", "a_b _Oslo", "a_b _Bergen", "a_b _Rome")]
+    [InlineData("Number", "formula = {sales.amount} ' more _\n formula = 5\n", "10.00", "200.00", "40.00")]
+    // When to evaluate, on a line of its own and before a colon.
+    [InlineData("Number", "WhilePrintingRecords\nformula = {sales.amount} + 1", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "whileprintingrecords : formula = {sales.amount} + 1", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "WhileReadingRecords\nformula = {sales.amount} + 1", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "WhileReadingRecords : formula = {sales.amount} + 1", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "BeforeReadingRecords\nformula = 1 + 2", "3.00", "3.00", "3.00")]
+    [InlineData("Number", "BeforeReadingRecords : formula = 1 + 2", "3.00", "3.00", "3.00")]
+    [InlineData("String", "WhilePrintingRecords\nIf {sales.amount} > 20 Then\n formula = \"big\"\nElse\n formula = \"small\"\nEnd If", "small", "big", "big")]
+    [InlineData("Number", "WhilePrintingRecords ' now\nformula = 100 * {sales.amount} / Sum({sales.amount})", "4.00", "80.00", "16.00")]
+    [InlineData("Number", "WhilePrintingRecords\nIf {sales.amount} > 100 Then\n formula = 3\nElseIf {sales.amount} > 20 Then\n formula = 2\nElse\n formula = 1\nEnd If", "1.00", "3.00", "2.00")]
+    // Comments.
+    [InlineData("String", "formula = \"a\" ' remark", "a", "a", "a")]
+    [InlineData("Number", "formula = {sales.amount} ' it's \"one\"", "10.00", "200.00", "40.00")]
+    [InlineData("Number", "Rem a \"remark\nformula = {sales.amount} + 1\nRem {sales.nothing}", "11.00", "201.00", "41.00")]
+    [InlineData("Number", "formula = {sales.amount} + 1 : Rem a remark", "11.00", "201.00", "41.00")]
+    [InlineData("String", "formula = \"it's \" & {sales.city} ' isn't it", "it's Oslo", "it's Bergen", "it's Rome")]
+    [InlineData("String", "formula = \"say \"\"hi\"\"\" & \" 'n Rem\" ' remark", "say \"hi\" 'n Rem", "say \"hi\" 'n Rem", "say \"hi\" 'n Rem")]
+    [InlineData("String", "If {sales.amount} > 20 Then ' big ones\n formula = \"big\" ' yes\nElse ' the rest\n formula = \"small\"\nEnd If ' done", "small", "big", "big")]
+    [InlineData("String", "formula = \"http://x\" & {sales.city}", "http://xOslo", "http://xBergen", "http://xRome")]
+    // Statements that the converter does not follow itself.
+    [InlineData("String", "formula = \"small\"\nIf {sales.amount} > 20 Then formula = \"big\"", "small", "big", "big")]
+    [InlineData("String", "If {sales.amount} > 20 Then\n If {sales.amount} > 100 Then\n  formula = \"huge\"\n Else\n  formula = \"big\"\n End If\nElse\n formula = \"small\"\nEnd If", "small", "huge", "big")]
+    [InlineData("Number", "If {sales.amount} > 20 Then formula = 1 : formula = formula + 1 Else formula = 5", "5.00", "2.00", "2.00")]
+    [InlineData("Number", "If {sales.amount} > 20 Then\nElse\n formula = 4\nEnd If", "4.00", "0.00", "0.00")]
+    [InlineData("Number", "If {sales.amount} > 20 Then If {sales.amount} > 100 Then formula = 3 Else formula = 2", "0.00", "3.00", "2.00")]
+    [InlineData("Number", "Select Case Sum({sales.amount})\nCase Is > 1000, 7\n formula = 1\nCase 100 To 300\n formula = 2\nCase Else\n formula = 3\nEnd Select", "2.00", "2.00", "2.00")]
+    [InlineData("Number", "WhilePrintingRecords\nSelect Case {sales.city}\nCase \"Oslo\", \"Rome\"\n formula = 1\nCase Else\n formula = 2\nEnd Select", "1.00", "2.00", "1.00")]
+    [InlineData("String", "WhilePrintingRecords\nformula = Array(\"a\", \"b\", \"c\")(2) & {sales.city}(1 To 2)", "bOs", "bBe", "bRo")]
+    // Variables.
+    [InlineData("String", "Dim s As String ' a text\ns = {sales.city} & _\n \"!\"\nIf {sales.amount} > 20 Then s = s & \"b\"\nformula = s", "Oslo!", "Bergen!b", "Rome!b")]
+    [InlineData("Number", "Dim x As Number : x = 3 : formula = x + 1", "4.00", "4.00", "4.00")]
+    [InlineData("Number", "WhilePrintingRecords ' counts\nShared n As Number\nn = n + _\n 1\nformula = n", "1.00", "2.00", "3.00")]
+    public async Task AFormulaPrintsItsValue(string type, string text, string oslo, string bergen, string rome)
+    {
+        string expected = $"Oslo {oslo} Bergen {bergen} Rome {rome}";
+        foreach (string written in new[] { text, text.Replace("\n", "\r\n") })
+        {
+            Assert.Null(FormulaEngine.CheckFormulas([new(written, true)], Plain.Value.Layout.Inputs?.Types)[0].Error);
+            Assert.Equal(expected, await Print(Shown(type, written)));
+        }
+        Assert.Equal(expected, await Print(Inside(Shown(type, text))));
+    }
+
+    // Both syntaxes give the default of the type for an If without an Else.
+    [Theory]
+    [InlineData("Number", "7", "0.00", "7.00")]
+    [InlineData("Boolean", "True", "False", "True")]
+    [InlineData("String", "\"x\"", "", "x")]
+    [InlineData("Number", "Sum({sales.amount})", "0.00", "250.00")]
+    [InlineData("Currency", "CCur(5)", "Rs0.00", "Rs5.00")]
+    public async Task AnIfWithoutAnElseHasTheDefaultOfItsType(string type, string value, string without, string with)
+    {
+        string expected = $"Oslo {without} Bergen {with} Rome {with}".Replace("  ", " ");
+        Assert.Equal(expected, await Print(Shown(type, $"If {{sales.amount}} > 20 Then\n formula = {value}\nEnd If")));
+        Assert.Equal(expected, await Print(Shown(type, $"If {{sales.amount}} > 20 Then {value}", syntax: "Crystal")));
+    }
+
+    [Theory]
+    [InlineData("If IsNull({sales.note}) Then\n formula = \"none\"\nElse\n formula = {sales.note}\nEnd If", "x", "none", "it's")]
+    [InlineData("WhilePrintingRecords\nIf IsNull({sales.note}) Then formula = \"none\" Else formula = {sales.note}", "x", "none", "it's")]
+    [InlineData("formula = \"none\" ' at first\nIf Not IsNull({sales.note}) Then formula = {sales.note}", "x", "none", "it's")]
+    // The first line meets the null, and that ends the formula.
+    [InlineData("formula = {sales.note}\nIf IsNull({sales.note}) Then formula = \"none\"", "x", "", "it's")]
+    [InlineData("formula = {sales.note}\nformula = \"all\"", "all", "", "all")]
+    public async Task ANullEndsTheFormulaThatReadsIt(string text, string oslo, string bergen, string rome) =>
+        Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}".Replace("  ", " "), await Print(Shown("String", text)));
+
+    // The report engine calculates with a null in a branch: -79,228,162,514,264,337,593,543,950,335 printed.
+    [Theory]
+    [InlineData("If {sales.city} > \"A\" Then formula = -{sales.amount} Else formula = Sum({sales.amount})", "-10.00", "-200.00")]
+    [InlineData("WhilePrintingRecords\nIf IsNull({sales.note}) Then\n formula = 1\nElse\n formula = {sales.amount} + 1\nEnd If", "11.00", "1.00")]
+    [InlineData("WhilePrintingRecords\nformula = 1\nIf {sales.city} > \"A\" Then formula = {sales.amount} + 1", "11.00", "201.00")]
+    public async Task ANullAmountInABranchPrintsNoNumber(string text, string oslo, string bergen) =>
+        Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome", await Print(Shown("Number", text), [("Oslo", 10, "x"), ("Bergen", 200, null), ("Rome", null, "y")]));
+
+    [Fact]
+    public async Task AnotherFormulaReadsTheValue()
+    {
+        var doc = Write(Plain.Value, "G", "Number", "WhilePrintingRecords ' late\nformula = {sales.amount} + _\n 1");
+        Assert.Equal("Oslo 12.00 Bergen 202.00 Rome 42.00", await Print(Shown("Number", "formula = {@G} + 1", doc: doc)));
+        Assert.Equal("Oslo 12.00 Bergen 202.00 Rome 42.00", await Print(Shown("Number", "{@G} + 1", syntax: "Crystal", doc: doc)));
+        // EvaluateAfter wants the other formula in the report.
+        doc = Place(doc, "Details", "GField", "@G", "Formula", 3000);
+        Assert.Equal("Oslo 11.00 10.00 Bergen 201.00 200.00 Rome 41.00 40.00", await Print(Shown("Number", "EvaluateAfter({@G})\nformula = {sales.amount}", doc: doc)));
+        Assert.Equal("Oslo 11.00 10.00 Bergen 201.00 200.00 Rome 41.00 40.00", await Print(Shown("Number", "EvaluateAfter({@G}) : formula = {sales.amount}", doc: doc)));
+    }
+
+    private const string Part = "If {sales.amount} > _\n 20 Then ' it's big\n formula = 2\nElse\n formula = 1\nEnd If";
+
+    [Fact]
+    public async Task ASelectionReadsTheValue()
+    {
+        Assert.Equal("Bergen 2.00 Rome 2.00", await Print(Select(Shown("Number", Part), "{@F} = 2")));
+        Assert.Equal("Bergen 2.00 Rome 2.00", await Print(Inside(Select(Shown("Number", Part), "{@F} = 2"))));
+    }
+
+    // This file stores its selection as a formula field, so it can have Basic syntax.
+    [Theory]
+    [InlineData("formula = {CReport_Models_Customer.CustomerName} = _\n \"Aker\" ' it's the first")]
+    [InlineData("Rem the first\nIf {CReport_Models_Customer.CustomerName} = \"Aker\" Then\n formula = True\nElse\n formula = False\nEnd If")]
+    [InlineData("formula = False : If {CReport_Models_Customer.CustomerID} < 2 Then formula = True")]
+    public async Task ASelectionInBasicSyntaxFindsItsRecords(string text)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));
+        var stored = doc.Layout.Scripts.Single(s => s is { Name: "Record Selection", Kind: "Formula field" });
+        var file = doc.SetScript(new("", stored.Name, "Basic", "Boolean", text) { Kind = stored.Kind, Ordinal = stored.Ordinal });
+        var rows = JsonSerializer.SerializeToElement(new[] { "Aker", "Beech" }.Select((name, i) => new { CustomerID = i + 1, CustomerName = name, CustomerCity = "City" + i }));
+        var edits = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":null,"upper":"Aster & Wheel"}}""");
+        string page = PrintedReport.ReadPage((await PrintedReport.RenderAsync(file, rows, edits)).Pdf, 1).Text;
+        Assert.Contains("City0", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("City1", page, StringComparison.Ordinal);
+    }
+
+    // The formula engine evaluates a condition for each record. It has no total and no page.
+    [Theory]
+    [InlineData("formula = {sales.amount} > _\n 20 ' big", "Oslo")]
+    [InlineData("If Sum({sales.amount}) > 20 Then ' always\n formula = {sales.amount} > 20\nElse\n formula = True\nEnd If", "Oslo")]
+    [InlineData("WhilePrintingRecords\nformula = {sales.amount} > 20 And _\n Sum({sales.amount}) > 1", "Oslo")]
+    [InlineData("Rem not the first\nformula = RecordNumber > 1", "Oslo")]
+    [InlineData("formula = PageNumber > 1 ' later", "Oslo Bergen Rome")]
+    [InlineData("formula = {@Total} > 1000", "Oslo Bergen Rome")]
+    [InlineData("formula = {@Total} > 100", "")]
+    public async Task ASectionConditionHidesItsRecords(string text, string shown)
+    {
+        var doc = Write(Plain.Value, "Total", "Number", "formula = Sum({sales.amount}) ' all");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", Formula: text, Syntax: "Basic")])));
+        Assert.Equal(shown, await Print(doc));
+    }
+
+    [Theory]
+    [InlineData("formula = {sales.amount} > _\n 20 ' big", "Oslo")]
+    [InlineData("Rem not the first\nformula = RecordNumber > 1", "Oslo")]
+    public async Task AnObjectConditionHidesItsField(string text, string shown)
+    {
+        int format = Plain.Value.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "City").FormatIndex!.Value;
+        Assert.Equal(shown, await Print(Open(Plain.Value.SetObjectFormat(new(new("", format), [new("Suppress", Formula: text, Syntax: "Basic")])))));
+    }
+
+    [Fact]
+    public async Task ARunningTotalAndASummaryAddTheValue()
+    {
+        var doc = Open(Shown("Number", Part).InsertRunningTotal(new("", "Run", "@F", "Sum") { Evaluate = new() { Formula = "formula = {sales.amount} > _\n 10 ' more", Syntax = "Basic" } }));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "RunField", new(8000, 0, 1500, 240)) { Binding = "#Run", BindingKind = "Running total" }));
+        Assert.Equal("Oslo 1.00 Bergen 2.00 2.00 Rome 2.00 4.00", await Print(doc));
+        Assert.Equal("Oslo 1.00 Bergen 2.00 Rome 2.00 5.00", await Print(Place(Write(Shown("Number", Part), "All", "Number", "formula = Sum({@F}) ' all"), "Report footer", "AllField", "@All", "Formula", 5000)));
+    }
+
+    [Fact]
+    public async Task AGroupTakesTheValue()
+    {
+        // The editor offers a number group for a formula of numbers. Its text can change afterwards.
+        var doc = Write(Plain.Value, "Part", "Number", "{sales.amount}", "Crystal");
+        doc = Open(doc.InsertGroup(new("", "@Part", "Ascending", "sales.amount")));
+        doc = Open(doc.SetScript(new("", "Part", "Basic", "Number", Part) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Part").Ordinal }));
+        Assert.Equal("1 Oslo 10.00 2 Bergen Rome 240.00", await Print(doc));
+        Assert.Equal("1 Oslo 10.00 2 Bergen Rome 240.00", await Print(Inside(doc)));
+    }
+}

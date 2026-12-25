@@ -725,7 +725,10 @@ internal static class PrintConditionalFormats
                 ruleSites.Add(key, (section, layoutSection.Name, rule));
                 // The converter already prints ordinary Crystal suppression. Evaluate it for
                 // native diagnostics without replacing a summary or page-dependent expression.
-                if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls &&
+                // It gets such an expression of a Basic condition in Crystal syntax (PrintScripts).
+                if (rule.Property == "SectionSuppress" && !source.DefaultValuesForNulls &&
+                    (!source.Basic || !layout.BasicConditions.Contains(section.SuppressFormula ?? "") &&
+                        PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).Any(PrintScripts.NeedsPrintContext)) &&
                     !groupInputs.ContainsKey(key) && !PrintScripts.UsesReportClock(source, layout))
                     rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));

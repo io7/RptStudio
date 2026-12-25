@@ -1,0 +1,375 @@
+using System.Text;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// The converter reads Crystal syntax. Of Basic it knows one assignment to Formula or one level of If, and it does not
+// know a comment, a joined line or a colon from the rest of the text. A comment after a text printed "Unterminated
+// string!", a joined line or WhilePrintingRecords an empty field, and an If inside another one the word False.
+//
+// So this is the one place that reads Basic for the converter. The print definition gets the Crystal expression with the
+// same value. A formula with variables, which the converter restates by its own rules, gets one statement on each line.
+// The formula engine reads Basic itself, so the layout keeps the author's text.
+internal static class BasicFormulas
+{
+    // Each If that keeps the value so far repeats it.
+    private const int LongestExpression = 64 * 1024;
+
+    private sealed class Unread : Exception;
+
+    // Spaced: a space or a joined line stands before it.
+    private readonly record struct Token(string Text, bool Spaced)
+    {
+        internal bool Is(string word) => Text.Equals(word, StringComparison.OrdinalIgnoreCase);
+        internal bool EndsLine => Text == "\n";
+        internal bool EndsStatement => Text is "\n" or ":";
+        // What a bracket after it takes an element of. After a name, the bracket has arguments.
+        internal bool HasElements => Text[0] is '"' or '{' or ')';
+    }
+
+    private abstract record Statement;
+    private sealed record EvaluationTime(List<Token> Text) : Statement;
+    private sealed record Result(List<Token> Value) : Statement;
+    private sealed record Choice(List<Token> Test, List<Statement> Then, List<Statement> Else) : Statement;
+    // A declaration, a loop or an assignment to a variable.
+    private sealed record Step(List<Token> Text) : Statement;
+
+    /// <summary>The formula as the converter reads it: in Crystal syntax, unless it has variables of its own. The type is that of
+    /// the script, such as Number.</summary>
+    internal static ReportFormula ForConverter(ReportFormula formula, string? type = null)
+    {
+        if (!formula.Basic) return formula;
+        try
+        {
+            var steps = new Reader(Tokens(FormulaCalls.WithoutComments(formula.Text, basic: true))).Formula();
+            return HasVariables(steps) ? formula with { Text = Lines(steps) } : formula with { Text = Expression(steps, type), Basic = false };
+        }
+        // Text that is no valid Basic, or too long an expression.
+        catch (Unread) { return formula; }
+    }
+
+    private static bool HasVariables(List<Statement> steps) => steps.Any(step => step is Step || step is Choice choice && (HasVariables(choice.Then) || HasVariables(choice.Else)));
+
+    private static List<Token> Tokens(string text)
+    {
+        var tokens = new List<Token>();
+        bool spaced = false;
+        for (int i = 0, end; i < text.Length; i = end)
+        {
+            char c = text[i];
+            end = i + 1;
+            if (c is '\r' or '\n')
+            {
+                tokens.Add(new("\n", false));
+                spaced = false;
+                continue;
+            }
+            if (char.IsWhiteSpace(c)) { spaced = true; continue; }
+            if (c == '"')
+                while (true)
+                {
+                    end = text.IndexOf('"', end) + 1;
+                    if (end == 0) throw new Unread();
+                    if (end == text.Length || text[end] != '"') break;
+                    end++;
+                }
+            else if (c == '{') end = text.IndexOf('}', i) is > 0 and var close ? close + 1 : throw new Unread();
+            // The colon of a time is inside the literal.
+            else if (c == '#') end = text.IndexOf('#', end) is > 0 and var close ? close + 1 : throw new Unread();
+            else if (IsName(c))
+                while (end < text.Length && IsName(text[end])) end++;
+            else if (c == ';') throw new Unread();
+            if (text.AsSpan(i, end - i).ContainsAny('\r', '\n')) throw new Unread();
+            tokens.Add(new(text[i..end], spaced));
+            spaced = false;
+        }
+        return tokens;
+
+        static bool IsName(char c) => char.IsLetterOrDigit(c) || c == '_';
+    }
+
+    private sealed class Reader(List<Token> tokens)
+    {
+        private int at;
+
+        private bool AtEnd => at == tokens.Count;
+        private bool At(string word) => !AtEnd && tokens[at].Is(word);
+
+        private bool Take(string word)
+        {
+            if (!At(word)) return false;
+            at++;
+            return true;
+        }
+
+        private void Need(string word)
+        {
+            if (!Take(word)) throw new Unread();
+        }
+
+        internal List<Statement> Formula()
+        {
+            var steps = Block(oneLine: false);
+            return AtEnd ? steps : throw new Unread();
+        }
+
+        // The statements up to one of the words, which the caller takes. A branch on the line of its If ends with that line.
+        private List<Statement> Block(bool oneLine, params string[] ends)
+        {
+            var steps = new List<Statement>();
+            while (true)
+            {
+                while (!AtEnd && (oneLine ? tokens[at].Text == ":" : tokens[at].EndsStatement)) at++;
+                if (AtEnd || oneLine && tokens[at].EndsLine || ends.Any(At)) return steps;
+                Next(steps);
+                if (!AtEnd && !tokens[at].EndsStatement && !(oneLine && At("Else"))) throw new Unread();
+            }
+        }
+
+        private void Next(List<Statement> steps)
+        {
+            if (At("WhilePrintingRecords") || At("WhileReadingRecords") || At("BeforeReadingRecords") || At("EvaluateAfter")) steps.Add(new EvaluationTime(Rest()));
+            else if (Take("If")) steps.Add(If(block: false));
+            else if (Take("Select")) steps.AddRange(Select());
+            else if (At("Formula") && at + 1 < tokens.Count && tokens[at + 1].Text == "=")
+            {
+                at += 2;
+                steps.Add(new Result(Rest()));
+            }
+            else if (At("Else") || At("ElseIf") || At("End") || At("Case")) throw new Unread();
+            else steps.Add(new Step(Rest()));
+        }
+
+        // The rest of a statement. These words cannot be in one.
+        private List<Token> Rest()
+        {
+            int from = at;
+            while (!AtEnd && !tokens[at].EndsStatement && !At("Then") && !At("Else")) at++;
+            return at > from ? tokens[from..at] : throw new Unread();
+        }
+
+        // After the word If. An ElseIf has its statements up to the next branch, also when they start on its line.
+        private Choice If(bool block)
+        {
+            var test = Rest();
+            Need("Then");
+            if (!block && !AtEnd && !tokens[at].EndsLine)
+            {
+                var then = Block(oneLine: true, "Else");
+                return new(test, then, Take("Else") ? Block(oneLine: true, "Else") : []);
+            }
+            var steps = Block(oneLine: false, "ElseIf", "Else", "End");
+            if (Take("ElseIf")) return new(test, steps, [If(block: true)]);
+            bool other = Take("Else");
+            if (other && Take("If")) return new(test, steps, [If(block: true)]);
+            var rest = other ? Block(oneLine: false, "End") : [];
+            Need("End");
+            Need("If");
+            return new(test, steps, rest);
+        }
+
+        // After the word Select. Each case becomes an If on the subject, as the formula engine reads it.
+        private List<Statement> Select()
+        {
+            Need("Case");
+            var subject = Rest();
+            if (subject.Count > 1) subject = [new("(", true), .. subject, new(")", false)];
+            var cases = new List<(List<Token> Test, List<Statement> Steps)>();
+            List<Statement> rest = [];
+            while (true)
+            {
+                while (!AtEnd && tokens[at].EndsStatement) at++;
+                if (!Take("Case")) break;
+                bool other = Take("Else");
+                var test = other ? [] : Test(subject, Rest());
+                var steps = Block(oneLine: false, "Case", "End");
+                if (!other) { cases.Add((test, steps)); continue; }
+                rest = steps;
+                break;
+            }
+            Need("End");
+            Need("Select");
+            for (int i = cases.Count - 1; i >= 0; i--) rest = [new Choice(cases[i].Test, cases[i].Steps, rest)];
+            return rest;
+        }
+
+        // "Is > 5", "1 To 5" and "7", with commas between them.
+        private static List<Token> Test(List<Token> subject, List<Token> values)
+        {
+            var test = new List<Token>();
+            for (int from = 0, i = 0, depth = 0; i <= values.Count; i++)
+            {
+                if (i < values.Count)
+                {
+                    if (values[i].Text == "(") depth++;
+                    else if (values[i].Text == ")") depth--;
+                    if (depth > 0 || values[i].Text != ",") continue;
+                }
+                var value = values[from..i];
+                from = i + 1;
+                if (value.Count == 0) throw new Unread();
+                if (test.Count > 0) test.Add(new("Or", true));
+                test.AddRange(subject);
+                if (value[0].Is("Is")) value.RemoveAt(0);
+                else test.Add(new(value.Any(t => t.Is("To") || t.Is("_To") || t.Is("To_") || t.Is("_To_")) ? "In" : "=", true));
+                if (value.Count == 0) throw new Unread();
+                test.Add(value[0] with { Spaced = true });
+                test.AddRange(value.Skip(1));
+            }
+            return test;
+        }
+    }
+
+    private static string Write(List<Token> tokens, Func<Token, int, string>? change = null)
+    {
+        var text = new StringBuilder();
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Spaced && i > 0) text.Append(' ');
+            text.Append(change == null ? tokens[i].Text : change(tokens[i], i));
+        }
+        return text.ToString();
+    }
+
+    private static string Lines(List<Statement> steps)
+    {
+        var text = new StringBuilder();
+        Add(steps);
+        return text.ToString();
+
+        void Add(List<Statement> block)
+        {
+            foreach (var step in block)
+                switch (step)
+                {
+                    case EvaluationTime time: text.Append(Write(time.Text)).Append('\n'); break;
+                    case Step other: text.Append(Write(other.Text)).Append('\n'); break;
+                    case Result result: text.Append("Formula = ").Append(Write(result.Value)).Append('\n'); break;
+                    case Choice choice:
+                        text.Append("If ").Append(Write(choice.Test)).Append(" Then\n");
+                        Add(choice.Then);
+                        if (choice.Else.Count > 0)
+                        {
+                            text.Append("Else\n");
+                            Add(choice.Else);
+                        }
+                        text.Append("End If\n");
+                        break;
+                }
+        }
+    }
+
+    // The value that the last assignment to Formula leaves.
+    private static string Expression(List<Statement> steps, string? type)
+    {
+        // What Formula has before that, as an If without an Else. The converter finds the default itself where the branch is no
+        // other If. A date has none.
+        string? unset = type switch { "Number" => "0", "Currency" => "CCur(0)", "Boolean" => "False", "String" => "\"\"", _ => null };
+        var times = new StringBuilder();
+        var asked = Tests(steps).SelectMany(AskedForNull).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A null field ends the formula, also where a later statement gives another value. The report engine calculates with
+        // it in a branch of an If and printed -79,228,162,514,264,337,593,543,950,335. A statement of its own reads a field
+        // first, unless the formula asks whether it is null.
+        var read = new List<string>();
+        var last = new List<string>();
+        string value = Value(steps, null, inBranch: false) ?? "";
+        if (value.Length == 0) return "";
+        string first = string.Concat(read.Except(last, StringComparer.OrdinalIgnoreCase).Select(field => field + "; "));
+        return times + (first.Length == 0 ? value : "(" + first + value + ")");
+
+        string? Value(List<Statement> block, string? value, bool inBranch)
+        {
+            foreach (var step in block)
+            {
+                if (!inBranch) last.Clear();
+                switch (step)
+                {
+                    case EvaluationTime time when !inBranch: times.Append(Write(time.Text)).Append("; "); break;
+                    case Result result:
+                        Read(result.Value, inBranch);
+                        value = InCrystal(result.Value, value);
+                        break;
+                    case Choice choice:
+                        Read(choice.Test, inBranch);
+                        string test = InCrystal(choice.Test, value);
+                        value = (Value(choice.Then, value, inBranch: true), Value(choice.Else, value, inBranch: true)) switch
+                        {
+                            (null, null) => null,
+                            (null, { } other) => $"If Not ({test}) Then {Branch(other)}" + Unset(other),
+                            ({ } then, null) => $"If {test} Then {Branch(then)}" + Unset(then),
+                            ({ } then, { } other) => $"If {test} Then {Branch(then)} Else {other}"
+                        };
+                        break;
+                    default: throw new Unread();
+                }
+                if (value?.Length > LongestExpression) throw new Unread();
+            }
+            return value;
+        }
+
+        void Read(List<Token> tokens, bool inBranch)
+        {
+            var fields = Fields(tokens).Where(field => !inBranch || !asked.Contains(field)).ToArray();
+            read.AddRange(fields);
+            if (!inBranch) last.AddRange(fields);
+        }
+
+        // The Else after it belongs to the outer If.
+        static string Branch(string value) => IsIf(value) ? "(" + value + ")" : value;
+
+        string Unset(string branch) => unset != null && IsIf(branch) ? " Else " + unset : "";
+
+        static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
+    }
+
+    private static IEnumerable<List<Token>> Tests(List<Statement> steps) =>
+        steps.OfType<Choice>().SelectMany(choice => Tests(choice.Then).Concat(Tests(choice.Else)).Prepend(choice.Test));
+
+    private static IEnumerable<string> AskedForNull(List<Token> test) =>
+        test.Where((token, i) => token.Text[0] == '{' && i > 1 && test[i - 1].Text == "(" && test[i - 2].Is("IsNull")).Select(token => token.Text);
+
+    // The functions that read no value of this record, as the converter has them.
+    private static readonly HashSet<string> WithoutValue = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "IsNull", "HasValue", "PreviousIsNull", "NextIsNull", "Previous", "PreviousValue", "Next", "NextValue", "Sum", "Count", "DistinctCount", "Average",
+        "Maximum", "Minimum", "StdDev", "PopulationStdDev", "Variance", "PopulationVariance", "Median", "Mode", "NthLargest", "NthSmallest", "NthMostFrequent",
+        "PercentOfSum", "PercentOfCount", "PercentOfAverage", "PercentOfMaximum", "PercentOfMinimum", "PercentOfDistinctCount", "GroupName"
+    };
+
+    // The fields that an expression always reads. Crystal skips the right side of And and Or once the left side decides.
+    private static List<string> Fields(List<Token> tokens)
+    {
+        var fields = new List<string>();
+        int depth = 0, skipped = int.MaxValue;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            string text = tokens[i].Text;
+            if (text == "(") depth++;
+            else if (text == ")" && --depth < skipped) skipped = int.MaxValue;
+            else if (depth >= skipped) continue;
+            else if (tokens[i].Is("And") || tokens[i].Is("Or")) skipped = depth;
+            else if (WithoutValue.Contains(text) && i + 1 < tokens.Count && tokens[i + 1].Text == "(") skipped = depth + 1;
+            else if (text[0] == '{' && text[1] is not ('?' or '#')) fields.Add(text);
+        }
+        return fields;
+    }
+
+    // Crystal has square brackets around an element and around the values of a list: Array(1, 2) is [1, 2].
+    private static string InCrystal(List<Token> tokens, string? value)
+    {
+        var closing = new Stack<string>();
+        return Write(tokens, (token, i) =>
+        {
+            switch (token.Text)
+            {
+                case "(":
+                    bool square = i > 0 && (tokens[i - 1].HasElements || tokens[i - 1].Is("Array"));
+                    closing.Push(square ? "]" : ")");
+                    return square ? "[" : "(";
+                case ")": return closing.TryPop(out string? close) ? close : throw new Unread();
+            }
+            if (token.Is("Formula")) return value == null ? throw new Unread() : "(" + value + ")";
+            return token.Is("Array") && i + 1 < tokens.Count && tokens[i + 1].Text == "(" ? "" : token.Text;
+        });
+    }
+}

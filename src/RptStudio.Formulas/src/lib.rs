@@ -612,6 +612,60 @@ fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn is_result(name: &str) -> bool {
+    name.eq_ignore_ascii_case("formula")
+}
+
+// Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
+// Crystal syntax. Give it that value first where the statements can leave it unassigned.
+fn start_result(ast: &mut Node, lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>) {
+    let span = ast.span;
+    let NodeKind::Seq(parts) = &mut ast.kind else {
+        return;
+    };
+    let [body, result] = parts.as_slice() else {
+        return;
+    };
+    if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) || always_assigned(body) {
+        return;
+    }
+    let mut variables = HashMap::new();
+    script_result_type(body, lookup, &mut variables);
+    let value = match variables.get("formula") {
+        Some(ResultKind::Number) => NodeKind::Number("0".into()),
+        Some(ResultKind::Currency) => NodeKind::Call {
+            name: "CCur".into(),
+            args: vec![Node::new(NodeKind::Number("0".into()), span)],
+        },
+        Some(ResultKind::Boolean) => NodeKind::Bool(false),
+        Some(ResultKind::String) => NodeKind::Str(String::new()),
+        _ => NodeKind::Empty,
+    };
+    let start = NodeKind::Assign {
+        name: "formula".into(),
+        value: Box::new(Node::new(value, span)),
+    };
+    parts.insert(0, Node::new(start, span));
+}
+
+fn always_assigned(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Assign { name, .. } => is_result(name),
+        NodeKind::Seq(parts) => parts.iter().any(always_assigned),
+        NodeKind::If {
+            then,
+            elifs,
+            els: Some(other),
+            ..
+        } => {
+            always_assigned(then)
+                && elifs.iter().all(|(_, body)| always_assigned(body))
+                && always_assigned(other)
+        }
+        _ => false,
+    }
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
         saved
@@ -627,6 +681,9 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             result
         };
         let (mut ast, diagnostics, scopes, _) = parse_script(&formula.text, syntax(formula));
+        if formula.basic {
+            start_result(&mut ast, &lookup);
+        }
         let compiled = order_directives(&mut ast, row.globals.is_some()).and_then(|()| {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
@@ -1396,6 +1453,23 @@ mod array_tests {
     const DIMENSION: &str = "An array's dimension must be an integer between 1 and 1000.";
 
     // One rule on one empty record, as the record preview runs a formula.
+    #[test]
+    fn a_basic_result_without_a_value_has_the_default_of_its_type() {
+        for (value, expected) in [
+            ("7", json!(0.0)),
+            ("\"x\"", json!("")),
+            ("True", json!(false)),
+        ] {
+            let text = format!("If 1 > 2 Then\n formula = {value}\nEnd If");
+            assert_eq!(record(&text)["value"], expected, "{text}");
+            assert_eq!(record(&text)["error"], Json::Null, "{text}");
+        }
+        let text = "Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i";
+        assert_eq!(record(text)["value"], json!(0.0));
+        let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
+        assert_eq!(record(text)["value"], json!(2.0));
+    }
+
     fn record(text: &str) -> Json {
         let request = json!({
             "rows": [{}],

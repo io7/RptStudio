@@ -51,6 +51,7 @@ internal static partial class PrintLateSelections
     // The converter gives up on a number there, so a string is tried as one.
     private static bool Settled(ReportFormula formula)
     {
+        formula = BasicFormulas.ForConverter(formula);
         string expression = FormulaTranspiler.ToRdlExpression(new FormulaField
         {
             Name = "", Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal,
@@ -59,8 +60,7 @@ internal static partial class PrintLateSelections
         return expression != "=\"\"";
     }
 
-    // "As" can end a line that "_" continues.
-    [GeneratedRegex(@"(?i)\bAs\s+(?:_\s+)?String\b")]
+    [GeneratedRegex(@"(?i)\bAs\s+String\b")]
     private static partial Regex BasicString();
 
     [GeneratedRegex(@"(?i)\bStringVar\b")]
