@@ -285,10 +285,10 @@ public sealed class SubreportValueTests
         await Print(doc, "alone", own: new { Word = "Rome", Limit = 1 });
     }
 
-    private static ReportDocument Change(ReportDocument doc, string name, string text)
+    private static ReportDocument Change(ReportDocument doc, string name, string text, string type = "Number")
     {
         var script = doc.Layout.Scripts.Single(s => s.Kind == "Formula field" && s.Name == name);
-        return Open(doc.SetScript(new("", name, "Crystal", "Number", text) { Kind = script.Kind, Ordinal = script.Ordinal }));
+        return Open(doc.SetScript(new("", name, "Crystal", type, text) { Kind = script.Kind, Ordinal = script.Ordinal }));
     }
 
     // Crystal formats a band when it prints it, and it compares the link of a record before the rest of the selection.
@@ -390,6 +390,9 @@ public sealed class SubreportValueTests
         child = Groups(Child(("Rate", "Number", "{line.amount} + 0"), ("Part", "Number", "{?Limit} / {@Rate}")), "@Rate");
         child = Open(child.InsertControl(new("", Section(child, "Report footer"), "Text", "Caption", new(0, 0, 4000, 300), "Total {Sum of @Part}")));
         Assert.Contains("Total", Text(await PrintRows(child, [rated], own: new { Word = "Oslo", Limit = 10 })));
+        // The next record has no value of its own.
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [rated, Row("Rome", 0)], own: new { Word = "Oslo", Limit = 10 }));
+        Assert.Equal("Subreport Lines: @Part on row 2: Division by zero.", error.Message);
     }
 
     // The report engine writes 5 in the text, and the formula engine 5.00.
@@ -399,16 +402,21 @@ public sealed class SubreportValueTests
         var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5\" Then {line.city} Else \"none\"")), new() { Name = "Cut", Type = "Number" });
         child = Format(Select(child, "{@Key} = {?Word}"), "City", "FontColor", "If {line.amount} > {?Cut} Then crRed Else crBlue");
         Assert.Equal("Alpha Oslo* Beta Rome", Text(await PrintRows(child, [Row("Oslo", 5), Row("Oslo", 6), Row("Rome", 5)], linked: true)));
+        // A number can come through a formula too.
+        child = Open(child.SetScript(new("", "Five", "Crystal", "Number", "5")));
+        child = Change(child, "Key", "If ({@Five} & \"\") = \"5\" Then {line.city} Else \"none\"", "String");
+        Assert.Equal("Alpha Oslo* Beta Rome", Text(await PrintRows(child, [Row("Oslo", 5), Row("Rome", 5)], linked: true)));
     }
 
-    // The link is a formula. Each opening calculates the rules for the records of its own key.
+    // The formula engine takes the record of Oslo for one of Rome. The report engine selects, so only a record that it takes stops the print.
     [Fact]
-    public async Task ALinkOnAFormulaHasTheRightRecords()
+    public async Task ASelectionBesideALinkOnATextOfANumberStopsForItsOwnRecordsOnly()
     {
-        var child = Parameter(Child(("Key", "String", "Trim({line.city})")), new() { Name = "Cut", Type = "Number" });
-        child = Format(Select(child, "{@Key} = {?Word}"), "City", "FontColor", "If {line.amount} / ({?Cut} + 1) > 1 Then crRed Else crBlue");
-        // Oslo is over 2 with 10 and 5. Rome is over 16 with 40, and not with 3.
-        Assert.Equal("Alpha Oslo* Oslo* Beta Rome* Rome", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", 40), Row("Oslo", 5), Row("Rome", 3)], linked: true)));
+        var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5\" Then {line.city} Else \"Rome\"")), new() { Name = "Cut", Type = "Number" });
+        child = Select(child, "{@Key} = {?Word} And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
+        Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(child, [Row("Oslo", 5)], linked: true)));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [Row("Oslo", 5), Row("Rome", 5)], linked: true));
+        Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero.", error.Message);
     }
 
     // Many long texts are more than one request to the formula engine takes.
@@ -475,6 +483,20 @@ public sealed class SubreportValueTests
         Assert.Equal("RYR", Fills(print));
         Assert.Equal("Subreport Lines: Group footer 0 Section background color keeps its stored value for some records (If {line.amount} / ({?Limit} - 15) < -1 Then crRed Else crYellow): Division by zero.",
             Assert.Single(print.Warnings));
+    }
+
+    // The report engine compares with a date that has no answer, and it hides the band, as in a report on its own.
+    [Fact]
+    public async Task ASuppressionByADateWithoutAnAnswerStaysAsItWas()
+    {
+        var child = Parameter(Child(("Day", "Date", "Date(2026, 1, 1) + {line.amount}")), new() { Name = "Due", Type = "Date" });
+        var late = Band(child, "Details", "SectionSuppress", "{@Day} > {?Due}");
+        Assert.Equal("Alpha Beta", Text(await PrintRows(late, [Row("Oslo", 10)], linked: true)));
+        Assert.Equal("Alpha Beta", Text(await PrintRows(late, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(late, [Row("Oslo", 10), Row("Rome", 30)], own: new { Word = "Oslo", Limit = 1, Due = "2026-01-15" })));
+        // A rule that asks for an answer has its value.
+        var asks = Band(child, "Details", "SectionSuppress", "HasValue({?Due}) And {@Day} > {?Due}");
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(asks, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
     }
 
     // The group with the zero is left out after the records are read.
@@ -605,7 +627,11 @@ public sealed class SubreportValueTests
         child = Open(child.SetScript(new("", "Has", "Crystal", "String", "If HasValue({?Area}) Then \"yes\" Else \"no\"")));
         child = Select(Place(child, "Report footer", "HasField", "@Has", "Formula", 0), "If HasValue({?Area}) Then {line.amount} > 0 Else True");
         var main = Parameter(Table("main"), new() { Name = "Area", Type = "String" });
-        Assert.Equal("Alpha Oslo Rome no Beta Oslo Rome no", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", -1)], main: main, answers: new { Word = "Oslo", Limit = 1, Area = "Oslo" })));
+        var answers = new { Word = "Oslo", Limit = 1, Area = "Oslo" };
+        // A selection that needs the value cannot do without it.
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(Select(child, "{?Area} = {?Area} And {line.city} = \"Rome\""), [Row("Oslo", 10), Row("Rome", -1)], main: main, answers: answers));
+        Assert.Equal("The record selection for 'First' needs 'Area'. Add a parent link or supply 'Area' for 'First' in subreportParameters.", error.Message);
+        Assert.Equal("Alpha Oslo Rome no Beta Oslo Rome no", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", -1)], main: main, answers: answers)));
     }
 
     // The report engine converts the value of a link. It writes a failure in its log and ends the print there. The editor makes no such link.
@@ -639,6 +665,17 @@ public sealed class SubreportValueTests
         var answers = new { Word = "Oslo", Limit = 1, Area = answer };
         Assert.Equal("Alpha Oslo in* Beta Oslo in*", Text(await PrintRows(child, [Row("Oslo", 10)], main: main, answers: answers)));
         Assert.Equal("Oslo in*", Text(await Opened(child, [Row("Oslo", 10)], main, answers)));
+    }
+
+    // The group selection takes the date as it was, also after a read pass.
+    [Fact]
+    public async Task OneDateOfTheMainReportSelectsGroups()
+    {
+        var child = Child(("Day", "Date", "CDate(2026, 1, {line.amount})"), ("Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"));
+        child = Place(Parameter(child, new() { Name = "Area", Type = "Date", AllowMultipleValues = true }), "Details", "CountField", "@Count", "Formula", 4000);
+        child = Select(Groups(child, "line.city"), "Maximum({@Day}, {line.city}) = {?Area}", "Group selection");
+        var main = Parameter(Table("main"), new() { Name = "Area", Type = "Date" });
+        Assert.Equal("Alpha Oslo Oslo Beta Oslo Oslo", Text(await PrintRows(child, [Row("Oslo", 15), Row("Rome", 16)], main: main, answers: new { Word = "Oslo", Limit = 1, Area = "2026-01-15" })));
     }
 
     // The main report's parameter takes a list, and the subreport's one value. Nothing in the subreport may read that list.
@@ -737,6 +774,15 @@ public sealed class SubreportValueTests
         var print = await Print(Grid("If CurrentFieldValue / ({?Limit} - 15) > 1 Then crRed Else crBlue"), "linked");
         Assert.Equal("Subreport Lines: a cross-tab cell keeps its stored FontColor, because the formula \"If CurrentFieldValue / ({?Limit} - 15) > 1 Then crRed Else crBlue\" fails: Division by zero.",
             Assert.Single(print.Warnings));
+    }
+
+    // The table has a column for the answer of the second record, and the first record has none.
+    [Fact]
+    public async Task ACrossTabTakesTheAnswerOfTheMainReportBesideOneOfARecord()
+    {
+        var second = Row("Rome", 40);
+        second["?Limit"] = 1;
+        Assert.Equal(Text(await PrintRows(Grid("crRed"), [Row("Oslo", 10), Row("Rome", 40)])), Text(await PrintRows(Grid("If HasValue({?Limit}) Then crRed Else crBlue"), [Row("Oslo", 10), second])));
     }
 
     private static ReportDocument Grid(string color)

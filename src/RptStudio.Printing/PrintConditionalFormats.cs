@@ -1167,6 +1167,10 @@ internal static class PrintConditionalFormats
 
         // The report engine keeps the value of a suppression that the formula engine cannot give.
         var given = late.Where(r => rendererSuppression.Contains(r.Id)).ToDictionary(r => r.Id, _ => AddColumn("Boolean", false));
+        // The two engines compare with a parameter without an answer in different ways. The report engine decides, as in a report on its own.
+        var comparedParameters = late.Where(r => given.ContainsKey(r.Id)).ToDictionary(r => r.Id, r => Reached(r) is var reached &&
+            !writtenSuppression.Contains(r.Id) && !reached.Any(c => c.Identifiers.Contains("hasvalue", StringComparer.OrdinalIgnoreCase))
+                ? reached.SelectMany(c => c.References).Where(input => input.Name.StartsWith('?')).Select(input => input.Name[1..]).Distinct().ToArray() : []);
         // An error counts where the band of the rule prints. An object that prints there carries it, so the layout stays as it is.
         var lateErrors = new Dictionary<Section, string>();
         foreach (var section in failing.Select(key => ruleSites[key].Section).Distinct())
@@ -1207,7 +1211,6 @@ internal static class PrintConditionalFormats
                 row[column] = $"{subreport}{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
         }
         var decorated = new List<Action<DataRow>>();
-        var linkFormulas = new SubreportAnswers.LinkFormulas(layout, reading, printClock);
         var openedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, Dictionary<string, FormulaEngine.Answer> Results)>>();
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
@@ -1343,9 +1346,9 @@ internal static class PrintConditionalFormats
             var own = SubreportAnswers.Bind(report, asked, answers);
             if (!openedBefore.TryGetValue((origin, own.GetRawText()), out var values))
             {
-                var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers, name => linkFormulas.Values(origin, name, i => Inputs(table.Rows[i], origin.Rows[i], names, default)));
+                var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers);
                 values = [];
-                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(linked), i => Inputs(table.Rows[i], origin.Rows[i], names, own)))
+                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])), i => Inputs(table.Rows[i], origin.Rows[i], names, own)))
                     values.AddRange(batch.Select(r => r.Row).Zip(Evaluate(late, [.. batch.Select(r => r.Values)])));
                 if (openedBefore.Values.Sum(v => v.Count) + values.Count > 20_000) openedBefore.Clear();
                 openedBefore[(origin, own.GetRawText())] = values;
@@ -1367,7 +1370,8 @@ internal static class PrintConditionalFormats
                 }
                 Write(row, results);
                 foreach (var (key, column) in given)
-                    if (results.GetValueOrDefault(key) is { Error: null } or { NativeError: true }) row[column] = true;
+                    if (results.GetValueOrDefault(key) is { NativeError: true } ||
+                        results.GetValueOrDefault(key) is { Error: null } && comparedParameters[key].All(name => answers.GetValueOrDefault(name) != null)) row[column] = true;
                 foreach (var decoration in decorated) decoration(row);
             }
             return table;

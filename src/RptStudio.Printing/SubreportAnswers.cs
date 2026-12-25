@@ -1,7 +1,6 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -14,7 +13,7 @@ namespace RptStudio.Printing;
 /// The parameter values of a subreport. The main report can have a parameter with the same name, and its answer is the
 /// subreport's only when nothing else gives the subreport a value.
 /// </summary>
-internal static partial class SubreportAnswers
+internal static class SubreportAnswers
 {
     /// <summary>The values that every place of a subreport has for the whole print. One that a record of the main report sets,
     /// or that differs from place to place, is not among them: it is known when the subreport opens. One without an answer is there with null.</summary>
@@ -118,27 +117,21 @@ internal static partial class SubreportAnswers
         return typed;
     }
 
-    /// <summary>Whether a record, by its number, can be in a subreport that its record selection links to the main report. Only a link of a
-    /// column or a formula to a parameter counts, and only values that no comparison takes as equal leave a record out. The link is read
-    /// from the stored selection, because the print writes a comparison of texts in another way.</summary>
-    internal static Func<int, bool> MayBeLinked(ReportDefinition definition, ReportLayout layout, DataTable table, IReadOnlyDictionary<string, object?> answers, Func<string, object?[]?> formula)
+    /// <summary>Whether a record can be in a subreport that its record selection links to the main report. Only a link of a column to a
+    /// parameter counts, and only values that no comparison takes as equal leave a record out. The report engine calculates a formula,
+    /// and it writes a number or a date in another way than the formula engine, so a link on a formula leaves no record out. The link is
+    /// read from the stored selection, because the print writes a comparison of texts in another way.</summary>
+    internal static Func<DataRow, bool> MayBeLinked(ReportDefinition definition, ReportLayout layout, DataTable table, IReadOnlyDictionary<string, object?> answers)
     {
         string? selection = PrintScripts.RecordSelection(layout);
         if (string.IsNullOrWhiteSpace(selection)) return _ => true;
         var parameters = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value.
         selection = PrintParameters.FoldOptional(selection, parameters, name => answers.GetValueOrDefault(name) != null);
-        var links = new List<(Func<int, object?> Key, object Value)>();
-        foreach (var (field, parameter) in PrintSubreportParameters.LinkFields(selection, parameters.Keys))
-        {
-            if (answers.GetValueOrDefault(parameter) is not { } value) continue;
-            if (field.StartsWith('@'))
-            {
-                if (PrintData.FindColumn(table, field) == null && formula(field) is { } keys) links.Add((row => keys[row], value));
-            }
-            else if (PrintData.FindColumn(table, field) is { } column) links.Add((row => table.Rows[row][column], value));
-        }
-        return row => links.All(link => link.Key(row) is null or DBNull || !Differ(link.Key(row)!, link.Value));
+        var links = PrintSubreportParameters.LinkFields(selection, parameters.Keys).Where(l => l.Field[0] != '@')
+            .Select(l => (Column: PrintData.FindColumn(table, l.Field), Value: answers.GetValueOrDefault(l.Parameter)))
+            .Where(l => l.Column != null && l.Value != null).ToArray();
+        return row => links.All(link => row.IsNull(link.Column!) || !Differ(row[link.Column!], link.Value!));
 
         static bool Differ(object left, object right) => (left, right) switch
         {
@@ -151,41 +144,6 @@ internal static partial class SubreportAnswers
             _ => false
         };
         static bool Apart(double left, double right, double part) => Math.Abs(left - right) > part * Math.Max(1, Math.Abs(right));
-    }
-
-    /// <summary>The text of a formula that a link compares, for each record. It is the same in every opening, so it is calculated once.
-    /// The report engine selects the records, and it writes a number or a date in another way than the formula engine. So this has only
-    /// formulas that put texts of the record together.</summary>
-    internal sealed partial class LinkFormulas(ReportLayout layout, ReadTimeFormulas? reading, PrintClock clock)
-    {
-        private readonly Dictionary<(DataTable Rows, string Name), object?[]?> known = [];
-
-        internal object?[]? Values(DataTable rows, string name, Func<int, JsonElement> values)
-        {
-            if (known.TryGetValue((rows, name), out var keys)) return keys;
-            if (layout.Formulas.TryGetValue(name[1..], out var formula) && PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(IsText) &&
-                !JoinedNumber().IsMatch(formula.Text))
-            {
-                keys = new object?[rows.Rows.Count];
-                foreach (var batch in Batches(Enumerable.Range(0, keys.Length), values))
-                {
-                    var answers = FormulaEngine.EvaluateRows([.. batch.Select(r => r.Values)], layout.Formulas, [new("key", new("{" + name + "}"))], clock, false,
-                        layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
-                    foreach (var ((row, _), answer) in batch.Zip(answers))
-                        keys[row] = answer["key"] is { Error: null, Value: { ValueKind: JsonValueKind.String } value } ? value.GetString() : null;
-                }
-            }
-            known[(rows, name)] = keys;
-            return keys;
-
-            bool IsText(FormulaEngine.Check check) => PrintConditionalFormats.HasRecordInputs(check) && !check.Variables.Any() &&
-                check.Calls.All(call => call is "trim" or "trimleft" or "trimright" or "ltrim" or "rtrim" or "uppercase" or "ucase" or "lowercase" or "lcase" or "left" or "right" or "mid") &&
-                check.References.All(r => reading?.IsColumn(r.Name) != true && (r.Name[0] == '@' ? !JoinedNumber().IsMatch(layout.Formulas.GetValueOrDefault(r.Name[1..])?.Text ?? "")
-                    : PrintData.FindColumn(rows, r.Name)?.DataType == typeof(string)));
-        }
-
-        [GeneratedRegex(@"&\s*[\d.(\-]|\d[\s)]*&")]
-        private static partial Regex JoinedNumber();
     }
 
     /// <summary>The records in requests of at most 64 records and about 1 MiB of text. The formula engine takes 4 MiB.</summary>

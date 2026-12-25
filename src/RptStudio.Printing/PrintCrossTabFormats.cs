@@ -586,7 +586,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         {
             var record = active.rows[row - 1];
             foreach (DataColumn col in record.Table.Columns)
-                if (col.DataType != typeof(byte[])) input[col.ColumnName] = record.IsNull(col) ? null : record[col];
+                // Without an answer of its own to a parameter, a record has the answer of the report.
+                if (col.DataType != typeof(byte[]) && !(col.ColumnName.StartsWith('?') && record.IsNull(col))) input[col.ColumnName] = record.IsNull(col) ? null : record[col];
         }
         var layout = condition.Layout;
         bool inSubreport = active.opened.TryGetValue(layout, out var own);

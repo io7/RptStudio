@@ -33,17 +33,17 @@ internal static class PrintOpeningErrors
             // A record that one part leaves out is not in the subreport, whatever the other parts are: it can belong to another parent.
             FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked))
                 ? [.. PrintSubreportParameters.Conditions(selection!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
-            List<FormulaEngine.Rule> rules = [.. formulas, .. conditions];
+            // The report engine decides about a link on a formula, because the two engines can write its text in different ways.
+            var linkedFormulas = conditions.Where(c => c.Formula.Text.Contains("{@", StringComparison.Ordinal) && c.Formula.Text.Contains("{?", StringComparison.Ordinal) && !CanFail(c.Formula)).ToArray();
+            List<FormulaEngine.Rule> rules = [.. formulas, .. conditions.Except(linkedFormulas)];
             if (rules.Count == 0) continue;
             var asked = pass?.Source ?? own;
             var tables = scope.Tables;
             // The columns that the formulas read, before the print adds columns of its own. A long text that none of them reads stays out.
-            string[] read = [.. rules.Select(rule => rule.Formula).Concat(PrintSubreportParameters.LinkFields(selection ?? "", definition.Fields.OfType<ParameterField>().Select(p => p.Name))
-                    .Select(l => own.Formulas.GetValueOrDefault(l.Field.TrimStart('@'))).OfType<ReportFormula>())
-                .SelectMany(formula => PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => r.Name)
-                .Where(name => name[0] is not ('@' or '#')).Distinct(StringComparer.OrdinalIgnoreCase)];
+            string[] read = [.. rules
+                .SelectMany(rule => PrintGroupSelection.Dependencies(rule.Formula, own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => r.Name)
+                .Where(name => name[0] != '#').Distinct(StringComparer.OrdinalIgnoreCase)];
             var names = tables.ToDictionary(t => t, Names);
-            var keys = new SubreportAnswers.LinkFormulas(own, pass, clock);
             // The print opens the subreport again for each pass, and often with the same answers.
             var checkedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, string Error)>>();
             PrintRecordFormulas.AddOpening(openings, definition, (source, opened, answers) =>
@@ -56,21 +56,30 @@ internal static class PrintOpeningErrors
                 {
                     errors = [];
                     // A column that a record or the whole data leaves out has no value, as in the report engine.
-                    var columns = read.Select(name => (Name: name, Column: pass?.IsColumn(name) == true || supplied.Any(s => Same(s, name)) ? PrintData.FindColumn(opened, name) : null)).ToArray();
-                    JsonElement Record(int i) => Inputs(opened.Rows[i], columns, values);
-                    var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers, name => keys.Values(origin, name, Record));
-                    foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(linked), Record))
+                    var columns = read.Where(name => name[0] != '@').Select(name => (Name: name, Column: PrintData.FindColumn(opened, name)))
+                        .Where(c => c.Column?.DataType != typeof(byte[]))
+                        .Select(c => pass?.IsColumn(c.Name) == true || supplied.Any(s => Same(s, c.Name)) ? c : (c.Name, null)).ToArray();
+                    // The data can have the value of a formula for a record, and the print takes that one.
+                    var given = read.Where(name => name[0] == '@' && supplied.Contains(name, StringComparer.OrdinalIgnoreCase)).Select(name => opened.Columns[name]).OfType<DataColumn>().ToArray();
+                    var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers);
+                    foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(i => linked(opened.Rows[i]) && given.All(opened.Rows[i].IsNull)),
+                        i => Inputs(opened.Rows[i], columns, values)))
                     {
                         var results = FormulaEngine.EvaluateRows(batch.Select(r => r.Values).ToArray(), own.Formulas, rules, clock, false, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
                             selections: own.Selections, inputs: own.Inputs);
                         foreach (var ((index, _), result) in batch.Zip(results))
                         {
-                            var failed = conditions.Select(c => result[c.Id]).FirstOrDefault(answer => answer.NativeError);
-                            if (failed != null && conditions.All(c => result[c.Id] is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True }))
-                                throw new ArgumentException($"Record selection on row {index + 1}: {failed.Error}");
-                            if (formulas.FirstOrDefault(f => result[f.Id].NativeError) is { } formula) errors.Add((index, $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}"));
+                            var parts = conditions.Except(linkedFormulas).Select(c => result[c.Id]).ToArray();
+                            if (parts.FirstOrDefault(answer => answer.NativeError) is { } failed && parts.All(answer => answer is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True }))
+                            {
+                                string message = $"Record selection on row {index + 1}: {failed.Error}";
+                                if (linkedFormulas.Length == 0) throw new ArgumentException(message);
+                                errors.Add((index, message));
+                            }
+                            else if (formulas.FirstOrDefault(f => result[f.Id].NativeError) is { } formula) errors.Add((index, $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}"));
                         }
                     }
+                    if (checkedBefore.Values.Sum(e => e.Count) + errors.Count > 20_000) checkedBefore.Clear();
                     checkedBefore[(origin, values.GetRawText())] = errors;
                 }
                 foreach (var (index, error) in errors)
@@ -87,8 +96,6 @@ internal static class PrintOpeningErrors
             bool CanFail(ReportFormula formula)
             {
                 var checks = PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).ToArray();
-                // The data can have the value of a formula, and the print takes that one.
-                if (checks.Any(c => c.References.Any(r => r.Name.StartsWith('@') && scope.Tables.Any(t => t.Columns.Contains(r.Name))))) return false;
                 return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?') || pass?.IsColumn(r.Name) == true)) && checks.Any(c => c.ZeroDivisor || c.ComputedPosition) &&
                     checks.All(PrintConditionalFormats.HasRecordInputs);
             }
@@ -100,7 +107,7 @@ internal static class PrintOpeningErrors
                 {
                     bool empty = column == null || row.IsNull(column);
                     // A record can have its own answer to a parameter. Without one, it has the answer of this opening.
-                    if (name[0] == '?' && empty || column?.DataType == typeof(byte[])) continue;
+                    if (name[0] == '?' && empty) continue;
                     values[column?.ColumnName ?? name] = empty ? null : row[column!];
                 }
                 var raw = JsonSerializer.SerializeToElement(values);

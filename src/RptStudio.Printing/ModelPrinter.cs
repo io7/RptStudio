@@ -258,7 +258,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     foreach (var pair in supplied) childValues[pair.Key] = pair.Value;
                     // Linked parameters can vary for each parent row. Probe the child filter
                     // once only when every parameter has an explicit value for this placement.
-                    if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
+                    if (child.Fields.OfType<ParameterField>().All(p => supplied.GetValueOrDefault(p.Name) != null))
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;

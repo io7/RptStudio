@@ -352,7 +352,7 @@ internal sealed class ReadTimeFormulas
         foreach (var parameter in declared)
         {
             // The conversion takes one value, and a time gets a date there. A list keeps the value that it has.
-            object? given = values.GetValueOrDefault(parameter.Name);
+            object? given = SubreportAnswers.Item(inputs?.Prompts.GetValueOrDefault(parameter.Name), values.GetValueOrDefault(parameter.Name));
             object? value = ranges.Contains(parameter.Name) || given != null && inputs?.Prompts.GetValueOrDefault(parameter.Name)?.Multiple == true ? given
                 : coerced?[RdlConverter.ParameterRdlName(parameter)];
             if (value is DateTime civil)

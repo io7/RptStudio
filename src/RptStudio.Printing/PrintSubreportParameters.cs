@@ -348,7 +348,9 @@ internal static class PrintSubreportParameters
 
                 string? MissingValue(ParameterField field)
                 {
-                    if (sub.ParameterValueOverrides.ContainsKey(field.Name)) return null;
+                    if (sub.ParameterValueOverrides.TryGetValue(field.Name, out var given))
+                        // The main report's answer to a parameter with the same name is of another type.
+                        return given != null ? null : Supply(field);
                     document ??= XDocument.Parse(parentRdl);
                     XNamespace ns = document.Root!.Name.Namespace;
                     var placement = document.Descendants(ns + "Subreport").FirstOrDefault(p => (string?)p.Element(ns + "ReportName") == stem);
@@ -364,8 +366,9 @@ internal static class PrintSubreportParameters
                     if (!string.IsNullOrEmpty(field.DefaultValue)) return null;
                     return sub.Links.TryGetValue(field.Name, out var linked)
                         ? $"The parent link '{linked}' has no printable source."
-                        : $"Add a parent link or supply '{field.Name}' for '{companions?.PlacementName(stem) ?? sub.SubreportName}' in subreportParameters.";
+                        : Supply(field);
                 }
+                string Supply(ParameterField field) => $"Add a parent link or supply '{field.Name}' for '{companions?.PlacementName(stem) ?? sub.SubreportName}' in subreportParameters.";
 
                 if (data.TryGetValue(stem, out var table))
                 {

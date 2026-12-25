@@ -54,7 +54,7 @@ internal static class PrintGroupSelection
                     if (!required || Reading == null) continue;
                 }
                 bound[parameter.Name] = value;
-                native[field.Name] = SubreportAnswers.Item(prompts?.GetValueOrDefault(field.Name), value);
+                native[field.Name] = value;
             }
             try
             {
