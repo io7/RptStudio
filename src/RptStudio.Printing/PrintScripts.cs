@@ -267,7 +267,8 @@ internal static partial class PrintScripts
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
                     // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
                     // formula engine writes the text of a number in English only.
-                    if (checks[i].NumericText && FormulaCulture.Current == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
+                    bool otherLanguage = checks[i].NumericText && FormulaCulture.Current?.Decimal != null;
+                    if (checks[i].ArrayOperation || !otherLanguage && (checks[i].NumericText || ConvertsNulls(fields[i]))) printText.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name)) crystalTypes.Add(fields[i].Name);
@@ -532,7 +533,7 @@ internal static partial class PrintScripts
                 ? TemporalLiteral(field, iso, answer.Value.GetString()!)
                 : Literal(field, answer.Value);
             if (literal == null) continue;
-            field.FormulaText = literal;
+            field.FormulaText = PrintEngineCalls.KeepBreaks(literal, field.FormulaText);
             field.Syntax = FormulaSyntax.Crystal;
             if (independentOnly) names.Remove(field.Name);
         }

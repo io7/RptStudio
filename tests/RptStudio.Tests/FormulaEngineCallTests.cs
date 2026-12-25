@@ -152,8 +152,9 @@ public sealed class FormulaEngineCallTests
 
     // The last line break takes no room, also where the formula became a call or a value from the formula engine.
     [Theory]
-    [InlineData("\"A\" & ToText(Sum({Crew.Units}), 0)", " & Chr(13) & Chr(10)")]
+    [InlineData("WhilePrintingRecords; \"A\" & ToText(Sqr({Crew.Units}), 0)", " & Chr(13) & Chr(10)")]
     [InlineData("\"A\" & CStr(Sqr({Crew.Units}))", " & Chr(10)")]
+    [InlineData("WhilePrintingRecords; \"A\" & ToText(Sqr({Crew.Units}), 0)", " & Chr(\n 10)")]
     public async Task ALineBreakAtTheEndPrintsNoLine(string formula, string end)
     {
         async Task<double> Place(string text)
@@ -173,11 +174,25 @@ public sealed class FormulaEngineCallTests
     [InlineData("WhilePrintingRecords; ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
     [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) * 1234.5)", "Sum 8641,5 | Sum 8641,5 | Sum 8641,5")]
     [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) / 2, 0)", "Sum 4 | Sum 4 | Sum 4")]
+    [InlineData("WhilePrintingRecords; ToText(Select {Crew.Units} Case 1, 2, 3: 10 Default: 20, 0)", "10 | 10 | 20")]
     public async Task TheTextOfANumberBesideATotalKeepsTheLanguage(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
+
+    // A text field beside arithmetic. 12.5 is no number in Norwegian, and main's print had it.
+    [Theory, Culture("nb-NO")]
+    [InlineData("ToNumber({Crew.Name}) * 2", "25.00 | 25.00 | ")]
+    [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * 2 Else -1", "25.00 | 25.00 | -1.00")]
+    [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * Count({Crew.Units}) Else -1", "37.50 | 37.50 | -1.00")]
+    public async Task ATextWithDecimalsIsANumberInBothForms(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["12.5", "12,5", "x"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(New, "Number", formula), rows));
+    }
 
     [Theory]
     [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, {Crew.Units})), 0)", "570 | 570 | 570")]
     [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, 0)) / 4, 0) & {Crew.Key}", "143K0 | 143K1 | 143K2")]
+    [InlineData("If Sum({Crew.Units}) > 1 Then ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, 0)), 0) Else \"\"", "570 | 570 | 570")]
     public async Task ATimeInDateDiffPrintsBesideATotal(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
 
     // The converter puts Val around a text field beside a minus, a product or a quotient, and the text printed as 0.

@@ -97,11 +97,25 @@ internal static partial class PrintEngineCalls
         var source = new Source(text, formula.Basic, result, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
         // The report engine says itself what it does not know, where the formula engine does not know it either.
-        if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
-            (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal) || HasOtherTypes(error) && ReportEngineFormulas.Compiles(formula))) return null;
+        var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))));
+        string? error = Evaluate(source, row).Error;
+        if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
+            ReportEngineFormulas.Compiles(formula) && (HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
+
+        // A call in a branch that the examples do not take.
+        bool HoldsOtherTypes()
+        {
+            bool found = false;
+            FormulaCalls.Replace(text, formula.Basic, call =>
+            {
+                found = found || HasOtherTypes(Evaluate(source with { Text = call.Text, Basic = false }, row).Error);
+                return null;
+            });
+            return found;
+        }
 
         string Add(string source, int kind, bool column = false)
         {
@@ -149,12 +163,12 @@ internal static partial class PrintEngineCalls
 
     // DateDiff, DateAdd and CDateTime take a time alone in the report engine, which has it as a date and time, and not in the formula
     // engine. The converter makes a number of a text column in a product.
-    private static bool HasOtherTypes(string error) => error.StartsWith("type mismatch", StringComparison.Ordinal) || error.StartsWith("bad argument: cdatetime: expects", StringComparison.Ordinal);
+    private static bool HasOtherTypes(string? error) => error?.StartsWith("type mismatch", StringComparison.Ordinal) == true || error?.StartsWith("bad argument: cdatetime: expects", StringComparison.Ordinal) == true;
 
     /// <summary>The text that takes the place of a formula, with the line breaks and tabs of that formula in a comment. The converter looks for
     /// them there: the last line break takes no room, and a tab stops where Crystal's does.</summary>
     internal static string KeepBreaks(string written, string formula) =>
-        Break().Matches(formula).Select(m => m.Value).Distinct().ToArray() is { Length: > 0 } breaks ? $"{written}\n// {string.Join(' ', breaks)}" : written;
+        Break().Matches(formula).Select(m => m.Value == "\t" ? m.Value : string.Concat(m.Value.Where(c => !char.IsWhiteSpace(c)))).Distinct().ToArray() is { Length: > 0 } breaks ? $"{written}\n// {string.Join(' ', breaks)}" : written;
 
     [GeneratedRegex(@"\bchrw?\s*\(\s*(?:9|10|13)\s*\)|\bvb(?:CrLf|Lf|Cr|NewLine|Tab)\b|\t", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Break();

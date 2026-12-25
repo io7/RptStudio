@@ -22,11 +22,11 @@ internal sealed class TextAsNumber(Func<string, TextAsNumber.Kind> type)
     // And these something else.
     private static readonly HashSet<string> Others = new(StringComparer.OrdinalIgnoreCase)
     {
-        "CBool", "CDate", "CDateTime", "CTime", "Date", "DateTime", "DateTimeValue", "DateValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NextIsNull", "PreviousIsNull",
-        "Time", "TimeValue"
+        "CDate", "CDateTime", "CTime", "Date", "DateTime", "DateTimeValue", "DateValue", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NextIsNull", "NumericText",
+        "PreviousIsNull", "Time", "TimeValue"
     };
     // These have the type of what they read.
-    private static readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase) { "Maximum", "Minimum", "Next", "NextValue", "Previous", "PreviousValue" };
+    private static readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase) { "Array", "Maximum", "Minimum", "Next", "NextValue", "Previous", "PreviousValue" };
     // These take a number, and give one or a text.
     private static readonly HashSet<string> Calculations = new(StringComparer.OrdinalIgnoreCase)
         { "Abs", "Average", "Ceiling", "Fix", "Floor", "Int", "Remainder", "Round", "RoundUp", "Sgn", "Sqr", "Sum", "Truncate" };
