@@ -1313,7 +1313,7 @@ internal static class PrintConditionalFormats
             var own = SubreportAnswers.Bind(report, asked, answers);
             if (!openedBefore.TryGetValue((origin, own.GetRawText()), out var values))
             {
-                var linked = SubreportAnswers.MayBeLinked(report, table, answers);
+                var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers);
                 values = [];
                 foreach (var batch in Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])).Chunk(64))
                     values.AddRange(batch.Zip(Evaluate(late, batch.Select(i => Inputs(table.Rows[i], origin.Rows[i], names, own)).ToArray())));

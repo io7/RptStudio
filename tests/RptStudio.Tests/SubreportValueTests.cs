@@ -266,6 +266,29 @@ public sealed class SubreportValueTests
         Assert.EndsWith("hasOslo", Text(await Print(shown, "alone")));
     }
 
+    // Without an answer the parameter has no value: not today, zero or midnight.
+    [Theory]
+    [InlineData("Date", "2026-03-15")]
+    [InlineData("DateTime", "2026-03-15T10:30:00")]
+    [InlineData("Time", "10:30:00")]
+    [InlineData("Currency", 12.5)]
+    [InlineData("Number", 12.5)]
+    [InlineData("String", "Moss")]
+    [InlineData("Boolean", true)]
+    public async Task HasValueOfAnOptionalParameterKnowsWhetherItHasAnAnswer(string type, object answer)
+    {
+        var child = Parameter(Child(), new() { Name = "Due", Type = type, Optional = true });
+        child = Open(child.SetScript(new("", "Has", "Crystal", "String", "If HasValue({?Due}) Then \"yes\" Else \"no\"")));
+        child = Place(child, "Details", "HasField", "@Has", "Formula", 4000);
+        Assert.Equal("Alpha Oslo no Beta Oslo no", Text(await Print(child, "alone", [("Oslo", 10)], own: Own)));
+        Assert.Equal("Alpha Oslo no Beta Oslo no", Text(await Print(child, "linked", [("Oslo", 10)])));
+        Assert.Equal("Alpha Oslo yes Beta Oslo yes", Text(await Print(child, "alone", [("Oslo", 10)], own: new { Word = "Rome", Limit = 15, Due = answer })));
+        // The selection of a counter reads it too.
+        var counted = Open(child.SetScript(new("", "Count", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; If HasValue({?Due}) Then \"y\" & ToText(n, 0) Else \"n\" & ToText(n, 0)")));
+        counted = Place(counted, "Details", "CountField", "@Count", "Formula", 6000);
+        Assert.Equal("Alpha Oslo no n1 Beta Oslo no n1", Text(await Print(counted, "alone", [("Oslo", 10)], own: Own)));
+    }
+
     // The main report's parameter takes a list, and the subreport's one value. Nothing in the subreport may read that list.
     [Theory]
     [InlineData("alone")]

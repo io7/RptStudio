@@ -203,6 +203,8 @@ In the [linked placements sample](tests/fixtures/LinkedSubreport.rpt), remove th
 {"subreportParameters": {"ByName": {"Child key": "ParentA"}}}
 ```
 
+A subreport parameter without a link and without a value in `subreportParameters` takes the answer of the main report's parameter with the same name. `HasValue` is then true. A list or a range in the main report is not an answer for a parameter that takes one value.
+
 **Multi-value prompts.** Open [the multi-value report](tests/fixtures/PlacedPrompts.rpt) to try saved selections in both Crystal and Basic formulas. In **Print preview**, open **Preview data** and load [the sample selections](tests/fixtures/MultiValuePrompts.json). In **Preview a row…**, use `{"row":{},"parameters":{"Tags":["GOLD","BLUE","GOLD"]}}`. `Join` keeps the selection order and duplicates. `UBound({?Tags})` returns 3. Read the second entry with `{?Tags}[2]` in Crystal or `{?Tags}(2)` in Basic. A parameter placed directly on the main report displays its first selected value.
 
 Supply numbers or currency amounts as JSON numbers, dates as `YYYY-MM-DD`, times as `HH:mm:ss` and date-times as `YYYY-MM-DDTHH:mm:ss`. A single choice can use a one-item array. For an optional prompt, `"Choice": null` sets **No Value**, while `"Choice": [""]` selects an empty string. Omit a prompt to use its saved selection. If a report opens with an unanswered prompt, Print preview opens **Preview data** and names the prompt. Enter its selection under `parameters` and choose **Apply data**.

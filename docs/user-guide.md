@@ -126,7 +126,7 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
-- A formula that divides by zero stops the print and names the formula. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
+- A formula that divides by zero stops the print and names the formula, and the subreport when it is in one. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
 - A formatting formula on an object in Details that reads a summary or a running total is ignored. There is no warning.
 - A formatting formula that reads `Previous` or `Next` through a named formula takes the value from the order of the data, or is ignored. There is no warning. Write `Previous` in the formatting formula itself instead.
 - A counter in a `WhileReadingRecords` formula also counts the records that the record selection leaves out when that selection reads a formula, or a prompt without an answer. There is no warning.

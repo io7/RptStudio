@@ -198,13 +198,13 @@ internal sealed class ReadTimeFormulas
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
         IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null)
     {
-        var parameters = Parameters(definition, fields, supplied, ranges);
+        var parameters = Parameters(definition, source.Inputs, fields, supplied, ranges);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
             .Select(c => c.ColumnName).ToArray();
         var rows = table.Rows.Cast<DataRow>().ToArray();
         if (orderModel != null && rows.Length > 0)
         {
-            var bound = ParameterCoercion.Coerce(orderModel, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
+            var bound = ParameterCoercion.Coerce(orderModel, Answered(source.Inputs, supplied, ranges)).Values;
             var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
@@ -228,7 +228,7 @@ internal sealed class ReadTimeFormulas
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
     {
         if (selection == null || rows.Length == 0) return rows;
-        var parameters = Parameters(definition, [selection], supplied, ranges);
+        var parameters = Parameters(definition, source.Inputs, [selection], supplied, ranges);
         // An unanswered parameter lets every record through. An optional one has no value for the formula, as in the print.
         bool Optional(string name) => source.Inputs?.Prompts.GetValueOrDefault(name[1..])?.Optional == true;
         if (parameters.Any(p => p.Value == null && !Optional(p.Key))) return rows;
@@ -335,11 +335,16 @@ internal sealed class ReadTimeFormulas
         return (order, early);
     }
 
-    private static Dictionary<string, object?> Parameters(ReportDefinition report, List<Field> order,
+    // The conversion gives a null the value of its type, which is today for a date. A parameter that is left out stays without a value.
+    // Only a list without an answer needs one: it is empty. The report no longer says which parameters take a list, but the prompts do.
+    private static Dictionary<string, object?> Answered(FormulaInputs? inputs, IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges) =>
+        values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true)).ToDictionary(StringComparer.OrdinalIgnoreCase);
+
+    private static Dictionary<string, object?> Parameters(ReportDefinition report, FormulaInputs? inputs, List<Field> order,
         IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges)
     {
         var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var supplied = values.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var supplied = Answered(inputs, values, ranges);
         var declared = report.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
         foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
         var coerced = ParameterCoercion.Coerce(report, supplied).Values;

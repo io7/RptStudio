@@ -43,7 +43,7 @@ internal static class PrintOpeningErrors
                 var table = opened;
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
-                var linked = SubreportAnswers.MayBeLinked(definition, table, answers);
+                var linked = SubreportAnswers.MayBeLinked(definition, own, table, answers);
                 foreach (var batch in Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])).Chunk(64))
                 {
                     var inputs = batch.Select(i => Inputs(table.Rows[i], origin.Rows[i], supplied, values)).ToArray();

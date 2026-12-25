@@ -59,16 +59,27 @@ internal static class SubreportAnswers
         return asked.Inputs?.Bind(raw) ?? raw;
     }
 
-    /// <summary>The same values by the name of their parameter, for a caller that adds them to the fields of a record.</summary>
-    internal static Dictionary<string, object?> Typed(ReportDefinition definition, ReportLayout asked, IReadOnlyDictionary<string, object?> answers) =>
-        Bind(definition, asked, answers).EnumerateObject().ToDictionary(p => p.Name.TrimStart('?'), p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+    /// <summary>The same values by the name of their parameter, for a caller that adds them to the fields of a record. A parameter that
+    /// is there without a value stays: without it, the formula engine asks for the answer of a list.</summary>
+    internal static Dictionary<string, object?> Typed(ReportDefinition definition, ReportLayout asked, IReadOnlyDictionary<string, object?> answers)
+    {
+        var typed = Bind(definition, asked, answers).EnumerateObject().ToDictionary(p => p.Name.TrimStart('?'), p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+        foreach (var parameter in definition.Fields.OfType<ParameterField>())
+            if (answers.TryGetValue(parameter.Name, out var value) && value == null) typed.TryAdd(parameter.Name, null);
+        return typed;
+    }
 
     /// <summary>Whether a record can be in a subreport that its record selection links to the main report. Only a link of a column
-    /// to a parameter counts, and only values that no comparison takes as equal leave a record out.</summary>
-    internal static Func<DataRow, bool> MayBeLinked(ReportDefinition definition, DataTable table, IReadOnlyDictionary<string, object?> answers)
+    /// to a parameter counts, and only values that no comparison takes as equal leave a record out. The link is read from the
+    /// stored selection, because the print writes a comparison of texts in another way.</summary>
+    internal static Func<DataRow, bool> MayBeLinked(ReportDefinition definition, ReportLayout layout, DataTable table, IReadOnlyDictionary<string, object?> answers)
     {
-        if (string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)) return _ => true;
-        var links = PrintSubreportParameters.LinkFields(definition.RecordSelectionFormula, definition.Fields.OfType<ParameterField>().Select(p => p.Name))
+        string? selection = PrintScripts.RecordSelection(layout);
+        if (string.IsNullOrWhiteSpace(selection)) return _ => true;
+        var parameters = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value.
+        selection = PrintParameters.FoldOptional(selection, parameters, name => answers.GetValueOrDefault(name) != null);
+        var links = PrintSubreportParameters.LinkFields(selection, parameters.Keys)
             .Select(l => (Column: PrintData.FindColumn(table, l.Field), Value: answers.GetValueOrDefault(l.Parameter)))
             .Where(l => l.Column != null && l.Value != null).ToArray();
         if (links.Length == 0) return _ => true;
