@@ -340,7 +340,12 @@ internal static class PrintConditionalFormats
         }
 
         // A rule that hides a cell can read a total. It stands in the cell while the totals of the report are bound (PrintAllRecords).
+        // The converter's copies of a cell, and the places of one subreport, can have totals of their own.
         private const string HiddenWhen = "RptStudioHiddenWhen";
+        private readonly Dictionary<(string Scope, string Box), string> boundSuppress = [];
+
+        private string? SuppressRule(FormatTarget target, string scope, XElement? box) =>
+            target.SuppressedExpression == null ? null : boundSuppress.GetValueOrDefault((scope, (string?)box?.Attribute("Name") ?? ""), target.SuppressedExpression);
 
         internal string HoldSuppress(string rdl)
         {
@@ -349,17 +354,18 @@ internal static class PrintConditionalFormats
             XNamespace ns = doc.Root!.Name.Namespace;
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
                 if (StyleTokens.TryGetValue(color.Value, out var target) && target.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any())
-                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Target", color.Value), "=" + rule));
+                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, "=" +
+                        (color.Ancestors(ns + "TableGroup").Any() || color.Ancestors(ns + "Details").Any() ? rule : PrintTopN.OverAllRecords(rule, "DataSet1"))));
             return doc.ToString(SaveOptions.DisableFormatting);
         }
 
-        internal string ReleaseSuppress(string rdl)
+        internal string ReleaseSuppress(string rdl, string scope)
         {
             if (!rdl.Contains(HiddenWhen, StringComparison.Ordinal)) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             foreach (var held in doc.Descendants(doc.Root!.Name.Namespace + HiddenWhen).ToArray())
             {
-                StyleTokens[held.Attribute("Target")!.Value].SuppressedExpression = held.Value[1..];
+                boundSuppress[(scope, (string)held.Parent!.Attribute("Name")!)] = held.Value[1..];
                 held.Remove();
             }
             return doc.ToString(SaveOptions.DisableFormatting);
@@ -470,7 +476,7 @@ internal static class PrintConditionalFormats
                             FormulaField = target.FormulaField,
                             RecordNumber = scope == "Report" && target.RecordNumber,
                             Suppressed = target.Suppressed,
-                            SuppressedExpression = target.SuppressedExpression
+                            SuppressedExpression = SuppressRule(target, scope, box)
                         });
                         foreach (var rule in target.Conditions.Where(c => c.Property is "CanGrow" or "KeepTogether"))
                             ApplyRecordFormat(box, rule, (rule.Property == "CanGrow" ? rule.GrowDefault : rule.KeepTogether) ? "True" : "False");
@@ -553,7 +559,7 @@ internal static class PrintConditionalFormats
                         hidden.Element(ns + "Action")?.Remove();
                         style.Remove();
                     }
-                    else if (target.SuppressedExpression is string hideWhen && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } hiddenValue)
+                    else if (SuppressRule(target, scope, style.Ancestors(ns + "Textbox").FirstOrDefault()) is string hideWhen && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } hiddenValue)
                         hiddenValue.Value = $"=IIF({hideWhen}, Nothing, {ValueExpression(hiddenValue)})";
                     if (site != null)
                     {

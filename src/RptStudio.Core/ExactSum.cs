@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 
 namespace RptStudio.Core;
 
@@ -15,7 +16,7 @@ internal sealed class ExactSum
     {
         // The conversion keeps 15 digits. Closer to zero than this, a decimal has no room for them, and the sum of many larger ones has none.
         if (value == 0) return;
-        if (Math.Abs(value) is >= 1e-13 and < 1e22 && (decimal)value is var amount && (double)amount == value) amounts += amount;
+        if (Math.Abs(value) is >= 1e-13 and < 1e22 && (Math.Truncate(value) == value ? (decimal)new BigInteger(value) : (decimal)value) is var amount && (double)amount == value) amounts += amount;
         else others += value;
     }
 

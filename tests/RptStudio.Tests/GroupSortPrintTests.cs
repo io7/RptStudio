@@ -110,6 +110,18 @@ public class GroupSortPrintTests
         }
     }
 
+    // The order formula of the group itself returns the original order: a prints twice, before and after b.
+    [Fact]
+    public async Task AGroupWithAnOrderFormulaAndASortKeepsItsOriginalOrder()
+    {
+        byte[] report = GroupOrderPrintTests.SetOrder(Report(false), "Formula", new() { Formula = "crOriginalOrder" }, 0);
+        var rows = Rows([("a", 1, 1m), ("b", 2, 7m), ("a", 3, 5m)]);
+        string[] lines = await Lines(report, rows);
+        Assert.Equal(2, lines.Count(l => l.StartsWith('a')));
+        Assert.Equal(lines, await Lines(Sort(report), rows,
+            "Group 1 ({ledger.region}) prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order."));
+    }
+
     // The totals of a, b and c rise, so the lowest first is the order of the names. The print engine draws the chart of a subreport.
     [Fact]
     public async Task AChartOnTheGroupShowsItsGroupsInTheOrderOfTheSort()

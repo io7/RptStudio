@@ -46,19 +46,25 @@ internal static partial class PrintGroupOrders
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
-                if (definition.Groups[i] is not { TopN: null } group || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
+                var group = definition.Groups[i];
+                if (PrintTopN.Chooses(group) || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
                 if (placements == null) Place(report, new(data.Parameters.ToDictionary(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), placements = []);
                 var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), definition, placements[definition], scope.Layout, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
+                // A sort by a summary decides the order, but groups in original order are other groups (KeepOriginalOrder).
+                if (group.TopN != null && order != GroupSortOrder.OriginalOrder) continue;
                 if (problem != null)
                     warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in its stored order, {(stored switch { GroupSortOrder.Descending => "descending",
                         GroupSortOrder.OriginalOrder => "original order", _ => "ascending" })}: its order formula {problem}");
-                definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
+                var ordered = definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
+                ordered.TopN = null;
                 // The converter keeps the order of the records when every group is on each value, and of one table.
-                if (order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, definition.Groups[i]) &&
-                    definition.Groups.All(g => g.Condition == GroupCondition.EachValue && !PrintTopN.Chooses(g))) continue;
+                bool kept = order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, ordered) &&
+                    definition.Groups.All(g => g.Condition == GroupCondition.EachValue && !PrintTopN.Chooses(g));
+                ordered.TopN = group.TopN;
+                if (kept) continue;
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
-                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
+                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in {(group.TopN == null ? "ascending order" : "the order of its summary")}: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
             }
         return warnings;
     }

@@ -95,6 +95,8 @@ public sealed class GroupTotalsPrintTests
         byte[] report = Summaries(function), none = Selected(report, "Sum({ledger.amount}, {ledger.region}) > 1000");
         Assert.Equal(total, await Text(none));
         Assert.Equal(await Text(report, Rows([])), await Text(none, Rows([])));
+        Assert.Equal(await Text(Select(report, "Record selection", "{ledger.amount} > 1000")), await Text(Select(none, "Record selection", "{ledger.amount} > 1000")));
+        Assert.Equal(total + " 136.00", await Text(Whole(none, "Report footer", "Sum({ledger.amount}) + 1")));
         // The first instance has the id 3 with 40, and the second has no id with that much.
         byte[] child = Select(ReportDocument.Open(Selected(Summaries("Sum"), "Sum({ledger.amount}, {ledger.id}) >= 40")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" })), "Record selection", "{ledger.amount} < {?Key}");
         Assert.Equal("North 3 40.00 75.00 85.00 45.00 North 3 40.00 75.00 85.00", await Text(Linked(child), LinkedRows([45, 30, 45], Ledger)));
@@ -111,6 +113,21 @@ public sealed class GroupTotalsPrintTests
             report = Whole(report, section, "WhilePrintingRecords; Global NumberVar x; " + text, name);
         Assert.Equal(second == null ? $"North 2 25.00 3 40.00 75.00 South 4 50.00 53.00 135.00 {first}"
             : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
+    }
+
+    // The balance of a region starts with its highest amount: 40 in North, 50 in South and 7 in West. The print engine calculates it,
+    // and a warning says that the preview of the variable cannot.
+    [Fact]
+    public async Task ABalanceCanStartWithATotal()
+    {
+        byte[] report = Whole(Summaries("Sum"), "Group header 0", "WhilePrintingRecords; Global NumberVar bal; bal := Maximum({ledger.amount}, {ledger.region}); ''", "Start");
+        report = Whole(report, "Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "Balance");
+        const string North = "North 2 25.00 65 3 40.00 105 75.00";
+        Assert.Equal("North 1 10.00 50 2 25.00 75 3 40.00 115 75.00 South 4 50.00 100 5 3.00 103 53.00 West 6 7.00 14 7.00 135.00", await Print(report));
+        Assert.Equal($"{North} South 4 50.00 100 53.00 135.00", await Print(Selected(report)));
+        Assert.Equal($"{North} The rest 4 50.00 100 60.00 135.00", await Print(Rank(Selected(report), 1, others: "The rest")));
+
+        static async Task<string> Print(byte[] file) => string.Join(' ', PrintedReport.ReadPage((await PrintedReport.RenderAsync(file, Rows(Ledger))).Pdf, 1).Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     // The share of a region in the report, and of an id in its region.
@@ -177,6 +194,29 @@ public sealed class GroupTotalsPrintTests
         var field = doc.Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
         byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
         Assert.Equal("North 2 25.00 3 40.00 South 4 50.00" + total, await Text(Selected(report)));
+        Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
+    }
+
+    // The total of a group is 75 in North and 53 in South, and the report has 135.
+    [Fact]
+    public async Task ARuleThatHidesTheTotalOfAGroupReadsThatGroup()
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), "Group footer 0", "Sum({ledger.amount}, {ledger.region})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Group footer 0").Objects.Single();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) > 60"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00 53.0", await Text(Selected(report)));
+    }
+
+    // One child in two places. No group prints in either, and the totals below the key are 45 and 85.
+    [Fact]
+    public async Task ARuleThatHidesATotalReadsTheRecordsOfItsOwnPlace()
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), "Report footer", "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
+        byte[] child = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}) > 60"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        child = Select(ReportDocument.Open(Selected(child, "Sum({ledger.amount}, {ledger.region}) > 1000")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" })), "Record selection", "{ledger.amount} < {?Key}");
+        Assert.Equal("45.0", await Text(Linked(child), LinkedRows([30, 45], Ledger)));
+        Assert.Equal("45.0", await Text(Linked(child), LinkedRows([45, 30], Ledger)));
     }
 
     // The dataset with every record has this name in the print.

@@ -115,8 +115,10 @@ internal sealed partial class PrintAllRecords
                 plan.totals.Add(new(column, expressions[i].Expression, expressions[i].Level, expressions[i].Once));
                 Add(column, type);
             }
+        // One expression can have both kinds.
+        var edits = new List<(XText Text, int Start, int End, string Now)>();
         foreach (var (text, calls) in texts)
-            foreach (var call in calls.OrderByDescending(c => c.Start))
+            foreach (var call in calls)
                 if (columns.TryGetValue((call.Expression, call.Level, false), out var column))
                 {
                     string first = $"First(Fields!{column}.Value, \"{(call.Level < 0 ? DataSet : FormattableString.Invariant($"Group{call.Level + 1}"))}\")";
@@ -126,11 +128,11 @@ internal sealed partial class PrintAllRecords
                         string total = FormattableString.Invariant($"\"{scope}\", {plan.totals.FindIndex(t => t.Column == column)}");
                         first = $"Choose(IIf(IsNothing({first}), {RdlType}.{nameof(Source)}({total}), 1), {first}, {RdlType}.{nameof(Whole)}({total}), {text.Value[call.Start..call.End]})";
                     }
-                    text.Value = text.Value[..call.Start] + first + text.Value[call.End..];
+                    edits.Add((text, call.Start, call.End, first));
                 }
-
-        foreach (var (value, start, end, expression, level) in carried.OrderByDescending(c => c.Start))
-            if (columns.TryGetValue((expression, level, true), out var column)) value.Value = $"{value.Value[..start]}Fields!{column}.Value{value.Value[end..]}";
+        foreach (var (text, start, end, expression, level) in carried)
+            if (columns.TryGetValue((expression, level, true), out var column)) edits.Add((text, start, end, $"Fields!{column}.Value"));
+        foreach (var (text, start, end, now) in edits.OrderByDescending(e => e.Start)) text.Value = text.Value[..start] + now + text.Value[end..];
 
         int inner = 0;
         foreach (var region in document.Descendants().Where(e => e.Name.LocalName is "Matrix" or "Chart" && e.Attribute("Name") != null &&
@@ -237,7 +239,7 @@ internal sealed partial class PrintAllRecords
 
     // A formula in the footer of a group that adds the total of the group to a variable. The converter adds the records instead, as
     // RunningValue({field}, Sum, scope), and this is where the field stands.
-    private static IEnumerable<(XElement Value, int Start, int End, string Expression, int Level)> Carried(ReportDefinition report, XElement fields)
+    private static IEnumerable<(XText Text, int Start, int End, string Expression, int Level)> Carried(ReportDefinition report, XElement fields)
     {
         XNamespace ns = fields.Name.Namespace;
         foreach (var formula in report.Fields.OfType<FormulaField>().Where(f => !f.FormulaText.Contains("{#", StringComparison.Ordinal)))
@@ -247,7 +249,7 @@ internal sealed partial class PrintAllRecords
             if (sites is not [(SectionType.GroupFooter, int level)] || level >= report.Groups.Count) continue;
             var group = report.Groups[level];
             string name = PrintFieldNames.Own(report, "@" + formula.Name) ?? RdlConverter.SubreportRdlName("", formula.Name);
-            if (fields.Elements(ns + "Field").FirstOrDefault(f => name.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))?.Element(ns + "Value") is not { } value ||
+            if (fields.Elements(ns + "Field").FirstOrDefault(f => name.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))?.Element(ns + "Value")?.FirstNode is not XText value ||
                 PrintTopN.Calls(value.Value, Running).ToArray() is not { Length: > 0 } calls || calls.Any(call => call.Second < 0 || !value.Value[call.Second..call.End].StartsWith(" Sum,", StringComparison.Ordinal)) ||
                 !PrintGroupOrders.TotalledGroups(new(formula.FormulaText, formula.Syntax == FormulaSyntax.Basic))
                     .Any(field => field.Equals(PrintGroupOrders.Qualified(group), StringComparison.OrdinalIgnoreCase) || field.Equals(PrintGroupOrders.For(group)?.Field, StringComparison.OrdinalIgnoreCase))) continue;
@@ -381,7 +383,7 @@ internal sealed partial class PrintAllRecords
     }
 
     /// <summary>Where a total of the report comes from when no record prints: 2 for the records before the group selection, and 3 for the print engine.</summary>
-    public static int Source(string scope, int total) => Bands.Emptied.Value?.ContainsKey(scope) == true ? 2 : 3;
+    public static int Source(string scope, int total) => Bands.Emptied.Value?.GetValueOrDefault(scope)?.Values.ContainsKey((total, 0)) == true ? 2 : 3;
 
     /// <summary>A total of the report over the records before the group selection.</summary>
     public static object? Whole(string scope, int total) => Bands.Emptied.Value?.GetValueOrDefault(scope)?.Values.GetValueOrDefault((total, 0));
