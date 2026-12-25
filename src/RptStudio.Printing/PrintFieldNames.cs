@@ -20,7 +20,8 @@ namespace RptStudio.Printing;
 // a running total from a column or formula.
 //
 // Every formula that the converter reads comes through here. So this is also where its quoted texts are kept from the
-// converter's edits (see QuotedText), and where its summaries get the names of their groups (see PrintSummaryGroups).
+// converter's edits (see QuotedText), where its summaries get the names of their groups (see PrintSummaryGroups), and
+// where it gets its test for nulls (see PrintNullGuards).
 internal sealed class PrintFieldNames
 {
     private static readonly ConditionalWeakTable<ReportDefinition, PrintFieldNames> Chosen = new();
@@ -218,7 +219,10 @@ internal sealed class PrintFieldNames
             set(value);
             undo.Push(() => set(old));
         }
-        void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : QuotedText.Protect(FormulaReferences.Rename(PrintSummaryGroups.Bind(report, old, basic), basic, Find), basic), set);
+        var nulls = new PrintNullGuards(report);
+        void Text(string? old, Action<string?> set, bool basic = false, string? guarded = null) =>
+            Set(old, (guarded ?? old) is not { } text ? null : QuotedText.Protect(FormulaReferences.Rename(PrintSummaryGroups.Bind(report, text, basic), basic, Find), basic), set);
+        void Test(string? old, Action<string?> set) => Text(old, set, guarded: nulls.Condition(old));
         void Name(string old, Action<string> set) => Set(old, Find(old) ?? old, set);
         void Charted(string old, Action<string> set) => Set(old, Find(old) ?? captions.GetValueOrDefault(old, old), set);
         void Sort(string table, string old, Action<string> set) =>
@@ -227,7 +231,7 @@ internal sealed class PrintFieldNames
         foreach (var field in report.Fields)
             switch (field)
             {
-                case FormulaField formula: Text(formula.FormulaText, v => formula.FormulaText = v!, formula.Syntax == FormulaSyntax.Basic); break;
+                case FormulaField formula: Text(formula.FormulaText, v => formula.FormulaText = v!, formula.Syntax == FormulaSyntax.Basic, nulls.Value(formula)); break;
                 case RunningTotalField total:
                     Name(total.SummarizedFieldName, v => SetSummarized(total, v));
                     Condition(total.EvaluateOn, total.EvaluateCondition, v => total.EvaluateCondition = v);
@@ -236,30 +240,30 @@ internal sealed class PrintFieldNames
             }
         void Condition(RunningTotalCondition kind, string? old, Action<string?> set)
         {
-            if (kind == RunningTotalCondition.OnFormula) Text(old, set);
+            if (kind == RunningTotalCondition.OnFormula) Test(old, set);
             else if (old != null) Name(old, set);
         }
         foreach (var (field, name) in renamed)
             if (field is DatabaseField column) Set(column.ColumnName, name, v => SetColumn(column, v));
             else Set(field.Name, name, v => SetName(field, v));
 
-        Text(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v);
+        Test(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v);
         Text(report.GroupSelectionFormula, v => report.GroupSelectionFormula = v);
         foreach (var group in report.Groups) Text(group.SortOrderFormula, v => SetOrder(group, v));
         foreach (var sort in report.SortFields) Sort(sort.TableName, sort.FieldName, v => sort.FieldName = v);
 
         foreach (var band in report.Sections)
         {
-            Text(band.SuppressFormula, v => SetSuppress(band, v));
+            Test(band.SuppressFormula, v => SetSuppress(band, v));
             Text(band.BackColorFormula, v => SetBackColor(band, v));
-            Text(band.NewPageBeforeFormula, v => SetBefore(band, v));
-            Text(band.NewPageAfterFormula, v => SetAfter(band, v));
+            Test(band.NewPageBeforeFormula, v => SetBefore(band, v));
+            Test(band.NewPageAfterFormula, v => SetAfter(band, v));
             Text(band.NewPageAfterRecordsFormula, v => SetLimit(band, v));
             for (int i = 0; i < band.Objects.Count; i++)
             {
                 int index = i;
                 var obj = band.Objects[i];
-                Text(obj.SuppressFormula, v => obj.SuppressFormula = v);
+                Test(obj.SuppressFormula, v => obj.SuppressFormula = v);
                 var format = obj.Format;
                 if (format.CurrencySymbolFormula != null || format.CurrencySymbolTypeFormula != null || format.DateOrderFormula != null)
                 {

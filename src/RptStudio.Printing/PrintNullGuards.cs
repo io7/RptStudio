@@ -1,0 +1,326 @@
+using System.Text.RegularExpressions;
+using Irony.Parsing;
+using Majorsilence.Crystal.Converter.Formula;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// A formula that reads a null field stops there and has no value, unless it takes default values for nulls. The report
+// engine goes on instead: it reads a null number as NaN, in decimals as -79,228,162,514,264,337,593,543,950,335.
+//
+// The converter tests the fields that a formula reads each time (NullGuard in RdlConverter). It leaves out a read that the
+// formula can skip: in a branch of If or Select, to the right of And and Or, and in a formula that does so itself. It adds
+// no test at all to a selection. Here the text gets that test before the converter reads it, as a condition that takes the
+// same way through the formula: "If {a} > 0 Then -{b} Else 0" is null where {a} > 0 And IsNull({b}).
+//
+// The formula engine follows this rule itself. The test is for the formulas and conditions that stay with the report engine.
+internal sealed partial class PrintNullGuards
+{
+    // These read no value of the record, or test for the null themselves. The converter has the same list.
+    private static readonly HashSet<string> ReadNoValue = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "IsNull", "IsNullOrEmpty", "HasValue", "PreviousIsNull", "NextIsNull", "Previous", "Next",
+        "Sum", "Count", "DistinctCount", "Average", "Maximum", "Minimum", "StdDev", "PopulationStdDev",
+        "Variance", "PopulationVariance", "Median", "Mode", "NthLargest", "NthSmallest", "NthMostFrequent",
+        "PercentOfSum", "PercentOfCount", "PercentOfAverage", "PercentOfMaximum", "PercentOfMinimum",
+        "PercentOfDistinctCount", "GroupName"
+    };
+
+    private readonly ReportDefinition report;
+    private readonly HashSet<string> columns;
+    private readonly Dictionary<string, Formula> formulas = new(StringComparer.OrdinalIgnoreCase);
+
+    // Guard is the condition that the converter does not test, and Nullable says whether the formula can be null at all.
+    private sealed class Formula(FormulaField field)
+    {
+        internal FormulaField Field { get; } = field;
+        internal string Text { get; } = field.FormulaText;
+        internal bool Done { get; set; }
+        internal bool Nullable { get; set; }
+        internal string? Written { get; set; }
+    }
+
+    /// <summary>Reads the formulas of a report as they are now.</summary>
+    internal PrintNullGuards(ReportDefinition report)
+    {
+        this.report = report;
+        columns = report.Fields.OfType<DatabaseField>().Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (report.ConvertDatabaseNulls) return;
+        foreach (var field in report.Fields.OfType<FormulaField>()) formulas.TryAdd(field.Name.TrimStart('@'), new(field));
+    }
+
+    /// <summary>The text of a formula field, which has no value where it reads a null.</summary>
+    internal string Value(FormulaField field) =>
+        formulas.GetValueOrDefault(field.Name.TrimStart('@')) is { } formula && formula.Field == field ? Read(formula).Written ?? field.FormulaText : field.FormulaText;
+
+    /// <summary>A condition that is false where it reads a null.</summary>
+    internal string? Condition(string? text)
+    {
+        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || !text.Contains('{') || Script.Parse(text) is not { } script ||
+            // The report engine takes a null for false itself.
+            Reference(Unwrap(script.Root)) != null || Reaches(script, script.Root, []) is not { } reached) return text;
+        // The converter looks for a comparison outside brackets, and in a section's condition for each Next and Previous.
+        return NeighborCall().IsMatch(text) ? script.Guarded($"Switch(Not ({reached}), ", ", True, False)") : script.Guarded($"Not ({reached}) And (", ")");
+    }
+
+    [GeneratedRegex(@"\b(?:Next|Previous)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NeighborCall();
+
+    private Formula Read(Formula formula)
+    {
+        if (formula.Done) return formula;
+        // A formula that reads itself does not get here twice.
+        formula.Done = true;
+        // The parser keeps an SQL expression as a formula. Its value comes with the record.
+        if (formula.Field.Name.TrimStart('@').StartsWith('%')) formula.Nullable = true;
+        if (formula.Nullable || formula.Field.DefaultValuesForNulls || formula.Field.Syntax == FormulaSyntax.Basic || BasicResult().IsMatch(formula.Text)) return formula;
+        if (Script.Parse(formula.Text) is not { } script) return formula;
+        // What the converter tests itself: the columns that the formula always reads, also through other formulas.
+        var tested = Facts(script.Root, null, converter: true);
+        formula.Nullable = tested.Any(CanBeNull);
+        tested.RemoveWhere(name => name[0] == '@' && Named(name) is { Written: not null });
+        if (Reaches(script, script.Root, tested) is not { } reached) return formula;
+        formula.Nullable = true;
+        formula.Written = script.Guarded($"Switch(Not ({reached}), ", !report.ConvertOtherNulls ? ", False, Null)" : formula.Field.ResultType switch
+        {
+            "String" => ", True, \"\")",
+            "Boolean" => ", True, False)",
+            "DateTime" or "Date" or "Time" => ", False, Null)",
+            _ => ", True, 0)"
+        });
+        return formula;
+    }
+
+    // The converter takes a formula with such an assignment for Basic, whatever its syntax says.
+    [GeneratedRegex(@"\bformula\s*=|\bend\s+(?:if|select)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BasicResult();
+
+    private Formula? Named(string reference) => formulas.GetValueOrDefault(reference[1..]) is { } formula ? Read(formula) : null;
+
+    private bool CanBeNull(string name) => name[0] switch
+    {
+        '@' => !report.ConvertOtherNulls && Named(name) is { Nullable: true },
+        '%' => true,
+        // A parameter and a running total are never null.
+        '?' or '#' => false,
+        _ => columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..])
+    };
+
+    // The condition, as Crystal text, that the node reads a null that is not known to have a value, or null where it reads none.
+    private string? Reaches(Script script, ParseTreeNode node, HashSet<string> known)
+    {
+        node = Unwrap(node);
+        var children = node.ChildNodes;
+        if (Reference(node) is { } name) return known.Contains(name) || !CanBeNull(name) ? null : $"IsNull({script.Text(node)})";
+        switch (node.Term.Name)
+        {
+            case CrystalFormulaGrammar.FuncCallRule when ReadNoValue.Contains(children[0].FindTokenAndGetText()):
+                return null;
+            case CrystalFormulaGrammar.FuncCallRule when Lazy(children) is { } arguments:
+                return Choice(0);
+
+                // The first test that holds gives the value. IIf has no test before its last value.
+                string? Choice(int i) => i >= arguments.Count ? null : i == arguments.Count - 1 ? Reaches(script, arguments[i], known)
+                    : Branch(arguments[i], arguments[i + 1], () => Choice(i + 2));
+            case CrystalFormulaGrammar.IfExprRule:
+                return Branch(children[0], children[1], () => children.Count > 2 ? Reaches(script, children[2], known) : null);
+            case CrystalFormulaGrammar.SelectExprRule:
+            {
+                HashSet<string> after = [.. known, .. Facts(children[0], null)];
+                var clauses = children[1].ChildNodes.Select(clause => (Clause: clause, Result: clause.ChildNodes[^1])).Select(c => (c.Clause, c.Result, Null: Reaches(script, c.Result, after))).ToArray();
+                string? other = children.Count > 2 ? Reaches(script, children[2], after) : null;
+                string? taken = other == null && clauses.All(c => c.Null == null) ? null
+                    : $"(Select ({script.Text(children[0])}) {string.Concat(clauses.Select(c => $"{script.Before(c.Clause, c.Result)} {c.Null ?? "False"} "))}" +
+                        (clauses.Any(c => c.Clause.ChildNodes.Count == 1) ? ")" : $"Default: {other ?? "False"})");
+                return Either(Reaches(script, children[0], known), taken);
+            }
+            case CrystalFormulaGrammar.ExprRule when Operator(node) is "and" or "or":
+            {
+                bool and = Operator(node) == "and";
+                // From the last operand to the first, so that each one is written once: a And (b And c).
+                var operands = new List<ParseTreeNode> { children[2] };
+                for (node = Unwrap(children[0]); Operator(node) == (and ? "and" : "or"); node = Unwrap(node.ChildNodes[0])) operands.Add(node.ChildNodes[2]);
+                operands.Add(node);
+                operands.Reverse();
+                var seen = new List<HashSet<string>> { known };
+                foreach (var operand in operands.SkipLast(1)) seen.Add([.. seen[^1], .. Facts(operand, and)]);
+                string? rest = null;
+                for (int i = operands.Count - 1; i >= 0; i--)
+                {
+                    string text = script.Text(operands[i]);
+                    rest = Either(Reaches(script, operands[i], seen[i]), rest == null ? null : and ? $"(({text}) And ({rest}))" : $"(Not ({text}) And ({rest}))");
+                }
+                return rest;
+            }
+            // SP40 takes a null for an empty text in this test.
+            case CrystalFormulaGrammar.ExprRule when EmptyText(node) != null:
+                return null;
+        }
+        string? condition = null;
+        foreach (var child in children)
+        {
+            condition = Either(condition, Reaches(script, child, known));
+            known = [.. known, .. Facts(child, null)];
+        }
+        return condition;
+
+        string? Branch(ParseTreeNode condition, ParseTreeNode value, Func<string?> otherwise)
+        {
+            var before = known;
+            known = [.. before, .. Facts(condition, true)];
+            string? then = Reaches(script, value, known);
+            known = [.. before, .. Facts(condition, false)];
+            string? other = otherwise();
+            known = before;
+            string test = script.Text(condition);
+            return Either(Reaches(script, condition, known), (then, other) switch
+            {
+                (null, null) => null,
+                (_, null) => $"(({test}) And ({then}))",
+                (null, _) => $"(Not ({test}) And ({other}))",
+                _ => $"(If ({test}) Then ({then}) Else ({other}))"
+            });
+        }
+
+        static string? Either(string? first, string? second) => first == null ? second : second == null ? first : first + " Or " + second;
+    }
+
+    // IIf and Switch evaluate the value that they return, as the formula engine has it.
+    private static List<ParseTreeNode>? Lazy(ParseTreeNodeList call)
+    {
+        if (call.Count != 2 || call[1].Term.Name != CrystalFormulaGrammar.ArgListRule) return null;
+        var arguments = call[1].ChildNodes;
+        return call[0].FindTokenAndGetText()?.ToLowerInvariant() switch
+        {
+            "iif" when arguments.Count == 3 => arguments,
+            "switch" when arguments.Count % 2 == 0 => arguments,
+            _ => null
+        };
+    }
+
+    // The fields that have a value once the node has one, or has this one. The converter counts every argument of IIf, and
+    // the column of {field} = "" too.
+    private static HashSet<string> Facts(ParseTreeNode node, bool? outcome, bool converter = false)
+    {
+        var facts = new HashSet<string>();
+        Add(node, outcome);
+        return facts;
+
+        void Add(ParseTreeNode node, bool? outcome)
+        {
+            node = Unwrap(node);
+            var children = node.ChildNodes;
+            if (Reference(node) is { } name) facts.Add(name);
+            else if (node.Term.Name is CrystalFormulaGrammar.IfExprRule or CrystalFormulaGrammar.SelectExprRule) Add(children[0], null);
+            else if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule && children[0].FindTokenAndGetText() is { } called && ReadNoValue.Contains(called))
+            {
+                if (outcome == false && called.Equals("IsNull", StringComparison.OrdinalIgnoreCase) && children.Count == 2 && Reference(Argument(children[1])) is { } tested) facts.Add(tested);
+            }
+            else if (!converter && node.Term.Name == CrystalFormulaGrammar.FuncCallRule && Lazy(children) is { } arguments) Add(arguments[0], null);
+            else if (Operator(node) is "and" or "or")
+            {
+                Add(children[0], outcome == (Operator(node) == "and") ? outcome : null);
+                if (outcome == (Operator(node) == "and")) Add(children[2], outcome);
+            }
+            else if (Operator(node) == "not") Add(children[1], !outcome);
+            else if (!converter && EmptyText(node) is { } field)
+            {
+                if (outcome == (Operator(node) == "<>")) facts.Add(field);
+            }
+            else foreach (var child in children) Add(child, null);
+        }
+
+        static ParseTreeNode Argument(ParseTreeNode list) => Unwrap(list.Term.Name == CrystalFormulaGrammar.ArgListRule && list.ChildNodes.Count == 1 ? list.ChildNodes[0] : list);
+    }
+
+    // The name that a reference has between its braces, in lower case, with @ for a formula.
+    private static string? Reference(ParseTreeNode node) => (node.Term.Name switch
+    {
+        CrystalFormulaGrammar.FieldRefTerm => node.Token.Text[1..^1].Trim() is { Length: > 0 } name ? name : null,
+        CrystalFormulaGrammar.AtRefRule => "@" + node.ChildNodes[0].FindTokenAndGetText(),
+        CrystalFormulaGrammar.DottedRefRule => string.Join('.', node.ChildNodes.Select(c => c.FindTokenAndGetText())),
+        _ => null
+    })?.ToLowerInvariant();
+
+    // The operator of an expression in lower case.
+    private static string? Operator(ParseTreeNode node) => node.Term.Name != CrystalFormulaGrammar.ExprRule ? null : node.ChildNodes.Count switch
+    {
+        2 => node.ChildNodes[0].FindTokenAndGetText()?.ToLowerInvariant(),
+        > 2 => node.ChildNodes[1].FindTokenAndGetText()?.ToLowerInvariant(),
+        _ => null
+    };
+
+    // The column of {field} = "" or {field} <> "", in either order.
+    private static string? EmptyText(ParseTreeNode node)
+    {
+        if (node.ChildNodes.Count != 3 || Operator(node) is not ("=" or "<>")) return null;
+        ParseTreeNode left = Unwrap(node.ChildNodes[0]), right = Unwrap(node.ChildNodes[2]);
+        if (IsEmpty(left)) (left, right) = (right, left);
+        return IsEmpty(right) && Reference(left) is { } name && name[0] is not ('@' or '?' or '#') ? name : null;
+
+        static bool IsEmpty(ParseTreeNode node) => node.Token?.Text is "\"\"" or "''";
+    }
+
+    private static ParseTreeNode Unwrap(ParseTreeNode node)
+    {
+        while (node.Token == null && node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.ExprRule or CrystalFormulaGrammar.StmtListRule) node = node.ChildNodes[0];
+        return node;
+    }
+
+    // A formula that the converter reads as one expression, with the text of each part of it.
+    private sealed class Script
+    {
+        private readonly string text;
+        private readonly Token[] tokens;
+
+        internal ParseTreeNode Root { get; }
+
+        private Script(string text, ParseTree tree)
+        {
+            this.text = text;
+            Root = tree.Root;
+            tokens = [.. tree.Tokens.Where(t => t.Category == TokenCategory.Content && t.Length > 0)];
+        }
+
+        internal static Script? Parse(string text)
+        {
+            var tree = CrystalExpressions.Parse(text);
+            return tree.Root == null || tree.HasErrors() ? null : new(text, tree);
+        }
+
+        /// <summary>The text of a node with the brackets that belong to it.</summary>
+        internal string Text(ParseTreeNode node)
+        {
+            var (start, end) = Part(node);
+            return text[start..end];
+        }
+
+        /// <summary>The start of a clause, up to its result: "Case 1, 2:".</summary>
+        internal string Before(ParseTreeNode clause, ParseTreeNode result) => text[clause.Span.Location.Position..Part(result).Start];
+
+        /// <summary>The formula with these texts around its last statement, which gives the value.</summary>
+        internal string Guarded(string before, string after)
+        {
+            var last = Root;
+            while (last.Term.Name == CrystalFormulaGrammar.StmtListRule) last = last.ChildNodes[^1];
+            var (start, end) = Part(last);
+            return string.Concat(text[..start], before, text[start..end], after + text[end..]);
+        }
+
+        // A node does not count the brackets around its first and its last part.
+        private (int Start, int End) Part(ParseTreeNode node)
+        {
+            int start = node.Span.Location.Position, end = node.Span.EndPosition;
+            int first = Array.FindIndex(tokens, t => t.Location.Position >= start), last = Array.FindLastIndex(tokens, t => t.Location.Position + t.Length <= end);
+            int depth = 0, missing = 0;
+            for (int i = first; i <= last; i++)
+                if (tokens[i].Text is "(" or "[") depth++;
+                else if (tokens[i].Text is ")" or "]" && --depth < missing) missing = depth;
+            first += missing;
+            last += depth - missing;
+            return (tokens[first].Location.Position, tokens[last].Location.Position + tokens[last].Length);
+        }
+    }
+}
