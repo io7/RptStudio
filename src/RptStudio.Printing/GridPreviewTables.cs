@@ -14,7 +14,7 @@ internal static class GridPreviewTables
     private const int MaxJsonBytes = 1024 * 1024;
     private const int MaxRows = 5000;
 
-    internal static string Normalize(byte[] template, string scope, string data)
+    internal static string Normalize(byte[] template, ReportLayout layout, string scope, string data)
     {
         ArgumentNullException.ThrowIfNull(data);
         if (data.Length > MaxJsonBytes || Encoding.UTF8.GetByteCount(data) > MaxJsonBytes)
@@ -57,6 +57,7 @@ internal static class GridPreviewTables
         var parsed = RptParser.Parse(stream);
         if (!parsed.Success || parsed.Report == null)
             throw new InvalidDataException("This template cannot be read for table preview.");
+        PrintStoredReferences.Restore(parsed.Report, layout, template);
         var targetReport = ResolveScopeReport(parsed.Report, scope);
         if (PrintData.TableAliases(targetReport).Length == 0)
             throw new ArgumentException("This report has no saved tables. Supply preview rows as a JSON array or under 'rows'.");

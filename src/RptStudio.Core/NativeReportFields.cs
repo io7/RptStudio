@@ -109,7 +109,8 @@ internal sealed class NativeReportFields
             ReadGridTypes(127, 8, 2, 126); // Summary value
             ReadGridTypes(121, 10, 4, null); // Row or column group name
         }
-        ReadPool(119, 4, 1, "Formula", (r, _) => Named(r, 118, formulas, "@"));
+        // The conditions of formats and running totals, and formulas that Crystal keeps for itself, are in this list too.
+        ReadPool(119, 4, 1, "Formula", (r, slot) => part.Formulas.ElementAtOrDefault(slot) is { Purpose: not 0 } ? null : Named(r, 118, formulas, "@"));
         ReadPool(120, 6, 3, "Special", (r, slot) =>
         {
             if (Special(r) is not { } name) return null;

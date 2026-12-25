@@ -166,6 +166,93 @@ public sealed class PictureInsertionTests
         Assert.Equal("opaque presentation"u8.ToArray(), StreamBytes(saved,"Embedding 1","CONTENTS"));
     }
 
+    // Crystal stores a bitmap or a metafile with a description of its type and a list of its links.
+    [Theory]
+    [InlineData("CustomerStatement.rpt", "Picture1", null)]
+    [InlineData("ComponentGallery.rpt", "Logo", null)]
+    [InlineData("CustomerStatement.rpt", "Picture1", "00000315-0000-0000-c000-000000000046")]
+    public void ADeletedPictureLeavesTheFile(string fixture, string name, string? type)
+    {
+        byte[] original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, fixture));
+        string storage = "Embedding " + ReportDocument.Open(original).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).PictureId;
+        if (type != null) original = Edit(original, root => root.OpenStorage(storage).CLSID = new Guid(type));
+        var doc = ReportDocument.Open(original);
+        var logo = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+        // A part of the bitmap with the most colors. A white part is like the free places of the file.
+        byte[] bitmap = StreamBytes(original, storage, "CONTENTS");
+        int size = Math.Min(48, bitmap.Length);
+        byte[] piece = Enumerable.Range(0, bitmap.Length / size).Select(i => bitmap[(i * size)..((i + 1) * size)]).MaxBy(b => b.Distinct().Count())!;
+        static int Found(byte[] data, byte[] text)
+        {
+            int count = 0;
+            for (int from = 0, at; (at = data.AsSpan(from).IndexOf(text)) >= 0; from += at + 1) count++;
+            return count;
+        }
+        int kept = ReportDocument.Open(original).Layout.Pictures.Keys.Select(id => "Embedding " + id).Where(s => s != storage)
+            .Sum(s => Found(StreamBytes(original, s, "CONTENTS"), piece));
+        Assert.True(Found(original, piece) > kept);
+
+        byte[] saved = doc.DeleteControl(logo.Id);
+
+        Assert.Equal(kept, Found(saved, piece));
+        using var before = RootStorage.Open(new MemoryStream(original));
+        using var after = RootStorage.Open(new MemoryStream(saved));
+        Assert.Equal(before.EnumerateEntries().Select(e => e.Name).Where(n => n != storage).Order(), after.EnumerateEntries().Select(e => e.Name).Order());
+        // Every other picture and stream is as before.
+        foreach (string other in after.EnumerateEntries().Where(e => e.Name.StartsWith("Embedding ", StringComparison.Ordinal)).Select(e => e.Name))
+            Assert.Equal(OleObjectFixture.Snapshot(original, other), OleObjectFixture.Snapshot(saved, other));
+        foreach (string other in after.EnumerateEntries().Where(e => e.Type == EntryType.Stream && e.Name != "Contents").Select(e => e.Name))
+            Assert.Equal(StreamBytes(original, name: other), StreamBytes(saved, name: other));
+    }
+
+    [Fact]
+    public void ADeletedPictureStaysWhenItsStorageHoldsMoreThanAPicture()
+    {
+        byte[] file = Edit(ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement()), root =>
+        {
+            using var stream = root.OpenStorage("Embedding 1").CreateStream("Notes");
+            stream.Write("Data of another program"u8);
+        });
+        var doc = ReportDocument.Open(file);
+        byte[] saved = doc.DeleteControl(Picture(doc.Layout).Id);
+        Assert.Equal(OleObjectFixture.Snapshot(file, "Embedding 1"), OleObjectFixture.Snapshot(saved, "Embedding 1"));
+    }
+
+    // In a damaged file two pictures can name the same sectors, also sectors that hold only zeros.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADeletedPictureLeavesTheSectorsOfAnotherAlone(bool zeros)
+    {
+        byte[] black = zeros ? BlackPicture() : Mark;
+        byte[] file = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement() with { Image = black });
+        file = ReportDocument.Open(file).InsertControl(Placement() with { Name = "Logo2", Image = black });
+        int shared = 0;
+        OleObjectFixture.ChangeEntry(file, "CONTENTS", 1, (bytes, at) => shared = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(at + 116)));
+        file = OleObjectFixture.ChangeEntry(file, "CONTENTS", 0, (bytes, at) => BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(at + 116), shared));
+        var doc = ReportDocument.Open(file);
+        byte[] saved = doc.DeleteControl(Picture(doc.Layout).Id);
+        // The next change can use every sector that is free by now.
+        byte[] later = ReportDocument.Open(saved).InsertControl(Placement() with { Name = "Later" });
+        Assert.Equal(OleObjectFixture.Snapshot(file, "Embedding 2"), OleObjectFixture.Snapshot(later, "Embedding 2"));
+    }
+
+    private static byte[] BlackPicture()
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(200, 200, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        bitmap.Erase(SKColors.Black);
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return png.ToArray();
+    }
+
+    private static byte[] Edit(byte[] report, Action<RootStorage> edit)
+    {
+        using var file = new MemoryStream();
+        file.Write(report); file.Position = 0;
+        using (var root = RootStorage.Open(file, StorageModeFlags.LeaveOpen)) edit(root);
+        return file.ToArray();
+    }
+
     [Fact]
     public void JpegExifOrientationAndBmpInputsAreBakedIntoPortableRgbPixels()
     {

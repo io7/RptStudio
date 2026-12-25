@@ -75,7 +75,39 @@ public sealed class FormulaEvaluationTimeTests
         Assert.Equal($"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.", error.Message);
     }
 
+    // Every print stopped on these: "unsupported: `recordnumber` needs print/record context".
     [Theory]
+    [InlineData("Group selection", "RecordNumber = 1", "RecordNumber", true)]
+    [InlineData("Group selection", "Not OnLastRecord", "OnLastRecord", true)]
+    [InlineData("Group selection", "CurrentFieldValue = 1", "CurrentFieldValue", true)]
+    [InlineData("Group selection", "Previous({ledger.id}) = 1", "the value of {ledger.id} in another record", true)]
+    [InlineData("Group selection", "NextIsNull({ledger.id})", "the value of {ledger.id} in another record", true)]
+    [InlineData("Group selection", "{@Place} = 1", "{@Place}, which uses RecordNumber", true)]
+    [InlineData("Group selection", "HierarchyLevel(1) = 1", "HierarchyLevel", false)]
+    [InlineData("Group selection", "DataDate > Date(2020, 1, 1)", "DataDate", false)]
+    [InlineData("Record selection", "DataDate > Date(2020, 1, 1)", "DataDate", false)]
+    [InlineData("Record selection", "ReportTitle = \"A\"", "ReportTitle", false)]
+    [InlineData("Record selection", "{ledger.id} > 1 And Rnd > 0.5", "Rnd", false)]
+    [InlineData("Record selection", "rnd(5) > 0.5", "Rnd", false)]
+    [InlineData("Record selection", "InRepeatedGroupHeader", "InRepeatedGroupHeader", false)]
+    [InlineData("Record selection", "DefaultAttribute = 1", "DefaultAttribute", false)]
+    [InlineData("Record selection", "Draw() > 0.5", "the custom function Draw, which uses Rnd", false)]
+    public void ASelectionCannotReadWhatThePrintHasNoValueFor(string kind, string text, string value, bool oneRecord)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Place", "Crystal", "Number", "RecordNumber")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Draw", "Crystal", "Number", "Function () Rnd") { Kind = "Custom function" }));
+        string message = $"The {kind.ToLowerInvariant()} cannot use {value}. " + (oneRecord ? "It has a value for one record, and the selection reads a group."
+            : "RptStudio cannot calculate it there, and the print of a record would stop.");
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.CheckScript(Selection(doc, kind, text))).Message);
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, kind, text))).Message);
+    }
+
+    [Theory]
+    [InlineData("Record selection", "RecordNumber <= 5 And Not OnLastRecord")]
+    [InlineData("Record selection", "PreviousIsNull({ledger.id}) Or Previous({ledger.id}) <> {ledger.id}")]
+    [InlineData("Record selection", "NumberVar Timer := 5; {ledger.id} < Timer")]
+    [InlineData("Record selection", "{ledger.region} <> \"Rnd DataDate\" // ReportTitle")]
+    [InlineData("Group selection", "Sum({@Place}, {ledger.region}) > 3")]
     [InlineData("Group selection", "Sum({ledger.amount}, {ledger.region}) > 3")]
     [InlineData("Group selection", "{@Total} > 3")]
     [InlineData("Record selection", "{ledger.amount} > 3 And {@Twice} < 40")]
@@ -85,7 +117,7 @@ public sealed class FormulaEvaluationTimeTests
     [InlineData("Group selection", "GroupName({ledger.region}) <> \"West\" And Sum(({ledger.amount}), {ledger.region}) > 3")]
     public void ASelectionThatReadsAvailableValuesIsSaved(string kind, string text)
     {
-        var doc = ReportDocument.Open(Ledger());
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Place", "Crystal", "Number", "RecordNumber")));
         var saved = ReportDocument.Open(doc.SetScript(Selection(doc, kind, text)));
         Assert.Equal(text, saved.Layout.Scripts.Single(s => s.Kind == kind).Text);
     }

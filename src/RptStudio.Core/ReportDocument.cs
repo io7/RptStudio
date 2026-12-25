@@ -285,11 +285,10 @@ public sealed partial class ReportDocument
                     ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
             if (control.Embedding is int slot)
             {
-                bool erase = NativeOleErasure.IsSafe(part, slot, WriteCopy);
+                bool erase = NativeEmbeddingErasure.IsSafe(part, slot, WriteCopy);
                 return WriteContents(part, storage =>
                 {
-                    if (erase) NativeOleErasure.Overwrite(storage, slot);
-                    else NativePicture.RemoveUnused(storage, part, slot);
+                    if (erase) NativeEmbeddingErasure.Erase(storage, part, slot);
                     return design;
                 });
             }

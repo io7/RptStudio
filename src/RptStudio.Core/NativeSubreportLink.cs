@@ -168,6 +168,41 @@ internal static class NativeSubreportLink
         return ContentsCodec.Encode(payload, part.Envelope);
     }
 
+    /// <summary>A field of a subreport that a link in one of its placements selects on: a pool and a slot, without a name.
+    /// <see cref="Link"/> is the link's record in the design of the placement.</summary>
+    internal sealed record StoredSelection(ReportDefinitionPart Owner, TslvRecord Link, byte Pool, int Slot);
+
+    internal static IEnumerable<StoredSelection> Selections(ReportDefinitionPart child, ReportDefinitionPart? root)
+    {
+        if (child.Scope.Length == 0 || root == null) yield break;
+        foreach (var owner in root.Parts())
+            foreach (var placement in owner.Controls)
+            {
+                if (placement.Subdocument is not int sub || owner.Scope + "/" + sub != child.Scope) continue;
+                for (int i = placement.Start + 1; i < placement.End; i++)
+                {
+                    var r = owner.Records[i];
+                    if (r.Tag != 262 || r.Data.Length < 11 || r.ReadMutf8String(2, out int used) == null ||
+                        used < 1 || r.Data.Length != 2 + used + 8) continue;
+                    var tail = r.Data.AsSpan(2 + used);
+                    if (tail[3] == 0 && tail[4] == 0) yield return new(owner, r, tail[5], BinaryPrimitives.ReadUInt16BigEndian(tail[6..]));
+                }
+            }
+    }
+
+    /// <summary>The design of the placements with these links at another slot of the subreport's fields. No record changes its length.</summary>
+    internal static byte[] MoveSelections(ReportDefinitionPart owner, IEnumerable<StoredSelection> links, Func<int, int> slot)
+    {
+        byte[] payload = (byte[])owner.Payload.Clone();
+        foreach (var link in links)
+        {
+            int end = NativeFieldPool.EndOf(owner.Records, link.Link), moved = slot(link.Slot);
+            payload[end - 2] = (byte)(moved >> 8 ^ 262);
+            payload[end - 1] = (byte)(moved ^ 262);
+        }
+        return ContentsCodec.Encode(payload, owner.Envelope);
+    }
+
     internal static byte[] Replace(ReportDefinitionPart part, SubreportFieldLink link, SubreportLinkField field)
     {
         var record = part.Records[link.RecordIndex];

@@ -471,7 +471,7 @@ public sealed class LostSelectionTests
     [InlineData("Rnd(1) >= 0")]
     public async Task ASelectionThatNothingCanApplyStopsThePrint(string selection)
     {
-        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => Print(Select(Plain.Value, selection), new { rows = Sales, parameters = Answers }));
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => Print(Stored(Plain.Value, selection), new { rows = Sales, parameters = Answers }));
         Assert.StartsWith("Record selection on row 1: unsupported: ", error.Message);
     }
 
@@ -482,7 +482,7 @@ public sealed class LostSelectionTests
     [InlineData("Local NumberVar i; For i := 1 To 2 Do i; {?Off}", "For i := 1")]
     public async Task ASubreportSelectionThatNothingCanApplyStopsThePrint(string selection, string names)
     {
-        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => Print(Inside(Select(Plain.Value, selection)), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } },
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => Print(Inside(Stored(Plain.Value, selection)), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } },
             subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } }));
         Assert.StartsWith("RptStudio cannot apply this record selection in subreport Lines", error.Message);
         Assert.EndsWith(": " + selection, error.Message);
@@ -492,5 +492,5 @@ public sealed class LostSelectionTests
     // A report without records has nothing to select, so it prints.
     [Fact]
     public async Task AReportWithoutRecordsPrints() =>
-        Assert.Equal("", (await Print(Select(Plain.Value, "InRepeatedGroupHeader"), new { rows = Array.Empty<object>(), parameters = Answers })).Text);
+        Assert.Equal("", (await Print(Stored(Plain.Value, "InRepeatedGroupHeader"), new { rows = Array.Empty<object>(), parameters = Answers })).Text);
 }

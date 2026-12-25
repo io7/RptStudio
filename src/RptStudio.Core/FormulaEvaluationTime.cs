@@ -292,9 +292,81 @@ internal static partial class FormulaEvaluationTime
             var before = Routes(original.Expression, stored, allow, known).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             values = values.Where(v => !before.Contains(v.Key));
         }
-        if (values.FirstOrDefault() is not ({ } _, { } value)) return;
-        if (original.Purpose == 1)
-            throw new ArgumentException($"The record selection cannot use {value}. Records are selected while they are read, before that value is known.");
-        throw new ArgumentException($"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.");
+        string selection = original.Purpose == 1 ? "record selection" : "group selection";
+        if (values.FirstOrDefault() is ({ } _, { } value))
+            throw new ArgumentException(original.Purpose == 1
+                ? $"The record selection cannot use {value}. Records are selected while they are read, before that value is known."
+                : $"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.");
+        CheckCalculated(part, original, formula, check, known, selection);
+    }
+
+    // Functions and special fields that RptStudio has no value for in a selection, so that every print stops. It has none
+    // for most of them in any formula. Crystal's own rule for these is unmeasured.
+    private static readonly string[] Uncalculated =
+    [
+        "AlertMessage", "ContentLocale", "CountHierarchicalChildren", "CurrentCEUserID", "CurrentCEUserName", "CurrentCEUserTimeZone",
+        "CurrentColumnIndex", "CurrentPageOrientation", "CurrentRowIndex", "CurrentSummaryIndex", "DataDate", "DataTime", "DataTimeZone",
+        "DrillDownGroupLevel", "FileAuthor", "FileCreationDate", "Filename", "GetColumnGroupIndexOf", "GetColumnPathIndexOf", "GetNumColumns",
+        "GetNumRows", "GetNumSummaries", "GetRowGroupIndexOf", "GetRowPathIndexOf", "GetTotalValueFor", "GetValueDescriptions", "GridLabelAt",
+        "GridRowColumnValue", "GridValueAt", "InRepeatedGroupHeader", "IsAlertEnabled", "IsAlertTriggered", "PrintTimeZone", "ReportComments",
+        "ReportTitle", "Rnd", "RowCounter", "RowNumber", "SelectionLocale", "Timer", "ToXmlData", "UrlEncode"
+    ];
+    // The group selection asks about a whole group, which has no place among the records.
+    private static readonly string[] OfOneRecord = ["CurrentFieldValue", "OnFirstRecord", "OnLastRecord", "RecordNumber"];
+
+    private static void CheckCalculated(ReportDefinitionPart part, NativeFormula original, ReportFormula formula, FormulaEngine.Check check, Known known, string selection)
+    {
+        bool groups = original.Purpose == 2;
+        var values = Walk(formula, check).ToList();
+        if (values.Count == 0) return;
+        if (!string.IsNullOrWhiteSpace(original.Text) && CheckAll(part, [original.Expression])[0] is { Error: null } stored)
+        {
+            var before = Walk(original.Expression, stored).Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            values.RemoveAll(v => before.Contains(v.Key));
+        }
+        if (values.FirstOrDefault() is ({ } _, { } value, var one))
+            throw new ArgumentException(one ? $"The {selection} cannot use {value}. It has a value for one record, and the selection reads a group."
+                : $"The {selection} cannot use {value}. RptStudio cannot calculate it there, and the print of a record would stop.");
+
+        // The values of the selection's own text, and those of each formula field and custom function that it calls.
+        IEnumerable<(string Key, string Value, bool OfOneRecord)> Walk(ReportFormula root, FormulaEngine.Check rootCheck)
+        {
+            foreach (var (name, one) in Values(rootCheck, root: true)) yield return (name, name, one);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pending = new Queue<string>(Called(rootCheck, references: root.FunctionName == null));
+            while (pending.TryDequeue(out var node))
+            {
+                if (!visited.Add(node)) continue;
+                FormulaEngine.Check called;
+                string label;
+                if (node[0] == '@')
+                {
+                    if (!known.Named.TryGetValue(node[1..], out var field)) continue;
+                    (called, label) = (known.Formula(field), $"{{@{field.Name}}}");
+                }
+                else if (known.Function(node[2..]) is var (function, functionCheck)) (called, label) = (functionCheck, $"the custom function {function.FunctionName ?? node[2..]}");
+                else continue;
+                foreach (var (name, one) in Values(called, root: false)) yield return (node + " " + name, $"{label}, which uses {name}", one);
+                foreach (string next in Called(called, references: node[0] == '@')) pending.Enqueue(next);
+            }
+        }
+
+        // A total reads its formula on each record, where that formula has its value.
+        static IEnumerable<string> Called(FormulaEngine.Check read, bool references) =>
+            Next(read with { References = [.. read.References.Where(r => r.Summary == null)] }, references);
+
+        IEnumerable<(string Name, bool OfOneRecord)> Values(FormulaEngine.Check read, bool root)
+        {
+            // A variable or a custom function can have one of these names.
+            bool Reads(string name) => read.Identifiers.Contains(name, StringComparer.OrdinalIgnoreCase) &&
+                !read.Variables.Any(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && known.Function(name) == null;
+            foreach (string name in Uncalculated.Where(Reads)) yield return (name, false);
+            // The converter has these for the selection's own text.
+            if (!(groups && root) && Reads("DefaultAttribute")) yield return ("DefaultAttribute", false);
+            foreach (string name in new[] { "GroupingLevel", "HierarchyLevel" }) if ((groups || !root) && Reads(name)) yield return (name, false);
+            if (!groups) yield break;
+            foreach (string name in OfOneRecord.Where(Reads)) yield return (name, true);
+            foreach (var adjacent in read.Adjacent) yield return ($"the value of {{{adjacent.Name}}} in another record", true);
+        }
     }
 }

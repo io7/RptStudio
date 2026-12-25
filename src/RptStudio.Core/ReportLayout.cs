@@ -220,6 +220,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal SavedReportClock? FixedPrintClock { get; init; }
     // Puts back the objects whose field the parser cannot read, in another reading of the same report.
     internal Func<ReportDefinition, IReadOnlyList<ReportObject>>? RestoreReferences { get; init; }
+    /// <summary>Gives a second reading of the design the formula fields and selections that the parser takes for something else.</summary>
+    internal Action<ReportDefinition>? RestoreFormulas { get; init; }
     internal SummaryInformation? Summary { get; init; }
     // Set for one print or preview.
     internal SpecialFieldValues? SpecialValues { get; init; }
@@ -232,6 +234,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds, SavedReportClock? fixedPrintClock,
         HashSet<int>? linkedParameterIds)
     {
+        bool restoredFormulas = StoredFormulaFields.Restore(report, part);
         bool restored = Majorsilence.Crystal.Parser.RptParser.RestoreReferences(report, part.Records).Count > 0;
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records, embedded: part.Scope.Length > 0);
@@ -360,7 +363,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 var join = Majorsilence.Crystal.Parser.RptParser.PlacementDateTimeJoin(part.Records, control.Start, control.End);
                 display = display with { PlacedParameter = new(prompt, modelIndex,
                     Majorsilence.Crystal.Parser.RptParser.ParameterFieldFormat(part.Records, control.Start, control.End, prompt.NativeType, obj.Format.FormatString), report.Language,
-                    Majorsilence.Crystal.Parser.RptParser.PlacementUsesMachineFormats(part.Records, control.Start, control.End), join.Order, join.Separator) };
+                    Majorsilence.Crystal.Parser.RptParser.PlacementUsesMachineFormats(part.Records, control.Start, control.End), join.Order, join.Separator,
+                    prompt.NativeType == 8 ? BooleanDisplay.Read(part.Records, control, 8) : null) };
             }
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
@@ -647,6 +651,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
             Inputs = inputs, FixedPrintClock = fixedPrintClock,
+            RestoreFormulas = restoredFormulas ? model => StoredFormulaFields.Restore(model, part) : null,
             RestoreReferences = restored ? model => Majorsilence.Crystal.Parser.RptParser.RestoreReferences(model, part.Records) : null,
             ParentParameters = part.Scope.Length > 0 ? new(StringComparer.OrdinalIgnoreCase) : null,
             PrintDateAndTime = part.Scope.Length == 0 && header != null ? Core.PrintDateAndTime.From(fixedPrintClock) : null,

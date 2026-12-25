@@ -291,7 +291,7 @@ internal sealed class NativeRunningTotalAuthoring
     }
 
     /// <summary>Removes the condition formulas at these slots that nothing names any more.</summary>
-    internal byte[] RetireConditions(IEnumerable<int> slots, IReadOnlySet<int> linked) => RemoveOrphanedFormulas(part.Payload.ToArray(), slots.Distinct(), linked);
+    internal byte[] RetireConditions(IEnumerable<int> slots, ReportDefinitionPart? root) => NativeFormulaRemoval.Remove(part, part.Payload.ToArray(), slots, root);
 
     internal byte[]? Rename(string name, string newName)
     {
@@ -365,7 +365,7 @@ internal sealed class NativeRunningTotalAuthoring
         return NativeFieldPool.Frame(128, record128.Schema, new128);
     }
 
-    internal byte[] Delete(string name, IEnumerable<int>? removedHooks = null, IReadOnlySet<int>? linked = null)
+    internal byte[] Delete(string name, IEnumerable<int> removedHooks, ReportDefinitionPart? root)
     {
         var item = Find(name);
         var uses = Uses(item.Native.Name);
@@ -380,51 +380,7 @@ internal sealed class NativeRunningTotalAuthoring
         var later = Items.Where(i => i.Slot > item.Slot).Select(i => ("#" + i.Native.Name, i.Slot)).ToArray();
         foreach (var (reference, slot) in later)
             NativeFieldPool.Renumber(payload, NativeFieldPool.FindReferences(payload, reference, NativeFieldPool.RunningTotal.Pool, slot), slot - 1);
-        var formulasToRetire = (removedHooks ?? []).Concat(conditionSlots).Distinct().ToArray();
-        if (formulasToRetire.Length > 0) payload = RemoveOrphanedFormulas(payload, formulasToRetire, linked ?? new HashSet<int>());
-        return payload;
-    }
-
-    // A formula that a subreport link names by slot keeps its slot. A formula before it is emptied
-    // rather than removed, so that the link's slot stays and the emptied formula reads nothing.
-    private byte[] RemoveOrphanedFormulas(byte[] payload, IEnumerable<int> candidates, IReadOnlySet<int> linked)
-    {
-        var kind = NativeFieldPool.Formula;
-        var stored = NativeFieldPool.Locate(part.Payload, part.Records)!;
-        int count = stored.Count(kind);
-        var entries = stored.Entries(kind);
-        var removed = new HashSet<int>();
-        IEnumerable<NativeFieldPool.Reference> References(NativeFormula formula) =>
-            NativeFieldPool.FindReferences(payload, "@" + formula.Name, kind.Pool, formula.Ordinal)
-                .Concat(NativeFieldPool.FindReferences(payload, formula.Name, kind.Pool, formula.Ordinal));
-        foreach (int slot in candidates.OrderDescending())
-        {
-            // A slot whose pool entry is not this formula record is left as it is.
-            if (slot >= count || slot >= entries.Count || linked.Contains(slot) || part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 or 8 or NativeGroupCondition.SortFormulaPurpose } formula ||
-                entries[slot].StreamOffset != formula.Wrapper.StreamOffset || References(formula).Any()) continue;
-            var pool = NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!;
-            if (!pool.Consistent(kind)) throw new ArgumentException("The report's formula count does not match its formula fields.");
-            if (linked.Any(kept => kept > slot))
-            {
-                if (formula.Text.Length == 0 && formula.Dependencies.Count == 0) continue;
-                using var empty = new MemoryStream();
-                formula.Write(empty, part.Payload, "", []);
-                payload = pool.Replace(pool.Entries(kind)[slot], empty.ToArray());
-                continue;
-            }
-            payload = pool.Remove(kind, slot);
-            removed.Add(slot);
-        }
-        if (removed.Count == 0) return payload;
-        int shift = 0;
-        for (int slot = 0; slot < count; slot++)
-        {
-            if (removed.Contains(slot)) { shift++; continue; }
-            if (shift == 0) continue;
-            var formula = part.Formulas[slot] ?? throw new ArgumentException("RptStudio cannot renumber a formula in this report.");
-            NativeFieldPool.Renumber(payload, References(formula), slot - shift);
-        }
-        return payload;
+        return NativeFormulaRemoval.Remove(part, payload, removedHooks.Concat(conditionSlots), root);
     }
 
     private IEnumerable<int> StoredReferences(string reference)

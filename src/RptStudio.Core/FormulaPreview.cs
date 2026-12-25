@@ -136,7 +136,18 @@ internal static partial class FormulaEngine
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
         IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance, bool NumericText, bool ArrayOperation = false,
-        bool TextComparison = false, bool LiteralEquality = false, bool ExcludedText = false, bool ZeroDivisor = false, string? ZeroDivision = null, bool ComputedPosition = false);
+        bool TextComparison = false, bool LiteralEquality = false, bool ExcludedText = false, bool ZeroDivisor = false, string? ZeroDivision = null, bool ComputedPosition = false)
+    {
+        /// <summary>The calculations that cannot use the type of a field, a parameter or a formula. A stored report can have
+        /// them and still prints, so they are no <see cref="Error"/>: an edit asks <see cref="NewTypeProblem"/>.</summary>
+        public IReadOnlyList<TypeProblem> TypeProblems { get; init; } = [];
+
+        /// <summary>The first problem that the formula did not have before the edit.</summary>
+        internal TypeProblem? NewTypeProblem(Check? before) =>
+            TypeProblems.FirstOrDefault(p => before?.TypeProblems.Any(old => old.Message == p.Message) != true);
+    }
+    /// <summary>What is wrong, and its line and column as the start of a message.</summary>
+    internal sealed record TypeProblem(string Message, string Place);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,

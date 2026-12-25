@@ -21,7 +21,8 @@ internal sealed record FormulaNulls(IReadOnlyDictionary<string, int> Fields, boo
             if (group.Take(2).Count() == 1) result.TryAdd(group.Key.ToLowerInvariant(), group.First().Value);
         return result;
 
-        static int Kind(byte code) => code is 12 or 13 ? 7 : ReportScripts.ResultKind(code);
+        // A Decimal of the query (16) is a Number in the design, as in NativeTableSession.
+        static int Kind(byte code) => code switch { 12 or 13 => 7, 16 => 1, _ => ReportScripts.ResultKind(code) };
     }
 }
 

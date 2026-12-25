@@ -91,4 +91,23 @@ internal static class NativeRunningTotals
             default: return null;
         }
     }
+
+    // The fields of a running total's reset and evaluate conditions, which follow its summary frame: a kind, then for a
+    // change of field (1) or a formula (3) the referenced field.
+    internal static IEnumerable<Reference> Triggers(TslvRecord total)
+    {
+        if (!NativeDatabaseFields.Nested(total.Data, 126, out var body)) yield break;
+        int at = 8 + body.Length;
+        for (int n = 0; n < 2 && at < total.Data.Length; n++)
+        {
+            int kind = total.Data[at++];
+            if (kind is 1 or 3)
+            {
+                if (ReadReference(total.Data, ref at) is not { } reference) yield break;
+                yield return reference;
+            }
+            else if (kind == 2) at += 2;
+            else if (kind != 0) yield break;
+        }
+    }
 }

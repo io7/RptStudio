@@ -1,0 +1,59 @@
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+
+namespace RptStudio.Core;
+
+/// <summary>
+/// The formula fields of a design. The list of fields (111 to 112) holds them, and beside them the conditions of formats and
+/// running totals. The selections follow after it. A record stores what its formula is for, and a formula field can have any
+/// name. The parser goes by the name: it takes a field "Record Selection" for the selection and leaves a field "Font_Size" out.
+/// </summary>
+internal static class StoredFormulaFields
+{
+    /// <summary>The number of formula records in the list of fields. Their ordinals start at 0.</summary>
+    internal static int Listed(ReportDefinitionPart part)
+    {
+        int end = part.Records.FindIndex(r => r.Tag == 112);
+        return end < 0 ? 0 : part.Records.Take(end).Count(r => r.Tag == 119);
+    }
+
+    /// <summary>Gives the model the formula fields and the selections that the file stores. True when that changed it.</summary>
+    internal static bool Restore(ReportDefinition report, ReportDefinitionPart part)
+    {
+        int listed = Listed(part);
+        var fields = part.Formulas.OfType<NativeFormula>().Where(f => f.Ordinal < listed && f.Purpose == 0)
+            .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1).Select(g => g.First()).ToArray();
+        bool changed = false;
+        foreach (var field in fields)
+        {
+            var read = report.Fields.OfType<FormulaField>().Where(f => f.Name.TrimStart('@').Equals(field.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (read is [var only] && only.FormulaText == field.Text) continue;
+            // A condition can have the name of the field. Nothing refers to a condition by its name.
+            int at = read.Length > 0 ? report.Fields.IndexOf(read[0]) : report.Fields.Count;
+            foreach (var other in read) report.Fields.Remove(other);
+            report.Fields.Insert(at, new FormulaField
+            {
+                Name = field.Name, FormulaText = field.Text, ResultType = Type(field.ResultCode), DateOnly = field.ResultCode == 9,
+                DefaultValuesForNulls = field.DefaultValuesForNulls == true
+            });
+            changed = true;
+        }
+        if (Selection("Record Selection", report.RecordSelectionFormula) is { } record) (report.RecordSelectionFormula, changed) = (record.Text, true);
+        if (Selection("Group Selection", report.GroupSelectionFormula) is { } group) (report.GroupSelectionFormula, changed) = (group.Text, true);
+        return changed;
+
+        // Only where a field has the name can the parser have taken the wrong text.
+        (string? Text, bool _)? Selection(string name, string? read)
+        {
+            if (!fields.Any(f => f.Name == name)) return null;
+            string? stored = part.Formulas.OfType<NativeFormula>().LastOrDefault(f => f.Ordinal >= listed && f.Name == name)?.Text;
+            return stored == read ? null : (stored, true);
+        }
+    }
+
+    // As the parser names the types.
+    private static string? Type(byte code) => code switch
+    {
+        6 => "Float64", 7 => "Currency", 8 => "Boolean", 9 or 10 or 15 => "DateTime", 11 or 12 or 13 => "String", _ => null
+    };
+}
