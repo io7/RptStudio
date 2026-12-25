@@ -207,6 +207,10 @@ internal static partial class PrintScripts
             var guards = new PrintNullGuards(definition);
             var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name]) ||
                 f.Syntax != FormulaSyntax.Basic && guards.NeedsBothForms(ReportEngineFormulas.Write(f.FormulaText, scope.Inputs))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // The report engine keeps a formula that asks for a date. One that reads it gets a call, and the answer of the report engine.
+            bool ReadsADate(string name, HashSet<string> seen) => seen.Add(name) && scope.Formulas.TryGetValue(name, out var formula) &&
+                FormulaCalls.Fields(formula.Text, formula.Basic).Any(f => f.StartsWith('@') && scope.Formulas.TryGetValue(f[1..], out var read) &&
+                    (ReportEngineFormulas.AsksForADate(read) && ReportEngineFormulas.Compiles(read) || ReadsADate(f[1..], seen)));
             bool knownSelection = ReportEngineFormulas.KnowsSelection(selection, numbers);
             // The formula engine has the types and the nulls of the author's text. It applies the selections that the report engine
             // would lose as they are written, also where that has a value now.
@@ -266,7 +270,7 @@ internal static partial class PrintScripts
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
-                    else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
+                    else if (unknown.Contains(fields[i].Name) && !ReadsADate(fields[i].Name, new(StringComparer.OrdinalIgnoreCase))) added.Add(fields[i].Name);
                     // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
                     // formula engine writes the text of a number in English only. A null still counts more than a comma.
                     if (checks[i].NumericText && FormulaCulture.Current?.Decimal == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
@@ -384,7 +388,7 @@ internal static partial class PrintScripts
                 foreach (var (field, check) in fields.Zip(checks))
                     if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) && !timed.Contains(field.Name) &&
                         (unknown.Contains(field.Name) || printText.Contains(field.Name) || unreadable.Contains(field.Name)) &&
-                        PrintEngineCalls.Write(scope.Formulas[field.Name], field.ResultType, scope, definition.ConvertOtherNulls) is { } call)
+                        PrintEngineCalls.Write(scope.Formulas[field.Name], field.ResultType, scope, definition.ConvertOtherNulls, tested: guards.Tested(field.Name)) is { } call)
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.KeepBreaks(call, field.FormulaText), FormulaSyntax.Crystal);
                     else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2) && !ReportEngineFormulas.Compiles(scope.Formulas[field.Name]))
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);

@@ -63,9 +63,6 @@ internal static partial class PrintEngineCalls
     [GeneratedRegex(@"\b(?:iif|choose)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ValueCall();
 
-    [GeneratedRegex(@"\b(?:if|select|switch|and|or|not|xor|eqv|imp|isnull|hasvalue)\b|:=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex OwnChoice();
-
     /// <summary>False, which the report engine cannot know before the print.</summary>
     public static bool Never() => false;
 
@@ -83,7 +80,8 @@ internal static partial class PrintEngineCalls
         type switch { "Float64" => 1, "Currency" => 2, "Boolean" => 3, "String" => 7, "DateTime" when check.ResultKind == 0 => 6, _ => check.ResultKind };
 
     /// <summary>The formula as a call, in the converter's syntax, or null for one that needs more than its values.</summary>
-    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false)
+    /// <param name="tested">What the converter would test for a null in the formula itself, in lower case.</param>
+    internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false, bool selects = false, HashSet<string>? tested = null)
     {
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
@@ -108,12 +106,12 @@ internal static partial class PrintEngineCalls
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
             ReportEngineFormulas.Compiles(formula) && (ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        // The converter tests each column of a formula for a null, also the one in the value that IIf or Choose does not return. Only a
-        // choice of the formula itself keeps a column from that.
-        string words = FormulaCalls.Words(formula.Text, formula.Basic);
-        bool tested = !formula.DefaultValuesForNulls && !convertResult && inputs.Nulls?.ConvertDatabase != true && ValueCall().IsMatch(words) && !OwnChoice().IsMatch(words) && ReportEngineFormulas.Compiles(formula);
-        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) && !(tested && value.Column) ? Always + value.Text + ")" : value.Text)})");
+        // IIf and Choose return one value, and the converter tests the columns of the others too.
+        if (convertResult || !ValueCall().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic))) tested = null;
+        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) && !IsTested(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
+
+        bool IsTested(string text) => tested != null && FormulaCalls.Field(text) is { } field && tested.Contains(field.ToLowerInvariant());
 
         // A call in a branch that the examples do not take.
         bool HoldsOtherTypes()

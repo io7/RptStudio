@@ -321,8 +321,19 @@ public sealed class NullInFormulaTests
     [InlineData("Number", "IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units})")]
     [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units}), 2)")]
     [InlineData("String", "ToText(Choose(1, 96.5, {Crew.Units}) + Count({Crew.Key}), 2)")]
+    [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3 And {Crew.Key} <> \"\", 99.5, {Crew.Units}), 2)")]
+    [InlineData("String", "ToText(IIf(Count({Crew.Key}) = 3, 99.5, {@Less}), 2)")]
     public async Task ANullInAValueThatIsNotReturnedLeavesTheFieldEmpty(string type, string formula) =>
-        Assert.Equal("99.50 |  | 99.50", await Values(Formula(New, type, formula)));
+        Assert.Equal("99.50 |  | 99.50", await Values(Formula(Open(New.SetScript(new("", "Less", "Crystal", "Number", "{Crew.Units} - 1"))), type, formula)));
+
+    // The converter does not test what stands after And, and neither does a call. Low is null for Moss.
+    [Fact, Culture("en-US")]
+    public async Task ANullAfterAndEndsOnlyWhatReadsIt() => Assert.Equal("1.50 | 1.50 | 1.50",
+        await Values(Formula(New, "String", "ToText(IIf(Count({Crew.Key}) = 9 And {Crew.Low} > 0, 99.5, 1.5), 2)")));
+
+    [Fact, Culture("en-US")]
+    public async Task ANullTextIsEmptyInAValueBesideATotal() => Assert.Equal("Name: 8.00 | No name: 8.00 | Name: 8.00",
+        await Values(Formula(New, "String", "IIf({Crew.Name} = \"\", \"No name: \", \"Name: \") & ToText(Sum({Crew.Low}), 2)")));
 
     // An If without an Else inside an expression has the default of its type too.
     [Theory]
@@ -355,14 +366,24 @@ public sealed class NullInFormulaTests
     [InlineData("Number", "If CDate({Crew.Name}) > CDate(\"2025-01-01\") And Count({Crew.Key}) = 3 Then {Crew.Low} + Sum({Crew.Low}) Else 0", "10.00 | 6.00 | 8.00")]
     [InlineData("Number", "WhilePrintingRecords; 5 + (If CDate({Crew.Name}) > CDate(\"2027-01-01\") Then {Crew.Low})", "5.00 | 5.00 | 5.00")]
     [InlineData("String", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then ToText({Crew.Low}) & \"/\" & ToText({Crew.Low} * 1000) Else \"\"", "4.00/4,000.00 | 0.00/0.00 | 2.00/2,000.00")]
-    [InlineData("Number", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then 8 / {Crew.Low} Else 0", "2.00 | @Answer: Division by zero. | 4.00")]
     [InlineData("Number", "If ToNumber({Crew.Name}) > 0 Then -{Crew.Low} Else 0", "-4.00 | 0.00 | -2.00", "1,234.50")]
-    public async Task DefaultValuesForNullsHoldWhereTheReportEngineKeepsTheFormula(string type, string formula, string expected, string name = "2026-03-05")
+    public async Task DefaultValuesForNullsHoldWhereTheReportEngineKeepsTheFormula(string type, string formula, string expected, string name = "2026-03-05") =>
+        Assert.Equal(expected, await WithDefaults(type, formula, name));
+
+    // The null is 0 there, and a division by zero stops the print.
+    [Theory]
+    [InlineData("8 / {Crew.Low}")]
+    [InlineData("WhilePrintingRecords; 8 / {Crew.Low}")]
+    [InlineData("WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then 8 / {Crew.Low} Else 0")]
+    public async Task ANullThatDividesIsAZeroWithDefaultValues(string formula) =>
+        Assert.EndsWith("Division by zero.", (await Assert.ThrowsAsync<ArgumentException>(() => WithDefaults("Number", formula, "2026-03-05"))).Message);
+
+    private static async Task<string> WithDefaults(string type, string formula, string name)
     {
         var rows = new double?[] { 4, null, 2 }.Select((low, i) => new Dictionary<string, object?> { ["Crew.Name"] = name, ["Crew.Key"] = "K" + i, ["Crew.Units"] = 1, ["Crew.Low"] = low });
         var doc = Formula(New, type, formula);
         var script = doc.Layout.Scripts.Single(s => s.Name == "Answer");
-        Assert.Equal(expected, await Values(Open(doc.SetScript(new("", "Answer", "Crystal", type, script.Text) { Ordinal = script.Ordinal, DefaultValuesForNulls = true })), rows));
+        return await Values(Open(doc.SetScript(new("", "Answer", "Crystal", type, script.Text) { Ordinal = script.Ordinal, DefaultValuesForNulls = true })), rows);
     }
 
     // The formula reads one of the read pass and stays outside it.

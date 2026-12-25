@@ -191,14 +191,25 @@ public sealed class FormulaEngineCallTests
     }
 
     [Theory, Culture("en-US")]
-    [InlineData("Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; ToText(n, 0)", "1 | 0 | 1")]
-    [InlineData("WhilePrintingRecords; Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; ToText(n, 0)", "1 | 0 | 1")]
-    [InlineData("If IsDate({Crew.Name}) Then ToText(Count({Crew.Units}) * 1.5, 1) Else \"-\"", "4.5 | - | 4.5")]
-    public async Task ATextWithPeriodsIsADateToo(string formula, string expected)
+    [InlineData("Number", "Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; n", "1.00 | 0.00 | 1.00")]
+    [InlineData("Number", "WhilePrintingRecords; Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; n", "1.00 | 0.00 | 1.00")]
+    [InlineData("String", "If IsDate({Crew.Name}) Then ToText(Count({Crew.Units}) * 1.5, 1) Else \"-\"", "4.5 | - | 4.5")]
+    public async Task ATextWithPeriodsIsADateToo(string type, string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();
         foreach (var (row, name) in rows.Zip(["05.03.2026", "x", "2026-03-05"])) row["Crew.Name"] = name;
-        Assert.Equal(expected, await Values(Formula(New, "String", formula), rows));
+        Assert.Equal(expected, await Values(Formula(New, type, formula), rows));
+    }
+
+    [Theory, Culture("en-US")]
+    [InlineData("5 + (If {@Dated} = 1 Then 2)", "7.00 | 5.00 | 7.00")]
+    [InlineData("If {@Dated} = 1 Then Length({Crew.Name}) Else 2.6", "10.00 | 2.60 | 10.00")]
+    [InlineData("If {@Dated} = 1 Then Count({Crew.Units}) Else 2.6", "3.00 | 2.60 | 3.00")]
+    public async Task AFormulaReadsThatATextWithPeriodsIsADate(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["05.03.2026", "x", "2026-03-05"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(Open(New.SetScript(new("", "Dated", "Crystal", "Number", "If IsDate({Crew.Name}) Then 1 Else 0"))), "Number", formula), rows));
     }
 
     [Theory, Culture("en-US")]
