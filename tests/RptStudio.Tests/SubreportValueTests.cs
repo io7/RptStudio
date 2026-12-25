@@ -67,6 +67,33 @@ public sealed class SubreportValueTests
         return await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(data));
     }
 
+    // The two records of the main report with the test's own rows, values and links. Cut is a parameter of the subreport only.
+    private static async Task<PrintedReport> PrintRows(ReportDocument child, object[] rows, object? own = null, bool linked = false, ReportDocument? main = null, object? answers = null, bool onDemand = false)
+    {
+        main = Place(main ?? Table("main"), "Details", "Name", "main.city", null, 0);
+        int details = Section(main, "Details");
+        main = Open(main.InsertControl(new("", details, "Subreport", "First", new(0, 300, 11000, 600)) { ReportName = "Lines", Report = child.SaveDesign(new()) }));
+        var place = main.Layout.Sections[details].Objects.Single(o => o.Name == "First");
+        foreach (var (parameter, field) in linked ? new[] { ("Word", "main.word"), ("Cut", "main.amount") } : [])
+            if (child.Layout.Parameters.Any(p => p.Name == parameter)) main = Open(main.SetSubreportLink(new(place.Id, parameter, field, "Add")));
+        if (onDemand) main = Open(main.SetObjectFormat(new(new("", place.FormatIndex!.Value), [new("OnDemand", "true")])));
+        var data = new Dictionary<string, object?>
+        {
+            ["rows"] = new[] { ("Alpha", 1, "Oslo"), ("Beta", 15, "Rome") }.Select(r => new Dictionary<string, object> { ["main.city"] = r.Item1, ["main.amount"] = r.Item2, ["main.word"] = r.Item3 }),
+            ["subreports"] = new Dictionary<string, object> { ["Lines"] = rows }, ["parameters"] = answers ?? Home
+        };
+        if (own != null) data["subreportParameters"] = new Dictionary<string, object> { ["Lines"] = own };
+        return await PrintedReport.RenderAsync(main.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+    }
+
+    private static Dictionary<string, object?> Row(string? city, object? amount, string? word = null)
+    {
+        var row = new Dictionary<string, object?> { ["line.amount"] = amount };
+        if (city != null) row["line.city"] = city;
+        if (word != null) row["line.word"] = word;
+        return row;
+    }
+
     // The words of the print in reading order, with a mark for each red one.
     private static string Text(PrintedReport print)
     {
@@ -163,6 +190,19 @@ public sealed class SubreportValueTests
     }
 
     // The counter counts the selected lines: one or two of Oslo, then one of Rome.
+    // The clock is the same for the whole print, and the counter is known when the subreport opens. The second of four lines goes.
+    [Theory]
+    [InlineData("alone")]
+    [InlineData("linked")]
+    public async Task ASuppressionComparesACounterOfTheReadPassWithTheClock(string place)
+    {
+        var child = Child(("Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"));
+        child = Band(child, "Details", "SectionSuppress", "{@Count} = 2 And {?Limit} > 0 And PrintDate > Date(2000, 1, 1)");
+        Assert.Equal("Alpha Oslo Oslo Bergen Beta Oslo Oslo Bergen", Text(await Print(child, place, own: Own)));
+        child = Band(child, "Details", "SectionSuppress", "{@Count} * 0 + 1 > Hour(PrintTime) * 0 And {@Count} = 2");
+        Assert.Equal("Alpha Oslo Oslo Bergen Beta Oslo Oslo Bergen", Text(await Print(child, place, own: Own)));
+    }
+
     [Fact]
     public async Task ASectionColorCountsTheLinesOfItsOwnRecord()
     {
@@ -192,6 +232,7 @@ public sealed class SubreportValueTests
         { "group selection", "Group selection on row 1" },
         { "group", "@Part on row 1" },
         { "total", "@Total" },
+        { "total in a text", "@Part on row 1" },
         { "formula", "@Part" },
         { "read formula", "@Read" },
         { "print formula", "@Print" },
@@ -214,6 +255,7 @@ public sealed class SubreportValueTests
             "selection by a formula" => Select(doc, "{@Part} > -99"),
             "group selection" => Select(Groups(doc, "line.city"), "Sum({line.amount}, {line.city}) / ({?Limit} - 15) > -99", "Group selection"),
             "group" => Change(Groups(doc, "@Part"), "Part", part),
+            "total in a text" => Open(doc.InsertControl(new("", Section(doc, "Report footer"), "Text", "Caption", new(0, 0, 4000, 300), "Total {Sum of @Part}"))),
             "total" => Place(doc, "Report footer", "Shown", "@Total", "Formula", 4000),
             "formula" => Place(doc, "Details", "Shown", "@Part", "Formula", 4000),
             "read formula" => Place(doc, "Details", "Shown", "@Read", "Formula", 4000),
@@ -249,6 +291,117 @@ public sealed class SubreportValueTests
         Assert.Equal("Alpha Oslo Beta", Text(await Print(linked, "linked", [("Oslo", 10), ("Bergen", 5)])));
         var guarded = Band(Child(), "Details", "SectionSuppress", "If {?Limit} = 15 Then False Else {line.amount} / ({?Limit} - 15) < -1");
         Assert.Equal("Alpha Oslo Oslo Beta Oslo Rome Oslo Bergen", Text(await Print(guarded, "linked")));
+    }
+
+    // The second row divides by zero, and another part of the selection leaves it out. A link that is a formula, a row without the column of
+    // the link, and a link behind HasValue have the same answer.
+    [Theory]
+    [InlineData("{@Key} = {?Word} And 100 / ({line.amount} - 20) < 0", "Bergen")]
+    [InlineData("{line.city} = {?Word} And 100 / ({line.amount} - 20) < 0", null)]
+    [InlineData("100 / ({line.amount} - 20) < 0 And (Not HasValue({?Cut}) Or {line.amount} = {?Cut})", "Oslo")]
+    public async Task ARecordThatIsNotInTheSubreportStopsNoPrint(string selection, string? city)
+    {
+        var child = Parameter(Child(("Key", "String", "{line.city}")), new() { Name = "Cut", Type = "Number" });
+        var print = await PrintRows(Select(child, selection), [Row("Oslo", 1), Row(city, 20)], linked: true);
+        Assert.Equal("Alpha Oslo Beta", Text(print));
+    }
+
+    // The comparison with the parameter is no link here, so the record is in the subreport.
+    [Fact]
+    public async Task ASelectionThatFailsBesideAParameterStopsThePrint()
+    {
+        var child = Select(Child(), "{line.city} = {?Word} And 100 / ({line.amount} - 20) < 0");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [Row("Oslo", 1), Row("Rome", 20)], own: Own));
+        Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero.", error.Message);
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(child, [Row("Oslo", 1), Row("Rome", 20)], own: new { Word = "Oslo", Limit = 1 })));
+    }
+
+    // Many long texts are more than one request to the formula engine takes.
+    [Fact]
+    public async Task ASelectionOverLongRecordsPrints()
+    {
+        string word = new('n', 70_000);
+        var rows = Enumerable.Range(1, 64).Select(i => Row(i == 9 ? "Oslo" : "Rome", i == 9 ? 9 : -i, word)).ToArray();
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(Select(Child(), "{line.amount} / {?Limit} > 0"), rows, own: Own)));
+    }
+
+    // The rule has one value for the whole print also when nobody answers the parameter.
+    [Fact]
+    public async Task AnOptionOfAParameterWithoutAnAnswerIsSet()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.InsertControl(new("", Section(child, "Report header"), "Text", "Title", new(6000, 0, 2000, 240), "Title")));
+        object[] rows = [Row("Oslo", 1), Row("Rome", 2)];
+        async Task<double> Under(string? rule)
+        {
+            var print = await PrintRows(rule == null ? child : Band(child, "Report header", "Underlay", rule), rows, own: Own);
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var words = pdf.GetPage(1).GetWords().ToArray();
+            return Math.Round(words.First(w => w.Text == "Title").BoundingBox.Bottom - words.First(w => w.Text == "Rome").BoundingBox.Bottom, 1);
+        }
+        double under = await Under("true"), above = await Under(null);
+        Assert.NotEqual(under, above);
+        Assert.Equal(under, await Under("Not HasValue({?Cut})"));
+        Assert.Equal(above, await Under("HasValue({?Cut})"));
+    }
+
+    // The data has no column for the word in any row, so the report engine keeps the rule, with the value of the parameter that it has.
+    [Theory]
+    [InlineData("IsNull({line.word}) And {?Cut} = 15")]
+    [InlineData("{?Cut} = 15 And IsNull({line.word})")]
+    public async Task ANewPageOnAColumnThatTheDataLeavesOutKeepsItsValue(string rule)
+    {
+        var child = Band(Parameter(Child(), new() { Name = "Cut", Type = "Number" }), "Details", "NewPageAfter", rule);
+        Assert.StartsWith("Alpha Oslo Rome | Beta Oslo | Rome", Text(await PrintRows(child, [Row("Oslo", 1), Row("Rome", 2)], linked: true)));
+    }
+
+    // Only the color of an empty band prints, and it keeps its place.
+    [Fact]
+    public async Task AnEmptyBandKeepsItsColorWhenItsRuleCanFail()
+    {
+        var child = Groups(Child(), "line.city");
+        int footer = Section(child, "Group footer 0");
+        foreach (string id in child.Layout.Sections[footer].Objects.Where(o => o.CanDelete).Select(o => o.Name).ToArray())
+            child = Open(child.DeleteControl(child.Layout.Sections[footer].Objects.Single(o => o.Name == id).Id));
+        // The last records of the groups are Bergen 200, Oslo 5 and Rome 40, here divided by -8.
+        child = Band(child, "Group footer 0", "SectionBackColor", "If {line.amount} / ({?Limit} - 15) < -1 Then crRed Else crYellow");
+        Assert.Equal("RYRRYR", Fills(await Print(child, "alone", own: new { Word = "Rome", Limit = 7 })));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(child, "linked"));
+        Assert.StartsWith("Subreport Lines: Group footer 0 Section background color on row 1 ", error.Message);
+        Assert.EndsWith("Division by zero.", error.Message);
+    }
+
+    // A band that does not print needs no format, whatever it holds.
+    [Theory]
+    [InlineData("text")]
+    [InlineData("box")]
+    public async Task AFormatThatFailsInAHiddenBandStopsNoPrint(string content)
+    {
+        var child = Table("line");
+        int details = Section(child, "Details");
+        if (content == "text")
+        {
+            var font = new ReportFont("Arial", 10, false, false, false, false);
+            child = Open(child.InsertControl(new("", details, "Text", "Caption", new(0, 0, 4000, 300), "Town")));
+            child = Open(TextContentTests.Set(child, "Caption", new TextContentParagraph([new("at ", font) { Color = "#000000" }, new("", font) { FieldKind = "Database", Field = "line.city", Color = "#000000" }])));
+            var part = new FormatTarget("", TextContentTests.Named(child, "Caption").FormatIndex!.Value) { TextElement = 1 };
+            child = Open(child.SetObjectFormat(new(part, [new("FontColor", Formula: "If {line.city} = {?Word} Then crRed Else crBlue", Syntax: "Crystal"), new("FontSize", Formula: "100 / {line.amount}", Syntax: "Crystal")])));
+        }
+        else
+        {
+            child = Open(child.InsertControl(new("", details, "Box", "Frame", new(0, 0, 480, 160))));
+            child = Band(child, "Details", "SectionBackColor", "If {line.amount} / {line.amount} = {?Limit} Then crRed Else crYellow");
+        }
+        var hidden = Band(child, "Details", "SectionSuppress", "{line.amount} = 0");
+        object[] rows = [Row("Oslo", 10), Row("Rome", 0), Row("Bergen", 10)];
+        var print = await PrintRows(hidden, rows, own: new { Word = "Oslo", Limit = 1 });
+        if (content == "text") Assert.Equal("Alpha at Oslo* at Bergen Beta at Oslo* at Bergen", Text(print));
+        else Assert.Equal("RRRR", Fills(print));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, rows, own: Own));
+        Assert.StartsWith("Subreport Lines: ", error.Message);
+        Assert.Contains(" on row 2 ", error.Message);
+        Assert.EndsWith("Division by zero.", error.Message);
     }
 
     // An answer that the subreport takes over from the main report is a value.
@@ -287,6 +440,25 @@ public sealed class SubreportValueTests
         var counted = Open(child.SetScript(new("", "Count", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; If HasValue({?Due}) Then \"y\" & ToText(n, 0) Else \"n\" & ToText(n, 0)")));
         counted = Place(counted, "Details", "CountField", "@Count", "Formula", 6000);
         Assert.Equal("Alpha Oslo no n1 Beta Oslo no n1", Text(await Print(counted, "alone", [("Oslo", 10)], own: Own)));
+    }
+
+    // A range is an answer for a parameter that takes a range, and one value is not.
+    [Theory]
+    [InlineData("Range", "Alpha Oslo Beta Oslo")]
+    [InlineData("Discrete", "Alpha Oslo Rome Beta Oslo Rome")]
+    public async Task HasValueOfARangeSeesTheAnswerOfTheMainReport(string kind, string expected)
+    {
+        ParameterDefinition Area(string valueKind) => new() { Name = "Area", Type = "String", ValueKind = valueKind };
+        object answers = new { Word = "Oslo", Limit = 1, Area = kind == "Range" ? (object)new { lower = "Moss", upper = "Oslo" } : "Oslo" };
+        var child = Open(Parameter(Child(), Area("Range")).SetScript(new("", "Has", "Crystal", "String", "If HasValue({?Area}) Then \"range\" Else \"none\"")));
+        var main = Parameter(Table("main"), Area(kind));
+        object[] rows = [Row("Oslo", 10), Row("Rome", -1)];
+        Assert.Equal(expected, Text(await PrintRows(Select(child, "If HasValue({?Area}) Then {line.amount} > 0 Else True"), rows, main: main, answers: answers)));
+        var shown = Place(child, "Report footer", "HasField", "@Has", "Formula", 0);
+        shown = Format(shown, "HasField", "FontColor", "If HasValue({?Area}) Then crRed Else crBlack");
+        Assert.EndsWith(kind == "Range" ? "Rome range*" : "Rome none", Text(await PrintRows(shown, rows, main: main, answers: answers)));
+        // Nobody opened the subreport.
+        Assert.StartsWith("Alpha", Text(await PrintRows(shown, rows, main: main, answers: answers, onDemand: true)));
     }
 
     // The main report's parameter takes a list, and the subreport's one value. Nothing in the subreport may read that list.
@@ -341,6 +513,42 @@ public sealed class SubreportValueTests
 
         static string Order(string values) => string.Join(" ", values.Split(' ').Order(StringComparer.Ordinal));
         static string Red(Word[] words) => Order(string.Join(" ", words.Where(w => w.Letters[0].Color.ToRGBValues() is (1, 0, 0)).Select(w => w.Text.Split('.')[0])));
+    }
+
+    // Two places have the limits 100 and 220 of their own. The sums are Bergen 200, Oslo 15, Rome 40 and 255 in all.
+    [Fact]
+    public async Task EachPlaceOfACrossTabHasItsOwnValue()
+    {
+        var main = Place(Table("main"), "Details", "Name", "main.city", null, 0);
+        byte[] stored = Grid("If CurrentFieldValue > {?Limit} Then crRed Else crBlue").SaveDesign(new());
+        foreach (var (name, top) in new[] { ("First", 300), ("Second", 1000) })
+            main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", name, new(0, top, 11000, 600)) { ReportName = "Lines", Report = stored }));
+        var rows = Lines.Select(l => Row(l.City, l.Amount, "w")).ToArray();
+        var print = await PrintedReport.RenderAsync(CrossTabFormulaTests.ShareSubreport(main.SaveDesign(new())), JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, object> { ["main.city"] = "Alpha", ["main.amount"] = 1, ["main.word"] = "Oslo" } }, ["parameters"] = Home,
+            ["subreports"] = new Dictionary<string, object> { ["First"] = rows, ["Second"] = rows },
+            ["subreportParameters"] = new Dictionary<string, object> { ["First"] = new { Word = "w", Limit = 100 }, ["Second"] = new { Word = "w", Limit = 220 } }
+        }));
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var red = pdf.GetPages().SelectMany(p => p.GetWords().OrderByDescending(w => Math.Round(w.BoundingBox.Bottom)).ThenBy(w => w.BoundingBox.Left)).Where(w => w.Letters[0].Color.ToRGBValues() is (1, 0, 0));
+        Assert.Equal("200.00 200.00 255.00 255.00 255.00 255.00", string.Join(" ", red.Select(w => w.Text)));
+    }
+
+    // The cross-tab in the report header reads the first record, which is number 1 in every opening.
+    [Theory]
+    [InlineData("alone")]
+    [InlineData("linked")]
+    public async Task ACrossTabCellReadsACounterOfTheReadPass(string place)
+    {
+        var grid = Open(Grid("If CurrentFieldValue > 0 Then crRed Else crBlue").SetScript(new("", "Count", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n")));
+        foreach (int index in grid.Layout.Sections.SelectMany(s => s.Objects).Where(o => o.GridId != null && o.Kind == "Field" && o.FormatIndex != null && o.Binding is not ("line.city" or "line.word")).Select(o => o.FormatIndex!.Value).ToArray())
+            grid = Open(grid.SetObjectFormat(new(new("", index), [new("FontColor", Formula: "If {@Count} = 1 Then crRed Else crBlue")])));
+        var print = await Print(grid, place, own: Own);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var numbers = pdf.GetPages().SelectMany(p => p.GetWords()).Where(w => w.Text.EndsWith(".00", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(16, numbers.Length);
+        Assert.All(numbers, w => Assert.Equal((1d, 0d, 0d), w.Letters[0].Color.ToRGBValues()));
     }
 
     [Fact]

@@ -67,6 +67,27 @@ internal static class PrintSubreportParameters
         return (string.Join(" And ", links.Select(l => $"({l.Left.Text} = {l.Right.Text})")), other.ToString());
     }
 
+    /// <summary>The parts of a record selection that must all be true: "a And (b And c)" has three.</summary>
+    internal static string[] Conditions(string selection)
+    {
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return [selection];
+        var parts = new List<string>();
+        Visit(tree.Root);
+        return [.. parts];
+
+        void Visit(ParseTreeNode node)
+        {
+            var inner = Operand(node);
+            if (inner.Term.Name == CrystalFormulaGrammar.ExprRule && inner.ChildNodes.Count == 3 && string.Equals(inner.ChildNodes[1].Token?.Text, "And", StringComparison.OrdinalIgnoreCase))
+            {
+                Visit(inner.ChildNodes[0]);
+                Visit(inner.ChildNodes[2]);
+            }
+            else parts.Add(selection.Substring(node.Span.Location.Position, node.Span.Length));
+        }
+    }
+
     /// <summary>The columns that a record selection compares with a parameter in this way.</summary>
     internal static IEnumerable<(string Field, string Parameter)> LinkFields(string selection, IEnumerable<string> parameters) =>
         Links(selection, parameters).Select(l => l.Left.Text.StartsWith("{?", StringComparison.Ordinal) ? (l.Right.Text[1..^1], l.Left.Text[2..^1]) : (l.Left.Text[1..^1], l.Right.Text[2..^1]));
@@ -102,13 +123,13 @@ internal static class PrintSubreportParameters
             if (!parameter.Text.StartsWith("{?") || !bound.Contains(parameter.Text[2..^1]) || field.Text[1] is '?' or '#' or '@') return;
             links.Add((left, right));
         }
+    }
 
-        static ParseTreeNode Operand(ParseTreeNode node)
-        {
-            while (node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule)
-                node = node.ChildNodes[0];
-            return node;
-        }
+    private static ParseTreeNode Operand(ParseTreeNode node)
+    {
+        while (node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule)
+            node = node.ChildNodes[0];
+        return node;
     }
 
     // A parameter such as {?Pm-customer.customer_id} names the parent. The parser's

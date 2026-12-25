@@ -39,10 +39,15 @@ internal static class PrintGroupSelection
                 if (!fields.TryGetValue(parameter.Name, out var field)) continue;
                 var value = await parameter.GetValueAsync().ConfigureAwait(false);
                 // The report engine has no value for a list or a range. The answer of the main report stays.
-                if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
+                if (prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range) && !SubreportAnswers.Takes(prompt, value))
                 {
-                    bool answered = Supplied.GetValueOrDefault(field.Name) != null;
-                    if (!answered) unanswered.Add(field.Name);
+                    value = null;
+                    bool answered = SubreportAnswers.Takes(prompt, Supplied.GetValueOrDefault(field.Name));
+                    if (!answered)
+                    {
+                        unanswered.Add(field.Name);
+                        native.Remove(field.Name);
+                    }
                     // The read pass takes no value for these. A required list gets an empty one there.
                     bool required = !answered && prompt is { Multiple: true, Range: false, Optional: false };
                     if (!required) kept.Add(field.Name);
@@ -56,7 +61,7 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport);
+                PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, warnings, Cut).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :

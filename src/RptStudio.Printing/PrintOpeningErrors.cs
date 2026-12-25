@@ -24,15 +24,17 @@ internal static class PrintOpeningErrors
             var pass = reading?.GetValueOrDefault(own);
             string[] selections = [.. new[] { PrintScripts.RecordSelection(own), savedSelection ? own.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text : null }
                 .Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => ConvertedSelection.Operand(text!))];
-            string? link = null, selection = selections.Length == 0 ? null : string.Join(" And ", selections.Select(s => selections.Length == 1 ? s : $"({s})"));
-            // Crystal compares the link first. A record of another parent does not fail.
-            if (selection != null && PrintSubreportParameters.SeparateLink(selection, definition.Fields.OfType<ParameterField>().Select(p => p.Name)) is { } parts) (link, selection) = parts;
+            string? selection = selections.Length == 0 ? null : string.Join(" And ", selections.Select(s => selections.Length == 1 ? s : $"({s})"));
             var formulas = PrintRecordFormulas.ReadForEveryRecord(definition, own).Where(name => own.Formulas.ContainsKey(name[1..]) && pass?.Columns.ContainsKey(name) != true)
                 .Select(name => new FormulaEngine.Rule(name, new("{" + name + "}"))).Where(rule => CanFail(rule.Formula)).ToList();
-            var rules = new List<FormulaEngine.Rule>(formulas);
-            if (selection != null && CanFail(new(selection))) rules.Add(new("", new(selection)));
+            // The print checks a selection before it opens the subreport when only the link reads a parameter.
+            string? unlinked = selection == null ? null : PrintSubreportParameters.SeparateLink(selection,
+                PrintData.Descendants(root).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys))?.Other ?? selection;
+            // A record that one part leaves out is not in the subreport, whatever the other parts are: it can belong to another parent.
+            FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked))
+                ? [.. PrintSubreportParameters.Conditions(selection!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
+            List<FormulaEngine.Rule> rules = [.. formulas, .. conditions];
             if (rules.Count == 0) continue;
-            if (link != null) rules.Add(new("link", new(link)));
             var asked = pass?.Source ?? own;
             var tables = scope.Tables;
             // The names that the data gave, before the print adds columns of its own.
@@ -44,15 +46,15 @@ internal static class PrintOpeningErrors
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
                 var linked = SubreportAnswers.MayBeLinked(definition, own, table, answers);
-                foreach (var batch in Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])).Chunk(64))
+                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])), i => Inputs(table.Rows[i], origin.Rows[i], supplied, values)))
                 {
-                    var inputs = batch.Select(i => Inputs(table.Rows[i], origin.Rows[i], supplied, values)).ToArray();
-                    var results = FormulaEngine.EvaluateRows(inputs, own.Formulas, rules, clock, false, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
+                    var results = FormulaEngine.EvaluateRows(batch.Select(r => r.Values).ToArray(), own.Formulas, rules, clock, false, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
                         selections: own.Selections, inputs: own.Inputs);
-                    foreach (var (index, result) in batch.Zip(results))
+                    foreach (var ((index, _), result) in batch.Zip(results))
                     {
-                        if (link != null && result["link"] is { Error: null, Value.ValueKind: not JsonValueKind.True }) continue;
-                        if (result.GetValueOrDefault("") is { NativeError: true } failed) throw new ArgumentException($"Record selection on row {index + 1}: {failed.Error}");
+                        var failed = conditions.Select(c => result[c.Id]).FirstOrDefault(answer => answer.NativeError);
+                        if (failed != null && conditions.All(c => result[c.Id] is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True }))
+                            throw new ArgumentException($"Record selection on row {index + 1}: {failed.Error}");
                         if (formulas.FirstOrDefault(f => result[f.Id].NativeError) is not { } formula || table.Rows[index].HasErrors) continue;
                         if (ReferenceEquals(table, source)) table = source.Copy();
                         // Only a record that this opening selects reports it.

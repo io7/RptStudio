@@ -697,7 +697,8 @@ internal static class PrintConditionalFormats
         var childReading = mainReport ? null : reading;
         var asked = reading?.Source ?? layout;
         // The formula engine gets the values of a subreport in the form that its own prompts give them.
-        JsonElement ownAnswers = mainReport ? default : SubreportAnswers.Bind(report, asked, parameters);
+        JsonElement? boundAnswers = mainReport ? default(JsonElement) : null;
+        JsonElement OwnAnswers() => boundAnswers ??= SubreportAnswers.Bind(report, asked, parameters);
         PrintFormulaCalls? formulaCalls = null;
         PrintFormulaCalls Calls() => formulaCalls ??= new(layout, PrintFormulaCalls.PlacedSources(report), reading?.Columns);
         FormulaEngine.Check IncludingCalls(FormulaEngine.Check check) => Calls().ForFormatting(check);
@@ -925,7 +926,7 @@ internal static class PrintConditionalFormats
         if (rules.Count == 0) { MarkStaticDetailsShadows(); return; }
         Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions)
         {
-            var raw = mainReport ? JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value)) : ownAnswers;
+            var raw = mainReport ? JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value)) : OwnAnswers();
             var values = mainReport ? layout.Inputs?.Bind(raw) ?? raw : raw;
             return FormulaEngine.EvaluateRows([values], layout.Formulas, conditions, printClock, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
@@ -1025,6 +1026,17 @@ internal static class PrintConditionalFormats
             return name;
         }
 
+        // The data can leave out a column that has no value in any record.
+        HashSet<string>? present = null;
+        bool HasColumns(FormulaEngine.Check[] reached)
+        {
+            present ??= tables.SelectMany(Supplied).Concat(reading == null ? [] : reading.Columns.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return reached.SelectMany(c => c.References).All(r => r.Name[0] is '?' or '@' || present.Contains(r.Name) || present.Contains(r.Name[(r.Name.LastIndexOf('.') + 1)..]));
+
+            IEnumerable<string> Supplied(DataTable table) => originals == null ? sourceColumns[table]
+                : table.Rows.Cast<DataRow>().SelectMany(row => originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sourceColumns[table]);
+        }
+
         // A rule of a subreport can read a parameter, or a value that is calculated while the records are read. Both are known when the
         // subreport opens, and can differ from one opening to the next. Its columns get their values then.
         var late = new List<FormulaEngine.Rule>();
@@ -1035,12 +1047,13 @@ internal static class PrintConditionalFormats
                 .Where(c => c.Reached.Any(check => check.References.Any(r => r.Name.StartsWith('?') || reading?.IsColumn(r.Name) == true))).ToArray();
             foreach (var (rule, reached) in candidates.Where(c => c.Reached.All(HasRecordInputs)))
             {
-                bool fails = reached.Any(c => c.ZeroDivisor || c.ComputedPosition || c.ArrayOperation || c.Calls.Count > 0);
+                bool fails = CanFail(reached);
                 // The report engine has the parameter's value for these. It has no error for them, and it compares text in its own way.
                 if (rendererSuppression.Contains(rule.Id) && !fails && !writtenSuppression.Contains(rule.Id)) continue;
-                if (IsUniform(ruleSites[rule.Id].Rule))
+                // One value of a uniform rule holds for the whole print, so it must be known before. Without a column that the rule reads, the
+                // formula engine has no value for it, and the report engine's own value for a new page stays.
+                if (ruleSites[rule.Id].Rule is var site && (IsUniform(site) || site.Property is "NewPageBefore" or "NewPageAfter" && !HasColumns(reached)))
                 {
-                    // One value holds for the whole print, so it must be known before.
                     if (reached.All(check => check.References.All(r => r.Name.StartsWith('?') ? parameters.ContainsKey(r.Name[1..]) : reading?.IsColumn(r.Name) != true))) continue;
                     waiting.Add(rule.Id);
                     continue;
@@ -1051,10 +1064,16 @@ internal static class PrintConditionalFormats
             // All rules of a part of a text are in one column.
             var ids = late.Select(r => r.Id).ToHashSet();
             var shared = elementTargets.Where(e => e.Keys.Keys.Any(ids.Contains)).SelectMany(e => e.Keys.Keys).ToHashSet();
-            late.AddRange(rules.Where(r => shared.Contains(r.Id) && !ids.Contains(r.Id)));
+            foreach (var rule in rules.Where(r => shared.Contains(r.Id) && !ids.Contains(r.Id)))
+            {
+                late.Add(rule);
+                if (CanFail(Reached(rule))) failing.Add(rule.Id);
+            }
             ids.UnionWith(shared);
             rules.RemoveAll(r => ids.Contains(r.Id) || waiting.Contains(r.Id));
         }
+
+        static bool CanFail(FormulaEngine.Check[] reached) => reached.Any(c => c.ZeroDivisor || c.ComputedPosition || c.ArrayOperation || c.Calls.Count > 0);
 
         // The formulas that a rule needs, also through the value of its own field.
         FormulaEngine.Check[] Reached(FormulaEngine.Rule rule)
@@ -1146,13 +1165,16 @@ internal static class PrintConditionalFormats
         foreach (var section in failing.Select(key => ruleSites[key].Section).Distinct())
         {
             var carrier = plan.ErrorCarrier(section);
-            if (carrier == null && section.Type == SectionType.Details) continue;
+            // A band without objects prints only its color, and an object of ours would change its height.
+            if (section.Objects.Count == 0) continue;
             string column = AddColumn("String", DBNull.Value);
             lateErrors.Add(section, column);
             if (carrier != null) plan.CarryError(carrier, column);
             else
             {
-                var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(0, 0, 1, 1), SuppressOverride = true };
+                // The fields of a band set the columns of the page. One of the whole width leaves them as they are.
+                int width = Math.Max(1, report.Page.WidthTwips - report.Page.LeftMarginTwips - report.Page.RightMarginTwips);
+                var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(0, 0, width, 1), SuppressOverride = true };
                 section.Objects.Add(marker);
                 plan.MarkRecordError(marker, column);
             }
@@ -1263,7 +1285,7 @@ internal static class PrintConditionalFormats
             int offset = 0;
             foreach (var batch in rows.Chunk(64))
             {
-                var evaluated = Evaluate(rules, batch.Select(row => Inputs(row, row, names, ownAnswers)).ToArray());
+                var evaluated = Evaluate(rules, batch.Select(row => Inputs(row, row, names, OwnAnswers())).ToArray());
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];
@@ -1315,8 +1337,8 @@ internal static class PrintConditionalFormats
             {
                 var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers);
                 values = [];
-                foreach (var batch in Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])).Chunk(64))
-                    values.AddRange(batch.Zip(Evaluate(late, batch.Select(i => Inputs(table.Rows[i], origin.Rows[i], names, own)).ToArray())));
+                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])), i => Inputs(table.Rows[i], origin.Rows[i], names, own)))
+                    values.AddRange(batch.Select(r => r.Row).Zip(Evaluate(late, [.. batch.Select(r => r.Values)])));
                 if (openedBefore.Values.Sum(v => v.Count) + values.Count > 20_000) openedBefore.Clear();
                 openedBefore[(origin, own.GetRawText())] = values;
             }
@@ -1327,7 +1349,7 @@ internal static class PrintConditionalFormats
                 {
                     var (section, name, rule) = ruleSites[key];
                     string message = $"{name} {rule.Label} on row {index + 1} ({rule.Formula}): {answer.Error}";
-                    if (!lateErrors.TryGetValue(section, out var column)) { if (!row.HasErrors) row.RowError = message; }
+                    if (!lateErrors.TryGetValue(section, out var column)) { if (!row.HasErrors && section.SuppressFormula == null) row.RowError = message; }
                     else if (row.IsNull(column)) row[column] = subreport + message;
                 }
                 Write(row, results);

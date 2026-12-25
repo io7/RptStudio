@@ -217,12 +217,15 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     /// <summary>Whether a format of a cell reads a parameter. A subreport has a value of its own for it.</summary>
     internal static bool ReadsParameter(ReportLayout? layout) => layout != null && Active.Value?.asking.Contains(layout) == true;
 
-    /// <summary>The cells of a subreport print before it opens again, so they take these values.</summary>
-    internal static void Open(ReportDefinition report, ReportLayout? layout, ReportLayout? asked, IReadOnlyDictionary<string, object?> answers, string subreport)
+    /// <summary>The cells of a subreport print before it opens again, so they take these values. The read pass calculates its formulas in a
+    /// copy of the records.</summary>
+    internal static void Open(ReportDefinition report, ReportLayout? layout, ReportLayout? asked, IReadOnlyDictionary<string, object?> answers, string subreport, DataTable? read = null)
     {
         if (layout == null || Active.Value is not { } active || !active.rowFields.ContainsKey(layout) && !active.conditions.Any(c => ReferenceEquals(c.Layout, layout))) return;
         var values = SubreportAnswers.Bind(report, asked ?? layout, answers);
-        if (active.opened.TryGetValue(layout, out var last) && last.Answers.GetRawText() == values.GetRawText()) return;
+        if (read != null && active.rowFields.TryGetValue(layout, out string? field) && read.Columns.Contains(field))
+            foreach (DataRow row in read.Rows) active.rows[(int)row[field] - 1] = row;
+        else if (active.opened.TryGetValue(layout, out var last) && last.Answers.GetRawText() == values.GetRawText()) return;
         active.opened[layout] = (values, subreport);
         foreach (var condition in active.conditions.Where(c => ReferenceEquals(c.Layout, layout))) condition.Evaluated.Clear();
     }

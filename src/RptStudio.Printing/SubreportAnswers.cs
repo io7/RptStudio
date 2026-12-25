@@ -16,7 +16,7 @@ namespace RptStudio.Printing;
 internal static class SubreportAnswers
 {
     /// <summary>The values that every place of a subreport has for the whole print. One that a record of the main report sets,
-    /// or that differs from place to place, is not among them: it is known when the subreport opens.</summary>
+    /// or that differs from place to place, is not among them: it is known when the subreport opens. One without an answer is there with null.</summary>
     internal static Dictionary<string, object?> Known(ReportDefinition root, ReportDefinition definition, ReportLayout asked, IReadOnlyDictionary<string, object?> answers)
     {
         var known = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
@@ -26,7 +26,7 @@ internal static class SubreportAnswers
             if (places.Count == 0 || places.Any(p => p.Linked.Contains(parameter.Name))) continue;
             var prompt = asked.Inputs?.Prompts.GetValueOrDefault(parameter.Name);
             var values = places.Select(p => Own(parameter, prompt, p.Values.GetValueOrDefault(parameter.Name))).DistinctBy(v => JsonSerializer.Serialize(v)).Take(2).ToArray();
-            if (values is [{ } value]) known[parameter.Name] = value;
+            if (values.Length == 1) known[parameter.Name] = values[0];
         }
         return known;
     }
@@ -34,12 +34,25 @@ internal static class SubreportAnswers
     // The print converts a single value to the type of its parameter. A list in the main report is no value for a parameter that takes one.
     private static object? Own(ParameterField parameter, NativeParameterPrompt? prompt, object? value)
     {
-        if (prompt is { Multiple: true } or { Range: true }) return value;
+        if (prompt is { Multiple: true } or { Range: true }) return Takes(prompt, value) ? value : null;
         if (value is JsonElement { ValueKind: not (JsonValueKind.Array or JsonValueKind.Object or JsonValueKind.Null) } element)
             value = element.ValueKind switch { JsonValueKind.Number => element.GetDecimal(), JsonValueKind.True => true, JsonValueKind.False => false, _ => element.GetString() };
         if (value == null && !string.IsNullOrEmpty(parameter.DefaultValue)) value = parameter.DefaultValue;
         if (value is not IConvertible) return null;
         return ParameterCoercion.Coerce(new ReportDefinition { Fields = [parameter] }, new Dictionary<string, object?> { [parameter.Name] = value }).Values?[RdlConverter.ParameterRdlName(parameter)];
+    }
+
+    /// <summary>Whether a parameter can take this value. The main report's parameter with the same name can be of another kind:
+    /// a list or a range is no value for a parameter that takes one, and one value is no range.</summary>
+    internal static bool Takes(NativeParameterPrompt? prompt, object? value)
+    {
+        if (value == null) return false;
+        var element = JsonSerializer.SerializeToElement(value);
+        if (element.ValueKind == JsonValueKind.Null) return false;
+        JsonElement[] items = element.ValueKind == JsonValueKind.Array ? [.. element.EnumerateArray()] : [element];
+        if (items.Length == 0 || element.ValueKind == JsonValueKind.Array && prompt is not { Multiple: true } && (prompt is not { Range: true } || items.Length > 1)) return false;
+        // The formula engine has a date and an amount in currency as an object with one name.
+        return items.All(item => item.ValueKind != JsonValueKind.Object || item.TryGetProperty("date", out _) || item.TryGetProperty("currency", out _) ? prompt is not { Range: true, Discrete: false } : prompt is { Range: true });
     }
 
     /// <summary>The values in the form that the formula engine takes, with the names that a formula has for them. The layout is the one
@@ -50,7 +63,7 @@ internal static class SubreportAnswers
         foreach (var parameter in definition.Fields.OfType<ParameterField>())
         {
             object? value = answers.GetValueOrDefault(parameter.Name);
-            if (value == null) continue;
+            if (!Takes(asked.Inputs?.Prompts.GetValueOrDefault(parameter.Name), value)) continue;
             if (value is DateTime civil && asked.Inputs?.Prompts.ContainsKey(parameter.Name) != true)
                 value = new { date = civil.ToString(parameter.DateOnly ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) };
             values["?" + parameter.Name] = value;
@@ -88,9 +101,33 @@ internal static class SubreportAnswers
         static bool Differ(object left, object right) => (left, right) switch
         {
             (string a, string b) => string.Compare(a.Trim(), b.Trim(), CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreWidth) != 0,
-            (byte or short or int or long or decimal, byte or short or int or long or decimal) =>
-                Convert.ToDecimal(left, CultureInfo.InvariantCulture) != Convert.ToDecimal(right, CultureInfo.InvariantCulture),
+            // The report engine has a parameter as a double, and a column can be a decimal.
+            (byte or short or int or long or decimal or float or double, byte or short or int or long or decimal or float or double) =>
+                Apart(Convert.ToDouble(left, CultureInfo.InvariantCulture), Convert.ToDouble(right, CultureInfo.InvariantCulture), left is float || right is float ? 1e-6 : 1e-12),
+            // A time has the first day of a calendar, and there are several.
+            (DateTime a, DateTime b) => a.Year > 1900 && b.Year > 1900 && a.Date != b.Date,
             _ => false
         };
+        static bool Apart(double left, double right, double part) => Math.Abs(left - right) > part * Math.Max(1, Math.Abs(right));
+    }
+
+    /// <summary>The records in requests of at most 64 records and about 1 MiB of text. The formula engine takes 4 MiB.</summary>
+    internal static IEnumerable<List<(int Row, JsonElement Values)>> Batches(IEnumerable<int> rows, Func<int, JsonElement> values)
+    {
+        var batch = new List<(int Row, JsonElement Values)>();
+        long size = 0;
+        foreach (int row in rows)
+        {
+            var record = values(row);
+            int length = record.GetRawText().Length;
+            if (batch.Count == 64 || batch.Count > 0 && size + length > 1024 * 1024)
+            {
+                yield return batch;
+                (batch, size) = ([], 0);
+            }
+            batch.Add((row, record));
+            size += length;
+        }
+        if (batch.Count > 0) yield return batch;
     }
 }

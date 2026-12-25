@@ -140,7 +140,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
                 PrintNumberSpacing.Apply(definition, scope.Layout);
             }
-        PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
+        // The layout has no prompts after a read pass.
+        PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames, definition =>
+            scopes?.GetValueOrDefault(definition).Layout is { } own ? (reading?.GetValueOrDefault(own)?.Source ?? own).Inputs?.Prompts : null);
         // Resolve native column types before colliding link sources become formula aliases.
         var numericDetailLinks = PrintSubreportParameters.NumericDetailLinks(printModel, layout);
         PrintSubreportParameters.BindFormulaSources(printModel);
@@ -265,7 +267,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var opening = openings?.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
-                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) || PrintCrossTabFormats.ReadsParameter(childLayout) ||
+                // Two places of one subreport can have different values of their own, and their cells print after both are prepared here.
+                bool cells = PrintCrossTabFormats.ReadsParameter(childLayout) && child.Fields.OfType<ParameterField>().Any();
+                if (subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),

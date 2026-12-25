@@ -38,7 +38,7 @@ internal static class PrintRecordFormulas
         {
             string prefix = SubreportMessages.Prefix(report, definition);
             var asked = reading?.GetValueOrDefault(scope.Layout)?.Source ?? scope.Layout;
-            var answers = definition == report ? data.Parameters : SubreportAnswers.Typed(definition, asked, SubreportAnswers.Known(report, definition, asked, data.Parameters));
+            var answers = definition == report ? data.Parameters : SubreportAnswers.Typed(definition, asked, SubreportAnswers.Known(report, definition, asked, data.Parameters).Where(a => a.Value != null).ToDictionary(StringComparer.OrdinalIgnoreCase));
             SubreportMessages.Run(prefix, () => Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
                 scripts?.GetValueOrDefault(definition) ?? new(), answers, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
                 ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null, Unanswered(definition),
@@ -353,7 +353,8 @@ internal static class PrintRecordFormulas
         var placed = objects.OfType<FieldObject>().ToArray();
         var direct = report.Groups.Select(g => g.FieldName).Concat(report.SortFields.Select(s => s.FieldName))
             .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []))
-            .Concat(placed.Where(site => site.SummaryFunction != null).Select(site => site.FieldName)).Where(f => f.StartsWith('@')).ToArray();
+            .Concat(placed.Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
+            .Concat(PrintScripts.InText(report, layout).Where(f => f.Total).Select(f => f.Name)).Where(f => f.StartsWith('@')).ToArray();
         return direct.Concat(SummaryInputs(layout, placed.Select(site => site.FieldName).Concat(PrintDivisions.InText(report, layout).Select(p => "@" + p.Name)).Concat(direct)))
             .Distinct(StringComparer.OrdinalIgnoreCase);
     }
