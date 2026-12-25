@@ -186,6 +186,7 @@ public sealed class PrintPassInputTests
     [InlineData("SectionSuppress", "Not ({t.id} = Previous({t.id}))", false, true, "a")]
     [InlineData("NewPageAfter", "Previous({t.id}) = 999", false, false, "a b c")]
     [InlineData("NewPageAfter", "Previous({t.id}) = 999", true, false, "a b c")]
+    [InlineData("NewPageAfter", "If Next({t.id}) = 6 Then DefaultAttribute Else False", false, false, "a")]
     public async Task ASectionBesideNoRecordHasNoNumber(string property, string condition, bool defaults, bool converts, string firstPage)
     {
         var doc = New(new("id", TableColumnType.Number), new("name", TableColumnType.Text));

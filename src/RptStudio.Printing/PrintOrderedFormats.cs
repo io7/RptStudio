@@ -260,8 +260,12 @@ internal sealed partial class PrintOrderedFormats
             .Where(field => field.Name.Contains('.') ? field.Own.Contains(field.Name) : field.Own.Count > 0 && !shared.Contains(field.Name)).Select(field => (field.Name, Column:
             !field.Name.Contains('.') ? columns.FirstOrDefault(c => field.Own.Contains(c.ColumnName)) : PlacedFieldBindings.PhysicalField(report, field.Name) is { } physical
                 ? columns.FirstOrDefault(c => c.ColumnName.Equals(physical.TableName + "." + physical.ColumnName, StringComparison.OrdinalIgnoreCase)) : null)).ToArray();
-        var given = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
-        var answered = OwnAnswers ? asked.Inputs?.Bind(given) ?? given : SubreportAnswers.Bind(report, asked, parameters);
+        var answered = OwnAnswers ? OfMainReport() : SubreportAnswers.Bind(report, asked, parameters);
+        JsonElement OfMainReport()
+        {
+            var given = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
+            return asked.Inputs?.Bind(given) ?? given;
+        }
         var types = layout.Inputs?.Types;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
         // What stops the value of a total or of a neighbor on a record. That input stays away, so only a formula that comes to it fails.
@@ -290,7 +294,7 @@ internal sealed partial class PrintOrderedFormats
                     foreach (var target in place)
                     {
                         var answer = answers[target.Rule.Id];
-                        if (target.StandsIn && (answer.Error?.Contains(NoRecord, StringComparison.Ordinal) == true && Missing(target.Reads, pos) == null || answer.Error == null && answer.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+                        if (target.StandsIn && (answer.Error?.Contains(NoRecord, StringComparison.Ordinal) == true && Missing(target.Reads, pos) == null || answer.Error == null && !answer.Default && answer.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
                             answers[target.Rule.Id] = answer = new(False, null);
                         string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
                         if (problem != null && (target.Edge is not { } edge || Group(pos, edge.Level) != Group(pos + edge.Step, edge.Level))) Warn(target, problem);
