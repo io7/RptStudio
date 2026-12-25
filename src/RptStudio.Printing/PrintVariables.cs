@@ -105,6 +105,8 @@ internal sealed partial class PrintVariables
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
     private const string SuppressedCell = "\u0002SuppressedCell";
+    // The value that the object of a condition prints, for CurrentFieldValue: an amount, and the total of a placed summary.
+    private const string PlacedAmount = "\u0002PlacedAmount", PlacedTotal = "\u0002PlacedTotal";
     private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
     internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
     private readonly List<FormulaEngine.PrintScript> scripts = [];
@@ -226,7 +228,22 @@ internal sealed partial class PrintVariables
         (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
-    private static string NoNeighbor(Formula formula, string reason) => $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
+    // An amount beside a page number or a total prints in the report engine too, only without its currency.
+    private static bool JoinsForCurrency(Formula formula) => formula.CallError == null && formula.Condition == null && formula.Tab == null && ReadsCurrency(formula) &&
+        formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
+
+    private static bool JoinsAlone(Formula formula) => JoinsForNeighbor(formula) || JoinsForCurrency(formula);
+
+    // Summaries and running totals have their own evaluation passes.
+    private static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
+
+    // The report engine has no currency, so an amount would lose its symbol there.
+    private static bool ReadsCurrency(Formula f) => WithoutTotals(f) && (f.Check.Calls.Contains("ccur") || f.Check.References.Any(r => r.Name.StartsWith('@')
+        ? f.Scope.Layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2 : f.Scope.Layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2));
+
+    private static string NoNeighbor(Formula formula, string reason) => JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name)
+        ? $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}"
+        : $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}";
 
     private static (string Stem, string Name, string? Property) Key(Formula formula) => (formula.Scope.Stem, formula.Name, formula.Condition?.Property);
 
@@ -264,11 +281,6 @@ internal sealed partial class PrintVariables
         bool UsesPrintRange(Formula f) => f.Scope.Stem == "Report" && rangeParameters != null &&
             f.Check.Identifiers.Contains("whileprintingrecords") &&
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
-        // Summaries and running totals have their own evaluation passes.
-        static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
-        // The report engine has no currency, so an amount beside a page number would lose its symbol there.
-        static bool ReadsCurrency(Formula f) => WithoutTotals(f) && (f.Check.Calls.Contains("ccur") || f.Check.References.Any(r => r.Name.StartsWith('@')
-            ? f.Scope.Layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2 : f.Scope.Layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2));
         // A child can span several pages while the last parent row stays the
         // same. Re-evaluate PageNumber for each occurrence of its page footer.
         var footerFields = report.Sections.Where(s => s.Type == SectionType.PageFooter)
@@ -285,6 +297,7 @@ internal sealed partial class PrintVariables
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
             f.Tab != null && (f.Check.Variables.Count > 0 || FormulaDependencies.UsesPage(f.Check) || FormulaDependencies.UsesRecord(f.Check)) ||
             FormulaDependencies.UsesRecord(f.Check) && WithoutTotals(f) ||
+            f.Condition?.PlacedTotal != null || f.Condition == null && PrintedTotals.HoldsCurrency(f.Scope.Layout, f.Name) ||
             f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) && (f.Condition != null ||
                 WithoutTotals(f) && (f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") ||
                     footerFields.Contains("@" + f.Name)) ||
@@ -338,7 +351,7 @@ internal sealed partial class PrintVariables
                 foreach (var other in participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray())
                 {
                     blocked.Add(other);
-                    if (JoinsForNeighbor(other)) warnings.Add("Print variables: " + NoNeighbor(other, $"It needs @{blocked[i].Name}."));
+                    if (JoinsAlone(other)) warnings.Add("Print variables: " + NoNeighbor(other, $"It needs @{blocked[i].Name}."));
                 }
             participants.ExceptWith(blocked);
             if (participants.Count == 0) return null;
@@ -360,11 +373,12 @@ internal sealed partial class PrintVariables
         }
         catch (NotSupportedException ex)
         {
-            // Without a formula that joined for a neighbor, one that fails stops this pass, and the report engine prints the values.
-            var joined = candidates.Where(JoinsForNeighbor).ToArray();
+            // Without a formula that joined for a neighbor or a currency, one that fails stops this pass, and the report engine prints the values.
+            var joined = candidates.Where(JoinsAlone).ToArray();
             if (plan.marking is { } failed)
             {
-                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
+                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), JoinsForCurrency(failed) || PrintedTotals.HoldsCurrency(failed.Scope.Layout, failed.Name) ? NoNeighbor(failed, ex.Message)
+                    : ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
             }
             else foreach (var formula in joined) refused.TryAdd(Key(formula), NoNeighbor(formula, ex.Message));
             warnings.Add("Print variables: " + ex.Message);
@@ -396,7 +410,7 @@ internal sealed partial class PrintVariables
             while (callable.FirstOrDefault(f => !stateful.Contains(f.Key) && NamesStateful(f.Value.Text)).Key is { } more) stateful.Add(more);
             bool NamesStateful(string text) => stateful.Any(name => text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase));
             bool Candidate(string text) => hasOrder || FormulaDependencies.MayUsePrintState(text) || NamesStateful(text);
-            var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) && Candidate(f.Value.Text)).ToArray();
+            var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) && (Candidate(f.Value.Text) || PrintedTotals.HoldsCurrency(scope.Layout, f.Key))).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
             var tabs = scope.Stem == "Report" && drilldowns != null ? drilldowns.TabFields.Where(t =>
                 scope.Layout.Formulas.TryGetValue(t.Field.TrimStart('@'), out var source) && Candidate(source.Text)).ToArray() : [];
@@ -475,6 +489,10 @@ internal sealed partial class PrintVariables
             };
         }
     }
+
+    // Whether the field that a condition formats holds an amount.
+    private static bool IsCurrency(Formula formula) => formula.Condition is { } rule && (rule.PlacedTotal == "Currency" || rule.PlacedTotal == null && rule.Field is { Length: > 1 } field &&
+        (field[0] == '@' ? formula.Scope.Layout.Formulas.GetValueOrDefault(field[1..])?.ResultKind : formula.Scope.Layout.Inputs?.Types.GetValueOrDefault(field.ToLowerInvariant())) == 2);
 
     private static bool UsesPrintClock(FormulaEngine.Check check, ReportFormula source, ReportLayout layout) =>
         check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesReportClock(source, layout);
@@ -703,8 +721,12 @@ internal sealed partial class PrintVariables
                         var (key, rdlType) = PrintDisplayFormats.PlacedValueBinding(displayTarget.Kind);
                         bindings.TryAdd(key, new(key, expression[1..], rdlType));
                         if (current != null) current = key;
+                        if (current != null && displayTarget.Kind == PrintDisplayKind.Number && IsCurrency(formula))
+                            bindings.TryAdd(current = PlacedAmount, new(PlacedAmount, expression[1..], "Currency"));
                     }
                 }
+                else if (formula.Condition?.PlacedTotal is { } totalType && current != null && formula.Cell?.OriginalValue is ['=', .. var printed])
+                    bindings.TryAdd(current = PlacedTotal, new(PlacedTotal, printed, totalType));
                 if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
                     bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32", "1:0"));
                 foreach (var group in formula.Check.Groups)

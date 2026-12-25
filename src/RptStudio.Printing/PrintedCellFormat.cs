@@ -223,6 +223,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
             else if (property == "DeltaWidth") { deltaWidth = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }
             return;
         }
+        // A formula without a value keeps the stored setting. An error here would take every formula of the print pass with it.
+        if (value.ValueKind == JsonValueKind.Null) return;
         var answer = new FormulaEngine.Answer(value, null);
         var format = style ??= (StyleInfo)cell.SI.Clone();
         if (property == "FontStyle")

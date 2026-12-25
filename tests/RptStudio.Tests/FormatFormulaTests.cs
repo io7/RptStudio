@@ -38,6 +38,7 @@ public sealed class FormatFormulaTests
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number), new("zone", TableColumnType.Text)]));
         doc = Open(Open(doc.InsertGroup(new("", "ledger.zone", "Ascending"))).InsertGroup(new("", "ledger.region", "Ascending")));
         Assert.Equal(["ledger.zone", "ledger.region"], doc.Layout.Groups.Select(g => g.Field));
+        doc = Open(Open(doc.SetScript(new("", "Place", "Crystal", "Number", "GroupNumber"))).SetScript(new("", "Before", "Crystal", "Number", "Previous({ledger.id})")));
         return Open(doc.SetScript(new("", "Zone", "Crystal", "Number", "Sum({ledger.amount}, {ledger.zone})")));
     });
 
@@ -234,6 +235,7 @@ public sealed class FormatFormulaTests
     [InlineData("Details", "SectionSuppress", "{ledger.amount} > Average({ledger.amount})", "6 4 2")]
     [InlineData("Details", "SectionSuppress", "{@Again} > 3", "6 2 3")]
     [InlineData("Details", "SectionSuppress", "{#Run} > 40", "6 4 5")]
+    [InlineData("Details", "SectionSuppress", "{ledger.id} <> Next({ledger.id}) And CurrentDate > Date(2000, 1, 1)", "3")]
     [InlineData("Details", "NewPageAfter", "{@Large}", "6 4 | 5 | 1 | 2 | 3")]
     // The footers of the last group and of the report follow on a page of their own, as with a condition on a field.
     [InlineData("Details", "NewPageAfter", "{@Up}", "6 4 5 | 1 2 3 | ")]
@@ -370,28 +372,37 @@ public sealed class FormatFormulaTests
     [InlineData("Number", "{@Hidden}", "6 4 5 2")]
     [InlineData("Date", "Date(2024, 3, {ledger.id}) In {?Limit}", "6 4 5 2")]
     [InlineData("String", "ToText({ledger.id}, 0) In {?Limit}", "6 4 5 2")]
+    [InlineData("Time", "Time({ledger.id}, 0, 0) In {?Limit}", "6 4 5 2")]
+    [InlineData("Time", "{@Hour} In {?Limit}", "6 4 5 2")]
     [InlineData("Range", "{ledger.id} In {?Limit}", "6 5 1")]
     [InlineData("Ranges", "Not ({ledger.id} In {?Limit})", "6 1 3")]
     public async Task ASectionIsHiddenByAListOrARange(string kind, string condition, string printed)
     {
-        bool range = kind is "Range" or "Ranges";
-        object limit = kind switch
+        foreach (bool read in new[] { false, true }) await Check(read);
+        async Task Check(bool read)
         {
-            "Date" => new[] { "2024-03-01", "2024-03-03" }, "String" => new[] { "1", "3" }, "Range" => new { lower = 2, upper = 4 },
-            "Ranges" => new[] { new { lower = 1, upper = 1 }, new { lower = 3, upper = 3 }, new { lower = 6, upper = 9 } }, _ => new[] { 1, 3 }
-        };
-        var doc = Parameter(WithId(Grouped.Value, "Details"), new() { Name = "Limit", Type = range ? "Number" : kind, AllowMultipleValues = kind != "Range", ValueKind = range ? "Range" : "Discrete" });
-        doc = Open(doc.SetScript(new("", "Hidden", "Crystal", "Boolean", range || kind != "Number" ? "False" : "{ledger.id} In {?Limit}")));
-        doc = FormatSection(doc, "Details", "SectionSuppress", condition);
-        // A list or a range of a subreport is the answer of the main report.
-        var main = Parameter(Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)])), new() { Name = "Limit", Type = range ? "Number" : kind, AllowMultipleValues = kind != "Range", ValueKind = range ? "Range" : "Discrete" });
-        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
-        foreach (var (report, data) in new (ReportDocument, object)[] { (doc, new { rows = Ledger, parameters = new { Limit = limit } }),
-            (main, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Ledger }, parameters = new { Limit = limit } }) })
-        {
-            var print = await PrintedReport.RenderAsync(report.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
-            Assert.Equal(printed, Ids(print.Pdf).Pages);
-            Assert.Empty(print.Warnings);
+            bool range = kind is "Range" or "Ranges";
+            object limit = kind switch
+            {
+                "Date" => new[] { "2024-03-01", "2024-03-03" }, "String" => new[] { "1", "3" }, "Time" => new[] { "01:00:00", "03:00:00" }, "Range" => new { lower = 2, upper = 4 },
+                "Ranges" => new[] { new { lower = 1, upper = 1 }, new { lower = 3, upper = 3 }, new { lower = 6, upper = 9 } }, _ => new[] { 1, 3 }
+            };
+            var doc = Parameter(WithId(Grouped.Value, "Details"), new() { Name = "Limit", Type = range ? "Number" : kind, AllowMultipleValues = kind != "Range", ValueKind = range ? "Range" : "Discrete" });
+            doc = Open(doc.SetScript(new("", "Hidden", "Crystal", "Boolean", range || kind != "Number" ? "False" : "{ledger.id} In {?Limit}")));
+            doc = Open(doc.SetScript(new("", "Hour", "Crystal", "Time", "Time({ledger.id}, 0, 0)")));
+            doc = FormatSection(doc, "Details", "SectionSuppress", condition);
+            // A formula that is calculated while the records are read takes the prompts out of the layout.
+            if (read) doc = Place(Open(doc.SetScript(new("", "Read", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"))), "Report header", "ReadField", "@Read", "Formula", 9500);
+            // A list or a range of a subreport is the answer of the main report.
+            var main = Parameter(Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)])), new() { Name = "Limit", Type = range ? "Number" : kind, AllowMultipleValues = kind != "Range", ValueKind = range ? "Range" : "Discrete" });
+            main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+            foreach (var (report, data) in new (ReportDocument, object)[] { (doc, new { rows = Ledger, parameters = new { Limit = limit } }),
+                (main, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Ledger }, parameters = new { Limit = limit } }) })
+            {
+                var print = await PrintedReport.RenderAsync(report.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+                Assert.Equal(printed, string.Join(" ", Ids(print.Pdf).Pages.Split(' ').Skip(read ? 1 : 0)));
+                Assert.Empty(print.Warnings);
+            }
         }
     }
 
@@ -427,6 +438,8 @@ public sealed class FormatFormulaTests
     [InlineData("Rounding", "10", "If {t.amount} > 0 Then 0 Else -1", "2.00 1.50")]
     [InlineData("SuppressDuplicate", "false", "{t.amount} > 0", "1.50 1.50")]
     [InlineData("SuppressDuplicate", "true", "{t.amount} < 0", "1.50")]
+    [InlineData("Suppress", "false", "(If IsNull({t.amount}) Then 1 Else {t.amount}) = 1 And CurrentDate > Date(2000, 1, 1)", "1.50")]
+    [InlineData("Suppress", "false", "(If IsNull({t.amount}) Then 1 Else {t.amount}) = 1 And Count({t.value}) = 2", "1.50")]
     public async Task ANullInAFormattingFormulaKeepsTheStoredSetting(string property, string stored, string rule, string printed)
     {
         var doc = Open(ReportDocument.CreateFromTable("t", [new("value", TableColumnType.Number), new("amount", TableColumnType.Number)]));
@@ -436,5 +449,173 @@ public sealed class FormatFormulaTests
         var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { 5, (int?)null }.Select(a => new Dictionary<string, object?> { ["t.value"] = 1.5, ["t.amount"] = a }) }));
         Assert.Equal(printed, text.Replace("\n", " ", StringComparison.Ordinal));
         Assert.Empty(warnings);
+    }
+
+    // A null in the formula gives no text, so the field prints as it does without a Display String. A null value prints nothing.
+    [Theory]
+    [InlineData("t.amount", "If {t.amount} > 0 Then \"plus\" Else \"minus\"", "plus minus")]
+    [InlineData("t.value", "If {t.amount} > 0 Then \"plus\" Else \"minus\"", "plus minus 4.50")]
+    [InlineData("@Day", "If {t.amount} > 0 Then \"plus\" Else \"minus\"", "plus minus 12/25/2026")]
+    [InlineData("t.value", "If Sum({t.amount}) = {t.amount} + 5 Then \"plus\" Else \"minus\"", "minus plus 4.50")]
+    public async Task ANullInADisplayStringLeavesTheFieldAsItIs(string field, string rule, string printed)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("value", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Open(doc.SetScript(new("", "Day", "Crystal", "Date", "Date(2026, 12, 25)")));
+        doc = Format(Place(doc, "Details", "Mark", field, field.StartsWith('@') ? "Formula" : null, 0), "Mark", "DisplayString", rule);
+        var rows = new[] { 5, -2, (int?)null }.Select(a => new Dictionary<string, object?> { ["t.value"] = 4.5, ["t.amount"] = a });
+        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Equal(printed, text.Replace("\n", " ", StringComparison.Ordinal));
+        Assert.Empty(warnings);
+    }
+
+    // The running count of the printed records, with a condition on the field that prints it.
+    [Theory]
+    [InlineData("If Sum({ledger.amount}) > 0 Then DefaultAttribute Else True", "1 2 3 4 5 6")]
+    [InlineData("{@Before} > 3 Or PageNumber = 2", "1 5 6")]
+    [InlineData("Previous({ledger.id}) > 3 Or PageNumber = 2", "1 5 6")]
+    public async Task AConditionWithoutAValueLeavesTheOtherFormulasAlone(string condition, string printed)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Format(Place(doc, "Details", "CountField", "@Count", "Formula", 1500), "CountField", "Suppress", condition);
+        var print = await Print(doc);
+        Assert.Equal(printed, Ids(print.Pdf).Pages);
+        Assert.Empty(print.Warnings);
+    }
+
+    // Only the branch that is taken has to have a value: @Unit has none on record 4.
+    [Theory]
+    [InlineData("If OnFirstRecord Then False Else If Previous({ledger.id}) = 4 Then True Else Previous({@Unit}) > 10", "4 5 1")]
+    [InlineData("If {ledger.id} = 4 Then True Else {@Unit} > 40", "6 4 5")]
+    public async Task ADivisionByZeroCountsWhereItsBranchIsTaken(string condition, string marked)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Unit", "Crystal", "Number", "Sum({ledger.amount}) / ({ledger.id} - 4)")));
+        var print = await Print(Marked(doc, "Details", condition));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Group header 0", "PageNumber > 0 And {@Place} = 2", "1")]
+    [InlineData("Group header 1", "PageNumber > 0 And {@Place} = 2", "4")]
+    [InlineData("Group footer 0", "PageNumber > 0 And {@Place} = 2", "3")]
+    [InlineData("Report footer", "PageNumber > 0 And {@Before} = 2", "3")]
+    public async Task APartOfAConditionHasTheGroupAndTheRecordOfItsSection(string section, string condition, string marked)
+    {
+        var print = await Print(Marked(Zoned.Value, section, condition));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    [Fact]
+    public async Task AFormulaThatReadsThePageAndANeighborHasAValueInAFormat()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Mark", "Crystal", "Boolean", "Not PreviousIsNull({ledger.id}) And PageNumber = 1")));
+        var print = await Print(Marked(doc, "Details", "{@Mark}"));
+        Same("4 5 1 2 3", print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    // A subreport does not know the page that it prints on.
+    [Theory]
+    [InlineData("PageNumber = 1")]
+    [InlineData("WhilePrintingRecords; PageNumber = 1 And {ledger.id} > 2")]
+    public async Task AConditionOnThePageInASubreportGivesAWarning(string condition)
+    {
+        foreach (var (property, yes, no) in Properties.Where(p => p.Property != "Suppress"))
+        {
+            var doc = Format(Place(Grouped.Value, "Details", "Mark", "ledger.amount", null, 1500), "Mark", property, Rule(condition, yes, no));
+            string warning = Assert.Single((await Print(doc, child: true)).Warnings);
+            Assert.Contains("Mark." + property, warning);
+            Assert.Contains(condition.Split("; ")[^1].Split(" And ")[0], warning);
+        }
+    }
+
+    // The heading of an empty report or subreport hides, and the one that says so prints.
+    [Theory]
+    [InlineData("Report header", "")]
+    [InlineData("Report footer", "")]
+    [InlineData("Report footer", " And CurrentDate > Date(2000, 1, 1)")]
+    public async Task ASuppressionReadsTheCountOfNoRecords(string section, string more)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        foreach (var (name, left) in new[] { ("Heading", 0), ("Empty", 2000), ("Always", 4000) })
+            doc = Open(doc.InsertControl(new("", Section(doc, section), "Text", name, new(left, 0, 1900, 240)) { Text = name }));
+        var hidden = Format(Format(doc, "Heading", "Suppress", "Count({ledger.id}) = 0" + more), "Empty", "Suppress", "Count({ledger.id}) > 0" + more);
+        var band = FormatSection(doc, section, "SectionSuppress", "Count({ledger.id}) = 0" + more);
+        foreach (var (report, none, all) in new[] { (hidden, "Empty Always", "Heading Always"), (band, "", "Heading Empty Always") })
+            foreach (bool child in new[] { false, true })
+                foreach (var (selection, text) in new[] { ("{ledger.id} > 100", none), ("{ledger.id} > 0", all) })
+                {
+                    var print = await Print(Select(report, selection), child);
+                    Assert.Equal(text, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w is "Heading" or "Empty" or "Always")));
+                    Assert.Empty(print.Warnings);
+                }
+    }
+
+    // The formula engine takes 4 MB at a time, and 64 records with a long text are more than that.
+    [Fact]
+    public async Task ARecordWithALongTextCountsToo()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("id", TableColumnType.Number), new("memo", TableColumnType.Text)]));
+        doc = Format(Place(doc, "Details", "Id", "t.id", null, 0), "Id", "Suppress", "{t.id} < Maximum({t.id})");
+        string memo = new('x', 70 * 1024);
+        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = Enumerable.Range(1, 64).Select(i => new Dictionary<string, object> { ["t.id"] = i, ["t.memo"] = memo }) }));
+        Assert.Equal("64.00", text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("\"<\" & ToText(CurrentFieldValue) & \">\"")]
+    [InlineData("If Sum({ledger.amount}) = 92 Then \"<\" & ToText(CurrentFieldValue) & \">\"")]
+    [InlineData("If PageNumber = 1 Then \"<\" & ToText(CurrentFieldValue) & \">\"")]
+    [InlineData("If PreviousIsNull({ledger.id}) Or True Then \"<\" & ToText(CurrentFieldValue) & \">\"")]
+    public async Task TheValueOfAnAmountIsAnAmountInItsOwnFormat(string display)
+    {
+        foreach (string? decimals in new[] { null, "1", "If {ledger.amount} > Average({ledger.amount}) Then 1 Else 0" })
+        {
+            var doc = Format(Place(Open(Grouped.Value.SetScript(new("", "Price", "Crystal", "Currency", "CCur({ledger.amount})"))), "Details", "Price", "@Price", "Formula", 1500), "Price", "DisplayString", display);
+            if (decimals != null) doc = Format(doc, "Price", "DecimalPlaces", decimals);
+            var print = await Print(doc);
+            Assert.Equal("<$7.00> <($50.00)> <$80.00> <$30.00> <$5.00> <$20.00>", string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w.StartsWith('<'))));
+            Assert.Empty(print.Warnings);
+        }
+    }
+
+    // The sums are 7, 30, 35 and 20, and the running totals 7, -43, 37, 67, 72 and 92.
+    [Theory]
+    [InlineData("summary", "DisplayString", "If CurrentFieldValue > 25 Then \"yes\" Else \"no\"", "no yes yes no")]
+    [InlineData("summary", "DisplayString", "If CurrentFieldValue = Maximum({ledger.amount}, {ledger.region}) Then \"yes\" Else \"no\"", "yes no no yes")]
+    [InlineData("summary", "DisplayString", "If PageNumber = 1 Then \"<\" & ToText(CurrentFieldValue, 0) & \">\"", "<7> <30> <35> <20>")]
+    [InlineData("summary", "Suppress", "CurrentFieldValue > 25", "7.00 20.00")]
+    [InlineData("running", "DisplayString", "If CurrentFieldValue > 40 Then \"yes\" Else \"no\"", "no no no yes yes yes")]
+    [InlineData("running", "Suppress", "CurrentFieldValue > 40", "7.00 -43.00 37.00")]
+    public async Task ATotalCanFollowItsOwnValue(string total, string property, string rule, string printed)
+    {
+        var doc = Grouped.Value;
+        doc = total == "running" ? Place(doc, "Details", "Mark", "#Run", "Running total", 1500)
+            : Open(doc.InsertGroupSummary(new(doc.Layout.Groups[0].Id, "ledger.amount", "Sum")));
+        string name = doc.Layout.Sections.SelectMany(s => s.Objects).Last(o => total == "running" ? o.Name == "Mark" : o.PlacedSummary != null).Name;
+        doc = Format(doc, name, property, rule);
+        foreach (bool child in new[] { false, true })
+        {
+            if (child && rule.Contains("PageNumber", StringComparison.Ordinal)) continue;
+            var print = await Print(doc, child);
+            Assert.Equal(printed, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => !char.IsLetter(w[0]) || w is "yes" or "no")));
+            Assert.Empty(print.Warnings);
+        }
+    }
+
+    // The report engine and the formula engine have no Median: the field shows an error, and the format says so.
+    [Fact]
+    public async Task ATotalThatNothingCalculatesGivesAWarning()
+    {
+        foreach (string call in new[] { "{ledger.amount} > Median({ledger.amount})", "{ledger.amount} > StdDev({ledger.amount})", "{ledger.amount} > NthLargest(2, {ledger.amount})",
+            "Mode({ledger.region}) = \"South\"", "NthMostFrequent(1, {ledger.region}) <> \"South\"" })
+        {
+            var print = await Print(Marked(Grouped.Value, "Details", call));
+            Assert.Equal(Properties.Length, print.Warnings.Count);
+            foreach (var (property, _, _) in Properties) Assert.Single(print.Warnings, w => w.StartsWith($"{property}.{property} (", StringComparison.Ordinal) && w.Contains(call, StringComparison.Ordinal));
+            Same("", print.Pdf);
+        }
     }
 }

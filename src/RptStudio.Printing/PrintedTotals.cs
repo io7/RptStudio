@@ -48,7 +48,7 @@ internal static partial class PrintedTotals
     private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings)
     {
         // The second one finds other calls with a field in them too.
-        if (!layout.Formulas.Values.Any(FollowsPrint) || !layout.Formulas.Values.Any(MayReadTotal))
+        if (!layout.Formulas.Values.Any(FollowsPrint) && !WritesAmounts(layout) || !layout.Formulas.Values.Any(MayReadTotal))
             return layout;
         // The formula engine finds no summary in Sum(({field})).
         var unwrapped = layout.Formulas.Select(f => (f.Key, Text: Unbracketed(f.Value))).Where(f => f.Text != layout.Formulas[f.Key].Text).ToArray();
@@ -62,7 +62,7 @@ internal static partial class PrintedTotals
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
-        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => f.Read.Any(n => NeedsPrintedOrder(checks[n])))
+        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => f.Read.Any(n => NeedsPrintedOrder(checks[n])) || Prints(f.Name) && WritesAmount(f.Read))
             .Select(f => (f.Name, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
@@ -77,7 +77,13 @@ internal static partial class PrintedTotals
         }
         foreach (var (name, _) in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)))
             warnings.Add($"@{name}: print preview could not separate a total in this formula from the values that follow the printed order. The printed value can be wrong.");
-        return helpers.Count == 0 ? layout : With(layout, formulas, helpers);
+        return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
+            { AmountTexts = totals.Where(f => !Read(f.Name).Any(n => NeedsPrintedOrder(checks[n]))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+
+        // The report engine writes an amount as a plain number.
+        bool WritesAmount(HashSet<string> read) => read.Any(n => WritesText(checks[n])) && read.Any(n => checks[n].Calls.Contains("ccur") || checks[n].References.Any(IsAmount));
+        bool IsAmount(FormulaEngine.Reference r) => r.Summary is not ("count" or "distinctcount") &&
+            (r.Name.StartsWith('@') ? layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind : layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant())) == 2;
 
         bool Prints(string name) => report.Sections.SelectMany(s => s.Objects).Any(o => o is TextObject text
             ? text.Text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) : ("@" + name).Equals(PrintFormulaCalls.ValueSource(o), StringComparison.OrdinalIgnoreCase));
@@ -93,6 +99,13 @@ internal static partial class PrintedTotals
             return read;
         }
     }
+
+    private static bool WritesText(FormulaEngine.Check check) => check.NumericText || check.Calls.Any(call => call is "totext" or "cstr");
+
+    private static bool WritesAmounts(ReportLayout layout) => layout.Formulas.Values.Any(f => f.ResultKind == 2) || layout.Inputs?.Types.Values.Contains(2) == true;
+
+    /// <summary>Whether a formula has its totals apart only to write an amount with its currency.</summary>
+    internal static bool HoldsCurrency(ReportLayout layout, string name) => layout.AmountTexts.Contains(name);
 
     private static ReportLayout With(ReportLayout layout, Dictionary<string, ReportFormula> formulas, Dictionary<string, string> helpers) =>
         layout with { Formulas = formulas, SeparatedTotals = helpers.ToDictionary(h => h.Value, h => h.Key, StringComparer.OrdinalIgnoreCase) };

@@ -142,4 +142,78 @@ public sealed class PrintPassInputTests
         Assert.Equal(["$12.50", "$25.0", "$12.50", "($1,000.00)", "($2,000.0)", "($1,000.00)"], answers);
         Assert.Empty(warnings);
     }
+
+    // The report engine counts and adds, and the formula engine writes the amount.
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhilePrintingRecords; ")]
+    [InlineData("If RecordNumber > 0 Then ")]
+    public async Task ACurrencyKeepsItsFormatBesideATotal(string time)
+    {
+        var doc = Parameter(New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number)), new() { Name = "P", Type = "Currency" });
+        doc = Open(Open(doc.SetScript(new("", "Price", "Crystal", "Currency", "CCur({t.amount})"))).SetScript(new("", "Grand", "Crystal", "Currency", "CCur(Sum({t.amount}))")));
+        string[] formulas = [.. new[] { "ToText({?P}) & \" \" & ToText(Count({t.id}), 0)", "ToText({@Price}) & \" \" & ToText(Sum({t.amount}), 1)", "ToText(Sum({@Price}))", "ToText({@Grand})", "ToText({?P} * Count({t.id}))" }.Select(f => $"{time}\"<\" & ({f}) & \">\"")];
+        foreach (bool child in new[] { false, true })
+        {
+            var (answers, warnings) = await Print(doc, formulas, [new Dictionary<string, object> { ["t.id"] = 1, ["t.amount"] = 12.5 }, new Dictionary<string, object> { ["t.id"] = 2, ["t.amount"] = 5 }], new { P = 1.5 }, child);
+            Assert.Equal(["$1.50 2", "$12.50 17.5", "$17.50", "$17.50", "$3.00", "$1.50 2", "$5.00 17.5", "$17.50", "$17.50", "$3.00"], answers);
+            Assert.Empty(warnings);
+        }
+    }
+
+    // An amount beside the number of the page. The running count of the records keeps its values whatever the other field needs.
+    [Theory]
+    [InlineData("{@Grand}", "Details", false, false)]
+    [InlineData("{@Price}", "Details", true, false)]
+    [InlineData("{@Price}", "Details", false, true)]
+    [InlineData("{@Fixed}", "Page header", false, false)]
+    public async Task AnAmountBesideAPageNumberLeavesTheOtherFormulasAlone(string amount, string section, bool twice, bool grows)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        foreach (var (name, type, text) in new[] { ("Price", "Currency", "CCur({t.amount})"), ("Grand", "Currency", "CCur(Sum({t.amount}))"), ("Fixed", "Currency", "CCur(7)"),
+            ("Paged", "String", $"\"<\" & ToText(PageNumber, 0) & \" \" & ToText({amount}) & \">\""), ("Count", "String", "WhilePrintingRecords; NumberVar n; n := n + 1; \"#\" & ToText(n, 0)") })
+            doc = Open(doc.SetScript(new("", name, "Crystal", type, text)));
+        doc = Place(doc, "Details", "CountField", "@Count", "Formula", 0);
+        for (int i = 0; i < (twice ? 2 : 1); i++) doc = Place(doc, section, "Paged" + i, "@Paged", "Formula", 2000 + i * 2500);
+        if (grows) doc = Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Paged0").FormatIndex!.Value), [new("CanGrow", "true")])));
+        var (text2, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { 12.5, 5 }.Select((a, i) => new Dictionary<string, object> { ["t.id"] = i + 1, ["t.amount"] = a }) }));
+        string[] expected = amount switch { "{@Grand}" => ["<1 $17.50>", "<1 $17.50>"], "{@Fixed}" => ["<1 $7.00>"], _ => ["<1 $12.50>", "<1 $5.00>"] };
+        Assert.Equal(["#1", "#2"], Regex.Matches(text2, @"#\d").Select(m => m.Value));
+        // The print pass writes no field that can grow. The report engine prints it, without the currency.
+        if (grows)
+        {
+            Assert.Equal(["<1 12.5>", "<1 5.0>"], Regex.Matches(text2, "<[^>]*>").Select(m => m.Value));
+            Assert.Contains("@Paged: print preview cannot write the currency", Assert.Single(warnings));
+            return;
+        }
+        Assert.Equal(expected.SelectMany(e => Enumerable.Repeat(e, twice ? 2 : 1)), Regex.Matches(text2, "<[^>]*>").Select(m => m.Value));
+        Assert.Empty(warnings);
+    }
+
+    // A formula with a parameter goes before the subreport opens, and so does the one that it reads.
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("", "WhilePrintingRecords; ")]
+    [InlineData("WhilePrintingRecords; ", "WhilePrintingRecords; ")]
+    public async Task AFormulaOfASubreportReadsOneThatIsCalculatedWhileItPrints(string time, string inner)
+    {
+        var doc = Parameter(New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number)), new() { Name = "P", Type = "Currency" });
+        doc = Open(doc.SetScript(new("", "Base", "Crystal", "Number", inner + "{t.amount}")));
+        var (answers, warnings) = await Print(doc, [$"{time}\"<\" & ToText({{@Base}} + {{?P}}) & \">\""], [new Dictionary<string, object> { ["t.id"] = 1, ["t.amount"] = 5 }], new { P = 1.5 }, child: true);
+        Assert.Equal(["$6.50"], answers);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhilePrintingRecords; ")]
+    public async Task AHeadingPrintsWithoutARecord(string time)
+    {
+        var doc = Parameter(Parameter(New(new TableColumn("id", TableColumnType.Number)), new() { Name = "From", Type = "Date" }), new() { Name = "P", Type = "Currency" });
+        doc = Open(doc.SetScript(new("", "Period", "Crystal", "String", time + "\"<\" & ToText({?From}, \"dd.MM.yyyy\") & \" \" & ToText({?P}) & \">\"")));
+        doc = Select(Place(doc, "Report header", "PeriodField", "@Period", "Formula", 0), "{t.id} > 100");
+        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["t.id"] = 1 } }, parameters = new { From = "2026-01-15", P = 1.5 } }));
+        Assert.Contains("<15.01.2026 $1.50>", text.ReplaceLineEndings(" "));
+        Assert.Empty(warnings);
+    }
 }

@@ -89,6 +89,10 @@ internal static partial class PrintScripts
         PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check => !NeedsPrintContext(check) &&
             RecordIndependent(check with { References = check.References.Where(r => !r.Name.StartsWith('?')).ToArray() }, layout));
 
+    // One that a heading can print although the selection keeps no record. WhilePrintingRecords alone changes no value.
+    private static bool IsHeading(ReportFormula formula, ReportLayout layout) => PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check =>
+        RecordIndependent(check with { References = [.. check.References.Where(r => !r.Name.StartsWith('?'))], Identifiers = [.. check.Identifiers.Where(t => t != "whileprintingrecords")] }, layout));
+
     /// <summary>What comparisons show when no record is selected, such as "No sales" after IsNull, as literals of a formula.</summary>
     internal static Dictionary<string, string> WithoutRecord(IReadOnlyCollection<FormulaField> fields, ReportLayout layout, IEnumerable<string> columns, PrintClock clock,
         IReadOnlyDictionary<string, object?> parameters)
@@ -430,7 +434,8 @@ internal static partial class PrintScripts
                 .Any(f => ClockToken().IsMatch(f.Text));
             fields = fields.Where(field =>
             {
-                if (layout.ConstantFormulas.ContainsKey(field.Name) || compared?.Contains(field.Name) == true && ReadsNoRecord(layout.Formulas[field.Name], layout)) return true;
+                if (layout.ConstantFormulas.ContainsKey(field.Name) || compared?.Contains(field.Name) == true && ReadsNoRecord(layout.Formulas[field.Name], layout) ||
+                    IsHeading(layout.Formulas[field.Name], layout)) return true;
                 var formula = layout.Formulas[field.Name];
                 bool selection = FormulaDependencies.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;

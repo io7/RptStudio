@@ -59,7 +59,7 @@ internal static class PrintGroupSelection
                 // The instance's running totals start from nothing and read only the records it prints.
                 if (RunningTotals != null) prepared = await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
                 return Formats == null ? prepared :
-                    await Formats.ApplyAsync(Definition, RunningTotals?.WithColumns(Rdl) ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                    await Formats.ApplyAsync(Definition, RunningTotals?.WithColumns(Rdl) ?? Rdl, prepared, bound, native, Clock, Warnings ?? [], printedOnly: true).ConfigureAwait(false);
             }
             catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
             {

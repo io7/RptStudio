@@ -2,6 +2,7 @@ using System.Collections;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Reporting.Rdl;
@@ -13,7 +14,7 @@ namespace RptStudio.Printing;
 // with such a formula takes the totals from the report engine and the rest from the printed order, and so does this pass: it
 // runs on the selected records in that order, before the layout, and writes the answers into the columns that the layout and
 // the print pass read. A linked subreport can have other records on every invocation, so it runs for each one.
-internal sealed class PrintOrderedFormats
+internal sealed partial class PrintOrderedFormats
 {
     private const string RdlType = "RptStudio.Printing.PrintOrderedFormats";
     static PrintOrderedFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintOrderedFormats));
@@ -30,8 +31,8 @@ internal sealed class PrintOrderedFormats
 
     /// <param name="Title">The object or section, the property and the formula, for a message.</param>
     /// <param name="Problem">What is wrong with an answer, or null.</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem,
-        FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
+    /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, Closure Reads);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -46,6 +47,11 @@ internal sealed class PrintOrderedFormats
 
     /// <summary>Writes the answers of one record into the columns of its row.</summary>
     internal Action<DataRow, Dictionary<string, FormulaEngine.Answer>> Write { get; set; } = (_, _) => { };
+
+    /// <summary>Empties the columns of the rules that the report engine can decide too.</summary>
+    internal Action<DataRow> Clear { get; set; } = _ => { };
+
+    private HashSet<string>? reads;
 
     internal bool Active => targets.Count > 0;
 
@@ -103,36 +109,78 @@ internal sealed class PrintOrderedFormats
         return closure;
     }
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem)
+    /// <summary>The text of a formula that is one expression, without WhilePrintingRecords before it. Null for one with more statements.</summary>
+    internal static string? OneExpression(string text)
     {
-        var (_, _, _, neighbors, names, totals) = Close(rule.Formula, rule.Current);
-        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, neighbors, names, totals));
+        text = WhilePrinting().Replace(text, "", 1).TrimEnd(' ', '\t', '\r', '\n', ';');
+        var open = text.ToCharArray();
+        // A quoted text and a comment can have a semicolon too.
+        FormulaReferences.Rename(text, false, _ => null, (start, length) => open.AsSpan(start, length).Fill(' '));
+        return open.All(char.IsWhiteSpace) || open.Contains(';') ? null : text;
     }
 
+    [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WhilePrinting();
+
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native = false)
+    {
+        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, Close(rule.Formula, rule.Current)));
+    }
+
+    // The columns of the rules and of the formulas that they name, by their last name.
+    private HashSet<string> Reads()
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<ReportFormula>();
+        var pending = new Stack<ReportFormula>(targets.SelectMany(t => t.Rule.Current is { Length: > 0 } current ? [t.Rule.Formula, new("{" + current + "}")] : new[] { t.Rule.Formula }));
+        while (pending.TryPop(out var formula))
+        {
+            if (!visited.Add(formula)) continue;
+            foreach (var check in PrintGroupSelection.Dependencies(formula, formulas, layout.Functions))
+                foreach (string name in check.References.Select(r => r.Name).Concat(check.Adjacent.Select(n => n.Name)))
+                    if (!name.StartsWith('@')) found.Add(Column(name));
+                    else if (formulas.TryGetValue(name[1..], out var called)) pending.Push(called);
+        }
+        return found;
+    }
+
+    private static string Column(string name) => name[(name.LastIndexOf('.') + 1)..];
+
     /// <param name="own">The table is a copy that belongs to this print.</param>
+    /// <param name="printedOnly">Leave out the records that the report does not print. A linked subreport reads all records for each of its instances.</param>
     internal async Task<DataTable> ApplyAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings, bool own = false)
+        IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings, bool own = false, bool printedOnly = false)
     {
         if (data.Rows.Count == 0) return data;
         var failed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var names = targets.SelectMany(t => t.Names).Distinct().ToArray();
-        var totals = targets.SelectMany(t => t.Totals).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var names = targets.SelectMany(t => t.Reads.Names).Distinct().ToArray();
+        var totals = targets.SelectMany(t => t.Reads.Totals).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         SelectionProbe.GroupRow?[] groups;
         try { groups = await RowsAsync(); }
         catch (Exception error) when (error is NotSupportedException or InvalidDataException)
         {
-            foreach (var target in targets) Warn(target, error is NotSupportedException ? error.Message : "Print preview could not follow the printed order of the records.");
-            return data;
+            foreach (var target in targets.Where(t => !t.Native)) Warn(target, error is NotSupportedException ? error.Message : "Print preview could not follow the printed order of the records.");
+            if (!targets.Any(t => t.Native)) return data;
+            var cleared = own ? data : data.Copy();
+            foreach (DataRow row in cleared.Rows) Clear(row);
+            return cleared;
         }
         var order = Enumerable.Range(0, groups.Length).Where(i => groups[i] != null).OrderBy(i => groups[i]!.RecordNumber).ToArray();
         if (order.Length == 0) return data;
-        var result = own ? data : data.Copy();
+        // A top or bottom N leaves records out of the table only.
+        printedOnly &= !own && report.Groups.All(g => g.TopN == null);
+        var result = own ? data : printedOnly ? data.Clone() : data.Copy();
+        if (printedOnly)
+            foreach (int index in order.Order()) result.ImportRow(data.Rows[index]);
+        var places = printedOnly ? order.Order().Select((index, i) => (index, i)).ToDictionary(p => p.index, p => p.i) : null;
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
-        var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && !c.ColumnName.StartsWith("RptStudioFormatValue", StringComparison.Ordinal)).ToArray();
+        // A record can have long texts that no rule reads.
+        reads ??= Reads();
+        var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && reads.Contains(Column(c.ColumnName))).ToArray();
         var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
         answered = asked.Inputs?.Bind(answered) ?? answered;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
-        // What stops the value of a total or of a neighbor on a record.
+        // What stops the value of a total or of a neighbor on a record. That input stays away, so only a formula that comes to it fails.
         var missing = new Dictionary<(string Input, int Position), string>();
         for (int i = 0; i < inputs.Length; ++i)
         {
@@ -148,7 +196,7 @@ internal sealed class PrintOrderedFormats
             var resolved = new HashSet<FormulaEngine.AdjacentField>();
             var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var computed = totals.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var neighbor in level.SelectMany(t => t.Neighbors)) BindNeighbor(neighbor);
+            foreach (var neighbor in level.SelectMany(t => t.Reads.Neighbors)) BindNeighbor(neighbor);
 
             foreach (var place in level.GroupBy(t => t.Place))
             {
@@ -158,12 +206,10 @@ internal sealed class PrintOrderedFormats
                     foreach (var target in place)
                     {
                         var answer = answers[target.Rule.Id];
-                        string? problem = target.Totals.Concat(target.Neighbors.Select(Input)).Select(input => missing.GetValueOrDefault((input, pos))).FirstOrDefault(m => m != null);
-                        if (problem != null) answers[target.Rule.Id] = answer with { Error = problem };
-                        problem ??= answer.Error ?? target.Problem(answer);
+                        string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
                         if (problem != null) Warn(target, problem);
                     }
-                    if (place.Key == Place.Record) Write(result.Rows[order[pos]], answers);
+                    if (place.Key == Place.Record) Write(result.Rows[places?[order[pos]] ?? order[pos]], answers);
                     // The report engine takes the first row of the data for these, which can be another record.
                     else foreach (DataRow row in result.Rows) Write(row, answers);
                 }
@@ -188,8 +234,7 @@ internal sealed class PrintOrderedFormats
                     foreach (var (pos, answers) in Evaluate([new(name, formula)], Enumerable.Range(0, order.Length)).ToArray())
                     {
                         var answer = answers[name];
-                        if (closure.Totals.Concat(closure.Neighbors.Select(Input)).Select(input => missing.GetValueOrDefault((input, pos))).FirstOrDefault(m => m != null) is { } stopped) missing.TryAdd((name, pos), stopped);
-                        else if (answer.Error != null) missing.TryAdd((name, pos), $"{name}: {answer.Error}");
+                        if (answer.Error != null) missing.TryAdd((name, pos), Missing(closure, pos) ?? $"{name}: {answer.Error}");
                         else inputs[pos][name] = Typed(answer, kind);
                     }
                     active.Remove(name);
@@ -202,7 +247,7 @@ internal sealed class PrintOrderedFormats
                     int other = i + step;
                     var value = other >= 0 && other < inputs.Length ? inputs[other].GetValueOrDefault(name) : null;
                     if (missing.TryGetValue((name, other), out var stopped)) missing[(Input(neighbor), i)] = stopped;
-                    inputs[i][Input(neighbor)] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
+                    else inputs[i][Input(neighbor)] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
                 }
                 resolved.Add(neighbor);
             }
@@ -210,6 +255,9 @@ internal sealed class PrintOrderedFormats
         return result;
 
         static string Input(FormulaEngine.AdjacentField neighbor) => "\u0001" + neighbor.Operation + ":" + neighbor.Name;
+
+        string? Missing(Closure reads, int pos) =>
+            reads.Totals.Concat(reads.Neighbors.Select(Input)).Select(input => missing.GetValueOrDefault((input, pos))).FirstOrDefault(m => m != null);
 
         void Warn(Target target, string problem)
         {
@@ -236,11 +284,24 @@ internal sealed class PrintOrderedFormats
         {
             foreach (var batch in positions.Chunk(64))
             {
-                var rows = batch.Select(pos => JsonSerializer.SerializeToElement(inputs[pos])).ToArray();
-                var places = batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, order.Length)).ToArray();
-                var answers = FormulaEngine.EvaluateRows(rows, formulas, rules, clock, true, declared, layout.Functions,
-                    groupSelection: true, recordPositions: places, selections: layout.Selections, inputs: layout.Inputs);
+                var answers = Submit(batch);
                 for (int i = 0; i < batch.Length; ++i) yield return (batch[i], answers[i]);
+            }
+
+            // The formula engine takes a limited amount at a time.
+            Dictionary<string, FormulaEngine.Answer>[] Submit(int[] batch)
+            {
+                try
+                {
+                    return FormulaEngine.EvaluateRows([.. batch.Select(pos => JsonSerializer.SerializeToElement(inputs[pos]))], formulas, rules, clock, true, declared, layout.Functions,
+                        groupSelection: true, recordPositions: [.. batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, order.Length))], selections: layout.Selections, inputs: layout.Inputs);
+                }
+                catch (Exception error) when (FormulaEngine.ReachedLimit(error))
+                {
+                    if (batch.Length == 1) return [rules.ToDictionary(r => r.Id, _ => new FormulaEngine.Answer(default, error.Message))];
+                    int half = batch.Length / 2;
+                    return [.. Submit(batch[..half]), .. Submit(batch[half..])];
+                }
             }
         }
 
