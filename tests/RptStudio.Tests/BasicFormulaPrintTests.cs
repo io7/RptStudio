@@ -111,6 +111,22 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal(expected, await Print(Shown(type, $"If {{sales.amount}} > 20 Then {value}", syntax: "Crystal")));
     }
 
+    // The type of the script decides, because the text of the other formula does not show it here.
+    [Theory]
+    [InlineData("Number", "{sales.amount} + 1", "0.00", "201.00", "41.00")]
+    [InlineData("Boolean", "{sales.amount} > 100", "False", "True", "False")]
+    [InlineData("String", "{sales.city}", "", "Bergen", "Rome")]
+    public async Task AnotherFormulaInAnIfWithoutAnElseLeavesTheDefault(string type, string other, string oslo, string bergen, string rome)
+    {
+        var doc = Write(Plain.Value, "G", type, "formula = " + other);
+        foreach (string time in new[] { "", "WhilePrintingRecords\n" })
+        {
+            var report = Shown(type, time + "If {sales.amount} > 20 Then formula = {@G}", doc: doc);
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}".Replace("  ", " "), await Print(report));
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}".Replace("  ", " "), await Print(Inside(report)));
+        }
+    }
+
     [Theory]
     [InlineData("If IsNull({sales.note}) Then\n formula = \"none\"\nElse\n formula = {sales.note}\nEnd If", "x", "none", "it's")]
     [InlineData("WhilePrintingRecords\nIf IsNull({sales.note}) Then formula = \"none\" Else formula = {sales.note}", "x", "none", "it's")]

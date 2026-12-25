@@ -262,9 +262,9 @@ internal static class BasicFormulas
     // The value that the last assignment to Formula leaves.
     private static string Expression(List<Statement> steps, string? type)
     {
-        // What Formula has before that, as an If without an Else. The converter finds the default itself where the branch is no
-        // other If. A date has none.
-        string? unset = type switch { "Number" => "0", "Currency" => "CCur(0)", "Boolean" => "False", "String" => "\"\"", _ => null };
+        // What Formula has before that, as an If without an Else. The converter knows it only from a value that it can read, and
+        // not from another formula or another If. A date has none.
+        string otherwise = type switch { "Number" => " Else 0", "Currency" => " Else CCur(0)", "Boolean" => " Else False", "String" => " Else \"\"", _ => "" };
         var times = new StringBuilder();
         var asked = Tests(steps).SelectMany(AskedForNull).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A null field ends the formula, also where a later statement gives another value. The report engine calculates with
@@ -295,8 +295,8 @@ internal static class BasicFormulas
                         value = (Value(choice.Then, value, inBranch: true), Value(choice.Else, value, inBranch: true)) switch
                         {
                             (null, null) => null,
-                            (null, { } other) => $"If Not ({test}) Then {Branch(other)}" + Unset(other),
-                            ({ } then, null) => $"If {test} Then {Branch(then)}" + Unset(then),
+                            (null, { } other) => $"If Not ({test}) Then {Branch(other)}{otherwise}",
+                            ({ } then, null) => $"If {test} Then {Branch(then)}{otherwise}",
                             ({ } then, { } other) => $"If {test} Then {Branch(then)} Else {other}"
                         };
                         break;
@@ -316,8 +316,6 @@ internal static class BasicFormulas
 
         // The Else after it belongs to the outer If.
         static string Branch(string value) => IsIf(value) ? "(" + value + ")" : value;
-
-        string Unset(string branch) => unset != null && IsIf(branch) ? " Else " + unset : "";
 
         static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
     }
