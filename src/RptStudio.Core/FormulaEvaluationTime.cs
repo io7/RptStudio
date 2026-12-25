@@ -92,14 +92,27 @@ internal static partial class FormulaEvaluationTime
         {
             if (check.Identifiers.Contains("whilereadingrecords")) return Pass.Directive;
             if (caller != Pass.None || node[0] != '@' || check.Identifiers.Contains("beforereadingrecords")) return caller;
-            return ReadsList(node[1..], new(StringComparer.OrdinalIgnoreCase)) ? Pass.List : Pass.None;
+            return ReadsList(node[1..]) ? Pass.List : Pass.None;
         }
 
         // Without a directive the print also calculates a formula with a global list there, and each formula that reads it.
-        private bool ReadsList(string field, HashSet<string> visited) =>
-            visited.Add(field) && Named.TryGetValue(field, out var formula) && Formula(formula) is var check && check.Variables.All(v => v.Scope != 0) &&
-            (check.Variables.Any(v => v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15) ||
-                check.References.Any(r => r.Summary == null && r.Name.StartsWith('@') && ReadsList(r.Name[1..], visited)));
+        // It leaves out one that waits for the print, itself or in a formula that it reads.
+        private bool ReadsList(string field)
+        {
+            bool list = false;
+            var pending = new Queue<string>([field]);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (pending.TryDequeue(out var name))
+            {
+                if (!visited.Add(name) || !Named.TryGetValue(name, out var formula)) continue;
+                var check = Formula(formula);
+                if (check.Variables.Any(v => v.Scope == 0) || check.Identifiers.Contains("currentfieldvalue") ||
+                    !GroupSelection.HasRecordValue(check with { Error = null, Variables = [] })) return false;
+                list |= check.Variables.Any(v => v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15);
+                foreach (var reference in check.References.Where(r => r.Name.StartsWith('@'))) pending.Enqueue(reference.Name[1..]);
+            }
+            return list;
+        }
 
         /// <summary>What a formula field ("@name") or custom function ("()name") reads itself, as the
         /// messages name it, and the formula fields and functions it calls, read once for each allowance.</summary>

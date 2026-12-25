@@ -158,6 +158,8 @@ public sealed class FormulaOperandTypeTests
         Assert.Contains("uses this function", Refusal(doc, Label(doc, "Function () 5")));
         Assert.NotEmpty(doc.SetScript(Label(doc, "Function () \"abcd\"")));
 
+        Assert.Contains("uses this function", Refusal(doc, Label(doc, "Function (optional NumberVar n := 1) 5")));
+
         // The selection is edited after a function that takes another parameter.
         Assert.NotEmpty(doc.SetScript(Label(doc, "Function (NumberVar n) \"abc\"")));
         doc = Set(Open(doc.SetScript(Label(doc, "// The label (short)\nFunction () \"abc\""))), "Uses", "Label() & \"!\"");

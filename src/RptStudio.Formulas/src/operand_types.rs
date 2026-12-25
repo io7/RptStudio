@@ -501,12 +501,8 @@ fn listed(tokens: &[Token], at: usize, basic: bool) -> bool {
     let comma = |token: &Token| token.kind == TokenKind::Op(op::COMMA);
     let is =
         |token: &Token, words: &[&str]| words.iter().any(|w| token.text.eq_ignore_ascii_case(w));
-    // `optional` before a type is no name.
-    let followed = tokens
-        .get(at + 1)
-        .is_some_and(|t| t.kind == TokenKind::Ident && !is(t, &["as"]));
     at > 0
-        && !followed
+        && !is(&tokens[at], &["optional", "byval"])
         && comma(&tokens[at - 1])
         && tokens[..at]
             .iter()
@@ -587,6 +583,11 @@ mod tests {
                 json!(["i", "j", "timer"]),
             ),
             ("NumberVar a := Choose(1, 2, Timer); a", false, json!(["a"])),
+            (
+                "Dim i, Timer\nTimer = 1\nformula = Timer",
+                true,
+                json!(["i", "timer"]),
+            ),
         ] {
             assert_eq!(declared(text, basic), names, "{text}");
         }

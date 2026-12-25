@@ -133,6 +133,7 @@ public sealed class FormulaEvaluationTimeTests
     [InlineData("NumberVar Array a := [1, 2]; Sum({ledger.amount}, {ledger.region}) > a[1]", null, "the global variable a")]
     [InlineData("{@G} > 0", "NumberVar x := {ledger.amount}; x", "{@G}, which uses the global variable x")]
     [InlineData("{@G} > 0", "BeforeReadingRecords; NumberVar x := 1; x", "{@G}, which uses the global variable x")]
+    [InlineData("{@G} > 0", "NumberVar Array a := [1, 2]; If GroupName({ledger.region}) = \"West\" Then a[1] Else a[2]", "{@G}, which uses the global variable a")]
     [InlineData("Local NumberVar x := 1; Sum({ledger.amount}, {ledger.region}) > x", null, null)]
     [InlineData("{@G} > 0", "WhileReadingRecords; NumberVar x := 1; x", null)]
     [InlineData("{@G} > 0", "NumberVar Array a := [1, 2]; a[1]", null)]

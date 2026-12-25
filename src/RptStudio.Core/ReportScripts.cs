@@ -317,13 +317,16 @@ internal static class ReportScripts
         }
     }
 
-    // Whether a new text of a custom function takes other parameters.
+    // Whether a call of a custom function can fail with the new text because of the parameters.
     private static bool Reshaped(ReportDefinitionPart part, NativeFormula edited, IReadOnlyDictionary<string, ReportFormula> functions)
     {
+        const int Optional = 128;
         if (functions.FirstOrDefault(f => f.Key.Equals(edited.Name, StringComparison.OrdinalIgnoreCase)).Value is not { } next) return true;
         var kinds = FormulaEvaluationTime.CheckAll(part, [edited.Expression with { FunctionName = edited.Name }, next with { FunctionName = edited.Name }], functions: functions)
             .Select(c => c.ParameterKinds).ToArray();
-        return kinds[0] == null || kinds[1] == null || !kinds[0]!.SequenceEqual(kinds[1]!);
+        if (kinds[0] is not { } old || kinds[1] is not { } now || now.Count < old.Count) return true;
+        // A parameter that a call can leave out breaks no call.
+        return !now.Select((kind, i) => i < old.Count ? kind == old[i] || kind == old[i] + Optional : kind >= Optional).All(fits => fits);
     }
 
     private static bool Same(int one, int other) => one == other || one is 1 or 2 && other is 1 or 2;
