@@ -79,8 +79,9 @@ internal sealed class ReadTimeFormulas
         if (orderModel?.RecordSelectionFormula is { } written)
         {
             var calculated = new Field("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
-            // The print has chosen its engine by now, and both must read the same records. A record can answer an optional parameter, and only the print sees that.
-            bool optional = calculated.Check.References.Any(r => r.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional == true);
+            // The print has chosen its engine by now, and both must read the same records. A record can answer an optional parameter, and only the print
+            // sees that. The report engine reads every record without that answer, which it never did with a date literal.
+            bool optional = !PrintTimeFunctions.HasDateLiteral(filter!, false) && calculated.Check.References.Any(r => r.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional == true);
             if (!optional && PrintScripts.CalculatesSelection(report, filter!) || ConvertedSelection.Lost(orderModel, ReportEngineTimes.ForFormulaEngine(written, false)))
             {
                 selection = calculated;

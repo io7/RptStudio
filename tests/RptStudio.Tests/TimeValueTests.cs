@@ -36,7 +36,7 @@ public sealed class TimeValueTests
         foreach (string old in doc.Layout.Sections.SelectMany(s => s.Objects).Select(o => o.Name).ToArray())
             doc = Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == old).Id));
         doc = Script(Parameter(doc, new() { Name = "Hour", Type = "Time" }), "Key", "String", "\"K\" + ToText({customer.customer_id}, 0)");
-        return Place(Script(doc, "At", "Time", Column), "Details", "KeyField", "@Key", "Formula", 9000);
+        return Place(Script(doc, "At", file == "TemporalStamps.rpt" ? "DateTime" : "Time", Column), "Details", "KeyField", "@Key", "Formula", 9000);
     }
 
     private static ReportDocument Script(ReportDocument doc, string name, string type, string text) => Open(doc.SetScript(new("", name, "Crystal", type, text)));
@@ -508,10 +508,12 @@ public sealed class TimeValueTests
     }
 
     // The formula engine selects by the text, and a null ends the selection in both passes.
-    [Fact]
-    public async Task AReadTimeFormulaSkipsARecordWithoutATextBesideADateLiteral()
+    [Theory]
+    [InlineData("Not ({Shift.Key} In [\"K1\", \"K7\"]) And #1/1/2026# <= #1/1/2026#")]
+    [InlineData("HasValue({?Only}) Or Not ({Shift.Key} In [\"K1\", \"K7\"]) And #1/1/2026# <= #1/1/2026#")]
+    public async Task AReadTimeFormulaSkipsARecordWithoutATextBesideADateLiteral(string selection)
     {
-        var doc = Script(Select(Shifts(), "Not ({Shift.Key} In [\"K1\", \"K7\"]) And #1/1/2026# <= #1/1/2026#"), "Number", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        var doc = Script(Select(Parameter(Shifts(), new() { Name = "Only", Type = "String", Optional = true }), selection), "Number", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
         var rows = ShiftRows();
         rows[0]["Shift.Key"] = null;
         Assert.Equal("1.00 K2 2.00 K3 3.00 K4", (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
