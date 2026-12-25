@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Data;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using SkiaSharp;
@@ -85,7 +86,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout, parsed.Report);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report) || PrintGroupOrders.HasNamedGroups(layout) || PrintTopN.RanksByFormula(layout);
         bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
-        var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
+        // The opening of a subreport with a parameter asks which formula values a record gives.
+        var originals = calculate || hasFormatRules || hasReadTime || PrintData.Descendants(parsed.Report).Any(s => s.Report!.Fields.OfType<ParameterField>().Any()) ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];

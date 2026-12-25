@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Runtime;
@@ -12,8 +13,11 @@ namespace RptStudio.Printing;
 /// error for a division by zero: it takes infinity, and selects, groups, sorts and adds up with that. Where such a formula is
 /// needed for each record, the formula engine evaluates it too when the subreport opens, and the first failure stops the print.
 /// </summary>
-internal static class PrintOpeningErrors
+internal static partial class PrintOpeningErrors
 {
+    [GeneratedRegex(@"&|\b(?:ToText|CStr|Str|ToWords)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Text();
+
     internal static void Add(ReportDefinition root, ReportLayout layout, RuntimeOverrides data, PrintClock clock,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, bool savedSelection, IReadOnlyDictionary<DataRow, JsonElement>? originals,
         Dictionary<ReportDefinition, PrintRecordFormulas.Opening> openings)
@@ -34,12 +38,10 @@ internal static class PrintOpeningErrors
             // A record that one part leaves out is not in the subreport, whatever the other parts are: it can belong to another parent.
             FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked))
                 ? [.. PrintSubreportParameters.Conditions(selection!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
-            // The report engine decides about a part that reads the text of a formula, because the two engines can write a number or a date in
-            // different ways.
-            var onText = conditions.Where(c => PrintGroupSelection.Dependencies(c.Formula, own.Formulas, own.Functions).SelectMany(check => check.References)
-                .Any(r => r.Name.StartsWith('@') && own.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind is 0 or 7)).ToArray();
+            // The report engine decides about a part that makes a text, because the two engines can write a number or a date in different ways.
+            var onText = conditions.Where(c => MakesText(c.Formula)).ToArray();
             // They are needed only beside a part that fails, so a long text that only they read stays out of the first request.
-            var onlyLinks = onText.Where(c => !CanFail(c.Formula)).ToList();
+            var onlyLinks = onText.Where(c => !PrintGroupSelection.Dependencies(c.Formula, own.Formulas, own.Functions).Any(Divides)).ToList();
             List<FormulaEngine.Rule> rules = [.. formulas, .. conditions.Except(onlyLinks)];
             if (rules.Count == 0) continue;
             var asked = pass?.Source ?? own;
@@ -66,10 +68,11 @@ internal static class PrintOpeningErrors
                     foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(i => linked(opened.Rows[i])), Records(read)))
                         foreach (var ((index, _), result) in batch.Zip(Evaluate(batch, rules)))
                         {
-                            if (conditions.FirstOrDefault(c => Fails(result, c)) is { } failed && conditions.Except(onText).All(c => Fits(result, c)))
+                            if (conditions.FirstOrDefault(c => Fails(result, c)) is { } failed && !conditions.Except(onText).Any(c => result[c.Id] is { Error: null, Value.ValueKind: not JsonValueKind.True }))
                             {
                                 string message = $"Record selection on row {index + 1}: {result[failed.Id].Error}";
-                                if (onText.All(c => Fails(result, c))) throw new ArgumentException(message);
+                                // The formula engine can have no answer for a part, such as one that compares a time with a date and time.
+                                if (onText.Length == 0 && conditions.All(c => Fits(result, c))) throw new ArgumentException(message);
                                 undecided.Add(index, (message, result));
                             }
                             else if (formulas.FirstOrDefault(f => Fails(result, f)) is { } formula) errors.Add((index, $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}"));
@@ -78,7 +81,7 @@ internal static class PrintOpeningErrors
                         foreach (var batch in SubreportAnswers.Batches(undecided.Keys, Records(readByLinks)))
                             foreach (var ((index, _), result) in batch.Zip(Evaluate(batch, onlyLinks)))
                                 foreach (var (id, answer) in result) undecided[index].Result[id] = answer;
-                    errors.AddRange(undecided.Select(u => (u.Key, (onText.All(c => Fits(u.Value.Result, c)) ? PrintGroupSelection.LinkMark : "") + u.Value.Error)));
+                    errors.AddRange(undecided.Select(u => (u.Key, (conditions.All(c => Fits(u.Value.Result, c)) ? PrintGroupSelection.LinkMark : "") + u.Value.Error)));
                     if (checkedBefore.Values.Sum(e => e.Count) + errors.Count > 20_000) checkedBefore.Clear();
                     checkedBefore[(origin, values.GetRawText())] = errors;
 
@@ -107,6 +110,10 @@ internal static class PrintOpeningErrors
                 return table;
             });
 
+            // Whether a formula, or one that it reads, has a text as its result or on the way to it.
+            bool MakesText(ReportFormula formula) => Text().IsMatch(formula.Text) || PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).SelectMany(c => c.References)
+                .Where(r => r.Name.StartsWith('@')).Any(r => own.Formulas.GetValueOrDefault(r.Name[1..]) is { } read && (read.ResultKind is 0 or 7 || Text().IsMatch(read.Text)));
+
             // Only a record that leaves out a column has its own list of names. Two places with rows of their own can have copies.
             bool Gives(DataRow row, string name) => originals == null || !tables.Contains(row.Table) ? !row.IsNull(name) : !originals.TryGetValue(row, out var record) ||
                 record.EnumerateObject().Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -115,7 +122,7 @@ internal static class PrintOpeningErrors
             bool CanFail(ReportFormula formula)
             {
                 var checks = PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).ToArray();
-                return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?') || pass?.IsColumn(r.Name) == true)) && checks.Any(c => c.ZeroDivisor || c.ComputedPosition) &&
+                return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?') || pass?.IsColumn(r.Name) == true)) && checks.Any(Divides) &&
                     checks.All(PrintConditionalFormats.HasRecordInputs);
             }
 
@@ -134,6 +141,7 @@ internal static class PrintOpeningErrors
             }
         }
 
+        static bool Divides(FormulaEngine.Check check) => check.ZeroDivisor || check.ComputedPosition;
         static bool Fails(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => result.TryGetValue(rule.Id, out var answer) && answer.NativeError;
         static bool Fits(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => Fails(result, rule) || result[rule.Id] is { Error: null, Value.ValueKind: JsonValueKind.True };
         // One of the two can be without the name of its table.

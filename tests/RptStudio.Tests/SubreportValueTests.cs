@@ -398,6 +398,10 @@ public sealed class SubreportValueTests
         footer = Open(footer.InsertControl(new("", Section(footer, "Report footer"), "Text", "Caption", new(0, 0, 4000, 300), "Total {Sum of @Part}")));
         error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(footer, [rated, Row("Rome", 0)], own: new { Word = "Oslo", Limit = 10 }));
         Assert.Equal("Subreport Lines: @Part on row 2: Division by zero.", error.Message);
+        var none = Row("Oslo", 5);
+        none["@Rate"] = null;
+        footer = Change(footer, "Part", "If {@Rate} = 5 Then {?Limit} / ({line.amount} - 5) Else 0");
+        Assert.Contains("Total", Text(await PrintRows(footer, [none], own: new { Word = "Oslo", Limit = 10 })));
         // The value of the record is for that formula only, and it can be no value.
         var selected = Select(child, "{?Limit} / {line.amount} > 0");
         error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(selected, [rated], own: new { Word = "Oslo", Limit = 10 }));
@@ -454,6 +458,15 @@ public sealed class SubreportValueTests
         // The link can be part of a longer condition.
         var longer = Select(child, "({@Key} = {?Word} Or {?Word} = \"All\") And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
         Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(longer, [Row("Oslo", 5)], linked: true)));
+        longer = Select(child, "({@Key} = {?Word} And 100 / ({?Cut} - 15) > 0) Or {?Cut} = 1 And {@Key} = {?Word}");
+        Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(longer, [Row("Oslo", 5)], linked: true)));
+        longer = Select(child, "{@Key} = {?Word} And ({@Key} = \"Never\" Or 100 / ({line.amount} - 5) > 0)");
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(longer, [Row("Oslo", 5)], linked: true));
+        Assert.Equal("Subreport Lines: Record selection on row 1: Division by zero.", error.Message);
+        // A formula can use the text for another result.
+        var number = Open(child.SetScript(new("", "Num", "Crystal", "Number", "If ({line.amount} & \"\") = \"5\" Then 1 Else 15")));
+        number = Select(number, "{@Num} = {?Cut} And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
+        Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(number, [Row("Oslo", 5)], linked: true)));
     }
 
     // Many long texts are more than one request to the formula engine takes.

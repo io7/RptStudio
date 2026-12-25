@@ -19,9 +19,6 @@ namespace RptStudio.Printing;
 /// </summary>
 internal static class PrintConditionalFormats
 {
-    // Skip quoted literals and comments.
-    private static readonly Regex AskedParameter = new("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\bHasValue\s*\(\s*\{\?([^}]+)\}""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     private const string SentinelPrefix = "__RPTSTUDIO_FMT_";
 
     // Use the pinned converter's GDI cell-to-em conversion for the same points as a static font.
@@ -1177,8 +1174,13 @@ internal static class PrintConditionalFormats
         {
             if (writtenSuppression.Contains(r.Id)) return [];
             string[] reached = [.. Reached(r).SelectMany(c => c.References).Select(input => input.Name).Distinct(StringComparer.OrdinalIgnoreCase)];
-            var texts = reached.Where(name => name.StartsWith('@')).Select(name => layout.Formulas.GetValueOrDefault(name[1..])?.Text ?? "").Append(r.Formula.Text);
-            var asks = texts.SelectMany(text => AskedParameter.Matches(text)).Where(m => m.Groups[1].Success).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var asks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var formula in reached.Where(name => name.StartsWith('@')).Select(name => layout.Formulas.GetValueOrDefault(name[1..])).OfType<ReportFormula>().Append(r.Formula))
+                FormulaCalls.Replace(formula.Text, formula.Basic, call =>
+                {
+                    if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase) && call.Arguments is [var argument] && FormulaCalls.Field(argument) is ['?', .. var name]) asks.Add(name);
+                    return null;
+                });
             return reached.Where(name => name.StartsWith('?') && !asks.Contains(name[1..])).ToArray();
         });
         // An error counts where the band of the rule prints. An object that prints there carries it, so the layout stays as it is.
