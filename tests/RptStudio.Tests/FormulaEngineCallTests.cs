@@ -150,6 +150,19 @@ public sealed class FormulaEngineCallTests
         Assert.Equal("K1 | K2", (await PrintAsync(doc, rows: Rows().Take(3))).Text.Replace("\n", " | "));
     }
 
+    // The formula engine writes a number in English only, and takes no time in DateDiff.
+    [Theory, Culture("nb-NO")]
+    [InlineData("WhilePrintingRecords; ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
+    [InlineData("ToText(Sum({Crew.Units}) * 1234.5, 2)", "8 641,50 | 8 641,50 | 8 641,50")]
+    [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) / 2, 0)", "Sum 4 | Sum 4 | Sum 4")]
+    public async Task TheTextOfANumberBesideATotalKeepsTheLanguage(string formula, string expected) =>
+        Assert.Equal(expected, (await Values(Formula(New, "String", formula))).Replace('\u00a0', ' '));
+
+    [Theory]
+    [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, {Crew.Units})), 0)", "570 | 570 | 570")]
+    [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, 0)) / 4, 0) & {Crew.Key}", "143K0 | 143K1 | 143K2")]
+    public async Task ATimeInDateDiffPrintsBesideATotal(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
+
     // The converter puts Val around a text field beside a minus, a product or a quotient, and the text printed as 0.
     [Theory]
     [InlineData("String", "If {Crew.Units} * 2 > 3 Then {Crew.Name} Else {Crew.Key}", "K0 | Bea | Cia")]

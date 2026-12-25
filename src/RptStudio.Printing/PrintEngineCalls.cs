@@ -98,7 +98,7 @@ internal static partial class PrintEngineCalls
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
         // The report engine says itself what it does not know, where the formula engine does not know it either.
         if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
-            (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal))) return null;
+            (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal) || HasOtherTypes(error) && ReportEngineFormulas.Compiles(formula))) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
@@ -146,6 +146,10 @@ internal static partial class PrintEngineCalls
 
         string? OnWord(string word) => Words.TryGetValue(word, out int kind) ? Add(word, kind) : null;
     }
+
+    // DateDiff, DateAdd and CDateTime take a time alone in the report engine, which has it as a date and time, and not in the formula
+    // engine. The converter makes a number of a text column in a product.
+    private static bool HasOtherTypes(string error) => error.StartsWith("type mismatch", StringComparison.Ordinal) || error.StartsWith("bad argument: cdatetime: expects", StringComparison.Ordinal);
 
     /// <summary>The author's formula again, where the text is one call. Null for another text.</summary>
     internal static ReportFormula? Authored(string text)

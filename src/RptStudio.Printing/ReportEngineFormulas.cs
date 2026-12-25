@@ -196,6 +196,11 @@ internal static partial class ReportEngineFormulas
         return formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text);
     }
 
+    /// <summary>The formula with each number rounded before ToText writes it with a number of places. The report engine writes 2.5 as 2.</summary>
+    internal static string RoundedTexts(string formula, bool basic) => FormulaCalls.Replace(formula, basic, call =>
+        call.Name.ToLowerInvariant() is "totext" or "cstr" && call.Arguments is [var value, var places, ..] && places.All(char.IsAsciiDigit)
+            ? $"{call.Name}(Round({RoundedTexts(value, basic)}, {places}), {string.Join(", ", call.Arguments.Skip(1))})" : null);
+
     /// <summary>
     /// Whether the print can leave out a field that the formula reads. It takes HasValue out once it has the answers, and what
     /// stands beside it with And or Or goes with it. A null there ends the formula. In a selection it ends only its own part.

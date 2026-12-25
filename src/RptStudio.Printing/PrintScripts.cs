@@ -256,8 +256,9 @@ internal static partial class PrintScripts
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
-                    // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total.
-                    if (checks[i].NumericText || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
+                    // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
+                    // formula engine writes the text of a number in English only.
+                    if (checks[i].NumericText && FormulaCulture.Current == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name)) crystalTypes.Add(fields[i].Name);
@@ -375,8 +376,10 @@ internal static partial class PrintScripts
                     else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2) && !ReportEngineFormulas.Compiles(scope.Formulas[field.Name]))
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);
                     else if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) || check.Error != null || ReportEngineFormulas.Lacks(scope.Formulas[field.Name]))
-                        field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
-                            : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
+                    {
+                        string text = check.NumericText ? ReportEngineFormulas.RoundedTexts(field.FormulaText, field.Syntax == FormulaSyntax.Basic) : field.FormulaText;
+                        field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(text, scope.Inputs) : ReportEngineFormulas.Write(text, scope.Inputs);
+                    }
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
             foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
