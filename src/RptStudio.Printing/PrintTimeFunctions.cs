@@ -12,6 +12,7 @@ namespace RptStudio.Printing;
 // calculated field of a dataset whether or not anything prints it, and printing the subreport
 // then throws. Rewrite each call with functions the engine has: the seconds of the day added to
 // 0001-01-01, the day the row interpreter gives a time and the engine's own TimeValue returns.
+// The calls of PrintText get their class here too.
 internal static partial class PrintTimeFunctions
 {
     internal static string Rewrite(string rdl)
@@ -31,8 +32,8 @@ internal static partial class PrintTimeFunctions
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
-    // The expression with every Time, CTime and TimeSerial call that has an engine equivalent
-    // rewritten, inside string literals left alone.
+    // The expression with every call that the engine lacks and that has an equivalent rewritten,
+    // inside string literals left alone.
     internal static string Expression(string text)
     {
         var output = new StringBuilder(text.Length + 64);
@@ -76,7 +77,7 @@ internal static partial class PrintTimeFunctions
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1, 1, 1))",
         ("time" or "ctime", 1) => $"TimeValue({arguments[0]})",
-        _ => null,
+        _ => PrintText.Call(name, arguments),
     };
 
     // The arguments of a call whose opening parenthesis follows position at, and the position
@@ -125,6 +126,6 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|strcmp|sgn|rptstudio(?:textkey|textstart|range))\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 }
