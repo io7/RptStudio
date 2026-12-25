@@ -1082,6 +1082,78 @@ internal static class PrintConditionalFormats
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         var unresolvedSectionHooks = new HashSet<string>(StringComparer.Ordinal);
+        // Writes what the rules of one record gave into the columns of its row.
+        void Write(DataRow row, Dictionary<string, FormulaEngine.Answer> answers)
+        {
+            foreach (var element in elementTargets) row[element.Column!] = element.OpenSpan(answers);
+            foreach (var (obj, rule, key, primary, secondary) in objectColumns)
+            {
+                if (!answers.TryGetValue(key, out var answer)) continue;
+                if (rule.Property is "FontColor" or "BackColor")
+                {
+                    if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
+                    {
+                        row[primary] = color == "transparent" ? "Transparent" : color;
+                        resolved.Add(key);
+                    }
+                }
+                else if (rule.Property == "FontStyle")
+                {
+                    if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
+                    {
+                        if (bold.HasValue || italic.HasValue) resolved.Add(key);
+                        if (bold.HasValue) row[primary] = bold.Value ? "Bold" : "Normal";
+                        if (italic.HasValue && secondary != null) row[secondary] = italic.Value ? "Italic" : "Normal";
+                    }
+                }
+                else
+                {
+                    string? value;
+                    try { value = FormatResult.Value(rule.Property, answer); } catch (ArgumentException) { continue; }
+                    if (value == null) continue;
+                    resolved.Add(key);
+                    row[primary] = rule.Property switch
+                    {
+                        "FontSize" when MeasuresFont(obj) => double.Parse(value, CultureInfo.InvariantCulture),
+                        "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
+                        "Underline" => value == "true" ? "Underline" : "None",
+                        "Strikeout" => value == "true" ? "LineThrough" : "None",
+                        "Suppress" or "CanGrow" or "KeepTogether" or "DropShadow" or "TightHorizontal" or "CloseAtPageBreak" => value == "true",
+                        "DeltaX" or "DeltaWidth" => int.Parse(value, CultureInfo.InvariantCulture),
+                        "Hyperlink" => (object?)plan.Links[obj].Format.Address(value) ?? DBNull.Value,
+                        _ => value
+                    };
+                }
+            }
+            foreach (var (_, section, rule, key, col) in sectionColumns)
+            {
+                if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
+                {
+                    if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
+                    else if (rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay" &&
+                        answer?.NativeError != true)
+                        unresolvedSectionHooks.Add(key);
+                    else if (rule.Property == "SectionSuppress" &&
+                        section.Type is SectionType.PageHeader or SectionType.PageFooter &&
+                        !rendererSuppression.Contains(key) && answer?.NativeError != true)
+                        unresolvedSectionHooks.Add(key);
+                    continue;
+                }
+                if (rule.Property != "SectionBackColor")
+                {
+                    if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        row[col] = answer.Value.GetBoolean();
+                        resolved.Add(key);
+                    }
+                }
+                else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
+                {
+                    row[col] = color == "transparent" ? "Transparent" : color;
+                }
+            }
+        }
+
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -1117,73 +1189,7 @@ internal static class PrintConditionalFormats
                     var answers = evaluated[r];
                     foreach (var (key, answer) in answers) NoteError(row, offset + r + 1, key, answer);
                     comparedSuppression.RemoveWhere(key => answers.GetValueOrDefault(key) is null or { Error: not null, NativeError: false });
-                    foreach (var element in elementTargets) row[element.Column!] = element.OpenSpan(answers);
-                    foreach (var (obj, rule, key, primary, secondary) in objectColumns)
-                    {
-                        if (!answers.TryGetValue(key, out var answer)) continue;
-                        if (rule.Property is "FontColor" or "BackColor")
-                        {
-                            if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
-                            {
-                                row[primary] = color == "transparent" ? "Transparent" : color;
-                                resolved.Add(key);
-                            }
-                        }
-                        else if (rule.Property == "FontStyle")
-                        {
-                            if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
-                            {
-                                if (bold.HasValue || italic.HasValue) resolved.Add(key);
-                                if (bold.HasValue) row[primary] = bold.Value ? "Bold" : "Normal";
-                                if (italic.HasValue && secondary != null) row[secondary] = italic.Value ? "Italic" : "Normal";
-                            }
-                        }
-                        else
-                        {
-                            string? value;
-                            try { value = FormatResult.Value(rule.Property, answer); } catch (ArgumentException) { continue; }
-                            if (value == null) continue;
-                            resolved.Add(key);
-                            row[primary] = rule.Property switch
-                            {
-                                "FontSize" when MeasuresFont(obj) => double.Parse(value, CultureInfo.InvariantCulture),
-                                "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
-                                "Underline" => value == "true" ? "Underline" : "None",
-                                "Strikeout" => value == "true" ? "LineThrough" : "None",
-                                "Suppress" or "CanGrow" or "KeepTogether" or "DropShadow" or "TightHorizontal" or "CloseAtPageBreak" => value == "true",
-                                "DeltaX" or "DeltaWidth" => int.Parse(value, CultureInfo.InvariantCulture),
-                                "Hyperlink" => (object?)plan.Links[obj].Format.Address(value) ?? DBNull.Value,
-                                _ => value
-                            };
-                        }
-                    }
-                    foreach (var (_, section, rule, key, col) in sectionColumns)
-                    {
-                        if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
-                        {
-                            if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
-                            else if (rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay" &&
-                                answer?.NativeError != true)
-                                unresolvedSectionHooks.Add(key);
-                            else if (rule.Property == "SectionSuppress" &&
-                                section.Type is SectionType.PageHeader or SectionType.PageFooter &&
-                                !rendererSuppression.Contains(key) && answer?.NativeError != true)
-                                unresolvedSectionHooks.Add(key);
-                            continue;
-                        }
-                        if (rule.Property != "SectionBackColor")
-                        {
-                            if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            {
-                                row[col] = answer.Value.GetBoolean();
-                                resolved.Add(key);
-                            }
-                        }
-                        else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
-                        {
-                            row[col] = color == "transparent" ? "Transparent" : color;
-                        }
-                    }
+                    Write(row, answers);
                 }
                 offset += batch.Length;
             }
