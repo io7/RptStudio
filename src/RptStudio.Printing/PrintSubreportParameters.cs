@@ -322,6 +322,19 @@ internal static class PrintSubreportParameters
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
+    private static string Needs(string parameter, string place, string remedy) => $"The record selection for '{place}' needs '{parameter}'. {remedy}";
+    private static string Supply(string parameter, string place) => $"Add a parent link or supply '{parameter}' for '{place}' in subreportParameters.";
+
+    /// <summary>The message when the record selection of a place needs a parameter that the main report has with an answer of another type.
+    /// It is for the opening of the subreport, because a hidden one needs no answer.</summary>
+    internal static string? MissingAnswer(SubreportObject placement, string place)
+    {
+        var unanswered = placement.ParameterValueOverrides.Where(p => p.Value == null).Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (unanswered.Count == 0 || placement.Report?.RecordSelectionFormula is not { } formula) return null;
+        return CrystalExpressions.Parse(formula).Tokens.Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && t.Text.StartsWith("{?", StringComparison.Ordinal))
+            .Select(t => t.Text[2..^1]).FirstOrDefault(unanswered.Contains) is { } name ? Needs(name, place, Supply(name, place)) : null;
+    }
+
     // The converter lets every row through when a selection parameter is unanswered.
     // Follow the emitted bindings through nested placements, including same-name inheritance.
     internal static IEnumerable<(string Stem, SubreportObject Placement)> DataPlacements(ReportDefinition report, string mainRdl,
@@ -348,9 +361,7 @@ internal static class PrintSubreportParameters
 
                 string? MissingValue(ParameterField field)
                 {
-                    if (sub.ParameterValueOverrides.TryGetValue(field.Name, out var given))
-                        // The main report's answer to a parameter with the same name is of another type.
-                        return given != null ? null : Supply(field);
+                    if (sub.ParameterValueOverrides.ContainsKey(field.Name)) return null;
                     document ??= XDocument.Parse(parentRdl);
                     XNamespace ns = document.Root!.Name.Namespace;
                     var placement = document.Descendants(ns + "Subreport").FirstOrDefault(p => (string?)p.Element(ns + "ReportName") == stem);
@@ -366,9 +377,8 @@ internal static class PrintSubreportParameters
                     if (!string.IsNullOrEmpty(field.DefaultValue)) return null;
                     return sub.Links.TryGetValue(field.Name, out var linked)
                         ? $"The parent link '{linked}' has no printable source."
-                        : Supply(field);
+                        : Supply(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName);
                 }
-                string Supply(ParameterField field) => $"Add a parent link or supply '{field.Name}' for '{companions?.PlacementName(stem) ?? sub.SubreportName}' in subreportParameters.";
 
                 if (data.TryGetValue(stem, out var table))
                 {
@@ -378,7 +388,7 @@ internal static class PrintSubreportParameters
                         foreach (var token in CrystalExpressions.Parse(formula).Tokens)
                             if (token.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && token.Text.StartsWith("{?", StringComparison.Ordinal) &&
                                 fields.TryGetValue(token.Text[2..^1], out var field) && MissingValue(field) is { } remedy)
-                                throw new ArgumentException($"The record selection for '{companions?.PlacementName(stem) ?? sub.SubreportName}' needs '{field.Name}'. {remedy}");
+                                throw new ArgumentException(Needs(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName, remedy));
                     }
                     yield return (stem, sub);
                 }

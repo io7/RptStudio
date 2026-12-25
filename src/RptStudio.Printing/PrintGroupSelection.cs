@@ -21,7 +21,7 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null, string Subreport = "")
+        PrintRecordFormulas.Opening? Opening = null, string Subreport = "", string? Missing = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -54,10 +54,12 @@ internal static class PrintGroupSelection
                     if (!required || Reading == null) continue;
                 }
                 bound[parameter.Name] = value;
-                native[field.Name] = value;
+                // The formula engine takes one date of the main report as an item of a list. After a read pass the layout has no prompts, and a date stays one.
+                native[field.Name] = SubreportAnswers.Item(Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name), value);
             }
             try
             {
+                if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
@@ -97,6 +99,9 @@ internal static class PrintGroupSelection
 
     // The error of a record can be a warning: the print goes on, and only a selected record gives it.
     internal const string WarningMark = "\u0001";
+    // The record selection of this record fails, and the report engine decides whether the record is in the subreport. It calculates
+    // with infinity, so it can leave out a record that belongs there. Then the print gives a warning.
+    internal const string LinkMark = "\u0002";
     internal static bool HasError(DataRow row) => row.HasErrors && !row.RowError.StartsWith(WarningMark, StringComparison.Ordinal);
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
@@ -108,15 +113,17 @@ internal static class PrintGroupSelection
             var selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, bound);
             foreach (var row in data.GetErrors())
             {
-                if (selected != null && !selected.Contains(data.Rows.IndexOf(row))) continue;
-                if (!HasError(row))
+                bool linked = row.RowError.StartsWith(LinkMark, StringComparison.Ordinal), leftOut = selected != null && !selected.Contains(data.Rows.IndexOf(row));
+                if (leftOut && !linked) continue;
+                if (leftOut || !HasError(row))
                 {
-                    string warning = row.RowError[WarningMark.Length..];
+                    string warning = row.RowError[WarningMark.Length..] + (leftOut ? " The print leaves this record out." : "");
                     if (warnings?.Contains(warning) == false) warnings.Add(warning);
                     continue;
                 }
-                if (recordError == null) throw new ArgumentException(row.RowError);
-                recordError(row.RowError);
+                string error = row.RowError.TrimStart(LinkMark[0]);
+                if (recordError == null) throw new ArgumentException(error);
+                recordError(error);
                 break;
             }
         }

@@ -393,6 +393,14 @@ public sealed class SubreportValueTests
         // The next record has no value of its own.
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [rated, Row("Rome", 0)], own: new { Word = "Oslo", Limit = 10 }));
         Assert.Equal("Subreport Lines: @Part on row 2: Division by zero.", error.Message);
+        // The value of the record is for that formula only, and it can be no value.
+        var selected = Select(child, "{?Limit} / {line.amount} > 0");
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(selected, [rated], own: new { Word = "Oslo", Limit = 10 }));
+        Assert.Equal("Subreport Lines: Record selection on row 1: Division by zero.", error.Message);
+        rated["line.amount"] = 5;
+        rated["@Rate"] = null;
+        child = Change(child, "Part", "If {@Rate} = 5 Then {?Limit} / ({line.amount} - 5) Else 0");
+        Assert.Contains("Total", Text(await PrintRows(child, [rated], own: new { Word = "Oslo", Limit = 10 })));
     }
 
     // The report engine writes 5 in the text, and the formula engine 5.00.
@@ -417,6 +425,14 @@ public sealed class SubreportValueTests
         Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(child, [Row("Oslo", 5)], linked: true)));
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [Row("Oslo", 5), Row("Rome", 5)], linked: true));
         Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero.", error.Message);
+        // A division in the link that does not fail changes nothing.
+        var divided = Change(child, "Key", "If ({line.amount} & \"\") = \"5\" And 10 / {line.amount} > 0 Then {line.city} Else \"Rome\"", "String");
+        Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(divided, [Row("Oslo", 5)], linked: true)));
+        // The report engine takes infinity, and leaves out the record of Rome with it.
+        var plain = Select(Change(child, "Key", "{line.city}", "String"), "{@Key} = {?Word} And 100 / ({line.amount} - 20) < 0");
+        var print = await PrintRows(plain, [Row("Oslo", 1), Row("Rome", 20), Row("Rome", 2)], linked: true);
+        Assert.Equal("Alpha Oslo Beta Rome", Text(print));
+        Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero. The print leaves this record out.", Assert.Single(print.Warnings));
     }
 
     // Many long texts are more than one request to the formula engine takes.
@@ -497,6 +513,12 @@ public sealed class SubreportValueTests
         // A rule that asks for an answer has its value.
         var asks = Band(child, "Details", "SectionSuppress", "HasValue({?Due}) And {@Day} > {?Due}");
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(asks, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
+        var other = Band(child, "Details", "SectionSuppress", "HasValue({?Limit}) And {@Day} > {?Due}");
+        Assert.Equal("Alpha Beta", Text(await PrintRows(other, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
+        // The answer can be one of the record.
+        var answered = Row("Oslo", 10);
+        answered["?Due"] = "2026-01-15";
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(late, [answered], own: new { Word = "Oslo", Limit = 1 })));
     }
 
     // The group with the zero is left out after the records are read.
@@ -630,8 +652,17 @@ public sealed class SubreportValueTests
         var answers = new { Word = "Oslo", Limit = 1, Area = "Oslo" };
         // A selection that needs the value cannot do without it.
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(Select(child, "{?Area} = {?Area} And {line.city} = \"Rome\""), [Row("Oslo", 10), Row("Rome", -1)], main: main, answers: answers));
-        Assert.Equal("The record selection for 'First' needs 'Area'. Add a parent link or supply 'Area' for 'First' in subreportParameters.", error.Message);
+        Assert.Equal("Subreport Lines: The record selection for 'First' needs 'Area'. Add a parent link or supply 'Area' for 'First' in subreportParameters.", error.Message);
         Assert.Equal("Alpha Oslo Rome no Beta Oslo Rome no", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", -1)], main: main, answers: answers)));
+        // A subreport in a hidden section needs nothing.
+        var hidden = Band(Place(main, "Details", "Name", "main.city", null, 0), "Report footer", "SectionSuppress", "True");
+        hidden = Open(hidden.InsertControl(new("", Section(hidden, "Report footer"), "Subreport", "First", new(0, 0, 11000, 600)) { ReportName = "Lines", Report = Select(child, "{?Area} = {?Area}").SaveDesign(new()) }));
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["main.city"] = "Alpha", ["main.amount"] = 1, ["main.word"] = "Oslo" } }, parameters = answers,
+            subreports = new Dictionary<string, object> { ["Lines"] = new[] { Row("Oslo", 10) } }
+        });
+        Assert.Equal("Alpha", Text(await PrintedReport.RenderAsync(hidden.SaveDesign(new()), data)));
     }
 
     // The report engine converts the value of a link. It writes a failure in its log and ends the print there. The editor makes no such link.
@@ -676,6 +707,23 @@ public sealed class SubreportValueTests
         child = Select(Groups(child, "line.city"), "Maximum({@Day}, {line.city}) = {?Area}", "Group selection");
         var main = Parameter(Table("main"), new() { Name = "Area", Type = "Date" });
         Assert.Equal("Alpha Oslo Oslo Beta Oslo Oslo", Text(await PrintRows(child, [Row("Oslo", 15), Row("Rome", 16)], main: main, answers: new { Word = "Oslo", Limit = 1, Area = "2026-01-15" })));
+    }
+
+    // Without a read pass the formula engine checks the items of the list.
+    [Theory]
+    [InlineData("Date", "2026-01-15", "Date(2026, 1, 15)")]
+    [InlineData("Time", "10:30:00", "Time(10, 30, 0)")]
+    [InlineData("DateTime", "2026-01-15T00:00:00", "DateTime(2026, 1, 15, 0, 0, 0)")]
+    public async Task OneMomentOfTheMainReportIsAnItemOfTheList(string type, string answer, string value)
+    {
+        var child = Groups(Parameter(Child(), new() { Name = "Area", Type = type, AllowMultipleValues = true }), "line.city");
+        var main = Parameter(Table("main"), new() { Name = "Area", Type = type });
+        var answers = new { Word = "Oslo", Limit = 1, Area = answer };
+        object[] rows = [Row("Oslo", 15), Row("Rome", 16)];
+        var selected = Select(child, value + " In {?Area} And Maximum({line.amount}, {line.city}) = 15", "Group selection");
+        Assert.Equal("Alpha Oslo Oslo Beta Oslo Oslo", Text(await PrintRows(selected, rows, main: main, answers: answers)));
+        var hidden = Band(child, "Details", "SectionSuppress", "GroupNumber = 2");
+        Assert.Equal("Alpha Oslo Oslo Rome Beta Oslo Oslo Rome", Text(await PrintRows(hidden, rows, main: main, answers: answers)));
     }
 
     // The main report's parameter takes a list, and the subreport's one value. Nothing in the subreport may read that list.

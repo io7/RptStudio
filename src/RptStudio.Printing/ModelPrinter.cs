@@ -269,11 +269,12 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (totals != null) childTotalStems[stem] = totals;
                 // Two places of one subreport can have different values of their own, and their cells print after both are prepared here.
                 bool cells = PrintCrossTabFormats.ReadsParameter(childLayout) && child.Fields.OfType<ParameterField>().Any();
-                if (subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                string? missing = subreportData[stem].Rows.Count == 0 ? null : PrintSubreportParameters.MissingAnswer(placement, companions?.PlacementName(stem) ?? placement.SubreportName);
+                if (missing != null || subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
-                        totals, warnings, cut, opening, prefix);
+                        totals, warnings, cut, opening, prefix, missing);
                     continue;
                 }
                 PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);

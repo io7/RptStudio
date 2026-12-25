@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -18,6 +19,8 @@ namespace RptStudio.Printing;
 /// </summary>
 internal static class PrintConditionalFormats
 {
+    private static readonly Regex AskedParameter = new(@"\bHasValue\s*\(\s*\{\?([^}]+)\}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private const string SentinelPrefix = "__RPTSTUDIO_FMT_";
 
     // Use the pinned converter's GDI cell-to-em conversion for the same points as a static font.
@@ -1168,9 +1171,15 @@ internal static class PrintConditionalFormats
         // The report engine keeps the value of a suppression that the formula engine cannot give.
         var given = late.Where(r => rendererSuppression.Contains(r.Id)).ToDictionary(r => r.Id, _ => AddColumn("Boolean", false));
         // The two engines compare with a parameter without an answer in different ways. The report engine decides, as in a report on its own.
-        var comparedParameters = late.Where(r => given.ContainsKey(r.Id)).ToDictionary(r => r.Id, r => Reached(r) is var reached &&
-            !writtenSuppression.Contains(r.Id) && !reached.Any(c => c.Identifiers.Contains("hasvalue", StringComparer.OrdinalIgnoreCase))
-                ? reached.SelectMany(c => c.References).Where(input => input.Name.StartsWith('?')).Select(input => input.Name[1..]).Distinct().ToArray() : []);
+        // A parameter that the rule asks HasValue about has its value here.
+        var comparedParameters = late.Where(r => given.ContainsKey(r.Id)).ToDictionary(r => r.Id, r =>
+        {
+            if (writtenSuppression.Contains(r.Id)) return [];
+            string[] reached = [.. Reached(r).SelectMany(c => c.References).Select(input => input.Name).Distinct(StringComparer.OrdinalIgnoreCase)];
+            var texts = reached.Where(name => name.StartsWith('@')).Select(name => layout.Formulas.GetValueOrDefault(name[1..])?.Text ?? "").Append(r.Formula.Text);
+            var asks = texts.SelectMany(text => AskedParameter.Matches(text)).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return reached.Where(name => name.StartsWith('?') && !asks.Contains(name[1..])).ToArray();
+        });
         // An error counts where the band of the rule prints. An object that prints there carries it, so the layout stays as it is.
         var lateErrors = new Dictionary<Section, string>();
         foreach (var section in failing.Select(key => ruleSites[key].Section).Distinct())
@@ -1371,7 +1380,7 @@ internal static class PrintConditionalFormats
                 Write(row, results);
                 foreach (var (key, column) in given)
                     if (results.GetValueOrDefault(key) is { NativeError: true } ||
-                        results.GetValueOrDefault(key) is { Error: null } && comparedParameters[key].All(name => answers.GetValueOrDefault(name) != null)) row[column] = true;
+                        results.GetValueOrDefault(key) is { Error: null } && comparedParameters[key].All(name => answers.GetValueOrDefault(name[1..]) != null || row.Table.Columns.Contains(name) && !row.IsNull(name))) row[column] = true;
                 foreach (var decoration in decorated) decoration(row);
             }
             return table;
