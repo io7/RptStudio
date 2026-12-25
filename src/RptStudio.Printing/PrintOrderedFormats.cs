@@ -32,7 +32,8 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Title">The object or section, the property and the formula, for a message.</param>
     /// <param name="Problem">What is wrong with an answer, or null.</param>
     /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, Closure Reads);
+    /// <param name="Step">Which record the rule's readers take: this one (0), the one before them (-1) or the one after them (1).</param>
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, int Step, Closure Reads);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -88,6 +89,9 @@ internal sealed partial class PrintOrderedFormats
 
     internal bool ReadsNeighbor(ReportFormula formula) => Close(formula, null).Neighbors.Length > 0;
 
+    /// <summary>The formula reads the name of a group that the report does not have.</summary>
+    internal bool ReadsLostGroup(ReportFormula formula, ReportDefinition report) => Close(formula, null).Names.Any(name => PrintGroupNames.Matching(name, report).Length != 1);
+
     private Closure Close(ReportFormula formula, string? current)
     {
         formula = Written(formula);
@@ -124,9 +128,9 @@ internal sealed partial class PrintOrderedFormats
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native = false)
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native = false, int step = 0)
     {
-        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, Close(rule.Formula, rule.Current)));
+        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, step, Close(rule.Formula, rule.Current)));
     }
 
     // The columns of the rules and of the formulas that they name, by their last name.
@@ -159,15 +163,8 @@ internal sealed partial class PrintOrderedFormats
         var targets = this.targets;
         foreach (var name in targets.SelectMany(t => t.Reads.Names).Distinct().Where(name => PrintGroupNames.Matching(name, report).Length != 1).ToArray())
         {
-            foreach (var target in targets.Where(t => !t.Native && t.Reads.Names.Contains(name))) Warn(target, $"GroupName needs one report group matching {{{name.Name}}}.");
+            foreach (var target in targets.Where(t => t.Reads.Names.Contains(name))) Warn(target, $"GroupName needs one report group matching {{{name.Name}}}.");
             targets = targets.Where(t => !t.Reads.Names.Contains(name)).ToList();
-        }
-        // The report engine decides a suppression without an answer here.
-        if (this.targets.Except(targets).Any(t => t.Native))
-        {
-            if (!own) data = data.Copy();
-            own = true;
-            foreach (DataRow row in data.Rows) Clear(row);
         }
         if (targets.Count == 0) return data;
         var names = targets.SelectMany(t => t.Reads.Names).Distinct().ToArray();
@@ -224,7 +221,8 @@ internal sealed partial class PrintOrderedFormats
                     {
                         var answer = answers[target.Rule.Id];
                         string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
-                        if (problem != null) Warn(target, problem);
+                        // No record reads the last one with Previous, or the first one with Next.
+                        if (problem != null && pos - target.Step >= 0 && pos - target.Step < order.Length) Warn(target, problem);
                     }
                     if (place.Key == Place.Record) Write(result.Rows[places?[order[pos]] ?? order[pos]], answers);
                     // The report engine takes the first row of the data for these, which can be another record.
@@ -332,7 +330,8 @@ internal sealed partial class PrintOrderedFormats
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
             var raw = JsonSerializer.SerializeToElement(fields);
-            return (layout.Inputs?.Bind(raw) ?? raw).EnumerateObject().Concat(answered.EnumerateObject())
+            // An answer of the record itself counts before the one for the whole report.
+            return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject().Where(p => !p.Name.StartsWith('?') || p.Value.ValueKind != JsonValueKind.Null))
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);
         }
     }

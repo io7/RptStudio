@@ -95,8 +95,8 @@ internal sealed partial class PrintVariables
     // On an empty report no record exists to carry the value of an implicit constant to its heading.
     private static bool BeforeRecords(Formula f) => f.Condition == null && (f.Check.Identifiers.Contains("beforereadingrecords") ||
         ReadTimeFormulas.ConstantGlobalArray(f.Check));
-    private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
-        .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
+    private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false, bool sized = false) => formula.Check.Variables
+        .Where(v => !assignedOnly || v.Assigned || sized && v.Kind is >= 15 and <= 27).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
     // The bound parameter belongs to this child placement. The record prepass only has the report defaults.
     private static bool NeedsBoundSelection(Formula formula) => FormulaDependencies.UsesSelectionText(formula.Check) &&
@@ -367,7 +367,8 @@ internal sealed partial class PrintVariables
                 {
                     blocked.Add(other);
                     if (JoinsAlone(other)) warnings.Add("Print variables: " + LeftOut(other, $"It needs {Name(blocked[i])}."));
-                    else alone.Add(Name(other));
+                    // A stored setting of an object is no formula of the report.
+                    else if (other.Condition is not { Title: "" }) alone.Add(Name(other));
                 }
             if (alone.Count > 0) warnings.Add($"Print variables: These formulas can print another value, because they need one of the formulas above: {string.Join(", ", alone.Distinct())}.");
             participants.ExceptWith(blocked);
@@ -540,8 +541,9 @@ internal sealed partial class PrintVariables
         !formula.Check.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
 
     // Whether a formula has another value when the missing one does not run: that one sets a variable of it, comes before
-    // it, or has a part in the same printed value. The size of an array in Basic syntax sets the array too.
-    private static bool Needs(Formula formula, Formula missing) => Variables(missing, assignedOnly: !missing.Source.Basic).Intersect(Variables(formula)).Any() ||
+    // it, or has a part in the same printed value. Basic syntax can give an array its size where it declares it, and an
+    // array without a size stops its readers.
+    private static bool Needs(Formula formula, Formula missing) => Variables(missing, assignedOnly: true, sized: missing.Source.Basic).Intersect(Variables(formula)).Any() ||
         formula.Scope == missing.Scope && (Uses(formula, missing) || SameDisplayFormat(formula, missing));
 
     private static bool SameDisplayFormat(Formula a, Formula b) =>

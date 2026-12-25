@@ -508,6 +508,34 @@ public sealed class FormatFormulaTests
         Assert.Equal(3, PrintedReport.ReadPage(print.Pdf, 1).Text.Split("South").Length - 1);
     }
 
+    // A formula in Basic syntax that only reads the counter takes nothing along when it leaves.
+    [Fact]
+    public async Task AFormulaThatReadsACounterLeavesAlone()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Place(Place(doc, "Details", "CountField", "@Count", "Formula", 1500), "Details", "Mark", "ledger.region", null, 4000);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        var print = await Print(Format(Open(doc.SetObjectFormat(new(new("", at), [new("CanGrow", "true")]))), "Mark", "FontColor",
+            "WhilePrintingRecords\nGlobal c As Number\nIf c > 2 Then\nFormula = crRed\nElse\nFormula = crBlack\nEnd If", true));
+        Assert.StartsWith("Print variables: Mark.FontColor (", Assert.Single(print.Warnings));
+        Assert.Contains("6.00", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    // The declaration gives the array its size, so the formula that reads the array cannot stay without it.
+    [Fact]
+    public async Task AFormulaThatReadsAnArrayLeavesWithItsSize()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Hit", "Crystal", "Number", "WhilePrintingRecords; Global NumberVar Array hits; hits[1]")));
+        doc = Open(doc.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Place(Place(doc, "Details", "HitField", "@Hit", "Formula", 1500), "Details", "Mark", "ledger.region", null, 4000);
+        doc = Place(doc, "Details", "CountField", "@Count", "Formula", 6500);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        var print = await Print(Format(Open(doc.SetObjectFormat(new(new("", at), [new("CanGrow", "true")]))), "Mark", "FontColor",
+            "WhilePrintingRecords\nGlobal hits(2) As Number\nIf hits(1) > 2 Then\nFormula = crRed\nElse\nFormula = crBlack\nEnd If", true));
+        Assert.Collection(print.Warnings, w => Assert.StartsWith("Print variables: Mark.FontColor (", w), w => Assert.EndsWith("they need one of the formulas above: @Hit.", w));
+        Assert.Contains("6.00", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
     // The South has 35 of 92. The other regions are not printed, but the percentage of the report counts them.
     [Theory]
     [InlineData("")]
@@ -564,9 +592,15 @@ public sealed class FormatFormulaTests
     public async Task ASuppressionWithTheNameOfAnotherGroupIsLeftToTheReportEngine(string more, string pages)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
-        doc = Place(doc, "Details", "Id", "ledger.id", null, 1500);
-        var print = await Print(FormatSection(doc, "Details", "SectionSuppress", "GroupName({ledger.region}) = \"South\"" + more));
-        Assert.Equal(pages, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+        // The other formula has its answer on every record.
+        doc = Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "FontColor", "If {ledger.amount} > Average({ledger.amount}) Then crRed Else crBlack");
+        doc = FormatSection(doc, "Details", "SectionSuppress", "GroupName({ledger.region}) = \"South\"" + more);
+        foreach (bool nulls in new[] { false, true })
+        {
+            var print = await Print(nulls ? Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))) : doc);
+            Assert.Equal(pages, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+            Assert.Empty(print.Warnings);
+        }
     }
 
     // A condition that reads the printed order itself and names a formula too.
@@ -623,6 +657,47 @@ public sealed class FormatFormulaTests
         doc = Open(doc.SetScript(new("", "Clock", "Crystal", "Time", "If {@Total} > 30 Then Time(9, 0, 0) Else Time(8, 0, 0)")));
         doc = Open(doc.SetScript(new("", "Printed", "Crystal", "Number", "WhilePrintingRecords; {ledger.amount}")));
         var print = await Print(Marked(doc, section, "PageNumber > 0 And Count({ledger.id}) = 6 And " + condition));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    // The other properties give the neighbor its column first, so this one stands alone.
+    [Fact]
+    public async Task ASuppressionAloneReadsTheRecordBefore()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Printed", "Crystal", "Number", "WhilePrintingRecords; {ledger.amount}")));
+        doc = Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "Suppress", "PageNumber > 0 And Count({ledger.id}) = 6 And Previous({@Printed}) = 30 And {@Printed} = 5");
+        var print = await Print(doc);
+        Assert.Equal("6 4 5 1 3", string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
+        Assert.Empty(print.Warnings);
+    }
+
+    // The first record has an answer of its own, and the others have the one of the report.
+    [Theory]
+    [InlineData("{?On} And {ledger.id} > 0", "1")]
+    [InlineData("{?On} And Count({ledger.id}) = 6", "1")]
+    [InlineData("{@Price} = 30 And Count({ledger.id}) = 6", "1")]
+    [InlineData("PageNumber > 0 And Previous({@Price}) = 30", "2")]
+    public async Task AConditionReadsTheAnswerOfItsRecord(string condition, string marked)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = Open(Parameter(doc, new() { Name = "On", Type = "Boolean" }).SetScript(new("", "Price", "Crystal", "Currency", "If {?On} Then CCur({ledger.amount}) Else CCur(0)")));
+        var rows = Ledger.Select((row, i) => i == 0 ? new Dictionary<string, object>(row) { ["?On"] = true } : row).ToArray();
+        var print = await PrintedReport.RenderAsync(Marked(doc, "Details", condition).SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, parameters = new { On = false } }));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    // The record that divides by zero has no record after it, or before it.
+    [Theory]
+    [InlineData("Previous", "2", 5, 2, 0)]
+    [InlineData("Next", "1", 0, 5, 2)]
+    public async Task ANeighborThatNoRecordReadsGivesNoWarning(string function, string marked, params int[] amounts)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Marked(Open(doc.SetScript(new("", "Unit", "Crystal", "Number", "10 / {ledger.amount}"))), "Details", $"PageNumber > 0 And {function}({{@Unit}}) = 2");
+        var rows = amounts.Select((amount, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.amount"] = amount }).ToArray();
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
         Same(marked, print.Pdf);
         Assert.Empty(print.Warnings);
     }
@@ -724,11 +799,17 @@ public sealed class FormatFormulaTests
         Assert.Empty(print.Warnings);
     }
 
-    [Fact]
-    public async Task ASuppressionReadsTheCountOfNoRecordsAndARunningTotal()
+    // The second running total adds up a formula.
+    [Theory]
+    [InlineData("Count({ledger.id}) = 0 Or ({#Run} > 40 And CurrentDate > Date(2000, 1, 1))")]
+    [InlineData("Count({ledger.id}) = 0 Or ({#Doubled} > 40 And CurrentDate > Date(2000, 1, 1))")]
+    [InlineData("Count({ledger.id}) = 0 Or ({#Doubled} > 40 And {@Twice} > 1 And CurrentDate > Date(2000, 1, 1))")]
+    [InlineData("Count({ledger.id}) = 0 And CurrentDate > Date(2000, 1, 1)")]
+    public async Task ASuppressionReadsTheCountOfNoRecordsAndARunningTotal(string condition)
     {
-        var doc = Open(Grouped.Value.InsertControl(new("", Section(Grouped.Value, "Report header"), "Text", "Heading", new(0, 0, 1900, 240)) { Text = "Heading" }));
-        doc = Select(Format(doc, "Heading", "Suppress", "Count({ledger.id}) = 0 Or ({#Run} > 40 And CurrentDate > Date(2000, 1, 1))"), "{ledger.id} > 100");
+        var doc = Open(Grouped.Value.InsertRunningTotal(new("", "Doubled", "@Twice", "Sum")));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Report header"), "Text", "Heading", new(0, 0, 1900, 240)) { Text = "Heading" }));
+        doc = Select(Format(doc, "Heading", "Suppress", condition), "{ledger.id} > 100");
         Assert.DoesNotContain("Heading", PrintedReport.ReadPage((await Print(doc)).Pdf, 1).Text);
     }
 
