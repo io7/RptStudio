@@ -29,6 +29,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     private readonly Dictionary<ReportLayout, Dictionary<(int Level, bool Last), string>> boundaryFields = [];
     private readonly List<Conditional> conditions = [];
     private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
+    private readonly HashSet<(ReportLayout Layout, string Id)> unprinted = [];
     private long remaining;
     private string? fatalError;
 
@@ -72,7 +73,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
 
     // The parser leaves several matrices unnamed. Associate each with its native placement before
     // the converter assigns counter-based names that depend on all preceding report objects.
-    private void NameGrids(ReportDefinition report, ReportLayout layout)
+    private void NameGrids(ReportDefinition report, ReportLayout layout, bool prints)
     {
         var taken = report.Sections.SelectMany(b => b.Objects).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
@@ -81,14 +82,22 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             var objects = report.Sections[section.FileIndex].Objects;
             foreach (var placement in section.Objects.Where(o => o.CrossTab != null))
             {
+                var matches = objects.OfType<CrossTabObject>().Where(g => g.Bounds == placement.Bounds &&
+                    (g.Name.Length == 0 || g.Name == placement.Name)).Take(2).ToArray();
+                var band = report.Sections[section.FileIndex];
+                // A problem of a cross-tab that this print does not show stops nothing.
+                if ((!prints || matches.Length > 0 && matches.All(g => Unprinted(band, g))) &&
+                    (placement.CrossTab!.SummaryError != null || placement.CrossTab.CellLayouts.Count == 0 || matches.Length != 1))
+                {
+                    unprinted.Add((layout, placement.Id));
+                    continue;
+                }
                 if (placement.CrossTab!.SummaryError is { } error) throw new InvalidDataException(error);
                 if (placement.CrossTab.CellLayouts.Count == 0)
                 {
                     if (placement.CrossTab.HasStoredSummaries) throw new InvalidDataException("Missing cross-tab cell layout.");
                     continue;
                 }
-                var matches = objects.OfType<CrossTabObject>().Where(g => g.Bounds == placement.Bounds &&
-                    (g.Name.Length == 0 || g.Name == placement.Name)).Take(2).ToArray();
                 if (matches is not [var grid])
                 {
                     if (placement.CrossTab!.HasStoredSummaries) throw new InvalidDataException("Cannot identify the cross-tab for its stored summaries.");
@@ -115,11 +124,12 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         }
     }
 
-    internal static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables)
+    /// <param name="prints">False for a subreport that this print only names, because it opens on demand.</param>
+    internal static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables, bool prints)
     {
         var active = Active.Value;
         if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab != null))) return;
-        active.NameGrids(report, layout);
+        active.NameGrids(report, layout, prints);
         if (tables.Count == 0) return;
         static IEnumerable<ReportFormula> SectionRules(LayoutSection s, PrintCrossTabFormats active, ReportLayout layout)
         {
@@ -249,12 +259,15 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             if (obj.CrossTab is not { CellLayouts.Count: > 0 } grid) continue;
             if (Active.Value is not { } active || !active.names.TryGetValue((layout, obj.Id), out string? name))
             {
+                if (Active.Value?.unprinted.Contains((layout, obj.Id)) == true) continue;
                 if (grid.HasStoredSummaries) throw new InvalidDataException("Cannot bind the printed cross-tab.");
                 continue;
             }
             var matches = matrices[name].Take(2).ToArray();
             if (matches.Length != 1)
             {
+                // The converter leaves out what never prints.
+                if (matches.Length == 0 && Unprinted(definition.Sections[section.FileIndex], name)) continue;
                 if (grid.HasStoredSummaries) throw new InvalidDataException("Cannot identify the cross-tab in the printed report.");
                 continue;
             }
@@ -268,6 +281,12 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
+
+    private static bool Unprinted(Section section, string name) => section.Objects.OfType<CrossTabObject>()
+        .FirstOrDefault(g => RdlConverter.SubreportRdlName("", g.Name) == name) is { } grid && Unprinted(section, grid);
+
+    private static bool Unprinted(Section section, CrossTabObject grid) =>
+        (grid.SuppressOverride == true || grid.SuppressOverride == null && PrintMissingColumns.Hidden(section));
 
     // A matrix normally orders the formatted group labels. An explicit
     // typed sort keeps March 3 before March 17 without changing the grouping.

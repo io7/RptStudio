@@ -394,6 +394,16 @@ public sealed class TopNPrintTests
         Assert.Equal("1 a", RunningTotalPrintTests.Lines(printed.Pdf)[0]);
     }
 
+    // A report converted from Crystal Reports 8.5 names only the first field in the caption of the sort.
+    [Theory]
+    [InlineData("Weighted average of ledger.id with @Weight")]
+    [InlineData("Weighted average of ledger.id")]
+    public void TheWeightOfARankingStaysANumber(string caption)
+    {
+        byte[] report = Rank(Script(Report(false), "Weight", "{ledger.amount} / 3"), 1, function: "WeightedAvg", operation: 12, field: "ledger.id", weight: "@Weight", caption: caption);
+        Assert.Contains("calculates with this formula and needs a number", Assert.Throws<ArgumentException>(() => Script(report, "Weight", "\"abc\"")).Message);
+    }
+
     [Fact]
     public async Task AWeightThatNeedsTheOrderOfTheRecordsSaysThatNothingIsLeftOut()
     {

@@ -285,11 +285,10 @@ public sealed partial class ReportDocument
                     ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
             if (control.Embedding is int slot)
             {
-                bool erase = NativeOleErasure.IsSafe(part, slot, WriteCopy);
+                bool erase = NativeEmbeddingErasure.IsSafe(part, slot, WriteCopy);
                 return WriteContents(part, storage =>
                 {
-                    if (erase) NativeOleErasure.Overwrite(storage, slot);
-                    else NativePicture.RemoveUnused(storage, part, slot);
+                    if (erase) NativeEmbeddingErasure.Erase(storage, part, slot);
                     return design;
                 });
             }
@@ -680,7 +679,7 @@ public sealed partial class ReportDocument
                 .FirstOrDefault(c => c.Control.Id == id) is not { Part: { } part } condition)
             throw new ArgumentException("Choose an object with a stored Suppress formula that RptStudio can edit.");
         string text = NativeFormula.NormalizeLineBreaks(formula);
-        return text == condition.Formula.Text ? (text, null) : (text, condition.Formula.Revise(text, part.Formulas));
+        return text == condition.Formula.Text ? (text, null) : (text, condition.Formula.Revise(text, part));
     }
 
     private (string Text, IReadOnlyList<FormulaDependency>? Dependencies) CheckFormat(string id, string? formula)
@@ -690,7 +689,7 @@ public sealed partial class ReportDocument
                 .FirstOrDefault(r => r.Rule.Id == id) is not { Part: { } part, Rule: { } rule })
             throw new ArgumentException("Choose a stored conditional formatting rule that RptStudio can edit.");
         string text = NativeFormula.NormalizeLineBreaks(formula);
-        return text == rule.Formula.Text ? (text, null) : (text, rule.Formula.Revise(text, part.Formulas));
+        return text == rule.Formula.Text ? (text, null) : (text, rule.Formula.Revise(text, part));
     }
 
     private byte[] WriteCopy(Action<RootStorage> apply)

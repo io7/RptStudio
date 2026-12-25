@@ -92,8 +92,13 @@ internal static class NativeSubreportLink
             // A direct link ends at the flag. A filtered link also carries a child field handle.
             bool direct = tail.Length == 5 && tail[3] == 0 && tail[4] == 1;
             bool filtered = tail.Length == 8 && tail[3] == 0 && tail[4] == 0 && tail[5] is 0 or 1 or 5;
-            if (!(direct || filtered) || !sources.TryGetValue(name, out var field) || field.Pool != tail[0] ||
-                field.Slot != BinaryPrimitives.ReadUInt16BigEndian(tail[1..])) continue;
+            if (!(direct || filtered)) continue;
+            byte pool = tail[0];
+            int slot = BinaryPrimitives.ReadUInt16BigEndian(tail[1..]);
+            var field = sources.GetValueOrDefault(name);
+            if (field == null || field.Pool != pool || field.Slot != slot)
+                field = part.ReportFields.LinkedConditions.FirstOrDefault(f => f.Pool == pool && f.Slot == slot && f.Source.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (field == null) continue;
             var matches = byId[BinaryPrimitives.ReadUInt16BigEndian(r.Data)].Take(2).ToArray();
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
@@ -101,10 +106,10 @@ internal static class NativeSubreportLink
             SubreportLinkField? selected = null;
             if (filtered)
             {
-                int pool = tail[5], slot = BinaryPrimitives.ReadUInt16BigEndian(tail[6..]);
+                (pool, slot) = (tail[5], BinaryPrimitives.ReadUInt16BigEndian(tail[6..]));
                 selectionField = pool == 0 ? child.DatabaseFields.Declared.FirstOrDefault(f => f.Slot == slot)?.Source
-                    : child.ReportFields.LinkSources.FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
-                if (selectionField != null) selected = new(selectionField, field.Type) { Pool = (byte)pool, Slot = slot };
+                    : child.ReportFields.LinkSources.Concat(child.ReportFields.LinkedConditions).FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
+                if (selectionField != null) selected = new(selectionField, field.Type) { Pool = pool, Slot = slot };
             }
             bool canSelect = selection != null && (direct || selectionField != null &&
                 NativeSubreportSelection.Find(selection.Text, selectionField, matches[0].Name) != null);
@@ -166,6 +171,41 @@ internal static class NativeSubreportLink
         if (payload.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The subreport link exceeds the report design size limit.");
         TextRecord.ValidateFrames(payload);
         return ContentsCodec.Encode(payload, part.Envelope);
+    }
+
+    /// <summary>A field of a subreport that a link in one of its placements selects on: a pool and a slot, without a name.
+    /// <see cref="Link"/> is the link's record in the design of the placement.</summary>
+    internal sealed record StoredSelection(ReportDefinitionPart Owner, TslvRecord Link, byte Pool, int Slot);
+
+    internal static IEnumerable<StoredSelection> Selections(ReportDefinitionPart child, ReportDefinitionPart? root)
+    {
+        if (child.Scope.Length == 0 || root == null) yield break;
+        foreach (var owner in root.Parts())
+            foreach (var placement in owner.Controls)
+            {
+                if (placement.Subdocument is not int sub || owner.Scope + "/" + sub != child.Scope) continue;
+                for (int i = placement.Start + 1; i < placement.End; i++)
+                {
+                    var r = owner.Records[i];
+                    if (r.Tag != 262 || r.Data.Length < 11 || r.ReadMutf8String(2, out int used) == null ||
+                        used < 1 || r.Data.Length != 2 + used + 8) continue;
+                    var tail = r.Data.AsSpan(2 + used);
+                    if (tail[3] == 0 && tail[4] == 0) yield return new(owner, r, tail[5], BinaryPrimitives.ReadUInt16BigEndian(tail[6..]));
+                }
+            }
+    }
+
+    /// <summary>The design of the placements with these links at another slot of the subreport's fields. No record changes its length.</summary>
+    internal static byte[] MoveSelections(ReportDefinitionPart owner, IEnumerable<StoredSelection> links, Func<int, int> slot)
+    {
+        byte[] payload = (byte[])owner.Payload.Clone();
+        foreach (var link in links)
+        {
+            int end = NativeFieldPool.EndOf(owner.Records, link.Link), moved = slot(link.Slot);
+            payload[end - 2] = (byte)(moved >> 8 ^ 262);
+            payload[end - 1] = (byte)(moved ^ 262);
+        }
+        return ContentsCodec.Encode(payload, owner.Envelope);
     }
 
     internal static byte[] Replace(ReportDefinitionPart part, SubreportFieldLink link, SubreportLinkField field)

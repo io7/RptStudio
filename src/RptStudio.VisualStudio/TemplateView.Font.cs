@@ -52,7 +52,7 @@ internal sealed partial class TemplateView
         if (readOnly || selected?.Font == null) return;
         string family = face.Text.Trim();
         if (family.Length is < 1 or > 128 || family.Any(c => char.IsControl(c) || char.IsSurrogate(c) || c is '\u2028' or '\u2029')
-            || !double.TryParse(points.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out double size)
+            || !FontSizeText.TryRead(points.Text, out double size)
             || !(size >= 1 && size <= 255) || Math.Abs(size * 20 - Math.Round(size * 20)) > .000001)
         {
             description.Text = "Enter a font family and a size between 1 and 255 points in steps of 0.05.";

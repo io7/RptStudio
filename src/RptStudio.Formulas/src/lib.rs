@@ -3,6 +3,7 @@ mod culture;
 mod divisions;
 mod earlier_values;
 mod functions;
+mod operand_types;
 mod print_state;
 mod ranges;
 mod record_layout;
@@ -1121,6 +1122,30 @@ fn check(
             .and_then(|t| t.get(&format!("{}{}", sigil(kind), name.to_lowercase())))
             .and_then(|code| ResultKind::from_raw(*code))
     };
+    let place = |start: usize| {
+        let prefix = formula.text.get(..offsets.original(start)).unwrap_or("");
+        let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
+        let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        format!("Line {line}, column {col}: ")
+    };
+    // A custom function reads no field.
+    let type_problems: Vec<Json> = if types.is_some() && custom.is_none() {
+        let untyped = |node: &Node, following: usize| {
+            formula.basic
+                && (following > 0
+                    || !formula
+                        .text
+                        .get(offsets.original(node.span.start)..offsets.original(node.span.end))
+                        .is_some_and(|text| text.to_lowercase().contains(" as ")))
+        };
+        let own = |name: &str| functions.keys().any(|key| key.eq_ignore_ascii_case(name));
+        operand_types::problems(&ast, &lookup, &untyped, &own, formula.basic)
+            .into_iter()
+            .map(|p| json!({"message": p.message, "place": place(p.start)}))
+            .collect()
+    } else {
+        vec![]
+    };
     let mut bindings = Bindings::default();
     let earlier = earlier_values::read(&ast, &scopes);
     let compiled = order_directives(&mut ast, true).and_then(|_| {
@@ -1161,10 +1186,7 @@ fn check(
             if types.is_none() {
                 return d.message.clone();
             }
-            let prefix = formula.text.get(..offsets.original(d.start)).unwrap_or("");
-            let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
-            let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-            format!("Line {line}, column {col}: {}", d.message)
+            format!("{}{}", place(d.start), d.message)
         });
     let logical = basic::logical_lines(&formula.text, syntax)
         .unwrap_or_else(|_| std::borrow::Cow::Borrowed(&formula.text));
@@ -1195,6 +1217,7 @@ fn check(
         .collect();
     calls.sort();
     calls.dedup();
+    let declared = operand_types::declared(&tokens, formula.basic);
     let mut identifiers: Vec<String> = tokens
         .into_iter()
         .filter(|t| t.kind == TokenKind::Ident)
@@ -1202,7 +1225,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position, "typeProblems":type_problems, "declared":declared, "parameterKinds":custom.and_then(|name| functions::parameter_kinds(name, formula))})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {

@@ -90,6 +90,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
+        missing = [.. missing, .. PrintMissingColumns.WithoutTable(parsed.Report, layout, overrides, applySavedSelection)];
         string guide = PrintData.Describe(parsed.Report);
         // An on-demand subreport is given only this start, and must find the same moment for its rows.
         var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock, started);

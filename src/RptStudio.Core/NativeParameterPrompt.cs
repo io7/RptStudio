@@ -133,6 +133,9 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
         {
             case 6 when item.ValueKind == JsonValueKind.Number && item.TryGetDecimal(out var n): return n;
             case 7 when item.ValueKind == JsonValueKind.Number && item.TryGetDecimal(out var c): return new { currency = c };
+            case 8 when item.ValueKind is JsonValueKind.True or JsonValueKind.False: return item.GetBoolean();
+            // A link writes its value as text, as for a parameter with one value.
+            case 8 when item.ValueKind == JsonValueKind.String && bool.TryParse(item.GetString(), out bool truth): return truth;
             case 11 when item.ValueKind == JsonValueKind.String: return item.GetString()!;
             case 9 when item.ValueKind == JsonValueKind.String && DateOnly.TryParseExact(item.GetString(), "yyyy-MM-dd", culture, DateTimeStyles.None, out var d):
                 return new { date = d.ToString("yyyy-MM-dd", culture) };
@@ -175,7 +178,7 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
 }
 
 internal sealed record PlacedParameter(NativeParameterPrompt Prompt, int ModelIndex, string? Format, string? NumberLanguage,
-    bool MachineFormats = false, int JoinOrder = 0, string JoinSeparator = " ")
+    bool MachineFormats = false, int JoinOrder = 0, string JoinSeparator = " ", BooleanDisplay? Truth = null)
 {
     // Placing the parameter itself shows its first selection in the object's native format.
     // The formulas referencing the same parameter keep the entire ordered selection.
@@ -186,6 +189,7 @@ internal sealed record PlacedParameter(NativeParameterPrompt Prompt, int ModelIn
         if (value.ValueKind == JsonValueKind.Object)
             value = value.GetProperty(Prompt.NativeType == 7 ? "currency" : "date");
         if (Prompt.NativeType is 9 or 10 or 15) return TemporalText(value.GetString()!);
+        if (Prompt.NativeType == 8) return (Truth ?? new(0, null)).Format(value.GetBoolean());
         if (Prompt.NativeType is 6 or 7) return value.GetDecimal().ToString(Format, CultureInfo.GetCultureInfo(NumberLanguage ?? "en-US"));
         return value.GetString()!;
     }
