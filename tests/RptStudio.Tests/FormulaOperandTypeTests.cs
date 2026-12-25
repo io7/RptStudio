@@ -147,6 +147,30 @@ public sealed class FormulaOperandTypeTests
         Assert.Contains("a value of type Number instead of Boolean", Refusal(doc, Change(doc, "Keep", "5")));
     }
 
+    // The parameters stay, so the new result type is what the selection cannot use.
+    [Fact]
+    public void AFunctionKeepsATypeThatASelectionCalculatesWith()
+    {
+        ScriptChange Label(ReportDocument doc, string text) => new("", "Label", "Crystal", "Auto", text)
+            { Kind = "Custom function", Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == "Label")?.Ordinal };
+        var doc = Open(Table().SetScript(Label(Table(), "Function () \"abc\"")));
+        doc = Set(doc, "", "Length(Label()) > 2", "Boolean", "Record selection");
+        Assert.Contains("uses this function", Refusal(doc, Label(doc, "Function () 5")));
+        Assert.NotEmpty(doc.SetScript(Label(doc, "Function () \"abcd\"")));
+    }
+
+    // An operand can have a type that RptStudio does not know. A number of days makes a date right.
+    [Theory]
+    [InlineData("CurrentDate + Days(3)", null)]
+    [InlineData("CurrentDate + RecordNumber", null)]
+    [InlineData("CurrentDate * Days(3)", "operator `*` cannot be applied to a date/time")]
+    public void ADateTakesANumberOfDaysFromAFunction(string text, string? refusal)
+    {
+        var doc = Open(Table().SetScript(new("", "Days", "Crystal", "Auto", "Function (NumberVar n) n") { Kind = "Custom function" }));
+        if (refusal == null) Assert.NotEmpty(doc.SetScript(Change(doc, "Due", text, "Date")));
+        else Assert.Contains(refusal, Refusal(doc, Change(doc, "Due", text, "Date")));
+    }
+
     [Fact]
     public void ABranchCannotBringATextIntoATotal()
     {

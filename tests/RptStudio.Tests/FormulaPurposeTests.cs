@@ -94,6 +94,19 @@ public sealed class FormulaPurposeTests
         Assert.Contains("60.00", await Print(doc));
     }
 
+    // The parser writes no body with an assignment out. RptStudio's engine calculates the function from the stored text.
+    [Theory]
+    [InlineData("Plain")]
+    [InlineData("Font_Underline")]
+    public async Task ACustomFunctionWithAVariablePrintsBesideAConditionOfTheSameName(string name)
+    {
+        var doc = Open(Table().SetScript(new("", "Twice", "Crystal", "Auto", "Function (NumberVar n) Local NumberVar r := n * 2; r") { Kind = "Custom function" }));
+        doc = Place(Underline(Script(doc, name, "Twice({sales.amount})"), "{sales.amount} > 15"), "T", "@" + name, "Formula", 3000);
+        string text = await Print(doc);
+        Assert.Contains("10.00 20.00", text);
+        Assert.Contains("20.00 40.00", text);
+    }
+
     [Fact]
     public async Task AFormulaFieldNamedRecordSelectionFiltersNothing()
     {

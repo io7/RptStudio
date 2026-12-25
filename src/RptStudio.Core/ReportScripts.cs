@@ -135,10 +135,11 @@ internal static class ReportScripts
         // so that an edit elsewhere in it still saves.
         if (check.TypeProblems.Count > 0 && check.NewTypeProblem(stored == null ? null : FormulaEvaluationTime.CheckAll(part, [stored.Expression])[0]) is { } mismatch)
             throw new ArgumentException(mismatch.Place + mismatch.Message);
-        if (original?.Purpose is 1 or 2 && !string.IsNullOrWhiteSpace(source)) FormulaEvaluationTime.CheckSelection(part, original, formula, check);
-        if (original?.Purpose is 0 or 11) FormulaEvaluationTime.CheckSelectionsWith(part, original, formula, check);
+        int selects = original == null ? 0 : StoredFormulaFields.Selects(original, StoredFormulaFields.Listed(part));
+        if (selects != 0 && !string.IsNullOrWhiteSpace(source)) FormulaEvaluationTime.CheckSelection(part, original!, selects == 2, formula, check);
+        if (selects == 0 && original?.Purpose is 0 or 11) FormulaEvaluationTime.CheckSelectionsWith(part, original, formula, check);
         int result = change.ResultType == "Auto" ? check.ResultKind : Array.IndexOf(Types, change.ResultType);
-        if (selection) result = 3;
+        if (selection || selects != 0) result = 3;
         if (!function && check.ResultKind != 0 && result != check.ResultKind)
             throw new ArgumentException($"The formula returns {(check.ResultKind < Types.Length ? Types[check.ResultKind] : "a collection")}. The selected result type is {change.ResultType}.");
         var type = function ? default : Storage(result);
@@ -206,6 +207,7 @@ internal static class ReportScripts
         IReadOnlyDictionary<string, ReportFormula> functions, ReportDefinitionPart? root)
     {
         bool function = edited.Purpose == 11;
+        bool reshaped = function && functions.FirstOrDefault(f => f.Key.Equals(edited.Name, StringComparison.OrdinalIgnoreCase)).Value is { } next && Parameters(edited.Text) != Parameters(next.Text);
         int listed = StoredFormulaFields.Listed(part);
         var fields = RunningTotalFormulas.Named(part).Values.Where(f => f.Ordinal != edited.Ordinal && ResultKind(f.ResultCode) != 0 &&
             StoredFormulaFields.Selects(f, listed) == 0).ToArray();
@@ -256,7 +258,7 @@ internal static class ReportScripts
             // of the formulas it reads, is edited after the function.
             string? error = after[n].NewTypeProblem(before[affected[n]]) is { } mismatch ? mismatch.Place + mismatch.Message
                 : before[affected[n]].Error == null && after[n].Error is { } failure &&
-                    (!function || FormulaEvaluationTime.CheckAll(part, [sources[n]], functions: functions)[0].Error == null) ? failure : null;
+                    (!reshaped || FormulaEvaluationTime.CheckAll(part, [sources[n]], functions: functions)[0].Error == null) ? failure : null;
             if (error != null)
                 throw new ArgumentException((function ? $"{{@{field.Name}}} reads a formula that uses this function and does not work with its new result type"
                     : $"{{@{field.Name}}} uses this formula and does not work with the result type {Types[result]}") + $": {error.TrimEnd('.')}. Change {{@{field.Name}}} first.");
@@ -266,14 +268,14 @@ internal static class ReportScripts
                 throw new ArgumentException($"{{@{field.Name}}} takes its result type from this {(function ? "function" : "formula")}. It is used by a subreport link and cannot change its result type.");
             retyped.Add(new(field, Storage(type)));
         }
-        CheckOtherReaders(part, types, functions, function);
+        CheckOtherReaders(part, types, functions, function, reshaped);
         return retyped;
     }
 
     // The selections and conditions are no fields, and nothing takes a type from them. They can compare the edited formula
     // with a value of its old type.
     private static void CheckOtherReaders(ReportDefinitionPart part, IReadOnlyDictionary<string, int> types,
-        IReadOnlyDictionary<string, ReportFormula> functions, bool function)
+        IReadOnlyDictionary<string, ReportFormula> functions, bool function, bool reshaped)
     {
         string edited = function ? "this function" : "this formula";
         int listed = StoredFormulaFields.Listed(part);
@@ -285,9 +287,9 @@ internal static class ReportScripts
         for (int i = 0; i < others.Length; i++)
         {
             string? problem = after[i].NewTypeProblem(before[i])?.Message;
-            // A function that loses a parameter breaks its callers whatever the types are. They are edited after it.
+            // A function with other parameters breaks its callers whatever the types are. They are edited after it.
             if (problem == null && before[i].Error == null && after[i].Error is { } failure &&
-                (!function || FormulaEvaluationTime.CheckAll(part, [others[i].Expression], functions: functions)[0].Error == null)) problem = failure.TrimEnd('.');
+                (!reshaped || FormulaEvaluationTime.CheckAll(part, [others[i].Expression], functions: functions)[0].Error == null)) problem = failure.TrimEnd('.');
             int selects = StoredFormulaFields.Selects(others[i], listed);
             // What a selection or a condition gives has one type, such as true or false. The edit can change it. A group
             // keeps its stored order when its formula gives none, and the preview says so.
@@ -306,6 +308,15 @@ internal static class ReportScripts
             };
             throw new ArgumentException($"{name} uses {edited} and does not work with its new result type: {problem}. Change {char.ToLowerInvariant(name[0])}{name[1..]} first.");
         }
+    }
+
+    // The parameters of a custom function, as its text spells them.
+    private static string Parameters(string text)
+    {
+        int start = text.IndexOf('('), depth = 0;
+        for (int i = start; i >= 0 && i < text.Length; i++)
+            if ((depth += text[i] switch { '(' => 1, ')' => -1, _ => 0 }) == 0) return string.Concat(text[start..i].Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
+        return "";
     }
 
     private static bool Same(int one, int other) => one == other || one is 1 or 2 && other is 1 or 2;

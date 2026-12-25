@@ -67,22 +67,32 @@ internal static partial class FormulaEvaluationTime
         /// then totals the result.</summary>
         internal bool HasRecordValue(string field)
         {
-            var pending = new Queue<(string Node, bool Reading)>([("@" + field, false)]);
-            var visited = new HashSet<(string Node, bool Reading)>();
+            var pending = new Queue<(string Node, Pass Pass)>([("@" + field, Pass.None)]);
+            var visited = new HashSet<(string Node, Pass Pass)>();
             while (pending.TryDequeue(out var next))
             {
-                var (node, reading) = next;
-                if (!visited.Add((node.ToLowerInvariant(), reading))) continue;
+                var (node, pass) = next;
+                if (!visited.Add((node.ToLowerInvariant(), pass))) continue;
                 var check = node[0] == '@' ? Named.TryGetValue(node[1..], out var called) ? Formula(called) : null : Function(node[2..])?.Check;
                 if (check == null) continue;
-                reading |= check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords");
-                // A formula with a global list is calculated there too.
-                var variables = check.Variables.Where(v => !reading && !(v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15)).ToArray();
+                if (check.Identifiers.Contains("whilereadingrecords")) pass = Pass.Directive;
+                else if (pass == Pass.None && node[0] == '@' && ReadsList(node[1..], new(StringComparer.OrdinalIgnoreCase))) pass = Pass.List;
+                // Without the directive, a formula with a shared variable waits for the print.
+                var variables = check.Variables.Where(v => pass == Pass.None || pass == Pass.List && v.Scope == 0).ToArray();
                 if (!GroupSelection.HasRecordValue(check with { Error = null, Variables = variables })) return false;
-                foreach (string inner in Next(check, references: node[0] == '@')) pending.Enqueue((inner, reading));
+                foreach (string inner in Next(check, references: node[0] == '@')) pending.Enqueue((inner, pass));
             }
             return true;
         }
+
+        // Why the print calculates a formula while it reads the records.
+        private enum Pass { None, List, Directive }
+
+        // Without a directive the print also calculates a formula with a global list there, and each formula that reads it.
+        private bool ReadsList(string field, HashSet<string> visited) =>
+            visited.Add(field) && Named.TryGetValue(field, out var formula) && Formula(formula) is var check && check.Variables.All(v => v.Scope != 0) &&
+            (check.Variables.Any(v => v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15) ||
+                check.References.Any(r => r.Summary == null && r.Name.StartsWith('@') && ReadsList(r.Name[1..], visited)));
 
         /// <summary>What a formula field ("@name") or custom function ("()name") reads itself, as the
         /// messages name it, and the formula fields and functions it calls, read once for each allowance.</summary>
@@ -312,9 +322,9 @@ internal static partial class FormulaEvaluationTime
     /// <summary>Refuses a selection formula that reads a value its selection runs before. A value the
     /// stored formula already reads is left as it is, so an edit elsewhere in the formula, or a link
     /// that rewrites it, still saves.</summary>
-    internal static void CheckSelection(ReportDefinitionPart part, NativeFormula original, ReportFormula formula, FormulaEngine.Check check)
+    internal static void CheckSelection(ReportDefinitionPart part, NativeFormula original, bool groups, ReportFormula formula, FormulaEngine.Check check)
     {
-        var allow = original.Purpose == 2 ? Allow.Variables | Allow.Summaries | Allow.Groups | Allow.InvalidFormulas : Allow.Variables | Allow.InvalidFormulas;
+        var allow = groups ? Allow.Variables | Allow.Summaries | Allow.Groups | Allow.InvalidFormulas : Allow.Variables | Allow.InvalidFormulas;
         var known = new Known(part);
         var values = Routes(formula, check, allow, known);
         if (!string.IsNullOrWhiteSpace(original.Text) && CheckAll(part, [original.Expression])[0] is { Error: null } stored)
@@ -323,15 +333,15 @@ internal static partial class FormulaEvaluationTime
             var before = Routes(original.Expression, stored, allow, known).Select(r => r.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             values = values.Where(v => !before.Contains(v.Key));
         }
-        string selection = original.Purpose == 1 ? "record selection" : "group selection";
+        string selection = groups ? "group selection" : "record selection";
         if (values.FirstOrDefault() is ({ } _, { } value))
-            throw new ArgumentException(original.Purpose == 1
-                ? $"The record selection cannot use {value}. Records are selected while they are read, before that value is known."
-                : $"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.");
-        var uncalculated = Uncalculated(formula, check, known, original.Purpose == 2);
+            throw new ArgumentException(groups
+                ? $"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known."
+                : $"The record selection cannot use {value}. Records are selected while they are read, before that value is known.");
+        var uncalculated = Uncalculated(formula, check, known, groups);
         if (uncalculated.Count == 0) return;
         if (!string.IsNullOrWhiteSpace(original.Text) && CheckAll(part, [original.Expression])[0] is { Error: null } saved)
-            uncalculated = Added(uncalculated, Uncalculated(original.Expression, saved, known, original.Purpose == 2));
+            uncalculated = Added(uncalculated, Uncalculated(original.Expression, saved, known, groups));
         if (uncalculated.FirstOrDefault() is { } first) throw new ArgumentException($"The {selection} cannot use {first.Value}. {first.Reason}");
     }
 
@@ -416,9 +426,9 @@ internal static partial class FormulaEvaluationTime
 
         IEnumerable<(string Name, string Reason)> Values(FormulaEngine.Check read, bool root, bool total)
         {
-            // A variable or a custom function can have one of these names.
+            // A variable, a parameter or a custom function can have one of these names.
             bool Reads(string name) => read.Identifiers.Contains(name, StringComparer.OrdinalIgnoreCase) &&
-                !read.Variables.Any(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && known.Function(name) == null;
+                !read.Declared.Contains(name, StringComparer.OrdinalIgnoreCase) && known.Function(name) == null;
             foreach (string name in WithoutValue.Where(Reads)) yield return (name, NoValue);
             // The converter has these for the selection's own text.
             if (!(groups && root) && Reads("DefaultAttribute")) yield return ("DefaultAttribute", NoValue);

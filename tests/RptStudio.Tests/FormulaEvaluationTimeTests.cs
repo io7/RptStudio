@@ -126,11 +126,36 @@ public sealed class FormulaEvaluationTimeTests
         Assert.NotEmpty(doc.SetScript(Edit(text + " + 1")));
     }
 
+    // Without the other directive the print does not calculate this one before it selects the groups.
+    [Fact]
+    public void AGroupSelectionCannotTotalAVariableThatIsSetBeforeTheRecordsAreRead()
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Rate", "Crystal", "Number", "BeforeReadingRecords; NumberVar r := 2; r")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Line", "Crystal", "Number", "{ledger.amount} * {@Rate}")));
+        Assert.Contains("the summary Sum({@Line})", Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, "Group selection", "Sum({@Line}, {ledger.region}) > 1"))).Message);
+    }
+
+    // Some reports store the selection as a formula field after the list of fields.
+    [Fact]
+    public void ASelectionThatIsStoredAsAFieldIsCheckedAsASelection()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));
+        var stored = doc.Layout.Scripts.Single(s => s.Name == "Record Selection");
+        Assert.Equal("Formula field", stored.Kind);
+        ScriptChange Edit(string text, string type = "Boolean") => new("", stored.Name, stored.Syntax, type, text) { Ordinal = stored.Ordinal, Kind = stored.Kind };
+        Assert.Equal("The record selection cannot use Rnd. RptStudio cannot calculate it there, and the print of a record would stop.",
+            Assert.Throws<ArgumentException>(() => doc.SetScript(Edit("Rnd(1) >= 0"))).Message);
+        Assert.Contains("The formula returns Number.", Assert.Throws<ArgumentException>(() => doc.SetScript(Edit("5", "Number"))).Message);
+        Assert.NotEmpty(doc.SetScript(Edit("True")));
+    }
+
     // The print calculates these while it reads the records: 2 for West and 1 for North.
     [Theory]
     [InlineData("WhileReadingRecords; Global NumberVar n; n := n + 1; If {ledger.region} = \"West\" Then 2 Else 1")]
     [InlineData("WhileReadingRecords; If {ledger.id} > 1 Then 2 Else 1")]
     [InlineData("Global NumberVar Array a := [1, 2]; If {ledger.region} = \"West\" Then a[2] Else a[1]")]
+    [InlineData("Global NumberVar Array a := [1, 2]; Global NumberVar i := {ledger.id}; a[i]")]
+    [InlineData("Local NumberVar Timer := {ledger.id}; Timer")]
     public async Task AGroupSelectionTotalsAFormulaThatIsCalculatedAsTheRecordsAreRead(string text)
     {
         var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Place", "Crystal", "Number", text)));
@@ -147,6 +172,8 @@ public sealed class FormulaEvaluationTimeTests
     [InlineData("Record selection", "RecordNumber <= 5 And Not OnLastRecord")]
     [InlineData("Record selection", "PreviousIsNull({ledger.id}) Or Previous({ledger.id}) <> {ledger.id}")]
     [InlineData("Record selection", "NumberVar Timer := 5; {ledger.id} < Timer")]
+    [InlineData("Record selection", "Local NumberVar Timer := 5; {ledger.id} < Timer")]
+    [InlineData("Record selection", "Named({ledger.region}) > 1")]
     [InlineData("Record selection", "{ledger.region} <> \"Rnd DataDate\" // ReportTitle")]
     [InlineData("Group selection", "Sum({@Twice}, {ledger.region}) > 3")]
     [InlineData("Group selection", "Sum({ledger.amount}, {ledger.region}) > 3")]
@@ -159,6 +186,8 @@ public sealed class FormulaEvaluationTimeTests
     public void ASelectionThatReadsAvailableValuesIsSaved(string kind, string text)
     {
         var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Place", "Crystal", "Number", "RecordNumber")));
+        // A parameter can have the name of a special field.
+        doc = ReportDocument.Open(doc.SetScript(new("", "Named", "Crystal", "Number", "Function (StringVar filename) Length(filename)") { Kind = "Custom function" }));
         var saved = ReportDocument.Open(doc.SetScript(Selection(doc, kind, text)));
         Assert.Equal(text, saved.Layout.Scripts.Single(s => s.Kind == kind).Text);
     }

@@ -142,6 +142,9 @@ internal static partial class FormulaEngine
         /// them and still prints, so they are no <see cref="Error"/>: an edit asks <see cref="NewTypeProblem"/>.</summary>
         public IReadOnlyList<TypeProblem> TypeProblems { get; init; } = [];
 
+        /// <summary>The variables and parameters that the formula declares itself, in lower case.</summary>
+        public IReadOnlyList<string> Declared { get; init; } = [];
+
         /// <summary>The first problem that the formula did not have before the edit.</summary>
         internal TypeProblem? NewTypeProblem(Check? before) =>
             TypeProblems.GroupBy(p => p.Message).Select(g => g.ElementAtOrDefault(before?.TypeProblems.Count(old => old.Message == g.Key) ?? 0)).FirstOrDefault(p => p != null);

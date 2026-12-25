@@ -62,6 +62,14 @@ internal static class StoredFormulaFields
         }
     }
 
+    /// <summary>The formula field of a name that conditions of formats can have too.</summary>
+    internal static NativeFormula? Field(ReportDefinitionPart part, string name)
+    {
+        int listed = Listed(part);
+        var named = part.Formulas.OfType<NativeFormula>().Where(f => f.Ordinal < listed && f.Purpose == 0 && f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        return named is [var field] ? field : null;
+    }
+
     /// <summary>What a formula selects: 1 the records and 2 the groups. A report can store its selection without that purpose,
     /// after the list of fields. 0 for any other formula.</summary>
     internal static int Selects(NativeFormula formula, int listed) => formula.Purpose is 1 or 2 ? formula.Purpose

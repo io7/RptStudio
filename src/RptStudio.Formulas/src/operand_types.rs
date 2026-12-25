@@ -3,7 +3,9 @@
 //! passes. The report keeps such a formula: these problems count only for a formula that the user changes.
 
 use super::{ranges, script_result_type, type_operand};
-use rpt_formula::{Node, NodeKind, RefKind, ResultKind, ValidationContext, op, validate};
+use rpt_formula::{
+    Node, NodeKind, RefKind, ResultKind, Token, TokenKind, ValidationContext, op, validate,
+};
 use std::collections::HashMap;
 
 pub(super) struct Problem {
@@ -117,6 +119,14 @@ impl Walk<'_> {
         }
     }
 
+    fn alike(&mut self, first: ResultKind, next: ResultKind, node: &Node) {
+        if let (Some(one), Some(other)) = (family(first), family(next))
+            && one != other
+        {
+            self.report(format!("one branch gives {one} and another {other}"), node);
+        }
+    }
+
     // Every branch of an If or a Select in Crystal syntax gives the value of the formula, so all have one type.
     fn branch(
         &mut self,
@@ -126,12 +136,8 @@ impl Walk<'_> {
         body: &Node,
     ) -> (ResultKind, bool) {
         let both = value && gives_value(body);
-        if both
-            && !self.basic
-            && let (Some(one), Some(other)) = (family(kind), family(next))
-            && one != other
-        {
-            self.report(format!("one branch gives {one} and another {other}"), body);
+        if both && !self.basic {
+            self.alike(kind, next, body);
         }
         let kind = if kind == ResultKind::Unknown {
             next
@@ -178,6 +184,13 @@ impl Walk<'_> {
             }
             NodeKind::Assign { name, value } => {
                 let kind = self.visit(value);
+                // Each value of `formula` in Basic syntax is a result of the formula, so all have one type.
+                if self.basic
+                    && name.eq_ignore_ascii_case("formula")
+                    && let Some(first) = self.variables.get("formula").copied()
+                {
+                    self.alike(first, kind, node);
+                }
                 // A declared variable keeps its type. In Basic syntax a value gives one to the other variables.
                 self.variables.entry(name.to_lowercase()).or_insert(kind);
                 kind
@@ -246,29 +259,46 @@ impl Walk<'_> {
                             node,
                         );
                     }
-                } else if !(*code == op::PLUS && temporal(l.to_scalar()) && temporal(r.to_scalar()))
-                    && !(l.to_scalar() == ResultKind::Boolean
-                        && r.to_scalar() == ResultKind::Boolean)
-                {
-                    // Whether Crystal adds a date and a time, or orders True and False, is not known.
-                    self.check(shallow.clone(), node);
-                    // No type of the other operand makes `"a" * x` right.
-                    let known = match (l, r) {
-                        (ResultKind::Unknown, kind) | (kind, ResultKind::Unknown) => kind,
-                        _ => ResultKind::Unknown,
-                    };
-                    if known == ResultKind::String || temporal(known) {
-                        let alike = NodeKind::Binary {
-                            op: *code,
-                            left: operand(known),
-                            right: operand(known),
+                } else {
+                    let problems = |l: ResultKind, r: ResultKind| {
+                        // Whether Crystal adds a date and a time, or orders True and False, is not known.
+                        let (one, other) = (l.to_scalar(), r.to_scalar());
+                        let unmeasured = match *code {
+                            op::PLUS => temporal(one) && temporal(other),
+                            op::LT | op::GT | op::GE | op::LE => {
+                                one == ResultKind::Boolean && other == ResultKind::Boolean
+                            }
+                            _ => false,
                         };
-                        for problem in
-                            validate(&Node::new(alike, node.span), &ValidationContext::new())
-                        {
-                            let one = problem.message.rsplit_once(" and ").map(|(one, _)| one);
-                            self.report(one.unwrap_or(&problem.message).to_owned(), node);
+                        if unmeasured {
+                            return vec![];
                         }
+                        let binary = NodeKind::Binary {
+                            op: *code,
+                            left: operand(l),
+                            right: operand(r),
+                        };
+                        validate(&Node::new(binary, node.span), &ValidationContext::new())
+                    };
+                    for problem in problems(l, r) {
+                        self.report(problem.message, node);
+                    }
+                    // No type of the other operand makes `"a" * x` right.
+                    let other = |kind| match (l, r) {
+                        (ResultKind::Unknown, known) => (known, problems(kind, known)),
+                        (known, _) => (known, problems(known, kind)),
+                    };
+                    let known = other(ResultKind::Unknown).0;
+                    if (l == ResultKind::Unknown || r == ResultKind::Unknown)
+                        && family(known).is_some()
+                        && ANY_TYPE.iter().all(|kind| !other(*kind).1.is_empty())
+                    {
+                        let message = format!(
+                            "operator `{}` cannot be applied to {}",
+                            op::symbol(*code),
+                            noun(known)
+                        );
+                        self.report(message, node);
                     }
                 }
                 self.shallow(shallow, node)
@@ -291,6 +321,24 @@ impl Walk<'_> {
                         format!("function `{name}` cannot be applied to {}", noun(kind)),
                         node,
                     );
+                }
+                // The values that one of these functions chooses from. All have one type.
+                let choices: Vec<_> = kinds
+                    .iter()
+                    .zip(args)
+                    .enumerate()
+                    .filter(|(place, _)| match function.as_str() {
+                        "iif" | "choose" => *place > 0,
+                        "switch" => place % 2 == 1,
+                        _ => false,
+                    })
+                    .map(|(_, choice)| choice)
+                    .collect();
+                if let Some((first, _)) = choices.iter().find(|(kind, _)| family(**kind).is_some())
+                {
+                    for (kind, arg) in &choices {
+                        self.alike(**first, **kind, arg);
+                    }
                 }
                 let args = kinds.into_iter().map(|kind| *operand(kind)).collect();
                 self.shallow(
@@ -346,6 +394,17 @@ impl Walk<'_> {
     }
 }
 
+// One of each kind of value that an operand of an unknown type can have.
+const ANY_TYPE: [ResultKind; 7] = [
+    ResultKind::Number,
+    ResultKind::Currency,
+    ResultKind::Boolean,
+    ResultKind::String,
+    ResultKind::Date,
+    ResultKind::Time,
+    ResultKind::DateTime,
+];
+
 fn temporal(kind: ResultKind) -> bool {
     matches!(
         kind,
@@ -369,9 +428,10 @@ fn gives_value(node: &Node) -> bool {
         | NodeKind::AssignIndex { .. }
         | NodeKind::Declare { .. }
         | NodeKind::ReDim { .. }
-        | NodeKind::Seq(_)
         | NodeKind::For { .. }
         | NodeKind::While { .. } => false,
+        // The last step of a list gives its value.
+        NodeKind::Seq(nodes) => nodes.last().is_some_and(gives_value),
         NodeKind::If {
             then, elifs, els, ..
         } => {
@@ -382,6 +442,51 @@ fn gives_value(node: &Node) -> bool {
         _ => true,
     }
 }
+
+/// The names that a formula or a custom function declares itself: its variables and its parameters. Such a name stands
+/// before a function or a special field of the language.
+pub(super) fn declared(tokens: &[Token], basic: bool) -> Vec<String> {
+    let word = |at: Option<usize>, words: &[&str]| {
+        at.and_then(|at| tokens.get(at)).is_some_and(|token| {
+            token.kind == TokenKind::Ident
+                && words
+                    .iter()
+                    .any(|word| token.text.eq_ignore_ascii_case(word))
+        })
+    };
+    let mut names: Vec<_> = (0..tokens.len())
+        .filter(|at| {
+            let mut before = at.checked_sub(1);
+            // `NumberVar Range Array x` in Crystal syntax, `Dim x` and `x() As Number` in Basic.
+            while word(before, &["range", "array"]) {
+                before = before.and_then(|at| at.checked_sub(1));
+            }
+            let empty = tokens.get(at + 1).map(|t| &t.kind) == Some(&TokenKind::Op(op::LPAREN))
+                && tokens.get(at + 2).map(|t| &t.kind) == Some(&TokenKind::Op(op::RPAREN));
+            tokens[*at].kind == TokenKind::Ident
+                && !word(Some(*at), &["range", "array"])
+                && (word(before, &VARIABLE_TYPES)
+                    || basic
+                        && !word(Some(*at), &VARIABLE_TYPES)
+                        && (word(before, &["dim", "local", "global", "shared"])
+                            || word(Some(if empty { at + 3 } else { at + 1 }), &["as"])))
+        })
+        .map(|at| tokens[at].text.to_lowercase())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+const VARIABLE_TYPES: [&str; 7] = [
+    "numbervar",
+    "currencyvar",
+    "booleanvar",
+    "datevar",
+    "timevar",
+    "datetimevar",
+    "stringvar",
+];
 
 fn noun(kind: ResultKind) -> &'static str {
     match kind {
@@ -396,6 +501,47 @@ fn noun(kind: ResultKind) -> &'static str {
 mod tests {
     use crate::preview;
     use serde_json::json;
+
+    fn declared(text: &str, basic: bool) -> serde_json::Value {
+        let request = json!({"rows": [], "definitions": {}, "rules": [], "preferInputs": false,
+            "checks": [{"text": text, "basic": basic}]});
+        preview(request.to_string().as_bytes()).expect("the check runs")["checks"][0]["declared"]
+            .clone()
+    }
+
+    #[test]
+    fn a_formula_names_what_it_declares() {
+        for (text, basic, names) in [
+            (
+                "Local NumberVar Timer := 5; Timer + Rnd",
+                false,
+                json!(["timer"]),
+            ),
+            (
+                "Global StringVar Range Array a; NumberVar b := 1; b",
+                false,
+                json!(["a", "b"]),
+            ),
+            (
+                "Function (StringVar filename, optional NumberVar Array n := [1]) filename",
+                false,
+                json!(["filename", "n"]),
+            ),
+            (
+                "Dim Timer As Number\nShared a() As String\nformula = Timer",
+                true,
+                json!(["a", "timer"]),
+            ),
+            (
+                "Function F (filename As String, optional n() As Number)\nF = filename\nEnd Function",
+                true,
+                json!(["filename", "n"]),
+            ),
+            ("Rnd * Timer", false, json!([])),
+        ] {
+            assert_eq!(declared(text, basic), names, "{text}");
+        }
+    }
 
     fn problems(text: &str, basic: bool) -> Vec<String> {
         problems_beside(json!({}), text, basic)
@@ -441,6 +587,43 @@ mod tests {
     }
 
     #[test]
+    fn an_operand_of_an_unknown_type_can_be_the_right_one() {
+        for text in [
+            "{sales.day} + {#days}",
+            "{#days} + {sales.day}",
+            "CurrentDate + RecordNumber",
+            "{sales.day} - {#days}",
+            "{sales.city} + {#days}",
+            "{sales.day} > {#days}",
+        ] {
+            assert_eq!(problems(text, false), [] as [&str; 0], "{text}");
+        }
+        assert_eq!(
+            problems("{sales.day} * {#days}", false),
+            ["operator `*` cannot be applied to a date/time"]
+        );
+        assert_eq!(
+            problems("{#days} - {sales.city}", false),
+            ["operator `-` cannot be applied to a string"]
+        );
+        assert_eq!(
+            problems("{sales.paid} * {#days}", false),
+            ["operator `*` cannot be applied to a boolean"]
+        );
+        assert_eq!(
+            problems("{sales.paid} * {sales.paid}", false),
+            ["operator `*` cannot be applied to a boolean and a boolean"]
+        );
+        for text in [
+            "{sales.paid} > {#days}",
+            "{sales.paid} And {#days}",
+            "{sales.amount} In {#days}",
+        ] {
+            assert_eq!(problems(text, false), [] as [&str; 0], "{text}");
+        }
+    }
+
+    #[test]
     fn each_calculation_counts() {
         let message = "operator `*` cannot be applied to a number and a string";
         assert_eq!(
@@ -468,9 +651,22 @@ mod tests {
             [message]
         );
         for text in [
+            "IIf({sales.paid}, 0, {@text})",
+            "Switch({sales.amount} > 1, 0, True, {@text})",
+            "Choose({sales.amount}, 0, 1, {@text})",
+            "If {sales.paid} Then 0 Else (1; {@text})",
+        ] {
+            assert_eq!(problems(text, false), [message], "{text}");
+        }
+        let basic = "If {sales.paid} Then\nformula = 0\nElse\nformula = {@text}\nEnd If";
+        assert_eq!(problems(basic, true), [message]);
+        for text in [
             "If {sales.paid} Then 0 Else {@num}",
             "If {sales.paid} Then 0 Else CCur(1)",
             "If {sales.paid} Then CurrentDate Else CurrentDateTime",
+            "IIf({sales.paid}, 0, {@num})",
+            "Switch({sales.amount} > 1, {@text}, True, \"a\")",
+            "Choose({sales.amount}, {@num}, CCur(2))",
             "NumberVar n; StringVar s; If {sales.paid} Then n := 1 Else s := \"a\"; n",
         ] {
             assert_eq!(problems(text, false), Vec::<String>::new(), "{text}");
