@@ -80,7 +80,7 @@ internal static partial class ReportEngineTimes
 
     /// <summary>The formula with the author's signs and texts again in place of these functions. The formula engine calculates with dates and times itself.</summary>
     internal static string ForFormulaEngine(string formula, bool basic) => !formula.Contains("Rpt", StringComparison.OrdinalIgnoreCase) ? formula :
-        FormulaCalls.Replace(formula, basic, call => Written().Match(call.Name) is not { Success: true } match ? null
+        FormulaCalls.Replace(formula, basic, call => Written().Match(call.Name) is not { Success: true } match || call.Arguments.Length != (match.Groups[1].Success ? 1 : 2) ? null
             : match.Groups[1].Success ? $"({ForFormulaEngine(call.Arguments[0], basic)})"
             : $"({ForFormulaEngine(call.Arguments[0], basic)} {(match.Groups[3].Value.Equals("Plus", StringComparison.OrdinalIgnoreCase) ? "+" : "-")} {ForFormulaEngine(call.Arguments[1], basic)})");
 

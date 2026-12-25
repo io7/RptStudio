@@ -682,8 +682,6 @@ internal static class PrintConditionalFormats
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
         var rendererSuppression = new HashSet<string>();
-        // Those of them that have the print's clock in their own text.
-        var clocked = new HashSet<string>();
         var staticDetailsShadows = new List<ReportObject>();
         var staticRules = new HashSet<string>();
         var counterSuppressions = new HashSet<string>();
@@ -728,7 +726,7 @@ internal static class PrintConditionalFormats
                 // The converter already prints ordinary Crystal suppression. Evaluate it for
                 // native diagnostics without replacing a summary or page-dependent expression.
                 if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls &&
-                    !groupInputs.ContainsKey(key) && (!PrintScripts.UsesReportClock(source, layout) || MayWriteClock(source) && clocked.Add(key)))
+                    !groupInputs.ContainsKey(key) && !PrintScripts.UsesReportClock(source, layout))
                     rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
@@ -820,19 +818,10 @@ internal static class PrintConditionalFormats
         }
         // The formula engine decides a suppression that the report engine compares, divides or cuts text for differently.
         // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
-        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && (PrintScripts.MayNeedOperations(r.Formula.Text) || clocked.Contains(r.Id))).ToArray();
+        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && PrintScripts.MayNeedOperations(r.Formula.Text)).ToArray();
         var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
             .Where(p => PrintScripts.NeedsTextRule(p.Second) || !p.First.Formula.Basic && PrintScripts.PercentSigns(p.First.Formula.Text).Any() ||
-                ReportEngineFormulas.CalculatesTime(p.First.Formula.Text, layout.Inputs) || clocked.Contains(p.First.Id) || PrintTimeFunctions.HasDateLiteral(p.First.Formula.Text)).Select(p => p.First.Id).ToHashSet();
-        // Not known while the records are read: the report engine decides it, with the print's clock written in it. A clock in
-        // a formula that it still calculates cannot be written there, nor the date of the report file.
-        bool MayWriteClock(ReportFormula formula) => (!mainReport && ReadsParameter(formula) ||
-            PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(PrintScripts.NeedsPrintContext)) &&
-            !PrintScripts.UsesReportClock(formula with { Text = PrintTimeFunctions.WithClock(formula.Text, printClock) }, layout with { Formulas = CalculatedByReport() });
-        Dictionary<string, ReportFormula> CalculatedByReport() => report.Fields.OfType<FormulaField>().GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key,
-            g => new ReportFormula(ReportEngineTimes.ForFormulaEngine(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
-        string Written(string key, string formula) => PrintTimeFunctions.WithClock(
-            ReportEngineFormulas.Write(clocked.Contains(key) ? ReportEngineFormulas.WithoutNulls(formula) : formula, layout.Inputs), printClock);
+                ReportEngineFormulas.CalculatesTime(p.First.Formula.Text, layout.Inputs) || PrintTimeFunctions.HasDateLiteral(p.First.Formula.Text)).Select(p => p.First.Id).ToHashSet();
         bool ReadsParameter(ReportFormula formula) => childReading?.WaitsForOpening(formula, layout) == true ||
             PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(check => check.References.Any(input => input.Name.StartsWith('?')));
         var comparedSuppression = suppressions.Where(r => writtenSuppression.Contains(r.Id) && (mainReport || !ReadsParameter(r.Formula)))
@@ -952,8 +941,6 @@ internal static class PrintConditionalFormats
             }
             foreach (var (fileIndex, section, rule, key) in sectionTargets)
             {
-                if (clocked.Contains(key) && report.Sections[fileIndex].SuppressFormula is { } clockRule)
-                    ReplaceSection(report, fileIndex, section.Suppress, Written(key, clockRule), section.BackColorFormula);
                 if (rule.Property != "SectionSuppress" ||
                     section.Type is not (SectionType.PageHeader or SectionType.PageFooter) ||
                     section.HeightTwips <= 0 || rendererSuppression.Contains(key))
@@ -1323,7 +1310,7 @@ internal static class PrintConditionalFormats
             foreach (var item in group)
             {
                 string field = "{" + item.Column + "}";
-                if (rendererSuppression.Contains(item.Key)) suppressFormula = suppressFormula == null ? null : Written(item.Key, suppressFormula);
+                if (rendererSuppression.Contains(item.Key)) suppressFormula = suppressFormula == null ? null : ReportEngineFormulas.Write(suppressFormula, layout.Inputs);
                 else if (item.Rule.Property == "SectionBackColor") backFormula = field;
                 else if (item.Rule.Property == "SectionSuppress")
                 {

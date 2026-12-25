@@ -446,46 +446,6 @@ public sealed class TimeValueTests
         Assert.DoesNotContain("K3", text);
     }
 
-    // The conditions of a section with the clock of the print, and a record without a time.
-    private static ReportDocument Days()
-    {
-        var doc = Script(Shifts(), "Day", "Date", "Date(2026, 3, 1 + {Shift.Hour})");
-        return Script(doc, "Overdue", "Boolean", "WhilePrintingRecords; {@Day} < PrintDate");
-    }
-
-    private static object OnTheTenth() => new { rows = ShiftRows(Times.Append(null)), parameters = new { Hour = "12:00:00" }, reportDate = "2026-03-10", reportTime = "18:00:00" };
-
-    [Theory]
-    [InlineData("{@Overdue}")]
-    [InlineData("{@Overdue} Or False")]
-    [InlineData("{@Day} < PrintDate")]
-    [InlineData("{@Day} < CurrentDate And RecordNumber > 0")]
-    [InlineData("{@Day} < Today And Maximum({@Day}) > PrintDate")]
-    [InlineData("Maximum({@Day}) > PrintDate And {@Day} + 3 < Date(2026, 3, 13)")]
-    [InlineData("{@Day} < CurrentDate And RecordNumber > 0 // hide the old ones")]
-    [InlineData("(({@Day}) < CurrentDate // old\n) And (RecordNumber > 0)")]
-    [InlineData("If {@Day} < CurrentDate Then RecordNumber > 0")]
-    [InlineData("Not ({@Day} >= CurrentDate Or RecordNumber < 1)")]
-    [InlineData("Not IsNull({Shift.Key}) And {@Day} < CurrentDate And RecordNumber > 0")]
-    public async Task ASectionWithTheClockOfThePrintShowsARecordWithoutADate(string condition) =>
-        Assert.Equal("K0 K2 K4 K5", await Keys(Hide(Days(), condition), OnTheTenth()));
-
-    [Fact]
-    public async Task ASubreportWithTheClockOfThePrintShowsARecordWithoutADate()
-    {
-        var rows = ShiftRows(Times.Append(null));
-        string shown = await KeysInSubreport(Hide(Days(), "{@Day} < CurrentDate - 10 And {?Hour} = Time(12, 0, 0)"), rows);
-        Assert.Equal("K4 K5", shown); // the print day is 29 March
-    }
-
-    // The clock is in a formula that the print has calculated already, and the subreport has an answer of its own.
-    [Fact]
-    public async Task ASubreportReadsANamedClockBesideItsOwnAnswer()
-    {
-        var doc = Script(Days(), "PrintYear", "Number", "Year(PrintDate)");
-        Assert.Equal("K1 K2 K3", await KeysInSubreport(Hide(doc, "{@PrintYear} = 2026 And {?Hour} = Time(12, 0, 0) And {Shift.Hour} > 12"), ShiftRows()));
-    }
-
     // The read pass leaves out the record of midnight as the print does, so that nothing divides by its hour.
     [Fact]
     public async Task AReadTimeFormulaSkipsTheRecordsThatTheClockLeavesOut()
@@ -495,71 +455,22 @@ public sealed class TimeValueTests
         Assert.Equal(["2.00", "K1", "3.00", "K2"], text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
-    [Fact]
-    public async Task AGroupHeaderWithTheClockOfThePrintShowsAGroupWithoutADate()
-    {
-        var doc = Open(Days().InsertGroup(new("", "Shift.Key", "Ascending", null)));
-        doc = Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").Id));
-        int header = Section(doc, "Group header 0");
-        doc = Place(doc, "Group header 0", "Own", "Shift.Key", null, 9000);
-        doc = Open(doc.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", Formula: "Maximum({@Day}, {Shift.Key}) < CurrentDate", Syntax: "Crystal")])));
-        Assert.Equal("K0 K2 K4 K5", await Keys(doc, OnTheTenth()));
-    }
-
-    // With the clock and the number of a record, the report engine decides the section. A null ends the condition there too.
-    // The hours are 17, 0, 12, 8, 23 and none.
+    // The read pass takes the records that the subreport selects: from the day of the print, not from today.
     [Theory]
-    [InlineData("{Shift.Hour} < 13", "K0 K4 K5")]
-    [InlineData("Not ({Shift.Hour} < 13)", "K1 K2 K3 K5")]
-    [InlineData("{Shift.Key} = \"K5\" Or {Shift.Hour} < 13", "K0 K4")]
-    [InlineData("{Shift.Hour} < 13 Or {Shift.Key} = \"K5\"", "K0 K4 K5")]
-    [InlineData("Not ({Shift.Key} = \"K4\" Or {Shift.Hour} < 13)", "K1 K2 K3 K4 K5")]
-    [InlineData("Not ({Shift.Hour} < 13 And {Shift.Key} <> \"K1\")", "K2 K3 K5")]
-    [InlineData("If {Shift.Key} = \"K5\" Then True Else {Shift.Hour} < 13", "K0 K4")]
-    [InlineData("If {Shift.Hour} < 13 Then False Else True", "K1 K2 K3 K5")]
-    [InlineData("Not (If {Shift.Key} = \"K2\" Then {Shift.Hour} > 13)", "")]
-    [InlineData("IsNull({Shift.Hour}) Or {Shift.Hour} < 13", "K0 K4")]
-    [InlineData("Not (IsNull({Shift.Hour}) Or {Shift.Hour} < 13)", "K1 K2 K3 K5")]
-    [InlineData("IsNull({Shift.Minute}) And {Shift.Hour} < 13", "K0 K1 K2 K3 K4 K5")]
-    [InlineData("{Shift.Hour} In [0, 12]", "K0 K3 K4 K5")]
-    [InlineData("Not ({Shift.Hour} In 0 To 12)", "K1 K2 K3 K5")]
-    [InlineData("({Shift.Hour} + 1) * 2 < (13 + {Shift.Minute})", "K2 K3 K5")]
-    [InlineData("{Shift.Minute} = 0", "K0 K4 K5")]
-    public async Task ANullEndsAConditionAlsoWithTheClock(string condition, string shown)
+    [InlineData("{customer.since_date} >= CurrentDate")]
+    [InlineData("{customer.since_date} >= PrintDate And {customer.since_date} < Today + 5")]
+    public async Task AReadTimeFormulaCountsTheRecordsFromThePrintDay(string selection)
     {
-        Assert.Equal(shown, await Keys(Hide(Shifts(), $"RecordNumber > 0 And CurrentDate = Date(2026, 3, 10) And ({condition})"), OnTheTenth()));
-        Assert.Equal(shown, await Keys(Hide(Shifts(), $"({condition}) And RecordNumber > 0 And CurrentDate = Date(2026, 3, 10)"), OnTheTenth()));
-    }
-
-    // A count has a value when every record has a null, and also without a record.
-    [Fact]
-    public async Task ACountOfNullsIsNotANullBesideTheClock()
-    {
-        var doc = Open(Days().InsertGroup(new("", "Shift.Key", "Ascending", null)));
-        doc = Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").Id));
-        doc = Place(doc, "Group header 0", "Own", "Shift.Key", null, 9000);
-        Assert.Equal("K0 K1 K2 K3 K4", await Keys(HideIn(doc, "Group header 0", "Count({Shift.Hour}, {Shift.Key}) = 0 And CurrentDate > Date(2000, 1, 1)"), OnTheTenth()));
-
-        doc = Place(Script(Days(), "End", "String", "\"end\""), "Report footer", "End", "@End", "Formula", 0);
-        var none = new { rows = Array.Empty<object>(), parameters = new { Hour = "12:00:00" }, reportDate = "2026-03-10", reportTime = "18:00:00" };
-        Assert.DoesNotContain("end", (await Print(HideIn(doc, "Report footer", "Count({Shift.Key}) = 0 And CurrentDate > Date(2000, 1, 1)"), none)).Text);
-        Assert.Contains("end", (await Print(HideIn(doc, "Report footer", "Count({Shift.Key}) > 0 And CurrentDate > Date(2000, 1, 1)"), none)).Text);
-    }
-
-    private static ReportDocument HideIn(ReportDocument doc, string section, string condition) =>
-        Open(doc.SetObjectFormat(new(new("", Section: Section(doc, section)), [new("SectionSuppress", Formula: condition, Syntax: "Crystal")])));
-
-    // The read pass takes the records that the subreport selects, with the clock of the print.
-    [Fact]
-    public async Task AReadTimeFormulaCountsTheRecordsOfThePrintTime()
-    {
-        var child = Script(Select(Clocks(), Column + " >= CurrentTime"), "Number", "String", "WhileReadingRecords; NumberVar n; n := n + 1; ToText(n, 0)");
+        var child = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalDates.rpt")));
+        foreach (string old in child.Layout.Sections.SelectMany(s => s.Objects).Select(o => o.Name).ToArray())
+            child = Open(child.DeleteControl(child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == old).Id));
+        child = Script(Select(child, selection), "Number", "String", "WhileReadingRecords; NumberVar n; n := n + 1; ToText(n, 0) + \" of \" + ToText({customer.customer_id}, 0)");
         var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
         main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 3000))
             { ReportName = "Lines.rpt", Report = Place(child, "Details", "NumberField", "@Number", "Formula", 0).SaveDesign(new()) }));
-        var (text, _) = await Print(main, new { rows = new[] { new Dictionary<string, object> { ["Main.Id"] = 1 } }, subreports = new { Lines = ClockRows() },
-            subreportParameters = new { Lines = new { Hour = "12:00:00" } }, reportDate = "2026-03-29", reportTime = "23:59:59" });
-        Assert.Equal("1 K4", text.Trim());
+        var rows = new[] { "2020-03-28", "2020-03-29", "2020-04-02" }.Select((day, i) => new Dictionary<string, object> { ["customer.customer_id"] = i + 7, ["customer.since_date"] = day });
+        var (text, _) = await Print(main, new { rows = new[] { new Dictionary<string, object> { ["Main.Id"] = 1 } }, subreports = new { Lines = rows }, reportDate = "2020-03-29", reportTime = "12:00:00" });
+        Assert.Equal("1 of 8\n2 of 9", text.Trim());
     }
 
     [Theory]

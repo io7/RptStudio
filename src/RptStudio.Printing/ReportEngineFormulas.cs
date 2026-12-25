@@ -101,62 +101,6 @@ internal static partial class ReportEngineFormulas
         return (start, end);
     }
 
-    /// <summary>A condition that a null does not meet. The report engine takes a null as less than any value, and Crystal ends the
-    /// formula at the first null that it reads, from left to right.</summary>
-    internal static string WithoutNulls(string condition)
-    {
-        var tree = Parse(condition, out _);
-        if (tree.Root == null || tree.HasErrors()) return condition;
-        bool guarded = false;
-        string written = When(tree.Root, true);
-        return guarded ? written : condition;
-
-        // The part has this answer, and no null came before it.
-        string When(ParseTreeNode node, bool answer)
-        {
-            node = Unwrap(node);
-            var parts = node.ChildNodes;
-            string name = node.Term.Name == CrystalFormulaGrammar.ExprRule && parts.Count > 1 ? parts[^2].FindTokenAndGetText()?.ToLowerInvariant() ?? "" : "";
-            if (parts.Count == 2 && name == "not") return When(parts[1], !answer);
-            if (parts.Count == 3 && name is "and" or "or")
-                return name == "and" == answer ? $"({When(parts[0], answer)} And {When(parts[2], answer)})"
-                    : $"({When(parts[0], answer)} Or ({When(parts[0], !answer)} And {When(parts[2], answer)}))";
-            if (node.Term.Name == CrystalFormulaGrammar.IfExprRule && parts.Count is 2 or 3)
-                return $"(({When(parts[0], true)} And {When(parts[1], answer)}) Or ({When(parts[0], false)} And {(parts.Count == 3 ? When(parts[2], answer) : answer ? "False" : "True")}))";
-            var reads = Reads(node).Distinct().ToArray();
-            guarded |= reads.Length > 0;
-            return $"({string.Concat(reads.Select(read => $"Not IsNull({read}) And "))}{(answer ? "" : "Not ")}({Text(node)}))";
-        }
-
-        string Text(ParseTreeNode node)
-        {
-            var (start, end) = Balanced(condition, node.Span.Location.Position, node.Span.EndPosition);
-            return condition[start..end];
-        }
-
-        // What the part reads of its own record, and the summaries that have no value when every record has a null.
-        IEnumerable<string> Reads(ParseTreeNode node)
-        {
-            if (node.Term.Name == CrystalFormulaGrammar.FieldRefTerm)
-                return node.Token!.Text is var field && !field.StartsWith("{?", StringComparison.Ordinal) && !field.StartsWith("{#", StringComparison.Ordinal) ? [field] : [];
-            if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule)
-            {
-                string name = node.ChildNodes[0].FindTokenAndGetText() ?? "";
-                if (OtherRecords().IsMatch(name)) return [];
-                if (ValueOfRecords().IsMatch(name) && node.ChildNodes[^1].ChildNodes is [var first, ..] && Unwrap(first).Term.Name == CrystalFormulaGrammar.FieldRefTerm) return [Text(node)];
-            }
-            return node.ChildNodes.SelectMany(Reads);
-        }
-    }
-
-    // These ask for a null themselves, or read other records. A count is 0 when there is nothing to count.
-    [GeneratedRegex("^(?:isnull|hasvalue|(?:previous|next)(?:isnull)?|(?:distinct)?count|(?:population)?(?:stddev|variance)|median|mode|nth.*|pthpercentile|correlation|covariance|weightedaverage|percentof.*)$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex OtherRecords();
-
-    [GeneratedRegex("^(?:minimum|maximum|sum|average)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ValueOfRecords();
-
     internal static string Write(string formula, FormulaInputs? inputs)
     {
         formula = PrintTimeFunctions.WithDates(formula);

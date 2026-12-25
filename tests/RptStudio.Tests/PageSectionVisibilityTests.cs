@@ -167,8 +167,8 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page footer", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
-    [InlineData("Page footer", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
-    [InlineData("Page header", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page header", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
     public async Task UnresolvedConditionalPageSectionSuppressionEmitsOneExplicitWarning(
         string band, string syntax, string formula, bool defaultNulls)
     {
@@ -186,24 +186,13 @@ public sealed class PageSectionVisibilityTests
         Assert.Contains("suppress condition", warning, StringComparison.OrdinalIgnoreCase);
     }
 
+    // The report engine adds the days to the date, and that is no reason for a warning.
     [Theory]
-    [InlineData("18:00:00", false)]
-    [InlineData("16:00:00", true)]
-    public async Task APageBandWithoutRecordsFollowsThePrintTime(string time, bool visible)
+    [InlineData("Page footer")]
+    [InlineData("Page header")]
+    public async Task APageBandFollowsASumOfADateAndDays(string band)
     {
-        byte[] report = InventedReport(pageFooterSuppress: "PrintTime > Time(17, 0, 0) And PageNumber = 1");
-        var (shown, _) = await PrintVisibility(report, JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>(), reportDate = "2026-03-29", reportTime = time }), "FOOTER_MARK");
-        Assert.Equal([visible], shown);
-    }
-
-    // The report engine knows the page, and the print writes its own date in the condition.
-    [Theory]
-    [InlineData("Page footer", "PrintDate > Date(2000,1,1) And PageNumber > 1")]
-    [InlineData("Page header", "PrintDate > Date(2000,1,1) And PageNumber > 1")]
-    [InlineData("Page footer", "PrintDate - 30 > #1/1/2000# And PageNumber > 1")]
-    [InlineData("Page header", "Date(2000,1,1) + 30 < Date(2000,3,1) And PageNumber > 1 // later pages")]
-    public async Task APageBandIsHiddenByThePrintDateAndThePage(string band, string formula)
-    {
+        const string formula = "Date(2000,1,1) + 30 < Date(2000,3,1) And PageNumber > 1";
         byte[] report = band == "Page footer" ? InventedReport(pageFooterSuppress: formula) : InventedReport(pageHeaderSuppress: formula);
         var (shown, warnings) = await PrintVisibility(report, Rows(i => i <= 28 ? "Y" : "X"), band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK");
         Assert.Equal([true, false, false, false], shown);
@@ -342,8 +331,8 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page header", "Basic", "Formula = PageNumber = 1", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
-    [InlineData("Page footer", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
-    [InlineData("Page header", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page header", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
     public async Task EmptyDatasetUnresolvedPageSectionSuppressionEmitsOneExplicitWarning(
         string band, string syntax, string formula, bool defaultNulls)
     {
