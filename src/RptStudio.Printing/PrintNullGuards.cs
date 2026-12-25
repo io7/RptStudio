@@ -37,13 +37,22 @@ internal sealed partial class PrintNullGuards
     private readonly HashSet<string> texts;
     private readonly Dictionary<string, Formula> formulas = new(StringComparer.OrdinalIgnoreCase);
 
-    // Guard is the condition that the converter does not test, and Nullable says whether the formula can be null at all.
+    // The formulas whose tests are being written into another one.
+    private readonly HashSet<string> open = [];
+    private int copied;
+
     private sealed class Formula(FormulaField field)
     {
         internal FormulaField Field { get; } = field;
         internal string Text { get; set; } = field.FormulaText;
         internal bool Done { get; set; }
+        internal Script? Script { get; set; }
+        // It can have no value.
         internal bool Nullable { get; set; }
+        // What it always reads, itself and through other formulas, and what the converter tests for it.
+        internal HashSet<string> Always { get; set; } = [];
+        internal HashSet<string> Tested { get; set; } = [];
+        // The text for the converter, where that is another one.
         internal string? Written { get; set; }
     }
 
@@ -86,11 +95,13 @@ internal sealed partial class PrintNullGuards
         string text = KeepsTexts(formula, script) ? AsText : "";
         if (text.Length > 0) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + text + ")");
         if (report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls) return formula;
-        // What the converter tests itself: the columns that the formula always reads, also through other formulas.
-        var tested = Facts(script.Root, null, converter: true);
-        formula.Nullable = tested.Any(CanBeNull);
-        tested.RemoveWhere(name => name[0] == '@' && Named(name) is { Written: not null });
-        if (Reaches(script, script.Root, tested) is not { } reached) return formula;
+        formula.Script = script;
+        formula.Always = Facts(script.Root, null);
+        formula.Tested = Facts(script.Root, null, converter: true);
+        formula.Nullable = formula.Tested.Any(CanBeNull);
+        copied = 0;
+        // The converter tests a formula in there only for the columns that it always reads, and they are in there too.
+        if (Reaches(script, script.Root, [.. formula.Tested.Where(name => name[0] != '@')]) is not { } reached) return formula;
         formula.Nullable = true;
         formula.Written = script.Guarded($"Switch(Not ({reached}), ", (!report.ConvertOtherNulls ? ", False, Null" : formula.Field.ResultType switch
         {
@@ -143,12 +154,21 @@ internal sealed partial class PrintNullGuards
     private static bool Column(string name, HashSet<string> columns) =>
         columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..]);
 
+    // IsNull of a formula calculates it once more, and so on through each formula that it reads. Test what it reads instead.
+    private string? Test(string name, string isNull, HashSet<string> known)
+    {
+        if (name[0] != '@' || Named(name)?.Script is not { } script || ++copied > 200 || !open.Add(name)) return isNull;
+        string? test = Reaches(script, script.Root, known);
+        open.Remove(name);
+        return test?.Length > 2000 ? isNull : test;
+    }
+
     // The condition, as Crystal text, that the node reads a null that is not known to have a value, or null where it reads none.
     private string? Reaches(Script script, ParseTreeNode node, HashSet<string> known)
     {
         node = Unwrap(node);
         var children = node.ChildNodes;
-        if (Reference(node) is { } name) return known.Contains(name) || !CanBeNull(name) ? null : $"IsNull({script.Text(node)})";
+        if (Reference(node) is { } name) return known.Contains(name) || !CanBeNull(name) ? null : Test(name, $"IsNull({script.Text(node)})", known);
         switch (node.Term.Name)
         {
             case CrystalFormulaGrammar.FuncCallRule when ReadNoValue.Contains(children[0].FindTokenAndGetText()):
@@ -237,7 +257,7 @@ internal sealed partial class PrintNullGuards
 
     // The fields that have a value once the node has one, or has this one. The converter counts every argument of IIf, and
     // the column of {field} = "" too.
-    private static HashSet<string> Facts(ParseTreeNode node, bool? outcome, bool converter = false)
+    private HashSet<string> Facts(ParseTreeNode node, bool? outcome, bool converter = false)
     {
         var facts = new HashSet<string>();
         Add(node, outcome);
@@ -247,11 +267,19 @@ internal sealed partial class PrintNullGuards
         {
             node = Unwrap(node);
             var children = node.ChildNodes;
-            if (Reference(node) is { } name) facts.Add(name);
+            if (Reference(node) is { } name)
+            {
+                facts.Add(name);
+                if (name[0] == '@' && !report.ConvertOtherNulls && Named(name) is { } formula) facts.UnionWith(converter ? formula.Tested : formula.Always);
+            }
             else if (node.Term.Name is CrystalFormulaGrammar.IfExprRule or CrystalFormulaGrammar.SelectExprRule) Add(children[0], null);
             else if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule && children[0].FindTokenAndGetText() is { } called && ReadNoValue.Contains(called))
             {
-                if (outcome == false && called.Equals("IsNull", StringComparison.OrdinalIgnoreCase) && children.Count == 2 && Reference(Argument(children[1])) is { } tested) facts.Add(tested);
+                if (outcome == false && called.Equals("IsNull", StringComparison.OrdinalIgnoreCase) && children.Count == 2 && Reference(Argument(children[1])) is { } tested)
+                {
+                    facts.Add(tested);
+                    if (tested[0] == '@' && !report.ConvertOtherNulls && Named(tested) is { } formula) facts.UnionWith(formula.Always);
+                }
             }
             else if (!converter && node.Term.Name == CrystalFormulaGrammar.FuncCallRule && Lazy(children) is { } arguments) Add(arguments[0], null);
             else if (Operator(node) is "and" or "or")
