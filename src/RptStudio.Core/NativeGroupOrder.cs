@@ -178,7 +178,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             var record = c is { Record: >= 0 } && group.TopN == null && !unidentifiedSort && !ambiguousColumn &&
                 (companion.Length == 0 || companion is [{ Ordinary: true }] && repetitions[field] == 1) ? OrderRecord(part, c, group.Level) : null;
             if (record != null) part.GroupOrderRecords.Add(id, (c!.Record, record, companion.FirstOrDefault()?.Offset));
-            var details = group.TopN != null ? null : formula ? OrderFormula(part, c) : c?.Named;
+            var details = !formula ? c?.Named : group.TopN != null ? null : OrderFormula(part, c);
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
                 CanAddSummary = canPlace, Level = group.Level, SharesLabel = labels[group.Level].Shared,

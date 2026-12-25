@@ -45,13 +45,13 @@ internal static class PrintGroupNames
             // field uses the machine fallback (M/d/yyyy) on the same print.
             else if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
             {
-                var caption = "=" + PrintFieldNames.Convert(report, () => Caption(null, group));
-                captions[caption] = caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
+                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
+                Replace(group, caption, caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal));
             }
             else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
             {
-                var caption = "=" + PrintFieldNames.Convert(report, () => Caption(null, group));
-                captions[caption] = caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
+                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
+                Replace(group, caption, caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal));
             }
         }
         if (captions.Count == 0 && times.Count == 0) return rdl;
@@ -67,6 +67,13 @@ internal static class PrintGroupNames
             changed = true;
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
+
+        // The name of a group past N is a longer expression.
+        void Replace(GroupDefinition group, string caption, string printed)
+        {
+            captions["=" + caption] = "=" + printed;
+            if (PrintTopN.Gathers(group)) times.Add((PrintTopN.Named(group, caption), PrintTopN.Named(group, printed)));
+        }
     }
 
     private static bool TimeOnly(ReportDefinition report, GroupDefinition group) => report.Fields.OfType<DatabaseField>().Any(f =>
@@ -108,7 +115,7 @@ internal static class PrintGroupNames
         var (definition, level) = matching[0];
         var named = PrintGroupOrders.For(definition);
         string name = Caption(null, definition);
-        if (named is { Own: null }) return $"IIf(IsNothing({name}), \"\", CStr({name}))";
+        if (named is { Own: null }) return PrintTopN.Named(definition, PrintTopN.Text(name));
         var expression = groups[level].Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');
         if (string.IsNullOrEmpty(expression)) throw new NotSupportedException($"Cannot read the group key for {{{field.Name}}}.");
@@ -125,12 +132,7 @@ internal static class PrintGroupNames
         };
         value = $"IIf(IsNothing({expression}), \"\", {value})";
         // The last key of a group with named ones is the value of a record that keeps its own group.
-        if (named != null) return $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, {value}, {name})";
-        if (definition.TopN is { DiscardOthers: false } top && PrintTopN.Chooses(definition))
-        {
-            string rank = "Fields!" + RdlConverter.TopNRankField(definition.Level) + ".Value";
-            value = $"IIf({rank} > {top.Count}, \"{top.OthersName.Replace("\"", "\"\"")}\", {value})";
-        }
-        return value;
+        if (named != null) value = $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, {value}, {name})";
+        return PrintTopN.Named(definition, value);
     }
 }

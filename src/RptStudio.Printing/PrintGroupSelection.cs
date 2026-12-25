@@ -98,7 +98,7 @@ internal static class PrintGroupSelection
         if (counts != null) data = await counts.CountAsync(data, bound);
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings, cut);
-        if (counts != null) ranked = counts.Bind(ranked, warnings);
+        if (counts != null) ranked = await counts.BindAsync(ranked, bound, warnings);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
@@ -149,7 +149,8 @@ internal static class PrintGroupSelection
             var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
             // Two groups with one value stay two when the selection leaves out the group between them.
             if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
-            string unranked = PrintTopN.WithoutFilters(report, rdl);
+            // The selection names each group, and N counts those that it keeps.
+            string unranked = PrintTopN.Ungathered(report, PrintTopN.WithoutFilters(report, rdl));
             groupNumbers = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
             // A specified order can leave records without a printed group. The summaries of the groups above and of the report count them.

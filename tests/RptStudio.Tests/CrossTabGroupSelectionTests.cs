@@ -246,9 +246,10 @@ public sealed class CrossTabGroupSelectionTests
         Assert.Contains("Oslo", text);
     }
 
-    // The selection comes first, also with a group on a formula: the top group is one that it keeps. The cross-tab has every record.
+    // The selection keeps the city Moss (30) of North, and all of South (105). North is the top group, because its total is 150.
+    // The cross-tab has every record.
     [Fact]
-    public async Task TheSelectionOnAFormulaComesBeforeTheTopN()
+    public async Task ATopNRanksTheGroupsThatTheSelectionKeepsByTheirTotals()
     {
         byte[] file = Report("Sum({sales.amount}, {@Double}) <= 100", inner: "@Double");
         var report = RptParser.Parse(new MemoryStream(file)).Report!;
@@ -258,7 +259,7 @@ public sealed class CrossTabGroupSelectionTests
         var printed = await ModelPrinter.RenderAsync(report, data, new HashSet<string>(), layout: Open(file).Layout);
         string text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
         Assert.Contains("North 150.00 150.00 South 105.00 105.00 Total 255.00 255.00", text);
-        Assert.Contains("200.00", text);
-        Assert.DoesNotContain("60.00", text);
+        Assert.EndsWith("60.00", text.Trim());
+        Assert.DoesNotContain("200.00", text);
     }
 }

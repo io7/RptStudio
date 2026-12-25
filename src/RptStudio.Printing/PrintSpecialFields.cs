@@ -78,13 +78,22 @@ internal sealed class PrintSpecialFields : IDisposable
 
         bool Renamed(string source) => shared.Contains(source) || Value(source, layout, printed, null) != null || IsGroupNumber(source);
         // A text names a group that keeps its own number or date as an ordinary group does (see PrintGroupOrders.Caption).
-        var captions = report.Groups.Select((g, i) => (Group: g, Number: i + 1)).Where(g => PrintGroupOrders.For(g.Group)?.Own != null)
-            .SelectMany(g => new[] { $"Group #{g.Number} Name", $"Group #{g.Number}" }.Select(n => KeyValuePair.Create(n, PrintGroupOrders.Caption(g.Group))))
+        var captions = report.Groups.Select((g, i) => (Group: g, Number: i + 1)).Where(g => PrintGroupOrders.For(g.Group)?.Own != null || PrintTopN.Gathers(g.Group))
+            .SelectMany(g => new[] { $"Group #{g.Number} Name", $"Group #{g.Number}" }.Select(n => KeyValuePair.Create(n, Caption(g.Group))))
             .ToDictionary(StringComparer.OrdinalIgnoreCase);
+        string Caption(GroupDefinition group) => PrintFieldNames.Convert(report, () => PrintGroupOrders.Caption(group))!;
         // Text names a parameter {?Name} and a formula {@Name}. Only a special field has a bare name.
         foreach (var section in report.Sections)
             for (int i = 0; i < section.Objects.Count; i++)
             {
+                // The field of a group prints the value of a record, and its name that of the one group past N.
+                if (section.Type is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.Details && section.Objects[i] is FieldObject { SummaryFunction: null } name &&
+                    captions.GetValueOrDefault(name.FieldName.Trim()) is { } gathered && report.Groups.Any(g => PrintTopN.Gathers(g) && Caption(g) == gathered))
+                    Replace(section, i, new FieldObject
+                    {
+                        Name = name.Name, Bounds = name.Bounds, Format = name.Format, FieldName = "@" + Add(report, name.FieldName, gathered, records: true),
+                        SuppressOverride = name.SuppressOverride, SuppressFormula = name.SuppressFormula
+                    });
                 if (section.Objects[i] is not TextObject text || !text.Text.Contains('{')) continue;
                 var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 bool? fits = null;

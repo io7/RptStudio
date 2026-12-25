@@ -32,6 +32,25 @@ internal static partial class PrintTopN
     /// <summary>Whether a top or bottom N chooses some of the groups. A sort by a summary only gives their order.</summary>
     internal static bool Chooses(GroupDefinition group) => group.TopN is { Count: < All };
 
+    /// <summary>Whether the groups past N print as one, with a name of its own.</summary>
+    internal static bool Gathers(GroupDefinition group) => Chooses(group) && !group.TopN!.DiscardOthers;
+
+    // Without the ranks no group is past N.
+    private static string Own(GroupDefinition group)
+    {
+        string rank = $"Fields!{RdlConverter.TopNRankField(group.Level)}.Value";
+        return $"IIf(IsNothing({rank}), 0, {rank}) <= {group.TopN!.Count.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>The name of a group, or that of the one group past N.</summary>
+    internal static string Named(GroupDefinition group, string name) => Gathers(group) ? $"IIf({Own(group)}, {name}, \"{group.TopN!.OthersName.Replace("\"", "\"\"")}\")" : name;
+
+    // One key for every group past N: none. IIf cannot give that beside a number or a date.
+    private static string Key(GroupDefinition group, string value) => $"Choose(IIf({Own(group)}, 1, 2), {value}, Nothing)";
+
+    // The group past N comes after the first N.
+    private static string Last(GroupDefinition group, string rank) => $"=IIf({Own(group)}, {rank.TrimStart('=')}, {(group.TopN!.Count + 1).ToString(CultureInfo.InvariantCulture)})";
+
     private static readonly ConditionalWeakTable<GroupTopN, Measure> Measures = new();
 
     private static string Qualified(string table, string field) => table.Length == 0 ? field : table + "." + field;
@@ -146,14 +165,16 @@ internal static partial class PrintTopN
 
     private static bool Names(ReportField field, string name) => field.Name.TrimStart('@').Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The rows with the rank of each instance that the report prints, 1 first.</summary>
+    /// <summary>The rows with the rank of each instance that the report prints, 1 first. The summary that ranks an instance counts the
+    /// records that a group selection leaves out of it, as the total that it prints does.</summary>
     internal static async Task<DataTable> AddRanksAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string> warnings)
     {
+        var all = PrintAllRecords.Everyone(data);
+        var printed = all == data ? null : data.Rows.Cast<DataRow>().Select(PrintAllRecords.Index).ToHashSet();
         // The instance of a record at each level, numbered in the order in which they would print without ranks.
-        var rows = await SelectionProbe.GroupRowsAsync(report, rdl, data, parms, []).ConfigureAwait(false);
+        var rows = await SelectionProbe.GroupRowsAsync(report, rdl, all, parms, []).ConfigureAwait(false);
         var selected = Enumerable.Range(0, rows.Length).Where(r => rows[r] != null).ToArray();
-        var ranked = data.Copy();
-        var discarded = new HashSet<int>();
+        var ranked = all.Copy();
         for (int level = 0; level < report.Groups.Count; level++)
         {
             var group = report.Groups[level];
@@ -165,7 +186,7 @@ internal static partial class PrintTopN
                 continue;
             }
             string which = $"{(top.Bottom ? "bottom" : "top")} {top.Count.ToString(CultureInfo.InvariantCulture)}";
-            if (Values(report, data, top) is not { } value)
+            if (Values(report, all, top) is not { } value)
             {
                 warnings.Add(Chooses(group) ? $"{name} prints all its groups, not only the {which}: RptStudio cannot calculate the summary that ranks them."
                     : $"{name} prints in its own order: RptStudio cannot calculate the summary that sorts it.");
@@ -175,25 +196,32 @@ internal static partial class PrintTopN
             bool others = false;
             foreach (var outer in selected.GroupBy(r => level == 0 ? 0 : rows[r]!.Levels[level - 1]))
             {
-                var instances = outer.GroupBy(r => rows[r]!.Levels[level]).Select(g => (Number: g.Key, Rows: g.ToArray(), Value: value(g))).ToArray();
+                var instances = outer.GroupBy(r => rows[r]!.Levels[level]).Where(g => printed == null || g.Any(printed.Contains)).Select(g => (Number: g.Key, Rows: g.ToArray(), Value: value(g))).ToArray();
                 // An instance without a value comes last, and equal ones keep the ascending order of the group's field.
                 var filled = instances.OrderBy(g => g.Value == null);
                 var ordered = (top.Bottom ? filled.ThenBy(g => g.Value, Comparer) : filled.ThenByDescending(g => g.Value, Comparer))
                     .ThenBy(g => group.SortOrder == GroupSortOrder.Descending ? -g.Number : g.Number);
                 int rank = 0;
-                bool prints = !discarded.Contains(outer.First());
                 foreach (var instance in ordered)
                 {
                     rank++;
                     foreach (int row in instance.Rows) ranked.Rows[row][column] = rank;
-                    if (rank > top.Count && top.DiscardOthers) discarded.UnionWith(instance.Rows);
                 }
-                others |= prints && rank > top.Count;
+                others |= rank > top.Count;
             }
-            if (others && !top.DiscardOthers)
-                warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
+            // The groups inside those past N are the same for all of them.
+            if (others && !top.DiscardOthers && report.Groups.Skip(level + 1).Any(g => g.TopN != null))
+                rows = await SelectionProbe.GroupRowsAsync(report, WithoutFilters(report, rdl), ranked, parms, []).ConfigureAwait(false);
         }
-        return ranked;
+        PrintAllRecords.SetRanks(data, ranked);
+        if (printed == null) return ranked;
+        var result = data.Copy();
+        foreach (var rank in report.Groups.Select(g => ranked.Columns[RdlConverter.TopNRankField(g.Level)]).OfType<DataColumn>())
+        {
+            result.Columns.Add(rank.ColumnName, typeof(int));
+            foreach (DataRow row in result.Rows) row[rank.ColumnName] = ranked.Rows[PrintAllRecords.Index(row)][rank];
+        }
+        return result;
     }
 
     /// <summary>Whether something in the RDL has the filter of a ranked group.</summary>
@@ -293,6 +321,69 @@ internal static partial class PrintTopN
                 : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && double.IsFinite(number) ? number : null,
             _ => Convert.ToDecimal(cell, CultureInfo.InvariantCulture)
         };
+    }
+
+    /// <summary>Prints the groups past N as one. Its records keep the order of their groups, unless the report sorts the records.</summary>
+    internal static string Gather(ReportDefinition report, string rdl)
+    {
+        var groups = report.Groups.Select((g, i) => (Group: g, Index: i)).Where(g => Gathers(g.Group)).ToArray();
+        if (groups.Length == 0) return rdl;
+        var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = document.Root!.Name.Namespace;
+        foreach (var (group, index) in groups)
+        {
+            string rank = $"=Fields!{RdlConverter.TopNRankField(group.Level)}.Value";
+            // The converter gives a chart of this group its ranks.
+            var charted = document.Descendants(ns + "Chart").Descendants(ns + "Grouping").Where(g => Sorts(g).FirstOrDefault()?.Value == rank).ToHashSet();
+            foreach (var grouping in document.Descendants(ns + "Grouping").Where(g => (string?)g.Attribute("Name") == $"Group{index + 1}").Concat(charted).ToArray())
+            {
+                string old = PrintGroupNumbers.Key(grouping);
+                foreach (var sort in Sorts(grouping))
+                    sort.Value = sort.Value == rank ? Last(group, rank) : "=" + Key(group, sort.Value.TrimStart('='));
+                var keys = grouping.Element(ns + "GroupExpressions")!;
+                foreach (var key in keys.Elements(ns + "GroupExpression")) key.Value = "=" + Key(group, key.Value.TrimStart('='));
+                keys.AddFirst(new XElement(ns + "GroupExpression", $"=IIf({Own(group)}, 0, 1)"));
+                if (charted.Contains(grouping))
+                    foreach (var label in grouping.Parent!.Elements(ns + "Label")) label.Value = "=" + Named(group, Text(label.Value.TrimStart('=')));
+                else
+                    // The number of a group in a text counts its keys.
+                    foreach (var text in document.DescendantNodes().OfType<XText>().Where(t => t.Value.Contains("RunningValue(", StringComparison.Ordinal)))
+                        text.Value = text.Value.Replace(old, PrintGroupNumbers.Key(grouping), StringComparison.Ordinal);
+            }
+            // The name of a group on a number or a date prints in the format of its box.
+            string name = PrintFieldNames.Convert(report, () => PrintGroupNames.Caption(null, group))!, placed = "=" + PrintFieldNames.Convert(report, () => PrintGroupOrders.Caption(group));
+            foreach (var box in document.Descendants(ns + "Textbox").Where(b => b.Element(ns + "Value")?.Value == placed))
+                if (box.Element(ns + "Style")?.Element(ns + "Format")?.Value is { Length: > 0 } format && PrintGroupOrders.For(group) == null)
+                    box.Element(ns + "Value")!.Value = "=" + Named(group, $"Format({name}, {(format[0] == '=' ? format[1..] : $"\"{format.Replace("\"", "\"\"")}\"")})");
+        }
+        if (report.SortFields.Count == 0 && MainTable(document)?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").LastOrDefault()?.Element(ns + "Sorting") is { } inner)
+            inner.Add(groups.Select(g => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", $"=Fields!{RdlConverter.TopNRankField(g.Group.Level)}.Value"))));
+        return document.ToString(SaveOptions.DisableFormatting);
+
+        XElement[] Sorts(XElement grouping) => grouping.Parent!.Elements(ns + "Sorting").Elements(ns + "SortBy").Elements(ns + "SortExpression").ToArray();
+    }
+
+    /// <summary>A value as the name of a group.</summary>
+    internal static string Text(string value) => $"IIf(IsNothing({value}), \"\", CStr({value}))";
+
+    /// <summary>The report with a group of its own for each of those past N.</summary>
+    internal static string Ungathered(ReportDefinition report, string rdl)
+    {
+        var groups = report.Groups.Select((g, i) => (Group: g, Index: i)).Where(g => Gathers(g.Group)).ToArray();
+        if (groups.Length == 0) return rdl;
+        var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = document.Root!.Name.Namespace;
+        foreach (var (group, index) in groups)
+            foreach (var grouping in document.Descendants(ns + "Grouping").Where(g => (string?)g.Attribute("Name") == $"Group{index + 1}"))
+            {
+                string rank = $"=Fields!{RdlConverter.TopNRankField(group.Level)}.Value";
+                string[] around = ("=" + Key(group, "\0")).Split('\0');
+                grouping.Element(ns + "GroupExpressions")!.Elements(ns + "GroupExpression").First().Remove();
+                foreach (var key in grouping.Element(ns + "GroupExpressions")!.Elements().Concat(grouping.Parent!.Elements(ns + "Sorting").Descendants(ns + "SortExpression")))
+                    if (key.Value == Last(group, rank)) key.Value = rank;
+                    else if (key.Value.StartsWith(around[0], StringComparison.Ordinal)) key.Value = "=" + key.Value[around[0].Length..^around[1].Length];
+            }
+        return document.ToString(SaveOptions.DisableFormatting);
     }
 
     /// <summary>Leaves the groups past N out of a report without detail columns too. The converter writes the filter only for a table

@@ -37,6 +37,9 @@ internal sealed partial class PrintAllRecords
     // the record selection leaves out, and the value of each total for each of those groups.
     private sealed record Counted(PrintAllRecords Plan, DataTable Records, SelectionProbe.GroupRow?[] Groups, Dictionary<(int Total, int Group), object?> Values)
     {
+        // Every record with the ranks of its groups.
+        internal DataTable? Ranked { get; set; }
+
         internal int Group(DataRow row, int level) => level < 0 ? 0 : Groups.ElementAtOrDefault((int)row[Record])?.Levels[level] ?? 0;
 
         // The rows still have the groups after a top N, which the table leaves out.
@@ -64,6 +67,8 @@ internal sealed partial class PrintAllRecords
     private readonly List<string> printed = [];
     // Whether something needs the number of each record's group.
     private bool grouped;
+    // Whether a group selection can leave out records of a group that a summary ranks.
+    private bool ranks;
 
     /// <summary>Whether a cross-tab or a chart reads the dataset with every record.</summary>
     internal bool HasRegions { get; private set; }
@@ -73,7 +78,7 @@ internal sealed partial class PrintAllRecords
     private static string Printed(int level) => FormattableString.Invariant($"RptStudioPrintedGroup{level + 1}");
     private static string Number(int level) => FormattableString.Invariant($"RptStudioGroupNumber{level + 1}");
 
-    /// <summary>Finds what counts more records than those that print, and binds it to the values that <see cref="Bind"/> gives. Null when nothing does.</summary>
+    /// <summary>Finds what counts more records than those that print, and binds it to the values that <see cref="BindAsync"/> gives. Null when nothing does.</summary>
     /// <param name="rdl">The converted report.</param>
     /// <param name="source">The converted report that the records are prepared with. A fixed subreport prints only a part of it.</param>
     internal static async Task<(string Rdl, PrintAllRecords? Plan)> PlanAsync(ReportDefinition report, ReportLayout? layout, string rdl, string source)
@@ -85,7 +90,7 @@ internal sealed partial class PrintAllRecords
         // Whether the print can leave out records of a group at this level. The innermost group is left out as a whole.
         bool Partial(int level) => level < (selection ? last : ranked);
 
-        var plan = new PrintAllRecords(report, layout, source);
+        var plan = new PrintAllRecords(report, layout, source) { ranks = selection && report.Groups.Take(last).Any(g => g.TopN != null) };
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         if (document.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == DataSet)?.Element(ns + "Fields") is not { } fields) return (rdl, null);
@@ -159,7 +164,7 @@ internal sealed partial class PrintAllRecords
             string hidden = visibility.Element(ns + "Hidden")?.Value.Trim() ?? "";
             visibility.SetElementValue(ns + "Hidden", hidden.Length == 0 ? enter : $"{enter} OrElse ({(hidden[0] == '=' ? hidden[1..] : hidden)})");
         }
-        if (plan.totals.Count == 0 && !plan.HasRegions && plan.printed.Count == 0) return (rdl, null);
+        if (plan.totals.Count == 0 && !plan.HasRegions && plan.printed.Count == 0 && !plan.ranks) return (rdl, null);
         if (plan.HasRegions)
         {
             for (int level = 0; plan.grouped && level <= last; level++)
@@ -292,24 +297,42 @@ internal sealed partial class PrintAllRecords
         }
         // The number of a group in original order comes from its place among the records.
         var numbered = report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, source, data, parameters).ConfigureAwait(false);
+        records.ExtendedProperties[Key] = await NumberAsync(records, numbered, parameters).ConfigureAwait(false);
+        return records;
+    }
+
+    private async Task<Counted> NumberAsync(DataTable records, DataTable numbered, IDictionary? parameters)
+    {
         var values = new Dictionary<(int, int), object?>();
-        SelectionProbe.GroupRow?[] numbers;
         Counting.Value = values;
         try
         {
-            numbers = await SelectionProbe.GroupRowsAsync(report, PrintTopN.WithoutFilters(report, source), numbered, parameters, [],
+            var numbers = await SelectionProbe.GroupRowsAsync(report, PrintTopN.WithoutFilters(report, source), numbered, parameters, [],
                 totals: totals.Select((t, i) => (t.Level, (Func<string, string>)(group => FormattableString.Invariant($"{RdlType}.{nameof(Count)}({i}, {group}, {t.Expression})")))).ToArray()).ConfigureAwait(false);
+            return new(this, records, numbers, values);
         }
         finally { Counting.Value = null; }
-        records.ExtendedProperties[Key] = new Counted(this, records, numbers, values);
-        return records;
+    }
+
+    /// <summary>The records from before a group selection, for some of them.</summary>
+    internal static DataTable Everyone(DataTable rows) => rows.ExtendedProperties[Key] is Counted counted ? counted.Records : rows;
+
+    /// <summary>The place of a record among all.</summary>
+    internal static int Index(DataRow row) => (int)row[Record];
+
+    internal static void SetRanks(DataTable rows, DataTable ranked)
+    {
+        if (rows.ExtendedProperties[Key] is Counted counted) counted.Ranked = ranked;
     }
 
     /// <summary>Gives the records that are left the totals around them, and warns for what counts too little when a top N leaves
     /// records out.</summary>
-    internal DataTable Bind(DataTable rows, List<string>? warnings)
+    internal async Task<DataTable> BindAsync(DataTable rows, IDictionary? parameters, List<string>? warnings)
     {
         if (rows.ExtendedProperties[Key] is not Counted counted) return rows;
+        // The groups past a top N are one group, with the records of all of them.
+        if (counted is { Groups.Length: > 0, Ranked: { } ranked } && report.Groups.Any(PrintTopN.Gathers))
+            rows.ExtendedProperties[Key] = counted = await NumberAsync(counted.Records, ranked, parameters).ConfigureAwait(false);
         if (printed.Count > 0 && rows.Rows.Cast<DataRow>().Any(row => !counted.Prints(row))) warnings?.AddRange(printed.Except(warnings));
         if (totals.Count == 0) return rows;
         var bound = rows.Copy();

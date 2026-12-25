@@ -221,9 +221,9 @@ public sealed class TopNPrintTests
     public async Task ASubreportThatDoesNotPrintGivesNoWarning()
     {
         byte[] child = ReportDocument.Open(Report(false)).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
-        byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, others: "Others")));
-        await Lines(report, LinkedRows([100, 15]), "Group 1 ({ledger.region}) prints each group after the top 1 by itself: RptStudio cannot gather them as \"Others\".");
-        await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 15]));
+        byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, caption: "Sum of elsewhere")));
+        await Lines(report, LinkedRows([100, 5]), "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
+        await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 5]));
     }
 
     // The child of the record that the report leaves out has a record of 0.
@@ -307,14 +307,6 @@ public sealed class TopNPrintTests
         Assert.Equal(all.Length, (await Lines(Rank(Report(false), 2, shareOf: 0, caption: "Percentage of Sum of ledger.amount"), null, Problem)).Length);
         // The sort does not match the summary that it points at.
         Assert.Equal(all, await Lines(Rank(Report(false), 2, caption: "Median of elsewhere"), null, Problem));
-    }
-
-    [Fact]
-    public async Task TheOtherGroupsAsOneGroupIsNotPossibleYetAndSaysSo()
-    {
-        Assert.Equal(["Center", "70.00", "North", "70.00", "East", "40.00", "West", "30.00", "South", "10.00"], await Lines(Rank(Report(false), 2, others: "The rest"), null,
-            "Group 1 ({ledger.region}) prints each group after the top 2 by itself: RptStudio cannot gather them as \"The rest\"."));
-        Assert.Equal(10, (await Lines(Rank(Report(false), 5, others: "The rest"))).Length);
     }
 
     [Fact]

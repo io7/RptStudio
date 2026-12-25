@@ -106,6 +106,13 @@ public sealed class GroupTotalsPrintTests
     public async Task APercentageIsOfAllRecords(string group, string whole, string expected) =>
         Assert.Equal(expected, await Text(Selected(ReportDocument.Open(Summaries()).InsertGroupSummary(new(group, Amount, "Sum", PercentageOf: whole)))));
 
+    // North is the first with 75, also when only 15 of it prints. South has 53, and 50 of that prints.
+    [Theory]
+    [InlineData(1, "North 1 10.00 2 25.00 75.00")]
+    [InlineData(0, "North 1 10.00 2 25.00 75.00 South 4 50.00 53.00 West 6 7.00 7.00")]
+    public async Task ATopNRanksAGroupByTheTotalThatItPrints(int count, string expected) =>
+        Assert.Equal(expected + " 135.00", await Text(Rank(Selected(Summaries("Sum"), "Not ({ledger.id} In [3, 5])"), count)));
+
     // Crystal adds to a running total while it prints, so it has only the groups that print.
     [Fact]
     public async Task ARunningTotalHasTheRecordsThatPrint()
