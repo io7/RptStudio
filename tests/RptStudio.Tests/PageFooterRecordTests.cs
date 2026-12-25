@@ -328,12 +328,24 @@ public sealed class PageFooterRecordTests
 
     // The converter can put the footer in the table of the groups.
     [Theory]
-    [InlineData("Sum({customer.credit_limit}, {customer.tier}) > 100000")]
-    [InlineData("Sum({customer.credit_limit}) > 100000")]
+    [InlineData("Sum({customer.credit_limit}, {customer.tier}) < 400")]
+    [InlineData("Sum({customer.credit_limit}) < 400")]
     public async Task ARuleWithATotalKeepsTheFooterOfItsPage(string hidden)
     {
         byte[] report = Format(Report("field", 1), "FootAmount", new PropertyEdit("Suppress", Formula: hidden, Syntax: "Crystal"), new PropertyEdit("DecimalPlaces", Formula: "2", Syntax: "Crystal"));
-        Assert.Equal(["40.00", "90.00"], await Amounts(Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40"), 9));
+        report = Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+        Assert.Equal(["40.00", "90.00"], await Amounts(report, 9));
+        Assert.Equal(["40.00", "90.00"], await Amounts(TopNPrintTests.Select(report, "Group selection", "Sum({customer.credit_limit}, {customer.tier}) > 0"), 9));
+    }
+
+    // The tiers have 150 and 300. The total counts both, also when only the second prints, with a break after 70.
+    [Theory]
+    [InlineData(0, 40)]
+    [InlineData(200, 70)]
+    public async Task EveryFooterHasTheTotalOfTheReportBesideAGroupSelection(int least, int after)
+    {
+        byte[] report = Break(WithFormula(Report("label", 1), "Number", "Sum({customer.credit_limit})"), "Details", "NewPageAfter", $"{{customer.credit_limit}} = {after}");
+        Assert.Equal(["450.00", "450.00"], await Amounts(TopNPrintTests.Select(report, "Group selection", $"Sum({{customer.credit_limit}}, {{customer.tier}}) > {least}"), 9));
     }
 
     [Fact]
