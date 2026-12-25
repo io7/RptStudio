@@ -227,14 +227,26 @@ public sealed class TimeValueTests
     [InlineData("(Maximum({@At})) & \" \" & ({?Hour})", "11:59:59PM 12:00:00PM")]
     [InlineData("ToText(Maximum({@At}) - 60) & Count({Shift.Key})", "11:58:59PM5")]
     [InlineData("ToText(Maximum({@At}), \"HH:mm\")", "23:59")]
-    [InlineData("WhilePrintingRecords; \"to \" & Maximum({@At})", "to 11:59:59PM")]
-    public async Task TheTextOfATimeHasNoDate(string formula, string printed)
+    [InlineData("\"to \" & Maximum({@Day})", "to 3/24/2026")]
+    [InlineData("ToText(Minimum({@Day}) + 30) & Count({Shift.Key})", "3/31/20265")]
+    [InlineData("CStr(Maximum({@Moment}))", "3/28/2026 11:05:09PM")]
+    [InlineData("ToText(Maximum({@Moment}), \"yyyy-MM-dd\")", "2026-03-28")]
+    [InlineData("ToText(((Maximum({@Moment})) - (Minimum({@Moment}))) * 24, 0)", "23")]
+    [InlineData("ToText(Maximum({@Moment}) - (Minimum({@Moment}) + 0.5), 4)", "0.4583")]
+    [InlineData("ToText(Maximum({@At}) - 0.5)", "11:59:59PM")]
+    [InlineData("ToText(60 + (Minimum({@At})))", "12:01:00AM")]
+    [InlineData("ToText(1 + Maximum({@Day}))", "3/25/2026")]
+    public async Task TheTextOfATimeHasNoDateAndThatOfADateNoTime(string formula, string printed)
     {
         foreach (string culture in new[] { "en-US", "nb-NO" })
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
-            var doc = Place(Script(Shifts(), "Shown", "String", $"\"[\" & ({formula}) & \"]\"".Replace("[\" & (WhilePrintingRecords;", "[\" & (", StringComparison.Ordinal)), "Report footer", "Shown", "@Shown", "Formula", 0);
-            Assert.Contains($"[{printed}]", (await Print(doc, Input(ShiftRows()))).Text);
+            foreach (string moment in new[] { "", "WhilePrintingRecords; " })
+            {
+                var doc = Script(Script(Shifts(), "Day", "Date", "Date(2026, 3, 1 + {Shift.Hour})"), "Moment", "DateTime", "DateTime(2026, 3, 28, {Shift.Hour}, 5, 9)");
+                doc = Place(Script(doc, "Shown", "String", $"{moment}\"[\" & ({formula}) & \"]\""), "Report footer", "Shown", "@Shown", "Formula", 0);
+                Assert.Contains($"[{printed}]", (await Print(doc, Input(ShiftRows()))).Text);
+            }
         }
     }
 
@@ -281,6 +293,18 @@ public sealed class TimeValueTests
         Assert.Contains("whole", (await Print(Place(doc, "Report footer", "Span", "@Span", "Formula", 0), Input(ShiftRows()))).Text);
     }
 
+    // Nothing else in these reports asks for another engine.
+    [Theory]
+    [InlineData("Number", "Maximum({@At}) - Minimum({@At})", "86,399.00")]
+    [InlineData("Time", "Maximum({@At}) - 60", "11:58:59PM")]
+    [InlineData("String", "ToText(Maximum({@At}))", "11:59:59PM")]
+    public async Task ASingleFormulaCalculatesWithTheTimes(string type, string formula, string printed)
+    {
+        var doc = Clocks();
+        doc = Script(Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").Id)), "Only", type, formula.Replace("{@At}", Column, StringComparison.Ordinal));
+        Assert.Equal(printed, (await Print(Place(doc, "Report footer", "Only", "@Only", "Formula", 0), Input(ClockRows()))).Text.Trim());
+    }
+
     // The text that a time prints as does not depend on the date that it has inside the report engine.
     [Fact]
     public async Task ATimePrintsAlone()
@@ -305,6 +329,33 @@ public sealed class TimeValueTests
         var input = Input(ShiftRows(), new { Hour = "12:00:00", Several = new[] { "08:00:00", "23:59:59" }, Between = new { lower = "08:00:00", upper = "17:30:00" } });
         Assert.Equal(shown, await Keys(Hide(doc, condition), input));
         Assert.Equal(selected, await Keys(Select(doc, condition), input));
+    }
+
+    // A date and time has no bound without a date.
+    [Fact]
+    public async Task ARangeOfDatesDoesNotTakeATimeAlone()
+    {
+        var doc = Parameter(Shifts(), new() { Name = "Window", Type = "DateTime", ValueKind = "Range" });
+        doc = Select(Script(doc, "Moment", "DateTime", "DateTime(2026, 3, 28, {Shift.Hour}, 0, 0)"), "{@Moment} In {?Window}");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, Input(ShiftRows(), new { Hour = "12:00:00", Window = new { lower = "08:00:00", upper = "17:00:00" } })));
+        Assert.Contains("Window", error.Message);
+        Assert.Equal("K0 K2", await Keys(doc, Input(ShiftRows(), new { Hour = "12:00:00", Window = new { lower = "2026-03-28T09:00:00", upper = "2026-03-28T17:30:00" } })));
+    }
+
+    [Theory]
+    [InlineData("12:00:00", "1899-12-30T12:00:00")]
+    [InlineData("2026-03-28T12:00:00", "2026-03-28T12:00:00")]
+    public void AnAnswerWithATimeAloneIsNotOfToday(string text, string value) =>
+        Assert.Equal(DateTime.Parse(value, CultureInfo.InvariantCulture), ParameterAnswer.Read("DateTime", text));
+
+    // The data can hold the value of a formula itself, for some records.
+    [Fact]
+    public async Task ATimeThatTheDataGivesForAFormulaHasTheDateOfTheOthers()
+    {
+        var rows = ShiftRows([new(8, 0, 0), new(17, 0, 0)]);
+        rows[0]["@At"] = "08:00:00";
+        var doc = Script(Shifts(), "Last", "String", "\"last \" + ToText(Hour(Maximum({@At})), 0)");
+        Assert.Contains("last 17", (await Print(Place(doc, "Report footer", "Last", "@Last", "Formula", 0), Input(rows))).Text);
     }
 
     private static ReportDocument Script(ReportDocument doc, string name, string type, string text, int _)
@@ -333,6 +384,12 @@ public sealed class TimeValueTests
         Assert.Contains("5:00PM", text);
         Assert.Contains("12:00AM", text);
         Assert.DoesNotContain("1899", text);
+        // An order formula puts another group in the place of the first.
+        var ordered = GroupedByHour();
+        ordered = Open(ordered.SetGroupOrder(new("", ordered.Layout.Groups[0].Id, "Formula", new() { Formula = "crDescendingOrder" })));
+        string descending = (await Print(ordered, Input(ShiftRows()))).Text;
+        Assert.DoesNotContain("1899", descending);
+        Assert.True(descending.IndexOf("11:00PM", StringComparison.Ordinal) < descending.IndexOf("8:00AM", StringComparison.Ordinal), descending);
         Assert.DoesNotContain(DateTime.Today.Year.ToString(CultureInfo.InvariantCulture), text);
     }
 
@@ -355,6 +412,79 @@ public sealed class TimeValueTests
             return ContentsCodec.Encode(own.Payload, envelope);
         }));
     }
+
+    // The formula engine decides a group selection. It gets the formula as the author wrote it.
+    [Fact]
+    public async Task AGroupSelectionReadsAFormulaWithTheTextOfATime()
+    {
+        var doc = Script(Clocks(), "Label", "String", "\"at \" & {customer.since_date}");
+        doc = Open(doc.InsertGroup(new("", "customer.customer_id", "Ascending", null)));
+        doc = Place(doc, "Details", "LabelField", "@Label", "Formula", 0);
+        doc = Select(doc, "Maximum({@Label}, {customer.customer_id}) < \"at 6\" And Count({@Label}, {customer.customer_id}) > 0", "Group selection");
+        var (text, warnings) = await Print(doc, Input(ClockRows()));
+        Assert.Empty(warnings);
+        Assert.Contains("at 5:30:00PM K0", text);
+        Assert.DoesNotContain("K3", text);
+    }
+
+    // The conditions of a section with the clock of the print, and a record without a time.
+    private static ReportDocument Days()
+    {
+        var doc = Script(Shifts(), "Day", "Date", "Date(2026, 3, 1 + {Shift.Hour})");
+        return Script(doc, "Overdue", "Boolean", "WhilePrintingRecords; {@Day} < PrintDate");
+    }
+
+    private static object OnTheTenth() => new { rows = ShiftRows(Times.Append(null)), parameters = new { Hour = "12:00:00" }, reportDate = "2026-03-10", reportTime = "18:00:00" };
+
+    [Theory]
+    [InlineData("{@Overdue}")]
+    [InlineData("{@Overdue} Or False")]
+    [InlineData("{@Day} < PrintDate")]
+    [InlineData("{@Day} < CurrentDate And RecordNumber > 0")]
+    [InlineData("{@Day} < Today And Maximum({@Day}) > PrintDate")]
+    [InlineData("Maximum({@Day}) > PrintDate And {@Day} + 3 < Date(2026, 3, 13)")]
+    public async Task ASectionWithTheClockOfThePrintShowsARecordWithoutADate(string condition) =>
+        Assert.Equal("K0 K2 K4 K5", await Keys(Hide(Days(), condition), OnTheTenth()));
+
+    [Fact]
+    public async Task ASubreportWithTheClockOfThePrintShowsARecordWithoutADate()
+    {
+        var rows = ShiftRows(Times.Append(null));
+        string shown = await KeysInSubreport(Hide(Days(), "{@Day} < CurrentDate - 10 And {?Hour} = Time(12, 0, 0)"), rows);
+        Assert.Equal("K4 K5", shown); // the print day is 29 March
+    }
+
+    [Fact]
+    public async Task AGroupHeaderWithTheClockOfThePrintShowsAGroupWithoutADate()
+    {
+        var doc = Open(Days().InsertGroup(new("", "Shift.Key", "Ascending", null)));
+        doc = Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").Id));
+        int header = Section(doc, "Group header 0");
+        doc = Place(doc, "Group header 0", "Own", "Shift.Key", null, 9000);
+        doc = Open(doc.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", Formula: "Maximum({@Day}, {Shift.Key}) < CurrentDate", Syntax: "Crystal")])));
+        Assert.Equal("K0 K2 K4 K5", await Keys(doc, OnTheTenth()));
+    }
+
+    // The records that the read pass counts are those that the subreport selects: of the print day, not of today.
+    [Fact]
+    public async Task AReadTimeFormulaSeesTheRecordsOfThePrintDay()
+    {
+        var doc = Script(Shifts(), "Day", "Date", "Date(2026, 3, 29 - {Shift.Hour})");
+        doc = Script(doc, "ReadKey", "String", "WhileReadingRecords; \"R\" + Mid({Shift.Key}, 2)");
+        doc = Place(Select(doc, "{@Day} = CurrentDate And {?Hour} = Time(12, 0, 0)"), "Details", "ReadField", "@ReadKey", "Formula", 0);
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 3000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+        var (text, _) = await Print(main, new { rows = new[] { new Dictionary<string, object> { ["Main.Id"] = 1 } }, subreports = new { Lines = ShiftRows() },
+            subreportParameters = new { Lines = new { Hour = "12:00:00" } }, reportDate = "2026-03-29", reportTime = "12:00:00" });
+        Assert.Equal("R1 K1", text.Trim());
+    }
+
+    [Theory]
+    [InlineData("Today.Units > 1 And CurrentDate = {Today.Day} And today() > PrintDate", "Today.Units > 1 And Date(2026, 3, 29) = {Today.Day} And Date(2026, 3, 29) > Date(2026, 3, 29)")]
+    [InlineData("\"PrintTime\" & PrintTime // PrintTime", "\"PrintTime\" & Time(14, 30, 5) // PrintTime")]
+    [InlineData("CurrentDateTime > {A.PrintDate}", "DateTime(2026, 3, 29, 14, 30, 5) > {A.PrintDate}")]
+    public void TheClockOfThePrintIsWrittenOnlyWhereItIsRead(string formula, string written) =>
+        Assert.Equal(written, PrintTimeFunctions.WithClock(formula, new(new DateOnly(2026, 3, 29), new TimeOnly(14, 30, 5), default)));
 
     // Two reports: the main report gives its own time to the parameter of the subreport.
     [Fact]

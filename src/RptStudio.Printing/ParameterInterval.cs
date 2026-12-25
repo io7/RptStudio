@@ -20,6 +20,8 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
     // The model has one type for a time and for a date and time. Only a time has a bound without a date.
     private static bool IsTime(ParameterField field, string bound) => field.DataType == "DateTime" && !field.DateOnly && bound.Length == 8 && bound[2] == ':';
 
+    internal bool HasTime(ParameterField field) => Lower != null && IsTime(field, Lower) || Upper != null && IsTime(field, Upper);
+
     internal string KindOf(ParameterField field) => (Lower ?? Upper) is { } bound && IsTime(field, bound) ? "Time" : Kind(field);
 
     internal static ParameterInterval FromNative(ParameterField field, XElement value, bool caseInsensitive)

@@ -52,6 +52,11 @@ internal static partial class ReportEngineFormulas
         }
     }
 
+    /// <summary>The text of a formula for the formula engine. It does not know every function that <see cref="Write"/> can put in one.</summary>
+    internal static string Authored(FormulaField field, ReportLayout? layout) =>
+        layout?.Formulas.GetValueOrDefault(field.Name) is { } own && own.Text != field.FormulaText && own.Basic == (field.Syntax == FormulaSyntax.Basic) &&
+        field.FormulaText == (own.Basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs)) ? own.Text : field.FormulaText;
+
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
     {
@@ -93,6 +98,47 @@ internal static partial class ReportEngineFormulas
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()]""", RegexOptions.CultureInvariant)]
     private static partial Regex Bracket();
 
+    // A node starts after its own opening brackets and ends before its closing ones. Take in those that the part lacks.
+    private static (int Start, int End) Balanced(string formula, int start, int end)
+    {
+        int open = 0;
+        foreach (var bracket in Bracket().Matches(formula[start..end]).Where(m => m.Value is "(" or ")"))
+            if (bracket.Value == "(") open++;
+            else if (open > 0) open--;
+            else start = formula.LastIndexOf('(', start - 1);
+        for (; open > 0; open--) end = formula.IndexOf(')', end) + 1;
+        return (start, end);
+    }
+
+    /// <summary>A condition that a null does not meet. The report engine takes a null as less than any value.</summary>
+    internal static string WithoutNulls(string condition)
+    {
+        var tree = Parse(condition, out _);
+        if (tree.Root == null || tree.HasErrors()) return condition;
+        var reads = new List<string>();
+        bool asks = false;
+        Visit(tree.Root);
+        return asks || reads.Count == 0 ? condition : $"If {string.Join(" Or ", reads.Distinct().Select(read => $"IsNull({read})"))} Then False Else ({condition})";
+
+        void Visit(ParseTreeNode node)
+        {
+            if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule)
+            {
+                string name = node.ChildNodes[0].FindTokenAndGetText()?.ToLowerInvariant() ?? "";
+                // The author has a rule for a null, or the value is that of another record.
+                asks |= name is "isnull" or "hasvalue" or "previous" or "next" or "previousisnull" or "nextisnull";
+                if (name is "minimum" or "maximum" or "sum" or "average")
+                {
+                    reads.Add(condition[node.Span.Location.Position..Balanced(condition, node.Span.Location.Position, node.Span.EndPosition).End]);
+                    return;
+                }
+            }
+            else if (node.Term.Name == CrystalFormulaGrammar.FieldRefTerm && node.Token!.Text is var field && !field.StartsWith("{?", StringComparison.Ordinal) && !field.StartsWith("{#", StringComparison.Ordinal))
+                reads.Add(field);
+            foreach (var child in node.ChildNodes) Visit(child);
+        }
+    }
+
     internal static string Write(string formula, FormulaInputs? inputs)
     {
         formula = PrintTimeFunctions.WithDates(formula);
@@ -126,7 +172,7 @@ internal static partial class ReportEngineFormulas
                 else if (op == "*" && percents.Contains(children[1].Span.Location.Position))
                 {
                     // Outer brackets open before inner ones and close after them.
-                    int start = Opening(children[0].Span.Location.Position, children[1].Span.Location.Position), end = children[2].Span.EndPosition;
+                    int start = Balanced(children[0].Span.Location.Position, children[1].Span.Location.Position).Start, end = children[2].Span.EndPosition;
                     before[start] = before.GetValueOrDefault(start) + "(100 * (";
                     replaced[children[1].Span.Location.Position] = (children[1].Span.Length, ") / (");
                     foreach (var child in children) Visit(child);
@@ -135,7 +181,8 @@ internal static partial class ReportEngineFormulas
                 }
                 else if (ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } written)
                 {
-                    int start = Opening(children[0].Span.Location.Position, children[1].Span.Location.Position), end = children[2].Span.EndPosition;
+                    int sign = children[1].Span.Location.Position, start = Balanced(children[0].Span.Location.Position, sign).Start,
+                        end = Balanced(children[1].Span.EndPosition, children[2].Span.EndPosition).End;
                     before[start] = before.GetValueOrDefault(start) + written.Open;
                     replaced[children[1].Span.Location.Position] = (children[1].Span.Length, written.Between);
                     foreach (var child in children) Visit(child);
@@ -145,17 +192,17 @@ internal static partial class ReportEngineFormulas
             }
             else if (node.Term.Name == CrystalFormulaGrammar.SelectExprRule && children.Count >= 2)
                 Compare([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1)).SelectMany(Values)]);
-            var times = ReportEngineTimes.Texts(node, inputs);
-            foreach (var time in times)
+            var ends = new List<int>();
+            foreach (var (value, function) in ReportEngineTimes.Texts(node, inputs))
             {
                 // The text of a side starts after the sign or the opening bracket of the call, and on the left where its own brackets open.
-                int start = time.Span.Location.Position;
-                start = time == children[0] ? Opening(start, children[1].Span.Location.Position)
+                int start = value == children[0] ? Balanced(value.Span.Location.Position, children[1].Span.Location.Position).Start
                     : children.Count == 3 ? children[1].Span.EndPosition : formula.IndexOf('(', children[0].Span.EndPosition) + 1;
-                before[start] = before.GetValueOrDefault(start) + "TimeText(";
+                before[start] = before.GetValueOrDefault(start) + function + "(";
+                ends.Add(Balanced(start, value.Span.EndPosition).End);
             }
             foreach (var child in children) Visit(child);
-            foreach (var time in times) after[time.Span.EndPosition] = after.GetValueOrDefault(time.Span.EndPosition) + ")";
+            foreach (int end in ends) after[end] = after.GetValueOrDefault(end) + ")";
         }
 
         static IEnumerable<ParseTreeNode> Values(ParseTreeNode node) =>
@@ -179,16 +226,7 @@ internal static partial class ReportEngineFormulas
             }
         }
 
-        // A node starts after its own opening brackets. Go back to those that close before the operator.
-        int Opening(int start, int sign)
-        {
-            int open = 0;
-            foreach (var bracket in Bracket().Matches(formula[start..sign]).Where(m => m.Value is "(" or ")"))
-                if (bracket.Value == "(") open++;
-                else if (open > 0) open--;
-                else start = formula.LastIndexOf('(', start - 1);
-            return start;
-        }
+        (int Start, int End) Balanced(int start, int end) => ReportEngineFormulas.Balanced(formula, start, end);
 
         static bool IsLiteral(ParseTreeNode node) => Unwrap(node).Token?.Terminal.Name is CrystalFormulaGrammar.StringDqTerm or CrystalFormulaGrammar.StringSqTerm;
 

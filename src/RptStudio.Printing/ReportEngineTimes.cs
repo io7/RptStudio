@@ -14,13 +14,18 @@ internal static class ReportEngineTimes
         (formula.AsSpan().ContainsAny('+', '-', '&') || formula.Contains("ToText", StringComparison.OrdinalIgnoreCase) || formula.Contains("CStr", StringComparison.OrdinalIgnoreCase)) &&
         (inputs.Types.Values.Any(kind => kind is Date or Time or DateTime) || formula.Contains("time", StringComparison.OrdinalIgnoreCase) || formula.Contains("date", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The parts of this step that become a text without a format and are a time. The report engine would write a date before each.</summary>
-    internal static ParseTreeNode[] Texts(ParseTreeNode node, FormulaInputs inputs) => (node.Term.Name, node.ChildNodes) switch
+    /// <summary>The dates and times in this step that become a text without a format, each with the function that writes it as Crystal does.
+    /// The report engine would write a date before a time and midnight after a date.</summary>
+    internal static (ParseTreeNode Value, string Function)[] Texts(ParseTreeNode node, FormulaInputs inputs)
     {
-        (CrystalFormulaGrammar.ExprRule, [var left, var sign, var right]) when sign.FindTokenAndGetText() == "&" => [.. new[] { left, right }.Where(side => Kind(side, inputs) == Time)],
-        (CrystalFormulaGrammar.FuncCallRule, [var name, { ChildNodes: [var only] }]) when name.FindTokenAndGetText()?.ToLowerInvariant() is "totext" or "cstr" && Kind(only, inputs) == Time => [only],
-        _ => []
-    };
+        ParseTreeNode[] values = (node.Term.Name, node.ChildNodes) switch
+        {
+            (CrystalFormulaGrammar.ExprRule, [var left, var sign, var right]) when sign.FindTokenAndGetText() == "&" => [left, right],
+            (CrystalFormulaGrammar.FuncCallRule, [var name, { ChildNodes: [var only] }]) when name.FindTokenAndGetText()?.ToLowerInvariant() is "totext" or "cstr" => [only],
+            _ => []
+        };
+        return [.. values.Select(value => (value, Kind(value, inputs) switch { Date => "DateText", Time => "TimeText", DateTime => "DateTimeText", _ => "" })).Where(text => text.Item2 != "")];
+    }
 
     /// <summary>What to write before, between and after the two sides of a sum or a difference. Null when neither is a date or a time.</summary>
     internal static (string Open, string Between, string Close)? Calculation(ParseTreeNode left, string sign, ParseTreeNode right, FormulaInputs inputs)
@@ -32,12 +37,20 @@ internal static class ReportEngineTimes
             return from == Time ? ("(-DateDiff(\"s\", (", "), (", ")))")
                 : from == Date && other == Date ? ("(-DateDiff(\"d\", (", "), (", ")))")
                 : ("(-DateDiff(\"s\", (", "), (", ")) / 86400)");
+        if (from == Number && sign == "+") return other switch
+        {
+            Time => ("TimeValue(DateAdd(\"s\", Fix(", "), (", ")))"),
+            Date => ("DateAdd(\"d\", Fix(", "), (", "))"),
+            DateTime => ("DateAdd(\"s\", Round(86400 * (", ")), (", "))"),
+            _ => null
+        };
         if (other != Number) return null;
+        // Both engines leave out a part of a second, and of a day in a date.
         return from switch
         {
-            Time => ("TimeValue(DateAddSeconds((", $"), {sign}(", ")))"),
+            Time => ("TimeValue(DateAddSeconds((", $"), {sign}Fix(", ")))"),
             Date => ("DateAddDays((", $"), {sign}Fix(", "))"),
-            DateTime => ("DateAddSeconds((", $"), {sign}86400 * (", "))"),
+            DateTime => ("DateAddSeconds((", $"), {sign}Round(86400 * (", ")))"),
             _ => null
         };
     }
@@ -76,7 +89,7 @@ internal static class ReportEngineTimes
                 if (sign is "*" or "/") return Number;
                 if (sign is not ("+" or "-")) return 0;
                 int left = Kind(parts[0], inputs), right = Kind(parts[2], inputs);
-                return right == Number ? left : sign == "-" && left is Date or Time or DateTime && right is Date or Time or DateTime ? Number : 0;
+                return right == Number ? left : sign == "+" && left == Number ? right : sign == "-" && left is Date or Time or DateTime && right is Date or Time or DateTime ? Number : 0;
             default: return 0;
         }
     }

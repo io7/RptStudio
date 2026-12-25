@@ -145,11 +145,11 @@ internal static partial class PrintGroupOrders
         };
     }
 
-    internal static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => new()
+    internal static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => PrintGroupNames.Replacing(group, new()
     {
         Level = group.Level, TableName = table, FieldName = field, SortOrder = order, Condition = condition ?? group.Condition,
         RepeatGroupHeader = group.RepeatGroupHeader, KeepTogether = group.KeepTogether, TopN = group.TopN
-    };
+    });
 
     internal sealed record Pending(ReportDefinition Report, ReportLayout Layout, IReadOnlyCollection<DataTable> Tables, int Index, GroupDefinition Original, string Name, string Rank, string? Value, int Count, bool Discard, bool Separate, string? Problem = null);
 

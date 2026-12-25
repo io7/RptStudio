@@ -79,6 +79,13 @@ internal static class PrintGroupNames
                 TimeFormulas.AddOrUpdate(group, group);
     }
 
+    /// <summary>A group that takes the place of another one on the same field has values of the same type.</summary>
+    internal static GroupDefinition Replacing(GroupDefinition group, GroupDefinition replacement)
+    {
+        if (replacement.FieldName == group.FieldName && TimeFormulas.TryGetValue(group, out _)) TimeFormulas.AddOrUpdate(replacement, replacement);
+        return replacement;
+    }
+
     private static bool TimeOnly(ReportDefinition report, GroupDefinition group) => TimeFormulas.TryGetValue(group, out _) || report.Fields.OfType<DatabaseField>().Any(f =>
         f.TimeOnly && f.ColumnName.Equals(group.FieldName, StringComparison.OrdinalIgnoreCase) &&
         f.TableName.Equals(group.TableName, StringComparison.OrdinalIgnoreCase));

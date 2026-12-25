@@ -167,6 +167,8 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page footer", "Basic", "Formula = If {Ledger.Status} = \"X\" Then PageNumber > 1 Else False", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
+    [InlineData("Page footer", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page header", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
     public async Task UnresolvedConditionalPageSectionSuppressionEmitsOneExplicitWarning(
         string band, string syntax, string formula, bool defaultNulls)
     {
@@ -182,6 +184,16 @@ public sealed class PageSectionVisibilityTests
         string warning = Assert.Single(warnings);
         Assert.StartsWith(band, warning, StringComparison.Ordinal);
         Assert.Contains("suppress condition", warning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("18:00:00", false)]
+    [InlineData("16:00:00", true)]
+    public async Task APageBandWithoutRecordsFollowsThePrintTime(string time, bool visible)
+    {
+        byte[] report = InventedReport(pageFooterSuppress: "PrintTime > Time(17, 0, 0) And PageNumber = 1");
+        var (shown, _) = await PrintVisibility(report, JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>(), reportDate = "2026-03-29", reportTime = time }), "FOOTER_MARK");
+        Assert.Equal([visible], shown);
     }
 
     // The report engine knows the page, and the print writes its own date in the condition.
@@ -329,8 +341,8 @@ public sealed class PageSectionVisibilityTests
     [InlineData("Page header", "Basic", "Formula = PageNumber = 1", false)]
     [InlineData("Page footer", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
     [InlineData("Page header", "Crystal", "{Ledger.Status} = \"X\" And PageNumber > 1", true)]
-    [InlineData("Page footer", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
-    [InlineData("Page header", "Crystal", "PrintDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page footer", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
+    [InlineData("Page header", "Crystal", "ModificationDate > Date(2000,1,1) And PageNumber > 1", false)]
     public async Task EmptyDatasetUnresolvedPageSectionSuppressionEmitsOneExplicitWarning(
         string band, string syntax, string formula, bool defaultNulls)
     {

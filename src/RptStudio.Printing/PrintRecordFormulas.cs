@@ -243,6 +243,9 @@ internal static class PrintRecordFormulas
                     JsonValueKind.Number when value.TryGetDecimal(out var number) =>
                         names.Compared.Contains(field[1..]) && number == decimal.Truncate(number) ? decimal.Truncate(number) : number,
                     JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+                    // The data can give the value of a formula itself, and that of a time has no date or another one.
+                    JsonValueKind.String when layout.Formulas.GetValueOrDefault(field.TrimStart('@'))?.ResultKind == TimeValues.Kind && row.Table.Columns[columns[field]]!.DataType == typeof(DateTime) &&
+                        TimeValues.TryRead(value, out var time) => TimeValues.OnDay(time),
                     JsonValueKind.String => value.GetString()!,
                     // The text of a time has no date, and a column of dates would read it as a time of today.
                     JsonValueKind.Object when value.TryGetProperty("iso", out var iso) => row.Table.Columns[columns[field]]!.DataType == typeof(DateTime) &&

@@ -121,6 +121,13 @@ internal static class PrintParameters
                 var v = property.Value;
                 var prompt = prompts?.GetValueOrDefault(field.Name);
                 prompt?.CheckAnswer(v);
+                ParameterInterval Range(JsonElement item)
+                {
+                    var range = ParameterInterval.FromJson(field, item, report.CaseInsensitiveStrings);
+                    // The model does not tell a date and time from a time, but the prompt does.
+                    if ((prompt == null || ReportScripts.ResultKind(prompt.NativeType) != TimeValues.Kind) && range.HasTime(field)) throw new ArgumentException($"Invalid DateTime bound in '{field.Name}': supply a date and a time.");
+                    return range;
+                }
                 if (prompt is { Multiple: true })
                 {
                     if (v.ValueKind == JsonValueKind.Null)
@@ -140,7 +147,7 @@ internal static class PrintParameters
                     }
                     if (items.Length is 0 or > 128) throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
                     ranges[field.Name] = items.Select(i => i.ValueKind == JsonValueKind.Object
-                        ? ParameterInterval.FromJson(field, i, report.CaseInsensitiveStrings)
+                        ? Range(i)
                         : prompt.Discrete ? ParameterInterval.JsonPoint(field, i, report.CaseInsensitiveStrings)
                         : throw new ArgumentException($"Supply lower and upper bounds for '{field.Name}'.")).ToList();
                     overrides.Parameters.Remove(field.Name);
@@ -151,7 +158,7 @@ internal static class PrintParameters
                     var items = v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToArray() : [v];
                     if (items.Length is 0 or > 128 || items.Any(i => i.ValueKind != JsonValueKind.Object))
                         throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
-                    ranges[field.Name] = items.Select(i => ParameterInterval.FromJson(field, i, report.CaseInsensitiveStrings)).ToList();
+                    ranges[field.Name] = items.Select(Range).ToList();
                     overrides.Parameters.Remove(field.Name);
                 }
                 else if (v.ValueKind == JsonValueKind.Null)

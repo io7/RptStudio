@@ -86,8 +86,10 @@ internal static partial class PrintTimeFunctions
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1899, 12, 30))",
         ("time" or "ctime" or "timevalue", 1) => $"{OnDay}TimeValue({arguments[0]}))",
-        // What the formula engine writes for a time in each language. ReportEngineFormulas asks for it.
-        ("timetext", 1) => $"IIf(IsNothing({arguments[0]}), \"\", Format({arguments[0]}, \"h':'mm':'ss\") & IIf(Hour({arguments[0]}) < 12, \"AM\", \"PM\"))",
+        // What the formula engine writes in each language. ReportEngineFormulas asks for it.
+        ("datetext", 1) => $"IIf(IsNothing({arguments[0]}), \"\", Format({arguments[0]}, \"M'/'d'/'yyyy\"))",
+        ("timetext" or "datetimetext", 1) => $"IIf(IsNothing({arguments[0]}), \"\", Format({arguments[0]}, \"{(name.Length > 8 ? "M'/'d'/'yyyy " : "")}h':'mm':'ss\") & " +
+            $"IIf(Hour({arguments[0]}) < 12, \"AM\", \"PM\"))",
         _ => null,
     };
 
@@ -174,11 +176,11 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|timetext)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|(?:date|time|datetime)text)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 
-    // Skip quoted literals, comments and field references.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?:\s*\(\s*\))?""",
+    // Skip quoted literals, comments and field references, also one without braces such as Today.Units.
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(?<!\.)\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?!\s*\.)(?:\s*\(\s*\))?""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Clock();
 

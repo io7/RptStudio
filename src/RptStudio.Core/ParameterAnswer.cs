@@ -25,8 +25,9 @@ internal static class ParameterAnswer
         decimal.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out number) ? number : null;
 
     // A time with Z stays as stated, as in the rows of the data. One with an offset is moved to local time there too.
+    // A time alone is not a time of today.
     private static DateTime? Moment(string text) => !string.IsNullOrWhiteSpace(text) &&
-        (DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var moment) ||
-            DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.RoundtripKind, out moment))
-        ? DateTime.SpecifyKind(moment, DateTimeKind.Unspecified) : null;
+        (DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind | DateTimeStyles.NoCurrentDateDefault, out var moment) ||
+            DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.RoundtripKind | DateTimeStyles.NoCurrentDateDefault, out moment))
+        ? DateTime.SpecifyKind(moment.Date == default ? TimeValues.OnDay(moment) : moment, DateTimeKind.Unspecified) : null;
 }

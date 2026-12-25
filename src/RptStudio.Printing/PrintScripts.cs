@@ -327,6 +327,8 @@ internal static partial class PrintScripts
                         : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
+            // Nothing else to decide, but the report engine cannot calculate with dates and times as they are written.
+            else foreach (var field in fields.Where(f => f.Syntax != FormulaSyntax.Basic)) field.FormulaText = ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
             foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
                 obj.SuppressFormula = ReportEngineFormulas.Write(obj.SuppressFormula!, scope.Inputs);
             foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
