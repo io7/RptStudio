@@ -80,7 +80,9 @@ public sealed class LinkedRowScopeTests
         else Assert.Empty(result.Warnings);
         var text = string.Join("\n", Pages(result));
         Assert.Empty(BreakdownAmounts(text));
-        Assert.Equal(scenario is "null" or "missing", text.Contains("$174.75"));
+        Assert.Equal(scenario is "null" or "missing", text.Contains("INV-000015"));
+        // The grand total also counts the customers that the group selection leaves out.
+        Assert.Equal(scenario is "groups" or "null" or "missing", text.Contains("$174.75"));
     }
 
     [Theory]

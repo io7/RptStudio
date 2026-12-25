@@ -53,7 +53,8 @@ public sealed class GroupSelectionAggregateTests
         var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
         Assert.Equal(["INV-000201", "INV-000202"], words.Where(w => w.StartsWith("INV-", StringComparison.Ordinal)).Order());
         Assert.Contains("770.00", words);
-        Assert.Contains("$385.00", words);
+        // The grand total has the customer that does not print too.
+        Assert.Contains("$839.50", words);
     }
 
     [Theory]
@@ -83,7 +84,7 @@ public sealed class GroupSelectionAggregateTests
         using var pdf = PdfDocument.Open(result.Pdf);
         var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();
         Assert.Equal(["INV-002302"], words.Where(w => w.StartsWith("INV-", StringComparison.Ordinal)));
-        Assert.Contains("$700.00", words);
+        Assert.Contains("$1,250.00", words);
     }
 
     [Fact]

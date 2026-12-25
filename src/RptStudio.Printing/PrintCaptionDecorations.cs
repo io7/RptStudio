@@ -6,6 +6,7 @@ using Majorsilence.Crystal.Converter;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
 using UglyToad.PdfPig;
+using ReportDefinition = Majorsilence.Crystal.Model.ReportDefinition;
 
 namespace RptStudio.Printing;
 
@@ -18,15 +19,15 @@ internal sealed partial class PrintCaptionDecorations
     private readonly string prefix = Tag + Guid.NewGuid().ToString("N");
     internal bool HasCaptions { get; private set; }
 
-    internal string Mark(ReportLayout? layout, string rdl)
+    internal string Mark(ReportDefinition report, ReportLayout? layout, string rdl)
     {
         if (layout == null) return rdl;
         var labels = layout.Sections.SelectMany(section => section.Objects).Where(o => o.Name.Length > 0).ToArray();
-        var names = labels.Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true)
-            .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
+        string PrintName(LayoutObject obj) => PrintBandPlaces.PrintName(report, obj.Name, obj.Bounds);
+        var names = labels.Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true).Select(PrintName).ToHashSet(StringComparer.Ordinal);
         var mixed = labels.Where(o => o.PrintedElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
                 (e.Font.Strikeout || e.FontRules.Any(r => r.Property == "Strikeout"))) == true)
-            .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
+            .Select(PrintName).ToHashSet(StringComparer.Ordinal);
         // PrintTextElements writes this for a run with both decorations.
         const string both = "text-decoration:overline";
         if (names.Count == 0 && mixed.Count == 0 && !rdl.Contains(both, StringComparison.Ordinal)) return rdl;

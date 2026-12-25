@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -12,8 +13,6 @@ internal static class TablePrintInput
 {
     internal const long MaxCells = PrintData.MaxCells;
     internal const int MaxJsonBytes = PrintData.MaxJsonBytes;
-
-    internal static readonly DateOnly TimeOnlyBaseDate = new(1899, 12, 30);
 
     internal static JsonDocument FromTable(DataTable rows)
     {
@@ -498,7 +497,7 @@ internal static class TablePrintInput
                 writer.WriteStringValue(date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                 break;
             case TimeOnly time:
-                writer.WriteStringValue(FormatDateTime(TimeOnlyBaseDate.ToDateTime(time)));
+                writer.WriteStringValue(FormatDateTime(TimeValues.OnDay(time)));
                 break;
             default:
                 throw new ArgumentException(tableName is null

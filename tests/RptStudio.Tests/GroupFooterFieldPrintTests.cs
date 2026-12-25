@@ -85,10 +85,10 @@ public sealed class GroupFooterFieldPrintTests
     }
 
     // Each level's footer reads its own group: the outer footer prints the last record of the tier, the inner footers
-    // their own totals. A number with no summary in a footer keeps the total main prints: no SP40 print on disk tells
-    // its total from its value.
+    // their own totals. A number with no summary prints the value of that record too. No SP40 print on disk shows one,
+    // but SAP's guide says of a field in a group footer that only the last value is displayed (section 9.6.1).
     [Fact]
-    public async Task AnOuterGroupFooterPrintsTheLastRecordOfItsOwnGroupAndANumberWithNoSummaryKeepsItsTotal()
+    public async Task AnOuterGroupFooterPrintsTheLastRecordOfItsOwnGroupForATextAndForANumber()
     {
         var doc = ReportDocument.Open(ReportDocument.Open(Fixture("BasicSyntax.rpt")).InsertGroup(new("", "customer.tier", "Ascending")));
         doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.account_code", "Ascending")));
@@ -98,84 +98,8 @@ public sealed class GroupFooterFieldPrintTests
         Assert.All(outer, o => Assert.Null(o.Detail));
 
         string text = await Print(doc.SaveDesign(new()));
-        Assert.Equal(new[] { "Birch 30.00", "Dahlia 70.00", "Elm 50.00" }, NameAndAmountLines(text));
+        Assert.Equal(new[] { "Birch 20.00", "Dahlia 40.00", "Elm 50.00" }, NameAndAmountLines(text));
         Assert.Equal(new[] { "10.00", "20.00", "30.00", "40.00", "50.00" },
             Regex.Matches(text, @"^\d+\.\d\d$", RegexOptions.Multiline).Select(m => m.Value));
-    }
-
-    // The rule on the converted RDL: a footer field whose record binds a database text field becomes the group's Last;
-    // one whose record is a summary keeps its aggregate even when the model has no summary function for it (a summary
-    // whose function the parser does not read), and so does a text field that another footer of its level summarizes.
-    [Fact]
-    public void OnlyAFooterFieldWhoseRecordIsAPlacedTextFieldBecomesTheGroupsLast()
-    {
-        var bounds = new ObjectBounds(0, 0, 1800, 240);
-        FieldObject Field(string name, string field) => new() { Name = name, FieldName = field, Bounds = bounds };
-        var report = new ReportDefinition
-        {
-            Groups = [new() { Level = 0, FieldName = "tier" }],
-            Sections =
-            [
-                new() { Type = SectionType.GroupFooter, GroupLevel = 0, Objects = [Field("Placed", "name"), Field("Unread", "region")] },
-                new() { Type = SectionType.GroupFooter, GroupLevel = 0, Objects = [Field("Code", "code")] },
-                new() { Type = SectionType.GroupFooter, GroupLevel = 0, Objects = [Field("CodeTotal", "code")] },
-            ]
-        };
-        LayoutObject Control(string name, string? type, string? detail) =>
-            new(name, "Field", "", false, bounds, null, null, false, false, false, null, null, "Left") { BindingType = type, Detail = detail };
-        var layout = new ReportLayout(9000,
-        [
-            new("Group footer 0", 240, false, [Control("Placed", "String", null), Control("Unread", null, null)]) { FileIndex = 0 },
-            new("Group footer 0", 240, false, [Control("Code", "String", null)]) { FileIndex = 1 },
-            new("Group footer 0", 240, false, [Control("CodeTotal", null, "Count of t.code")]) { FileIndex = 2 },
-        ]);
-        const string rdl = """
-            <Report xmlns="http://schemas.microsoft.com/sqlserver/reporting/2005/01/reportdefinition"><Body><ReportItems><Table Name="Table1">
-            <TableGroups><TableGroup><Grouping Name="Group1"/><Footer><TableRows><TableRow><TableCells>
-            <TableCell><ReportItems><Textbox Name="Textbox_1"><Value>=Sum(Fields!name.Value)</Value></Textbox></ReportItems></TableCell>
-            <TableCell><ReportItems><Textbox Name="Textbox_2"><Value>=Sum(Fields!region.Value)</Value></Textbox></ReportItems></TableCell>
-            <TableCell><ReportItems><Textbox Name="Textbox_3"><Value>=Sum(Fields!code.Value)</Value></Textbox></ReportItems></TableCell>
-            </TableCells></TableRow></TableRows></Footer></TableGroup></TableGroups></Table></ReportItems></Body></Report>
-            """;
-        string rewritten = PrintGroupFooterFields.Rewrite(report, layout, rdl);
-        Assert.Equal(new[] { "=Last(Fields!name.Value)", "=Sum(Fields!region.Value)", "=Sum(Fields!code.Value)" },
-            Regex.Matches(rewritten, "<Value>([^<]*)</Value>").Select(m => m.Groups[1].Value));
-    }
-
-    [Fact]
-    public void OnlyAnOverflowingSingleColumnWithAnUnpaddedNumericFooterGetsAnInset()
-    {
-        var field = new FieldObject { FieldName = "@Counter", Bounds = new(0, 0, 1500, 240) };
-        var placement = new SubreportObject
-        {
-            Bounds = new(0, 0, 1700, 600),
-            Report = new ReportDefinition
-            {
-                Groups = [new() { Level = 0, FieldName = "tier" }],
-                Sections = [new() { Type = SectionType.GroupFooter, GroupLevel = 0, Objects = [field] }]
-            }
-        };
-        string rdl = """
-            <Report><Table><TableColumns><TableColumn><Width>90.5pt</Width></TableColumn></TableColumns>
-            <TableGroups><TableGroup><Footer><TableRows><TableRow><TableCells><TableCell><ReportItems>
-            <Textbox><Value>=Fields!Counter.Value</Value><Custom><NoWrap>true</NoWrap></Custom><Style><Format>0.00</Format></Style></Textbox>
-            </ReportItems></TableCell></TableCells></TableRow></TableRows></Footer></TableGroup></TableGroups></Table></Report>
-            """;
-        string Fit(string value) => PrintGroupFooterFields.FitNarrowFooter(placement, value);
-        var fitted = Fit(rdl);
-        Assert.Equal(rdl.Replace("</Style>", "<PaddingRight>15.5pt</PaddingRight></Style>").ReplaceLineEndings(),
-            fitted.ReplaceLineEndings());
-        Assert.Equal(fitted, Fit(fitted));
-        foreach (var keep in new[]
-        {
-            rdl.Replace("90.5pt", "85pt"),
-            rdl.Replace("90.5pt", "1.5in"),
-            rdl.Replace("</TableColumns>", "<TableColumn><Width>30pt</Width></TableColumn></TableColumns>"),
-            rdl.Replace("Counter", "AnotherField"),
-            rdl.Replace("true", "false"),
-            rdl.Replace("0.00", "yyyy-MM-dd"),
-            rdl.Replace("<Style>", "<Style><TextAlign>Left</TextAlign>"),
-            rdl.Replace("<Style>", "<Style><PaddingRight>3pt</PaddingRight>"),
-        }) Assert.Equal(keep, Fit(keep));
     }
 }

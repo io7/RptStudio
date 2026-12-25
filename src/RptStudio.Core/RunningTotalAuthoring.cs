@@ -49,11 +49,8 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         new("PopulationStandardDeviation", "Population standard deviation", true) { Operation = 8 }
     ];
 
-    /// <summary>The name of a running total that calculates with this field as a number, such as a sum of it.</summary>
-    internal static string? NumberTotalOf(ReportDefinitionPart part, string field) =>
-        NativeRunningTotals.Read(part).FirstOrDefault(total => All.Any(f => f.NumericOnly && f.Operation == total.Operation &&
-            (total.Summarized.Equals(field, StringComparison.OrdinalIgnoreCase) ||
-             f.Argument is "Weight" or "SecondField" && total.Secondary.Equals(field, StringComparison.OrdinalIgnoreCase))))?.Name;
+    /// <summary>Whether a stored summary operation, such as a sum, calculates only with numbers.</summary>
+    internal static bool NeedsNumber(byte operation) => All.Any(f => f.NumericOnly && f.Operation == operation);
 
     internal static RunningTotalOptions? For(ReportDefinitionPart part, IReadOnlyList<NativeRunningTotal> totals,
         IReadOnlyList<LayoutRunningTotal> described)
@@ -259,7 +256,7 @@ public sealed partial class ReportDocument
         if (retired.Count == 0) return current.original;
         (part, layout) = current.WritableScope(scope);
         var remaining = NativeRunningTotalAuthoring.Read(part, layout, layout.RunningTotalOptions, layout.RunningTotalDefinitions, layout.RunningTotals, layout.Groups);
-        return current.WriteContents(part, ContentsCodec.Encode(remaining.RetireConditions(retired, ReportScripts.LinkedFormulaSlots(part, current.rootPart)), part.Envelope));
+        return current.WriteContents(part, ContentsCodec.Encode(remaining.RetireConditions(retired, current.rootPart), part.Envelope));
     }
 
     /// <summary>Create, edit, rename or delete a running total field. An edit that changes nothing returns the original bytes.</summary>
@@ -297,7 +294,7 @@ public sealed partial class ReportDocument
         if (others.Length > 0) throw new ArgumentException("Field is in use. Used by: " + string.Join(", ", others) + ".");
         var placed = part.Controls.Where(c => ("#" + name).Equals(c.Reference, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (placed.Length == 0)
-            return WriteContents(part, ContentsCodec.Encode(authoring.Delete(name, linked: ReportScripts.LinkedFormulaSlots(part, rootPart)), part.Envelope));
+            return WriteContents(part, ContentsCodec.Encode(authoring.Delete(name, [], rootPart), part.Envelope));
         if (placed.Any(c => !controls.TryGetValue(c.Id, out var obj) || !obj.CanDelete))
             throw new ArgumentException("RptStudio cannot delete a placed field of this running total. Delete it in SAP Crystal Reports first.");
         var current = this;
@@ -309,6 +306,6 @@ public sealed partial class ReportDocument
         var updated = NativeRunningTotalAuthoring.Read(remaining, remainingLayout, remainingLayout.RunningTotalOptions,
             remainingLayout.RunningTotalDefinitions, remainingLayout.RunningTotals, remainingLayout.Groups);
         return current.WriteContents(remaining, ContentsCodec.Encode(updated.Delete(name, hooks.Keys.Except(kept.Keys),
-            ReportScripts.LinkedFormulaSlots(remaining, current.rootPart)), remaining.Envelope));
+            current.rootPart), remaining.Envelope));
     }
 }

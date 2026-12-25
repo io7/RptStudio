@@ -538,7 +538,9 @@ public sealed class SpecialFieldValueTests
         foreach (var (at, value) in new[] { (44, 48), (48, 24), (52, 1), (56, 4), (60, offset) })
             BinaryPrimitives.WriteInt32LittleEndian(set.AsSpan(at), value);
         var layout = Layout(WithSummary(Sample("GroupDrawingsNested.rpt"), set));
-        Assert.Equal("", layout.Summary?.Author);
+        // Null is an author that cannot be read. FilePropertyTests prints such a report.
+        Assert.NotNull(layout.Summary);
+        Assert.Null(layout.Summary.Author);
     }
 
     [Fact]

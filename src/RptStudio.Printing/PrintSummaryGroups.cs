@@ -25,10 +25,11 @@ internal static partial class PrintSummaryGroups
     };
 
     /// <summary>The formula with the report engine's name for each group that the converter would not find.</summary>
-    internal static string Bind(ReportDefinition report, string text, bool basic) => report.Groups.Count == 0 || !text.Contains('{') ? text :
+    /// <param name="every">The name for the other groups too. The converter finds them only while it converts a whole report.</param>
+    internal static string Bind(ReportDefinition report, string text, bool basic, bool every = false) => report.Groups.Count == 0 || !text.Contains('{') ? text :
         FormulaCalls.Replace(text, basic, call =>
         {
-            if (GroupArgument(call) is not int at || Find(report, call, at) is not (var group, int level) || call.Arguments.Length == at + 1 && Known(group, call.Arguments[at])) return null;
+            if (GroupArgument(call) is not int at || Find(report, call, at) is not (var group, int level) || !every && call.Arguments.Length == at + 1 && Known(group, call.Arguments[at])) return null;
             return $"{(at == 1 ? call.Name : "Maximum")}({call.Arguments[at - 1]}, \"Group{(level + 1).ToString(CultureInfo.InvariantCulture)}\")";
         });
 

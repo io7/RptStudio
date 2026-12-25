@@ -207,6 +207,18 @@ public sealed class RunningTotalAccumulatorTests
         Assert.Equal(2, Assert.IsType<int>(With(Make(9, Output.Whole), early, late, early).Result()));
     }
 
+    // A thousand times 0.1 is 100, and weights of 0.1, 0.2 and -0.3 are none.
+    [Fact]
+    public void AmountsAddUpExactly()
+    {
+        var tenths = Enumerable.Repeat((object)0.1, 1000).ToArray();
+        Assert.Equal(100m, With(Make(0, Output.Decimal), tenths).Result());
+        Assert.Equal(0.1m, With(Make(1, Output.Decimal), tenths).Result());
+        var weighted = Make(12, Output.Decimal);
+        foreach (var (value, weight) in new[] { (3d, 0.1), (2d, 0.2), (1d, -0.3) }) weighted.Add(value, weight);
+        Assert.Null(weighted.Result());
+    }
+
     [Fact]
     public void ResultsConvertToTheOutputType()
     {

@@ -95,6 +95,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     /// <summary>Rotation, vertical alignment, field indents and picture borders; null when all have their defaults.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ObjectLook? Look { get; init; }
+    /// <summary>The rotation and vertical alignment of a cross-tab cell. The canvas shows neither.</summary>
+    internal ObjectLook? CellLook { get; init; }
     public bool WholePointFont { get; init; }
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
@@ -220,6 +222,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal SavedReportClock? FixedPrintClock { get; init; }
     // Puts back the objects whose field the parser cannot read, in another reading of the same report.
     internal Func<ReportDefinition, IReadOnlyList<ReportObject>>? RestoreReferences { get; init; }
+    /// <summary>Gives a second reading of the design the formula fields and selections that the parser takes for something else.</summary>
+    internal Action<ReportDefinition>? RestoreFormulas { get; init; }
     internal SummaryInformation? Summary { get; init; }
     // Set for one print or preview.
     internal SpecialFieldValues? SpecialValues { get; init; }
@@ -232,6 +236,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds, SavedReportClock? fixedPrintClock,
         HashSet<int>? linkedParameterIds)
     {
+        bool restoredFormulas = StoredFormulaFields.Restore(report, part);
         bool restored = Majorsilence.Crystal.Parser.RptParser.RestoreReferences(report, part.Records).Count > 0;
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records, embedded: part.Scope.Length > 0);
@@ -360,7 +365,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 var join = Majorsilence.Crystal.Parser.RptParser.PlacementDateTimeJoin(part.Records, control.Start, control.End);
                 display = display with { PlacedParameter = new(prompt, modelIndex,
                     Majorsilence.Crystal.Parser.RptParser.ParameterFieldFormat(part.Records, control.Start, control.End, prompt.NativeType, obj.Format.FormatString), report.Language,
-                    Majorsilence.Crystal.Parser.RptParser.PlacementUsesMachineFormats(part.Records, control.Start, control.End), join.Order, join.Separator) };
+                    Majorsilence.Crystal.Parser.RptParser.PlacementUsesMachineFormats(part.Records, control.Start, control.End), join.Order, join.Separator,
+                    prompt.NativeType == 8 ? BooleanDisplay.Read(part.Records, control, 8) : null) };
             }
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
@@ -614,7 +620,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             BasicConditions = nativeFormulas.GroupBy(f => f.Formula.Text).Where(g => g.All(f => f.Formula.Basic))
                 .Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
             Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
+                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => (byName[g.Key].Count() > 1 ? StoredFormulaFields.Field(part, g.Key) : null) ?? byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
                     ?? (byName[g.Key].Count() == 1 ? byName[g.Key].First().Formula : new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }), StringComparer.OrdinalIgnoreCase),
             Groups = groups, RecordSorts = RecordSortList.Describe(report, part, groups),
             Parameters = report.Fields.OfType<ParameterField>()
@@ -647,6 +653,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
             Inputs = inputs, FixedPrintClock = fixedPrintClock,
+            RestoreFormulas = restoredFormulas ? model => StoredFormulaFields.Restore(model, part) : null,
             RestoreReferences = restored ? model => Majorsilence.Crystal.Parser.RptParser.RestoreReferences(model, part.Records) : null,
             ParentParameters = part.Scope.Length > 0 ? new(StringComparer.OrdinalIgnoreCase) : null,
             PrintDateAndTime = part.Scope.Length == 0 && header != null ? Core.PrintDateAndTime.From(fixedPrintClock) : null,
@@ -701,7 +708,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
-            LinkFormat = c?.LinkFormat, Look = ObjectLook.Read(part, c),
+            LinkFormat = c?.LinkFormat, Look = ObjectLook.Read(part, c), CellLook = ObjectLook.ReadCell(part, c),
             CanEditParagraphs = c?.Caption != null,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",

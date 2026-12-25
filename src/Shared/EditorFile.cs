@@ -18,7 +18,25 @@ internal static class EditorFile
     public static string ResolvePath(string path)
     {
         string full = Path.GetFullPath(path);
-        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return full;
+        return Environment.OSVersion.Platform == PlatformID.Win32NT ? Settle(full, () => FinalPath(full)) : full;
+    }
+
+    // Another editor can replace the file after it is opened here and before Windows is asked for its path. The answer is
+    // then the new place of the old file: its backup, or \$Extend\$Deleted\ when that is deleted. The next answer is for the
+    // file that is there now, so a path counts when it is the one asked for, or when two answers in a row agree.
+    internal static string Settle(string path, Func<string> ask)
+    {
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            string answer = ask();
+            if (answer == path) return answer;
+            path = answer;
+        }
+        throw new IOException("Another editor is saving this file.");
+    }
+
+    private static string FinalPath(string full)
+    {
         using var handle = OpenForResolution(full);
         if (handle.IsInvalid)
         {
@@ -27,6 +45,11 @@ internal static class EditorFile
             string? parent = Path.GetDirectoryName(full);
             return parent == null ? full : Path.Combine(ResolvePath(parent), Path.GetFileName(full));
         }
+        return FinalPath(handle, full);
+    }
+
+    internal static string FinalPath(SafeFileHandle handle, string full)
+    {
         var name = new StringBuilder(512);
         uint flags = 0;
         while (true)

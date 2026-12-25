@@ -17,6 +17,13 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         _ => throw new ArgumentException($"Preview does not support {field.DataType} ranges for '{field.Name}'.")
     };
 
+    // The model has one type for a time and for a date and time. Only a time has a bound without a date.
+    private static bool IsTime(ParameterField field, string bound) => field.DataType == "DateTime" && !field.DateOnly && bound.Length == 8 && bound[2] == ':';
+
+    internal bool HasTime(ParameterField field) => Lower != null && IsTime(field, Lower) || Upper != null && IsTime(field, Upper);
+
+    internal string KindOf(ParameterField field) => (Lower ?? Upper) is { } bound && IsTime(field, bound) ? "Time" : Kind(field);
+
     internal static ParameterInterval FromNative(ParameterField field, XElement value, bool caseInsensitive)
     {
         (string? Value, bool Inclusive) Bound(string element)
@@ -102,6 +109,8 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         }
         if (kind == "DateTime")
         {
+            if (TimeOnly.TryParseExact(text, native ? ["'Time('HH','mm','ss')'", "HH:mm:ss"] : ["HH:mm:ss"], culture, DateTimeStyles.None, out var time))
+                return time.ToString("HH:mm:ss", culture);
             string[] formats = native ? ["'DateTime('yyyy','MM','dd','HH','mm','ss')'", "yyyy-MM-ddTHH:mm:ss"] : ["yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm"];
             if (DateTime.TryParseExact(text, formats, culture, DateTimeStyles.None, out var stamp))
                 return stamp.ToString("yyyy-MM-ddTHH:mm:ss", culture);
@@ -166,7 +175,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         return parts.Count == 0 ? "(Not IsNull(" + operand + "))" : "(" + string.Join(" And ", parts) + ")";
     }
 
-    internal static string Literal(ParameterField field, string value) => Kind(field) switch
+    internal static string Literal(ParameterField field, string value) => IsTime(field, value) ? "Time(" + value.Replace(':', ',') + ")" : Kind(field) switch
     {
         "String" => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"",
         "Date" => "Date(" + value.Replace('-', ',') + ")",

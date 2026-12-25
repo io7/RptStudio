@@ -119,16 +119,15 @@ public sealed class PageFooterRecordTests
         Assert.Equal(new[] { first, second }.OfType<string>().Select((number, i) => $"{i + 1} SEQLEFT {number} SEQMIDDLE {number} SEQEND"),
             await SavedText(formula, plain, field: false, pages, band));
 
-    // A style that a formula gives is in the records, which such a page footer does not have.
+    // A style that a formula gives is in the records, which such a page footer does not have. It takes that of the last record on its page.
     [Theory]
-    [InlineData("If 1 = 1 Then crRed Else crBlue", false)]
-    [InlineData("If 1 = 1 Then crRed Else crBlue", false, true)]
-    [InlineData("If {customer.customer_id} = 1 Then crRed Else crBlue", true)]
-    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, bool warns, bool converts = false)
+    [InlineData("If 1 = 1 Then crRed Else crBlue", "red 2.00")]
+    [InlineData("If 1 = 1 Then crRed Else crBlue", "red 2.00", true)]
+    [InlineData("If {customer.customer_id} = 1 Then crRed Else crBlue", "red ")]
+    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, string second, bool converts = false)
     {
-        const string Warning = "SizeProbe {@SelectedSequence}: a page header or footer without a field has no record, so the format is that of the first record.";
         string[] lines = await SavedText("PageNumber", false, field: false, 2, colour: colour, converts: converts);
-        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND", .. warns ? new[] { Warning } : [], "red 1.00", "red 2.00"], lines);
+        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND", "red 1.00", second], lines);
     }
 
     // The text that SP40 saved, in a page band, with one record on each page. No page is a report without records.
@@ -324,6 +323,28 @@ public sealed class PageFooterRecordTests
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, Rows(9))).Pdf);
         Assert.Equal([first, second], pdf.GetPages().Select(p => string.Concat(p.GetWords().Where(w => w.Text == Label).Select(w => w.Text))));
         Assert.Equal(["40.00", "90.00"], pdf.GetPages().Select(p => p.GetWords().Last(w => w.Text.EndsWith(".00", StringComparison.Ordinal)).Text));
+    }
+
+    // The converter can put the footer in the table of the groups.
+    [Theory]
+    [InlineData("Sum({customer.credit_limit}, {customer.tier}) < 400")]
+    [InlineData("Sum({customer.credit_limit}) < 400")]
+    public async Task ARuleWithATotalKeepsTheFooterOfItsPage(string hidden)
+    {
+        byte[] report = Format(Report("field", 1), "FootAmount", new PropertyEdit("Suppress", Formula: hidden, Syntax: "Crystal"), new PropertyEdit("DecimalPlaces", Formula: "2", Syntax: "Crystal"));
+        report = Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40");
+        Assert.Equal(["40.00", "90.00"], await Amounts(report, 9));
+        Assert.Equal(["40.00", "90.00"], await Amounts(TopNPrintTests.Select(report, "Group selection", "Sum({customer.credit_limit}, {customer.tier}) > 0"), 9));
+    }
+
+    // The tiers have 150 and 300. The total counts both, also when only the second prints, with a break after 70.
+    [Theory]
+    [InlineData(0, 40)]
+    [InlineData(200, 70)]
+    public async Task EveryFooterHasTheTotalOfTheReportBesideAGroupSelection(int least, int after)
+    {
+        byte[] report = Break(WithFormula(Report("label", 1), "Number", "Sum({customer.credit_limit})"), "Details", "NewPageAfter", $"{{customer.credit_limit}} = {after}");
+        Assert.Equal(["450.00", "450.00"], await Amounts(TopNPrintTests.Select(report, "Group selection", $"Sum({{customer.credit_limit}}, {{customer.tier}}) > {least}"), 9));
     }
 
     [Fact]

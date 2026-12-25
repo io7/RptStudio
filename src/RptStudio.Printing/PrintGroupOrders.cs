@@ -46,22 +46,31 @@ internal static partial class PrintGroupOrders
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
-                if (definition.Groups[i] is not { TopN: null } group || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
+                var group = definition.Groups[i];
+                if (PrintTopN.Chooses(group) || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
                 placements ??= Placements(report, data.Parameters);
                 var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), definition, placements[definition], scope.Layout, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
+                // The sort by a summary decides the order.
+                if (group.TopN != null && problem != null) continue;
                 if (problem != null)
                     warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in its stored order, {(stored switch { GroupSortOrder.Descending => "descending",
                         GroupSortOrder.OriginalOrder => "original order", _ => "ascending" })}: its order formula {problem}");
-                definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
+                var ordered = definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
+                ordered.TopN = null;
                 // The converter keeps the order of the records when every group is on each value, and of one table.
-                if (order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, definition.Groups[i]) &&
-                    definition.Groups.All(g => g is { Condition: GroupCondition.EachValue, TopN: null })) continue;
+                bool kept = order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, ordered) &&
+                    definition.Groups.All(g => g.Condition == GroupCondition.EachValue && !PrintTopN.Chooses(g));
+                ordered.TopN = group.TopN;
+                if (kept) continue;
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
-                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
+                warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in {Fallback(group)}: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
             }
         return warnings;
     }
+
+    // How a group prints that cannot keep the order of the records.
+    private static string Fallback(GroupDefinition group) => group.TopN == null || PrintTopN.Chooses(group) ? "ascending order" : "the order of its summary";
 
     // The parameter values of one placement of a report, and the parameters whose value changes from record to record.
     internal sealed record Placement(Dictionary<string, object?> Values, HashSet<string> Linked);
@@ -155,11 +164,11 @@ internal static partial class PrintGroupOrders
         };
     }
 
-    internal static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => new()
+    internal static GroupDefinition Copy(GroupDefinition group, string table, string field, GroupSortOrder order, GroupCondition? condition = null) => PrintGroupNames.Replacing(group, new()
     {
         Level = group.Level, TableName = table, FieldName = field, SortOrder = order, Condition = condition ?? group.Condition,
         RepeatGroupHeader = group.RepeatGroupHeader, KeepTogether = group.KeepTogether, TopN = group.TopN
-    };
+    });
 
     internal sealed record Pending(ReportDefinition Report, ReportLayout Layout, IReadOnlyCollection<DataTable> Tables, int Index, GroupDefinition Original, string Name, string Rank, string? Value, int Count, bool Discard, bool Separate, string? Problem = null);
 
@@ -175,8 +184,8 @@ internal static partial class PrintGroupOrders
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
                 // The layout knows a specified order. The parsed model can take a group's own name for the formula of the order.
-                if (definition.Groups[i] is not { TopN: null } group ||
-                    scope.Layout.Groups[i].OrderDetails is not { Conditions: { } conditions, Named: { } named } details) continue;
+                if (scope.Layout.Groups[i].OrderDetails is not { Conditions: { } conditions, Named: { } named } details) continue;
+                var group = definition.Groups[i];
                 string field = "{" + Qualified(group) + "}";
                 int type = group.FieldName.StartsWith('@') ? Array.IndexOf(Kinds, definition.Fields.OfType<FormulaField>()
                         .FirstOrDefault(f => f.Name.TrimStart('@').Equals(group.FieldName[1..], StringComparison.OrdinalIgnoreCase))?.ResultType)
@@ -203,7 +212,7 @@ internal static partial class PrintGroupOrders
                 pending.Add(new(definition, scope.Layout, scope.Tables, i, group, name, rank, value, conditions.Count, details.Others == "Discard", separate));
                 // The group's formula can also be placed. It is computed for each record, as for an ordinary group.
                 if (!definition.ConvertDatabaseNulls && definition.Fields.OfType<FormulaField>().FirstOrDefault(f => "@" + f.Name == group.FieldName) is { } source &&
-                    scope.Layout.Formulas.ContainsKey(source.Name) && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
+                    scope.Layout.Formulas.GetValueOrDefault(source.Name) is { Basic: false } && CrystalExpressions.IsNumericRecordGroup(source)) scripts[definition].Add(source.Name);
                 definition.Groups[i] = Copy(group, "", "@" + name, GroupSortOrder.Specified, GroupCondition.EachValue);
 
                 string Add(string part, string result, string formula)
@@ -216,8 +225,10 @@ internal static partial class PrintGroupOrders
                     return helper;
                 }
             }
-            // The converter numbers the groups in the order of the records only where every group breaks on its value.
-            if (!pending.Any(p => p.Report == definition && p.Problem == null)) continue;
+            // The converter numbers the groups in the order of the records only where every group breaks on its value, and a sort by a
+            // summary needs each value together.
+            if (!pending.Any(p => p.Report == definition && p.Problem == null) &&
+                (definition.Groups.All(g => g.TopN == null) || definition.Groups.Any(PrintTopN.Chooses) || !pending.Any(p => p.Report == definition))) continue;
             for (int i = 0; i < definition.Groups.Count; i++)
                 if (definition.Groups[i] is { SortOrder: GroupSortOrder.OriginalOrder } group)
                     pending.Add(new(definition, scope.Layout, scope.Tables, i, group, "", "", null, 0, false, false,
@@ -243,7 +254,7 @@ internal static partial class PrintGroupOrders
             if (problem != null || Column(item.Name) is not { } name || Column(item.Rank) is not { } rank || item.Value != null && Column(item.Value) == null)
             {
                 item.Report.Groups[item.Index] = Copy(item.Original, item.Original.TableName, item.Original.FieldName, GroupSortOrder.Ascending);
-                warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in ascending order: {problem ?? "RptStudio cannot evaluate the conditions of its named groups."}");
+                warnings.Add($"Group {item.Index + 1} ({{{Qualified(item.Original)}}}) prints in {Fallback(item.Original)}: {problem ?? "RptStudio cannot evaluate the conditions of its named groups."}");
                 continue;
             }
             var group = Copy(item.Original, "", name, GroupSortOrder.Ascending, GroupCondition.EachValue);
@@ -262,6 +273,8 @@ internal static partial class PrintGroupOrders
                 if (source?.DataType != own.DataType) source = null;
                 foreach (DataRow row in table.Rows)
                     if (row.IsNull(own)) continue;
+                    // The formula has no Else, so it gives 0 for a record of a named group.
+                    else if (Convert.ToInt32(row[rank], CultureInfo.InvariantCulture) <= item.Count) row[own] = DBNull.Value;
                     else if (source != null && !row.IsNull(source)) row[own] = row[source];
                     else if (row[own] is decimal number) row[own] = number / 1.0000000000000000000000000000m;
             }
@@ -369,8 +382,10 @@ internal static partial class PrintGroupOrders
     internal static string Caption(GroupDefinition group)
     {
         string name = PrintGroupNames.Caption(null, group);
-        if (For(group) is not { Own: { } own } named) return name;
-        return $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, IIf(IsNothing(Fields!{named.Value}.Value), \"\", CStr({PrintGroupNames.Caption(null, own)})), {name})";
+        if (For(group) is not { Own: { } own } named)
+            // The name of an interval is a text already.
+            return PrintTopN.Named(group, PrintTopN.Gathers(group) && group.Condition == GroupCondition.EachValue ? PrintTopN.Text(name) : name);
+        return PrintTopN.Named(group, $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, IIf(IsNothing(Fields!{named.Value}.Value), \"\", CStr({PrintGroupNames.Caption(null, own)})), {name})");
     }
 
     /// <summary>Breaks and sorts the converted groups on their ranks instead of their names.</summary>
@@ -380,7 +395,7 @@ internal static partial class PrintGroupOrders
         if (groups.Length == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
-        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
+        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => PrintBandPlaces.PrintName(report, o.Name, o.Bounds)).ToHashSet(StringComparer.Ordinal);
         foreach (var (group, index, named) in groups)
         {
             string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value", value = $"Fields!{named.Value}.Value";
@@ -392,7 +407,7 @@ internal static partial class PrintGroupOrders
                 foreach (var text in document.Descendants(ns + "Value").Where(v => v.Value.StartsWith('=') && v.Value.Contains("RunningValue(", StringComparison.Ordinal)))
                     text.Value = text.Value.Replace(old, now, StringComparison.Ordinal);
                 grouping.Element(ns + "GroupExpressions")!.ReplaceNodes(keys.Select(k => new XElement(ns + "GroupExpression", "=" + k)));
-                grouping.Parent!.Element(ns + "Sorting")?.ReplaceNodes(keys.Select(k => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", "=" + k))));
+                Sort(grouping);
             }
             var charts = document.Descendants(ns + "Chart").Where(c => c.Descendants(ns + "GroupExpression").Any(e => e.Value == "=" + name)).ToArray();
             foreach (var grouping in charts.SelectMany(c => c.Descendants(ns + "Grouping")).Where(g => g.Descendants(ns + "GroupExpression").Any(e => e.Value == "=" + name)))
@@ -400,9 +415,14 @@ internal static partial class PrintGroupOrders
                 // Two bars can have one label: a value that keeps its own group can share it with a named group.
                 foreach (var label in grouping.Parent!.Elements(ns + "Label").Where(l => l.Value == "=" + name)) label.Value = "=" + Caption(group);
                 grouping.Element(ns + "GroupExpressions")!.ReplaceNodes(keys.Select(k => new XElement(ns + "GroupExpression", "=" + k)));
-                grouping.ElementsAfterSelf(ns + "Sorting").Remove();
-                grouping.AddAfterSelf(new XElement(ns + "Sorting", keys.Select(k => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", "=" + k)))));
+                if (!grouping.ElementsAfterSelf(ns + "Sorting").Any()) grouping.AddAfterSelf(new XElement(ns + "Sorting"));
+                Sort(grouping);
             }
+
+            // The rank of a group by a summary comes first.
+            void Sort(XElement grouping) => grouping.Parent!.Element(ns + "Sorting")?.ReplaceNodes(grouping.Parent!.Elements(ns + "Sorting").Elements(ns + "SortBy")
+                .Where(s => group.TopN != null && s.Element(ns + "SortExpression")!.Value == $"=Fields!{RdlConverter.TopNRankField(group.Level)}.Value").ToArray(),
+                keys.Select(k => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", "=" + k))));
             // The rows stay in the dataset, as those past a top N do.
             var regions = document.Descendants(ns + "Table").Where(t => (string?)t.Attribute("Name") == "Table1").Concat(charts);
             foreach (var region in named.Discard ? regions.ToArray() : [])

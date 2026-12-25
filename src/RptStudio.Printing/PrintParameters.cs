@@ -104,7 +104,7 @@ internal static class PrintParameters
                     throw new ArgumentException($"Supply '{field.Name}' in preview data to apply this record selection.");
             }, recordText: new TextRangeSelection(report, overrides));
         return ranges.Select(pair => new RangePrompt(fields[pair.Key].Name, fields[pair.Key].PromptText,
-            ParameterInterval.Kind(fields[pair.Key]), pair.Value)
+            pair.Value.FirstOrDefault()?.KindOf(fields[pair.Key]) ?? ParameterInterval.Kind(fields[pair.Key]), pair.Value)
             {
                 Multiple = prompts?.GetValueOrDefault(pair.Key) is { Multiple: true, Range: true },
                 Discrete = prompts?.GetValueOrDefault(pair.Key)?.Discrete == true
@@ -121,6 +121,13 @@ internal static class PrintParameters
                 var v = property.Value;
                 var prompt = prompts?.GetValueOrDefault(field.Name);
                 prompt?.CheckAnswer(v);
+                ParameterInterval Range(JsonElement item)
+                {
+                    var range = ParameterInterval.FromJson(field, item, report.CaseInsensitiveStrings);
+                    // The model does not tell a date and time from a time, but the prompt does.
+                    if ((prompt == null || ReportScripts.ResultKind(prompt.NativeType) != TimeValues.Kind) && range.HasTime(field)) throw new ArgumentException($"Invalid DateTime bound in '{field.Name}': supply a date and a time.");
+                    return range;
+                }
                 if (prompt is { Multiple: true })
                 {
                     if (v.ValueKind == JsonValueKind.Null)
@@ -140,7 +147,7 @@ internal static class PrintParameters
                     }
                     if (items.Length is 0 or > 128) throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
                     ranges[field.Name] = items.Select(i => i.ValueKind == JsonValueKind.Object
-                        ? ParameterInterval.FromJson(field, i, report.CaseInsensitiveStrings)
+                        ? Range(i)
                         : prompt.Discrete ? ParameterInterval.JsonPoint(field, i, report.CaseInsensitiveStrings)
                         : throw new ArgumentException($"Supply lower and upper bounds for '{field.Name}'.")).ToList();
                     overrides.Parameters.Remove(field.Name);
@@ -151,7 +158,7 @@ internal static class PrintParameters
                     var items = v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToArray() : [v];
                     if (items.Length is 0 or > 128 || items.Any(i => i.ValueKind != JsonValueKind.Object))
                         throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
-                    ranges[field.Name] = items.Select(i => ParameterInterval.FromJson(field, i, report.CaseInsensitiveStrings)).ToList();
+                    ranges[field.Name] = items.Select(Range).ToList();
                     overrides.Parameters.Remove(field.Name);
                 }
                 else if (v.ValueKind == JsonValueKind.Null)
@@ -192,6 +199,24 @@ internal static class PrintParameters
             warnings.AddRange(said);
         }
         return warnings;
+    }
+
+    /// <summary>Gives each answer of a Time parameter, also of a subreport, the date that every time has in the report engine.
+    /// It is read with the date of today, and can come with a date of its own.</summary>
+    internal static void SettleTimes(ReportDefinition report, ReportLayout layout, RuntimeOverrides overrides)
+    {
+        OnDay(layout, overrides.Parameters);
+        var scopes = PrintData.Scopes(report, layout, overrides);
+        foreach (var placement in PrintData.Descendants(report))
+            if (placement.Report != null && scopes.TryGetValue(placement.Report, out var scope)) OnDay(scope.Layout, placement.ParameterValueOverrides);
+
+        static void OnDay(ReportLayout layout, IDictionary<string, object?> answers)
+        {
+            foreach (var (name, answer) in answers.ToArray())
+                if (layout.Inputs?.Types.GetValueOrDefault("?" + name.TrimStart('?')) == TimeValues.Kind &&
+                    (answer is string text ? string.IsNullOrWhiteSpace(text) ? TimeValues.Day : ParameterAnswer.Read("Time", text) : answer) is DateTime moment)
+                    answers[name] = TimeValues.OnDay(moment);
+        }
     }
 
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,

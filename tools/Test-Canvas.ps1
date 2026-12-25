@@ -334,7 +334,8 @@ public static class RptCanvasMouse {
         Wait-For { (Is-Selected $text) -and (LabelText) -ceq 'Staged title' -and !$ide.ActiveDocument.Saved } 'paragraph Undo after Save' | Out-Null
         Invoke-DesignerHistory 'Edit.Redo' $textNode
         Wait-For { (Is-Selected $text) -and (LabelText) -ceq "Staged title`nSecond line" -and !$ide.ActiveDocument.Saved } 'paragraph Redo with the style still undone' | Out-Null
-        Invoke-DesignerHistory 'Edit.Redo' $boxNode
+        # The caption steps show the report before the save, where the box has its earlier record ID.
+        Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $boxBefore.Id)
         Wait-For { (Is-Selected $box) -and (Line-Width) -ceq $styled -and $ide.ActiveDocument.Saved } 'style Redo to the saved file' | Out-Null
         # Save the undone state: the box gets its earlier record ID back. Redo then applies both to it again.
         Invoke-DesignerHistory 'Edit.Undo' $boxNode

@@ -157,7 +157,7 @@ public sealed partial class ReportDocument
         var current = Open(report);
         var (updated, layout) = current.WritableScope(part.Scope);
         var fields = NativeRunningTotalAuthoring.Read(updated, layout, layout.RunningTotalOptions, layout.RunningTotalDefinitions, layout.RunningTotals, layout.Groups);
-        return current.WriteContents(updated, ContentsCodec.Encode(fields.RetireConditions([slot], ReportScripts.LinkedFormulaSlots(updated, current.rootPart)), updated.Envelope));
+        return current.WriteContents(updated, ContentsCodec.Encode(fields.RetireConditions([slot], current.rootPart), updated.Envelope));
     }
 }
 

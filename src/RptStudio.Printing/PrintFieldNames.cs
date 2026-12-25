@@ -20,7 +20,8 @@ namespace RptStudio.Printing;
 // a running total from a column or formula.
 //
 // Every formula that the converter reads comes through here. So this is also where its quoted texts are kept from the
-// converter's edits (see QuotedText), and where its summaries get the names of their groups (see PrintSummaryGroups).
+// converter's edits (see QuotedText), where its summaries get the names of their groups (see PrintSummaryGroups), and
+// where it gets its test for nulls (see PrintNullGuards).
 internal sealed class PrintFieldNames
 {
     private static readonly ConditionalWeakTable<ReportDefinition, PrintFieldNames> Chosen = new();
@@ -151,11 +152,13 @@ internal sealed class PrintFieldNames
     }
 
     /// <summary>Runs the converter on a report that has the print names, in the culture that RDL needs.</summary>
-    internal static string? Convert(ReportDefinition report, Func<string?> convert) => Run(report, convert) is { } written ? QuotedText.Restore(written) : null;
+    internal static string? Convert(ReportDefinition report, Func<string?> convert) => Run(report, convert) is { } written ? Restore(written) : null;
 
     /// <summary>The expressions that the converter gives a subreport's parameters, by name.</summary>
     internal static List<(string Name, string Expression)> Convert(ReportDefinition report, Func<List<(string Name, string Expression)>> convert) =>
-        [.. Run(report, convert).Select(b => (b.Name, QuotedText.Restore(b.Expression)))];
+        [.. Run(report, convert).Select(b => (b.Name, Restore(b.Expression)))];
+
+    private static string Restore(string written) => QuotedText.Restore(PrintNullGuards.Restore(written));
 
     private static T Run<T>(ReportDefinition report, Func<T> convert)
     {
@@ -177,13 +180,18 @@ internal sealed class PrintFieldNames
     }
 
     /// <summary>Converts a report, or one of its subreports. The fields of the RDL read the report's own columns.</summary>
-    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null) => ReadOwnColumns(part ?? report, Convert(report, convert)!);
+    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null)
+    {
+        using var places = new PrintBandPlaces(report);
+        return ReadOwnColumns(part ?? report, WithoutTables(report, () => Convert(report, convert)!));
+    }
 
     internal static (string Main, Dictionary<string, string> Subreports) ConvertReport(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
     {
-        var (main, children) = Run(report, convert);
-        main = QuotedText.Restore(main);
-        foreach (string name in children.Keys.ToArray()) children[name] = QuotedText.Restore(children[name]);
+        using var places = new PrintBandPlaces(report);
+        var (main, children) = WithoutTables(report, () => Run(report, convert));
+        main = Restore(main);
+        foreach (string name in children.Keys.ToArray()) children[name] = Restore(children[name]);
         if (Definitions(report).Any(d => Chosen.TryGetValue(d, out _)))
         {
             var placements = SubreportCompilation.PlacementsOf(report);
@@ -191,6 +199,21 @@ internal sealed class PrintFieldNames
                 if (placements.GetValueOrDefault(name)?.Report is { } child) children[name] = ReadOwnColumns(child, children[name]);
         }
         return (ReadOwnColumns(report, main), children);
+    }
+
+    // The converter writes a query from the tables that the print reads. The print never runs it. Where a formula reads
+    // a table that is no longer in the report, and nothing reads another, the query would have no table and the converter
+    // would stop. This text makes it write the query from the fields.
+    private static T WithoutTables<T>(ReportDefinition report, Func<T> convert)
+    {
+        var sources = Definitions(report).Where(d => d.DataSources.FirstOrDefault() is { SqlQuery: null, Tables.Count: > 0 } source &&
+            !source.Tables.Any(t => d.ReadsTable(t.Alias.Length > 0 ? t.Alias : t.Name))).Select(d => d.DataSources[0]).Distinct().ToArray();
+        try
+        {
+            foreach (var source in sources) SetQuery(source, "SELECT * FROM <TableName>");
+            return convert();
+        }
+        finally { foreach (var source in sources) SetQuery(source, null); }
     }
 
     private static string ReadOwnColumns(ReportDefinition report, string rdl)
@@ -218,7 +241,10 @@ internal sealed class PrintFieldNames
             set(value);
             undo.Push(() => set(old));
         }
-        void Text(string? old, Action<string?> set, bool basic = false) => Set(old, old == null ? null : QuotedText.Protect(FormulaReferences.Rename(PrintSummaryGroups.Bind(report, old, basic), basic, Find), basic), set);
+        var nulls = new PrintNullGuards(report);
+        void Text(string? old, Action<string?> set, bool basic = false, string? guarded = null) =>
+            Set(old, (guarded ?? old) is not { } text ? null : QuotedText.Protect(FormulaReferences.Rename(PrintSummaryGroups.Bind(report, text, basic), basic, Find), basic), set);
+        void Test(string? old, Action<string?> set) => Text(old, set, guarded: nulls.Condition(old));
         void Name(string old, Action<string> set) => Set(old, Find(old) ?? old, set);
         void Charted(string old, Action<string> set) => Set(old, Find(old) ?? captions.GetValueOrDefault(old, old), set);
         void Sort(string table, string old, Action<string> set) =>
@@ -227,7 +253,7 @@ internal sealed class PrintFieldNames
         foreach (var field in report.Fields)
             switch (field)
             {
-                case FormulaField formula: Text(formula.FormulaText, v => formula.FormulaText = v!, formula.Syntax == FormulaSyntax.Basic); break;
+                case FormulaField formula: Text(formula.FormulaText, v => formula.FormulaText = v!, formula.Syntax == FormulaSyntax.Basic, nulls.Value(formula)); break;
                 case RunningTotalField total:
                     Name(total.SummarizedFieldName, v => SetSummarized(total, v));
                     Condition(total.EvaluateOn, total.EvaluateCondition, v => total.EvaluateCondition = v);
@@ -236,30 +262,32 @@ internal sealed class PrintFieldNames
             }
         void Condition(RunningTotalCondition kind, string? old, Action<string?> set)
         {
-            if (kind == RunningTotalCondition.OnFormula) Text(old, set);
+            // The converter knows {field} <> Previous({field}) by that text, and refuses the total where it knows no way to count.
+            if (kind == RunningTotalCondition.OnFormula && old != null && PrintNullGuards.ReadsNeighbor(old)) Text(old, set);
+            else if (kind == RunningTotalCondition.OnFormula) Test(old, set);
             else if (old != null) Name(old, set);
         }
         foreach (var (field, name) in renamed)
             if (field is DatabaseField column) Set(column.ColumnName, name, v => SetColumn(column, v));
             else Set(field.Name, name, v => SetName(field, v));
 
-        Text(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v);
+        Text(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v, guarded: nulls.Selection(report.RecordSelectionFormula));
         Text(report.GroupSelectionFormula, v => report.GroupSelectionFormula = v);
         foreach (var group in report.Groups) Text(group.SortOrderFormula, v => SetOrder(group, v));
         foreach (var sort in report.SortFields) Sort(sort.TableName, sort.FieldName, v => sort.FieldName = v);
 
         foreach (var band in report.Sections)
         {
-            Text(band.SuppressFormula, v => SetSuppress(band, v));
+            Test(band.SuppressFormula, v => SetSuppress(band, v));
             Text(band.BackColorFormula, v => SetBackColor(band, v));
-            Text(band.NewPageBeforeFormula, v => SetBefore(band, v));
-            Text(band.NewPageAfterFormula, v => SetAfter(band, v));
+            Test(band.NewPageBeforeFormula, v => SetBefore(band, v));
+            Test(band.NewPageAfterFormula, v => SetAfter(band, v));
             Text(band.NewPageAfterRecordsFormula, v => SetLimit(band, v));
             for (int i = 0; i < band.Objects.Count; i++)
             {
                 int index = i;
                 var obj = band.Objects[i];
-                Text(obj.SuppressFormula, v => obj.SuppressFormula = v);
+                Test(obj.SuppressFormula, v => obj.SuppressFormula = v);
                 var format = obj.Format;
                 if (format.CurrencySymbolFormula != null || format.CurrencySymbolTypeFormula != null || format.DateOrderFormula != null)
                 {
@@ -310,6 +338,8 @@ internal sealed class PrintFieldNames
         return of > 0 && Find(source[(of + 4)..].Trim()) is { } summarized ? source[..(of + 4)] + summarized : null;
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_SqlQuery")]
+    private static extern void SetQuery(DataSource source, string? query);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Name")]
     private static extern void SetName(ReportField field, string name);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_ColumnName")]

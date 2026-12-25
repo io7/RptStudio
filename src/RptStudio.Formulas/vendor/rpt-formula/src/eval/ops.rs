@@ -200,18 +200,17 @@ pub(super) fn apply_binary(
             hi_incl: code == op::RANGE_TO || code == op::RANGE_LO_EXCL,
         }),
         op::IN => value_in(&l, &r, ctx),
-        op::LIKE => match (&l, &r) {
-            (Value::Str(s), Value::Str(pat)) => Ok(Value::Bool(like_match(
-                &folded(s, ctx),
-                &folded(pat, ctx),
-            ))),
-            _ => Err(type_mismatch("Like", &l)),
-        },
-        op::STARTS_WITH => match (&l, &r) {
-            (Value::Str(s), Value::Str(p)) => Ok(Value::Bool(
-                folded(s, ctx).starts_with(folded(p, ctx).as_ref()),
-            )),
-            _ => Err(type_mismatch("StartsWith", &l)),
+        // {name} Like ["A*", "B*"] is true for any of them.
+        op::LIKE | op::STARTS_WITH => match (&l, &r) {
+            (Value::Str(_), Value::Array(patterns)) => {
+                for pattern in patterns {
+                    if text_matches(code, &l, pattern, ctx)? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Ok(Value::Bool(false))
+            }
+            _ => Ok(Value::Bool(text_matches(code, &l, &r, ctx)?)),
         },
         c if op::is_bool_op(c) => {
             let (Value::Bool(a), Value::Bool(b)) = (&l, &r) else {
@@ -227,6 +226,22 @@ pub(super) fn apply_binary(
             }))
         }
         c => Err(EvalError::Unsupported(format!("binary operator 0x{c:02x}"))),
+    }
+}
+
+/// Whether a text has the pattern of `Like`, or begins with the text of `StartsWith`.
+fn text_matches(
+    code: u8,
+    text: &Value,
+    pattern: &Value,
+    ctx: &dyn EvalContext,
+) -> Result<bool, EvalError> {
+    match (text, pattern) {
+        (Value::Str(s), Value::Str(p)) if code == op::LIKE => {
+            Ok(like_match(&folded(s, ctx), &folded(p, ctx)))
+        }
+        (Value::Str(s), Value::Str(p)) => Ok(folded(s, ctx).starts_with(folded(p, ctx).as_ref())),
+        _ => Err(type_mismatch(op::symbol(code), text)),
     }
 }
 

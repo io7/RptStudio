@@ -16,6 +16,7 @@
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasAlignment.cs" Link="CanvasAlignment.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/ShapeEndpointRules.cs" Link="ShapeEndpointRules.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/DatabaseFieldOutline.cs" Link="DatabaseFieldOutline.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/FontSizeText.cs" Link="FontSizeText.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/EngineClient.cs" Link="EngineClient.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/EngineJson.cs" Link="EngineJson.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/EngineTransport.cs" Link="EngineTransport.cs" />

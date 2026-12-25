@@ -76,9 +76,9 @@ public sealed class NestedGroupDrawingTests
     }
 
     [Theory]
-    [InlineData("Growing", 144)]
-    [InlineData("Cells", 124.5)]
-    public async Task ADrawingThatExtendsToTheBottomOfAGrowingFooterEndsAtItsPrintedBottom(string outerFooter, double height)
+    [InlineData("Growing")]
+    [InlineData("Cells")]
+    public async Task ADrawingThatExtendsToTheBottomOfAGrowingFooterEndsAtItsPrintedBottom(string outerFooter)
     {
         using var input = new MemoryStream(Report("GroupDrawingsNested.rpt", "Fixed", outerFooter));
         var report = RptParser.Parse(input).Report!;
@@ -89,9 +89,9 @@ public sealed class NestedGroupDrawingTests
         Assert.Equal(3, pdf.NumberOfPages);
         var page = pdf.GetPage(3);
         double Baseline(string text) => page.Height - page.GetWords().Where(w => w.Text == text).Max(w => w.Letters[0].StartBaseLine.Y);
-        // The footer grows from 15 pt, so Strategic's header starts that much below the footer's top.
+        // The footer grows from 15 pt to 12 lines of 12 pt, so Strategic's header starts that much below the footer's top.
         double header = Baseline("OuterStart"), footer = Baseline("OuterEnd");
-        Assert.Equal(height, header - footer, 1.0);
+        Assert.Equal(144, header - footer, 1.0);
         var (_, bottom) = Uprights(page, 0xC000A0).Select(u => (u.Top, u.Bottom)).First();
         var (next, _) = Uprights(page, 0xC000A0).Select(u => (u.Top, u.Bottom)).ElementAt(1);
         Assert.Equal(next - Offset, bottom, .2);

@@ -21,7 +21,8 @@ internal sealed record FormulaNulls(IReadOnlyDictionary<string, int> Fields, boo
             if (group.Take(2).Count() == 1) result.TryAdd(group.Key.ToLowerInvariant(), group.First().Value);
         return result;
 
-        static int Kind(byte code) => code is 12 or 13 ? 7 : ReportScripts.ResultKind(code);
+        // A Decimal of the query (16) is a Number in the design, as in NativeTableSession.
+        static int Kind(byte code) => code switch { 12 or 13 => 7, 16 => 1, _ => ReportScripts.ResultKind(code) };
     }
 }
 
@@ -120,6 +121,9 @@ internal sealed class FormulaInputs
             else if (value.ValueKind == JsonValueKind.String && field.Name.StartsWith('?') && Types.GetValueOrDefault(field.Name) is 1 or 2 &&
                 ParameterAnswer.Number(value.GetString()!) is { } number)
                 value = Types[field.Name] == 2 ? JsonSerializer.SerializeToElement(new { currency = number }) : JsonSerializer.SerializeToElement(number);
+            // A time can come with a date, as from the report engine: a parameter, a formula or a computed column.
+            else if (Types.GetValueOrDefault(field.Name) == TimeValues.Kind && TimeValues.TryRead(value, out var time))
+                value = JsonSerializer.SerializeToElement(new { date = time.ToString("HH:mm:ss", CultureInfo.InvariantCulture) });
             else if (dateFormats.TryGetValue(field.Name, out var format) && value.ValueKind == JsonValueKind.String)
             {
                 if (!value.TryGetDateTime(out var date))
@@ -410,9 +414,10 @@ internal static class RecordFormulas
 
     // Keep supplied values (including null and exact decimals). For missing
     // fields, evaluate the template's named formulas with this record's inputs.
+    // A date or a time comes as its text, or with typedDates as its value beside that text.
     internal static IEnumerable<JsonElement> Project(IEnumerable<JsonElement> records, ReportLayout? layout,
         IReadOnlyList<string> fields, PrintClock printClock, Action<int, string, FormulaEngine.Answer>? onFieldError = null,
-        IReadOnlyDictionary<string, JsonElement>? promptValues = null)
+        IReadOnlyDictionary<string, JsonElement>? promptValues = null, bool typedDates = false)
     {
         if (layout == null || fields.Count == 0) return records;
         return ProjectRows();
@@ -454,7 +459,7 @@ internal static class RecordFormulas
                                 onFieldError(offset + index, field, answer);
                                 row.Add(field, JsonSerializer.SerializeToElement<object?>(null));
                             }
-                            else row.Add(field, answer.Value);
+                            else row.Add(field, typedDates && answer.Iso is { } iso ? JsonSerializer.SerializeToElement(new { iso, display = answer.Value }) : answer.Value);
                         }
                         batch[index] = JsonSerializer.SerializeToElement(row);
                     }

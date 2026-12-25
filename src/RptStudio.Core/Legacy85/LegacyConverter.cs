@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
+using Majorsilence.Crystal.Parser.Sections;
 using OpenMcdf;
 using static RptStudio.Core.NativeControlWriter;
 
@@ -55,7 +56,7 @@ internal static class LegacyConverter
 
         LegacyModel model;
         LegacyDatabase database;
-        byte[]? summaryInfo = null;
+        byte[]? summaryInfo;
         var templates = new Dictionary<int, byte[]>();
         using (var input = new MemoryStream(sourceBytes, writable: false))
         using (var root = RootStorage.Open(input))
@@ -92,23 +93,19 @@ internal static class LegacyConverter
                 }
             }
 
-            if (root.TryOpenStream("\u0005SummaryInformation", out var summaryStream))
-            {
-                using (summaryStream)
-                {
-                    if (summaryStream.Length is > 0 and <= 1024 * 1024)
-                    {
-                        summaryInfo = new byte[(int)summaryStream.Length];
-                        summaryStream.ReadExactly(summaryInfo);
-                    }
-                }
-            }
+            summaryInfo = SummaryInfoParser.Read(root);
         }
 
         var blank = Template.Value;
         var placeholders = new List<LegacyPlaceholder>();
         var notices = new List<LegacyConversionNotice>();
         var losses = new List<LegacyConversionLoss>();
+        if (summaryInfo == null)
+        {
+            const string message = "The file's properties (title, author and comments) cannot be read. The new file has none.";
+            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("FileProperties", message));
+            else notices.Add(new("FileProperties", message));
+        }
 
         // 1. Build QESession and tag-351 connector.
         var qe = QuerySessionWriter.Build(database);
@@ -196,8 +193,8 @@ internal static class LegacyConverter
             foreach (string name in charts.Values.Where(c => c.Retained).Select(c => c.StreamName))
                 WriteStream(storage, name, ContentsCodec.Mint(LegacyChartTemplate.BuildVerticalBar(),
                     blank.ContentsEnvelope, contentsIv)[ContentsCodec.HeaderSize..]);
-            if (summaryInfo != null)
-                WriteStream(storage, "\u0005SummaryInformation", summaryInfo);
+            if (summaryInfo is { Length: > 0 })
+                WriteStream(storage, SummaryInfoParser.StreamName, summaryInfo);
             storage.ModifiedTime = stamp;
         }
 

@@ -466,7 +466,7 @@ internal sealed partial class TemplateView
         private bool SetSize()
         {
             if (refreshing || size.Text.Trim().Length == 0) return true;
-            if (!double.TryParse(size.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out double points) || !(points >= 1 && points <= 255) ||
+            if (!FontSizeText.TryRead(size.Text, out double points) || !(points >= 1 && points <= 255) ||
                 Math.Abs(points * 20 - Math.Round(points * 20)) > .000001)
             {
                 ShowStatus("Use a size from 1 to 255 points, in steps of 0.05.");

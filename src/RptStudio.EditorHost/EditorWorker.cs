@@ -142,7 +142,7 @@ internal static class EditorWorker
         string id = GridPreviewPlacement.Resolve(doc, grid.Id, grid.FormatIndex);
         // Older requests carry only an ID. Validate its placement before opening linked tables.
         if (grid.FormatIndex == null) GridPreviewPlacement.IndexOf(doc, id);
-        string data = GridPreviewTables.Normalize(template, id[..id.LastIndexOf(':')], grid.Data);
+        string data = GridPreviewTables.Normalize(template, doc.Layout, id[..id.LastIndexOf(':')], grid.Data);
         p.Json(doc.PreviewCrossTab(id, data, grid.Measure));
     }
 

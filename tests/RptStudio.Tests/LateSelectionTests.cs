@@ -59,6 +59,14 @@ public sealed class LateSelectionTests
         Assert.Contains($"The record selection reads {reads}. RptStudio selects the records before it knows that value, so this print can have the wrong records.", after.Warnings);
     }
 
+    // The formula engine takes the selection for its text comparison and has no value for the formula. The report engine applies it then.
+    [Fact]
+    public async Task ALateValueBesideATextComparisonStillPrints()
+    {
+        var print = await Print(Script(Report("Record selection", "{sales.city} > \"0\" And {@Amount} <> 5"), "Amount", "CurrentFieldValue"));
+        Assert.Contains("The record selection reads {@Amount}, which uses CurrentFieldValue.", Assert.Single(print.Warnings), StringComparison.Ordinal);
+    }
+
     // The converter cannot follow a variable that keeps its value from record to record, so the print has every record.
     [Theory]
     [InlineData("NumberVar g := {sales.amount}; g > 25", "30.00", false)]

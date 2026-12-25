@@ -362,9 +362,9 @@ internal static class PrintData
                     JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                     JsonValueKind.String when types[cell.Name] != typeof(DateTime) => value.GetString()!,
                     JsonValueKind.String when times.Contains(cell.Name) && TimeOnly.TryParseExact(value.GetString(), "HH:mm:ss.FFFFFFF",
-                        CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) => TablePrintInput.TimeOnlyBaseDate.ToDateTime(time),
+                        CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) => TimeValues.OnDay(time),
                     JsonValueKind.String when value.TryGetDateTime(out var date) =>
-                        times.Contains(cell.Name) ? TablePrintInput.TimeOnlyBaseDate.ToDateTime(TimeOnly.FromDateTime(date)) : date,
+                        times.Contains(cell.Name) ? TimeValues.OnDay(date) : date,
                     _ => throw new ArgumentException($"Invalid value for '{cell.Name}'. Use an ISO date or a supported decimal number.")
                 };
             }

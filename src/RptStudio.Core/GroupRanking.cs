@@ -4,9 +4,10 @@ using Majorsilence.Crystal.Parser.Chunks;
 namespace RptStudio.Core;
 
 /// <summary>
-/// The stored top or bottom N of a report group. The parsed model takes the summary that ranks the groups from its
-/// caption, which it reads for some functions and for a database field only. The sort (tag 41) also has the slot of the
-/// summary, whose definition (tag 127) names the function, the field and the group that it is for.
+/// The stored top or bottom N of a report group, or the sort of all its groups by a summary, which has the N 0. The parsed
+/// model has none for a sort, and takes the summary that ranks the groups from its caption, which it reads for some functions
+/// and for a database field only. The sort (tag 41) also has the slot of the summary, whose definition (tag 127) names the
+/// function, the field and the group that it is for.
 /// </summary>
 /// <param name="Discard">The other groups are left out. Otherwise they print as one group with the name <paramref name="OthersName"/>.</param>
 /// <param name="Summary">The definition of the summary that ranks the groups, for <see cref="Origin.Definition"/>.</param>
@@ -28,8 +29,9 @@ internal sealed record GroupRanking(int Count, bool Discard, string OthersName, 
     /// <summary>A stored sort by a summary: its caption, the slot of its definition and its direction, 1 for the highest first.</summary>
     internal readonly record struct Sort(string Caption, int Slot, int Direction);
 
+    /// <summary>Null for a group without an N that no sort is for.</summary>
     /// <param name="level">0 for the outermost group.</param>
-    internal static GroupRanking Read(int count, bool discard, string othersName, int level, IReadOnlyList<Sort> sorts, IReadOnlyList<TslvRecord> summaries)
+    internal static GroupRanking? Read(int count, bool discard, string othersName, int level, IReadOnlyList<Sort> sorts, IReadOnlyList<TslvRecord> summaries)
     {
         var source = Origin.None;
         foreach (var sort in sorts)
@@ -48,6 +50,7 @@ internal sealed record GroupRanking(int Count, bool Discard, string OthersName, 
             return Regex.IsMatch(sort.Caption, other.Length == 0 ? $@"{name}\s*$" : $@"{name}[\s,]+(\w+[\s,]+)?{other}\s*$|^[^.@]*{name}\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 ? new(count, discard, othersName, sort.Direction == 0, Origin.Definition, summary) : new(count, discard, othersName, sort.Direction == 0, Origin.Unclear);
         }
-        return new(count, discard, othersName, false, source);
+        // Without an N, a sort that cannot be read can be for another group.
+        return count > 0 ? new(count, discard, othersName, false, source) : null;
     }
 }
