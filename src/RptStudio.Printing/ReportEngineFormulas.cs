@@ -157,10 +157,10 @@ internal static partial class ReportEngineFormulas
         "CBool", "CCur", "CDbl", "CInt", "CLng", "CStr", "ToNumber", "ToText", "ToWords", "Val",
         "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
         "Space", "StrCmp", "StrReverse", "Trim", "TrimLeft", "TrimRight", "UCase", "UpperCase",
-        "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateTime", "DateTimeValue", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
+        "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateTime", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
         "Month", "MonthName", "Second", "Time", "TimeSerial", "TimeValue", "WeekDay", "WeekdayName", "Year",
-        "Choose", "IIf", "Switch", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NumericText",
-        "EvaluateAfter", "GroupName", "Next", "NextIsNull", "NextValue", "Previous", "PreviousIsNull", "PreviousValue",
+        "Choose", "IIf", "Switch", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "NumericText",
+        "EvaluateAfter", "GroupName", "Next", "NextIsNull", "Previous", "PreviousIsNull",
         "Array"
     };
     // Words that can stand before a bracket.
@@ -168,9 +168,7 @@ internal static partial class ReportEngineFormulas
     {
         "And", "Case", "Default", "Else", "ElseIf", "Formula", "If", "In", "Like", "Mod", "Not", "Or", "Select", "StartsWith", "Then", "To", "To_", "UpFrom", "UpFrom_", "UpTo", "UpTo_", "_To", "_To_"
     };
-    // The report engine has a whole number for these, and a decimal for the rest.
-    private static readonly HashSet<string> Whole = new(StringComparer.OrdinalIgnoreCase)
-        { "Asc", "AscW", "CInt", "CLng", "Choose", "Count", "IIf", "InStr", "InStrRev", "Len", "Length", "Switch", "PageNumber", "TotalPageCount" };
+    private static readonly HashSet<string> Whole = new(WholeNumbers.Functions.Concat(["Choose", "IIf", "Switch"]), StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Summaries = new(StringComparer.OrdinalIgnoreCase)
     {
         "Average", "Count", "DistinctCount", "Maximum", "Median", "Minimum", "Mode", "NthLargest", "NthMostFrequent", "NthSmallest", "PercentOfAverage", "PercentOfCount", "PercentOfDistinctCount",
@@ -208,12 +206,10 @@ internal static partial class ReportEngineFormulas
     [GeneratedRegex(@"\b(?:and|or)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AndOr();
 
-    /// <summary>A selection without its links to a formula of the parent report. Both sides are the same formula, so nothing rounds,
-    /// and a call for each record of each parent takes long.</summary>
-    internal static string WithoutLinks(string selection) => FormulaLink().Replace(selection, "True");
-
-    [GeneratedRegex(@"(?<![-+*/\\^%&]\s*)(?:\{@[^{}]+\}\s*=\s*\{\?Pm-[^{}]+\}|\{\?Pm-[^{}]+\}\s*=\s*\{@[^{}]+\})(?!\s*[-+*/\\^%&\[])", RegexOptions.CultureInvariant)]
-    private static partial Regex FormulaLink();
+    // Beside = or <>, the parameter of a link has the key of the parent, and a whole number there is one here. A call for each record of
+    // each parent takes long.
+    [GeneratedRegex(@"(?<=(?:=|<>)\s*)\{\?Pm-[^{}]+\}(?!\s*[-+*/\\^%&\[])", RegexOptions.CultureInvariant)]
+    private static partial Regex LinkedKey();
 
     // Whether the report engine has every function and word of the formula.
     private static bool Known(ReportFormula formula, bool steps)
@@ -228,6 +224,7 @@ internal static partial class ReportEngineFormulas
                     "weekdayname" => call.Arguments.Length < 3,
                     // A date and a time.
                     "datetime" or "cdatetime" => call.Arguments.Length != 2,
+                    "timevalue" => call.Arguments.Length == 1,
                     // The report engine has the days between two dates for their weeks.
                     "datediff" or "datepart" => call.Arguments[0].Trim().Trim('"', '\'').ToLowerInvariant() is "yyyy" or "q" or "m" or "y" or "d" or "h" or "n" or "s",
                     _ => true
@@ -248,7 +245,7 @@ internal static partial class ReportEngineFormulas
     private static bool RoundsComparison(string text, bool basic, WholeNumbers formulas)
     {
         bool rounds = false;
-        string numbers = FormulaCalls.Replace(text, basic, call =>
+        string numbers = FormulaCalls.Replace(LinkedKey().Replace(text, "0"), basic, call =>
         {
             if (Joining.Contains(call.Name)) return null;
             rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic, formulas));

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
 
@@ -15,7 +16,7 @@ namespace RptStudio.Printing;
 //
 // Such a call takes about 0.2 ms, against 0.01 ms for a record before the print. So it is only for a formula that the
 // report engine is not known to calculate alike (ReportEngineFormulas.Knows).
-internal static class PrintEngineCalls
+internal static partial class PrintEngineCalls
 {
     internal const string Formula = "RptStudioFormula", Input = "RptStudioInput", Later = "RptStudioLater";
     private const string RdlType = "RptStudio.Printing.PrintEngineCalls";
@@ -36,6 +37,9 @@ internal static class PrintEngineCalls
     // The converter ends a formula at a null that is always read. A branch is not, and here the formula engine decides. Beside
     // HasValue the print takes an If True away (PrintParameters.FoldOptional).
     private const string Always = "(If 1 = 1 Then ";
+
+    [GeneratedRegex(@"^(?:\{(?!\?)|(?:next|previous)\s*\()", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OfARecord();
 
     internal static bool Has(string? text) => text != null && (text.Contains(Formula + "(", StringComparison.Ordinal) || text.Contains(Later + "(", StringComparison.Ordinal));
 
@@ -96,7 +100,7 @@ internal static class PrintEngineCalls
         if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
             (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal))) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(value.Text[0] == '{' && value.Text[1] != '?' ? Always + value.Text + ")" : value.Text)})");
+        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
 
         string Add(string source, int kind, bool column = false)
@@ -133,7 +137,9 @@ internal static class PrintEngineCalls
                 if (ReportEngineFormulas.Summarizes(call.Name) && call.Arguments.Any(a => FormulaCalls.Field(a) != null)) complete = false;
                 return null;
             }
-            return Add(call.Text, number ? 1 : call.Name.EndsWith("IsNull", StringComparison.OrdinalIgnoreCase) ? 3 : call.Name.Equals("GroupName", StringComparison.OrdinalIgnoreCase) ? 7 : Kind(field));
+            // Basic says NextValue, and the report engine has the word of Crystal syntax.
+            string text = call.Name.EndsWith("Value", StringComparison.OrdinalIgnoreCase) ? call.Name[..^5] + call.Text[call.Name.Length..] : call.Text;
+            return Add(text, number ? 1 : call.Name.EndsWith("IsNull", StringComparison.OrdinalIgnoreCase) ? 3 : call.Name.Equals("GroupName", StringComparison.OrdinalIgnoreCase) ? 7 : Kind(field));
         }
 
         string? OnWord(string word) => Words.TryGetValue(word, out int kind) ? Add(word, kind) : null;

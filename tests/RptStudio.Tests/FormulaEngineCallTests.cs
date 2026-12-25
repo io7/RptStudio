@@ -1,6 +1,5 @@
 using System.Text.Json;
 using RptStudio.Core;
-using RptStudio.Printing;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
 
@@ -16,8 +15,10 @@ public sealed class FormulaEngineCallTests
     {
         var (text, warnings) = await PrintAsync(doc, rows: rows ?? Rows().Take(3));
         Assert.Empty(warnings);
-        return string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim()));
+        return Lines(text);
     }
+
+    private static string Lines(string text) => string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim()));
 
     // Every function has its value in a plain formula, beside WhilePrintingRecords, beside a total and in a formula that reads it.
     [Theory]
@@ -39,6 +40,9 @@ public sealed class FormulaEngineCallTests
     [InlineData("If ({Crew.Units} > 1) Eqv ({Crew.Units} > 2) Then 1 Else 0", "1.00 | 0.00 | 1.00")]
     [InlineData("If ({Crew.Units} > 1) Imp ({Crew.Units} > 2) Then 1 Else 0", "1.00 | 0.00 | 1.00")]
     [InlineData("If {Crew.Units} In 1 _To 4 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If DateTimeValue(2026, 1, {Crew.Units}) > CDateTime(2026, 1, 1, 12, 0, 0) Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If IsTime({Crew.Key}) Then 0 Else {Crew.Units}", "1.00 | 2.00 | 4.00")]
+    [InlineData("Hour(TimeValue({Crew.Units}, 4, 5))", "1.00 | 2.00 | 4.00")]
     [InlineData("If {Crew.Units} In 1 _To_ 4 Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("If {Crew.Name} Like [\"A*\", \"*ia\"] Then 1 Else 0", "1.00 | 0.00 | 1.00")]
     [InlineData("If {Crew.Name} StartsWith [\"Be\", \"C\"] Then 1 Else 0", "0.00 | 1.00 | 1.00")]
@@ -128,20 +132,20 @@ public sealed class FormulaEngineCallTests
         Assert.Equal("K2", (await InSubreport(child, [.. Rows().Take(3)])).Text);
     }
 
-    // CustomerID is a whole number in the stored file. It is 1 and 2 here.
     [Theory]
-    [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then {CReport_Models_Customer.CustomerID} Else {CReport_Models_Customer.CustomerID} / 5", "1.00 0.40")]
-    [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then Maximum({CReport_Models_Customer.CustomerID}) Else {CReport_Models_Customer.CustomerID} / 5", "2.00 0.40")]
-    [InlineData("If {CReport_Models_Customer.CustomerID} < {CReport_Models_Customer.CustomerID} * 1.2 Then 1 Else 0", "1.00 1.00")]
-    [InlineData("If Maximum({CReport_Models_Customer.CustomerID}) < 2.4 Then 1 Else 0", "1.00 1.00")]
-    [InlineData("Select {CReport_Models_Customer.CustomerID} Case 1.4: 7 Default: 0", "0.00 0.00")]
-    public async Task AFractionBesideAWholeColumnStays(string formula, string expected)
+    [InlineData("formula = NextValue({Crew.Units})", "2.00 | 4.00 | ")]
+    [InlineData("formula = PreviousValue({Crew.Units})", " | 1.00 | 2.00")]
+    [InlineData("formula = Sqr(NextValue({Crew.Units}) * NextValue({Crew.Units}))", "2.00 | 4.00 | ")]
+    public async Task ABasicFormulaReadsTheRecordBesideIt(string formula, string expected) =>
+        Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
+
+    // The converter hides nothing on the first record where a condition reads Previous. A branch that is not taken does not read it.
+    [Fact]
+    public async Task AConditionReadsPreviousOnlyInTheBranchThatItTakes()
     {
-        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));
-        var rows = JsonSerializer.SerializeToElement(new[] { 1, 2 }.Select(id => new { CustomerID = id, CustomerName = "Aker", CustomerCity = "City" }));
-        var answers = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":null,"upper":"Aster & Wheel"}}""");
-        string page = PrintedReport.ReadPage((await PrintedReport.RenderAsync(Formula(doc, "Number", formula).SaveDesign(new()), rows, answers)).Pdf, 1).Text;
-        Assert.Equal(expected, string.Join(" ", System.Text.RegularExpressions.Regex.Matches(page, @"\b\d\.\d\d\b").Select(m => m.Value)));
+        const string condition = "Sqr(If OnFirstRecord Then 4 Else Previous({Crew.Units}) * 0) > 1";
+        var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        Assert.Equal("K1 | K2", (await PrintAsync(doc, rows: Rows().Take(3))).Text.Replace("\n", " | "));
     }
 
     private static ReportDocument Headed => Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
@@ -205,6 +209,8 @@ public sealed class FormulaEngineCallTests
     [InlineData("If {#Rows} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("WhilePrintingRecords; If 2 < {@Mixed} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("If {@Two} < {Crew.Units} And Count({Crew.Key}) > 0 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If RecordNumber <= Count({Crew.Key}) / 2 Then 1 Else 0", "1.00 | 0.00 | 0.00")]
+    [InlineData("If Day(CDate(2026, 3, 2)) < 1.8 + Count({Crew.Key}) * 0.2 Then 1 Else 0", "1.00 | 1.00 | 1.00")]
     public async Task AFractionBesideAWholeNumberStays(string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();

@@ -4,21 +4,18 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-// The report engine has a whole number for some functions and a decimal for the rest. An If gets the type of its first value
+// The report engine has a whole number for some functions and a decimal for the rest, also for a whole-number column. An If gets the type of its first value
 // there, and a comparison that of its left side, and each rounds a fraction on the other side: with b = 2.6,
 // "If {a} > 0 Then Length({s}) Else {b}" was 3, and "Length({s}) < {b}" compared with 3. The converter knows this of a number
 // that stands alone in an If. The formula engine calculates the others.
 internal sealed class WholeNumbers(ReportLayout layout)
 {
-    // Measured. Beside a total, the parts of a date are whole too.
-    private static readonly HashSet<string> Functions = new(StringComparer.OrdinalIgnoreCase)
+    // Measured, in an If and in a comparison.
+    internal static readonly HashSet<string> Functions = new(StringComparer.OrdinalIgnoreCase)
     {
         "Asc", "AscW", "CInt", "CLng", "Count", "DateDiff", "DatePart", "Day", "DayOfWeek", "DistinctCount", "Hour", "InStr", "InStrRev", "Len", "Length", "Minute", "Month",
         "PageNumber", "RecordNumber", "Second", "TotalPageCount", "WeekDay", "Year"
     };
-
-    // These have the type of what they read.
-    private static readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase) { "Maximum", "Minimum", "Next", "NextValue", "Previous", "PreviousValue" };
 
     private readonly Dictionary<string, bool> whole = new(StringComparer.OrdinalIgnoreCase), withoutFraction = new(StringComparer.OrdinalIgnoreCase);
 
@@ -90,14 +87,13 @@ internal sealed class WholeNumbers(ReportLayout layout)
     {
         node = PrintNullGuards.Unwrap(node);
         var children = node.ChildNodes;
-        if (PrintNullGuards.Reference(node) is { } name) return Has(name) || layout.Inputs?.WholeFields.Contains(name) == true;
+        if (PrintNullGuards.Reference(node) is { } name) return Has(name);
         if (Values(node) is { Count: > 0 } values) return TakesWhole(node, values);
         return node.Term.Name switch
         {
             CrystalFormulaGrammar.NumberTerm => !node.Token.Text.Contains('.'),
             CrystalFormulaGrammar.StmtListRule => IsWhole(children[^1]),
-            CrystalFormulaGrammar.FuncCallRule => children[0].FindTokenAndGetText() is { } function &&
-                (Functions.Contains(function) || Reading.Contains(function) && children[1].ChildNodes is [var read, ..] && IsWhole(read)),
+            CrystalFormulaGrammar.FuncCallRule => Functions.Contains(children[0].FindTokenAndGetText() ?? ""),
             CrystalFormulaGrammar.ExprRule => PrintNullGuards.Operator(node) switch
             {
                 "\\" => true,
