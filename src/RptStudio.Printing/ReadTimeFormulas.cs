@@ -230,7 +230,7 @@ internal sealed class ReadTimeFormulas
     private string OrderOf(string printedRdl)
     {
         if (!linkedOrders.TryGetValue(printedRdl, out var rdl))
-            linkedOrders[printedRdl] = rdl = PrintSubreportParameters.RequireKeys(PrintSubreportParameters.RequiredKeys(printedRdl), orderRdl!);
+            linkedOrders[printedRdl] = rdl = PrintSubreportParameters.RequireParentKeysOf(printedRdl, orderRdl!);
         return rdl;
     }
 

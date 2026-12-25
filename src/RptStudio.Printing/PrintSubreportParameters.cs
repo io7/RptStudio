@@ -301,31 +301,35 @@ internal static class PrintSubreportParameters
     // The converter normally treats an unanswered prompt as permission to skip
     // the whole record filter. A linked selection needs its parent key even on
     // the empty-record pass, and another prompt cannot waive that comparison.
-    internal static string RequireParentKeys(SubreportObject placement, string rdl) =>
-        RequireKeys([.. SelectionLinks(placement).Select(p => $"IsNothing(Parameters!{RdlConverter.ParameterRdlName(p)}.Value)")], rdl);
-
-    internal static string RequireKeys(string[] keys, string rdl)
+    internal static string RequireParentKeys(SubreportObject placement, string rdl)
     {
+        var keys = SelectionLinks(placement).Select(p => $"IsNothing(Parameters!{RdlConverter.ParameterRdlName(p)}.Value)").ToArray();
         if (keys.Length == 0) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var filter = Filter(doc);
         if (filter?.Value is not { } expression || !expression.StartsWith("=(IsNothing(Parameters!", StringComparison.Ordinal)) return rdl;
         // Replace only the leading IsNothing(...) OrElse ... wrapper. The
         // parenthesized predicate contains both the link and the child's rules.
-        int body = expression.IndexOf(Either + "(", StringComparison.Ordinal);
+        const string separator = " OrElse ";
+        int body = expression.IndexOf(separator + "(", StringComparison.Ordinal);
         if (body < 0) return rdl;
         var wrapper = expression[..body];
         if (!keys.Any(key => wrapper.Contains(key, StringComparison.Ordinal))) return rdl;
-        filter.Value = Required + string.Join(Either, keys) + And + expression[(body + Either.Length)..];
+        filter.Value = RequiredStart + string.Join(separator, keys) + RequiredEnd + expression[(body + separator.Length)..];
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    private const string Required = "=(Not (", Either = " OrElse ", And = ") AndAlso ";
+    private const string RequiredStart = "=(Not (", RequiredEnd = ") AndAlso ";
 
-    // The keys that a subreport requires, as RequireKeys wrote them.
-    internal static string[] RequiredKeys(string rdl) => Filter(XDocument.Parse(rdl))?.Value is { } expression &&
-        expression.StartsWith(Required + "IsNothing(Parameters!", StringComparison.Ordinal) && expression.IndexOf(And, StringComparison.Ordinal) is > 0 and var end
-        ? expression[Required.Length..end].Split(Either) : [];
+    // Another filter for the same records also needs the parent keys that this subreport needs. The rest of that filter stays as it is.
+    internal static string RequireParentKeysOf(string subreport, string rdl)
+    {
+        if (Filter(XDocument.Parse(subreport))?.Value is not { } expression || !expression.StartsWith(RequiredStart + "IsNothing(Parameters!", StringComparison.Ordinal)) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        if (Filter(doc) is not { Value: ['=', .. var own] } filter) return rdl;
+        filter.Value = expression[..(expression.IndexOf(RequiredEnd, StringComparison.Ordinal) + RequiredEnd.Length)] + "(" + own + "))";
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
 
     private static XElement? Filter(XDocument doc)
     {

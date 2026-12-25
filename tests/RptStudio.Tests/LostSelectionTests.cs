@@ -369,6 +369,24 @@ public sealed class LostSelectionTests
         Assert.Equal("10 1 30 2 n2 n0 200 1 n1", text);
     }
 
+    // HasValue of a link is true for the whole print. The read pass must not leave out a record that prints.
+    [Theory]
+    [InlineData("HasValue({?Note}) And {sales.city} = {?Town}", "10 11 30 31")]
+    [InlineData("{sales.city} = {?Town} And (HasValue({?Note}) Or {sales.amount} > 20)", "10 11 30 31")]
+    public async Task ALinkWithoutAValueLosesNoValueOfTheReadPass(string selection, string printed)
+    {
+        var child = Parameter(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), new() { Name = "Note", Type = "String" });
+        child = Script(Select(child, selection), "Score", "Number", "WhileReadingRecords; {sales.amount} + 1");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Score", new(5000, 0, 2000, 240)) { Binding = "@Score", BindingKind = "Formula" }));
+        var doc = Open(ReportDocument.CreateFromTable("lead", [new("id", TableColumnType.Text), new("note", TableColumnType.Text)]));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 0, 9000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+        string id = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id;
+        doc = Open(doc.SetSubreportLinks([new(id, "Town", "lead.id", "Add"), new(id, "Note", "lead.note", "Add")]));
+        var (text, _) = await Print(doc, new { rows = new[] { new Dictionary<string, object?> { ["lead.id"] = "Oslo", ["lead.note"] = null } },
+            subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal(printed, text);
+    }
+
     // The selection that was saved with the data can read a formula of the read pass, and that has its value after it.
     [Fact]
     public async Task AParameterWithoutAnAnswerChangesNoSavedSelection()
