@@ -117,6 +117,9 @@ public sealed class BasicFormulaPrintTests
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula & 5.25\nElse\n formula = formula & \"-\" & ({sales.amount} + 0.25)\nEnd If", "Oslo-10.25", "Bergen5.25", "Rome")]
     [InlineData("String", "formula = {sales.city}\nIf Sum({sales.amount}) > 20 Then formula = formula & (Count({sales.amount}) + 0.25)", "Oslo3.25", "Bergen3.25", "Rome3.25")]
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + \"!\" + {sales.city}", "Oslo", "Bergen!Bergen", "Rome!Rome")]
+    // Formula can hold a number first and a text later, and the other way round.
+    [InlineData("String", "formula = 1\nIf {sales.amount} > 20 Then formula = formula + 2\nformula = formula + 2\nformula = IIf(formula * 2 > 6, \"high\", \"low\")", "low", "high", "high")]
+    [InlineData("Number", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + {sales.city}\nformula = Len(formula)", "4.00", "12.00", "8.00")]
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 1\nElse\n formula = formula + {sales.amount} / 4\nEnd If", "12.50", "201.00", "40.00")]
     // The report engine gives an If the type of its first value, and a whole number has no place for a fraction.
     [InlineData("Number", "formula = 0\nIf {sales.amount} > 100 Then\n formula = formula + 10\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "0.00", "10.00", "7.50")]
@@ -147,6 +150,23 @@ public sealed class BasicFormulaPrintTests
     {
         var doc = Shown("Number", text, doc: Open(Plain.Value.InsertGroup(new("", "sales.city", "Ascending", null))));
         foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Bergen Bergen Oslo Oslo 10.00", await Print(report, [("Oslo", 10, "x"), ("Bergen", null, "x")]));
+    }
+
+    // A value and its type agree, because the report engine compares with them: 2 is more than 1.5, and it is not 2.4.
+    [Theory]
+    [InlineData("If {sales.amount} > 100 Then\n formula = {sales.amount} / 100\nElseIf {sales.amount} > 20 Then\n formula = 2\nElse\n formula = 1\nEnd If")]
+    [InlineData("If {sales.amount} > 100 Then\n formula = {sales.amount} / 100\nElse\n If {sales.amount} > 20 Then formula = Len(\"ab\") Else formula = 0.5 + 0.5\nEnd If")]
+    [InlineData("formula = 1\nIf {sales.amount} > 100 Then\n formula = formula + 1.4\nElseIf {sales.amount} > 20 Then\n formula = formula + Len(\"a\")\nEnd If")]
+    public async Task ASelectionAndAGroupCompareTheValue(string text)
+    {
+        (string, int?, string?)[] sales = [("Oslo", 10, "x"), ("Bergen", 240, "x"), ("Rome", 40, "x")];
+        var doc = Shown("Number", text);
+        Assert.Equal("Bergen 2.40 Rome 2.00", await Print(Select(doc, "{@F} > 1.5"), sales));
+        Assert.Equal("Oslo 1.00 Rome 2.00", await Print(Select(doc, "{@F} < 2.4"), sales));
+        // The editor offers a number group for a formula of numbers. Its text can change afterwards.
+        doc = Open(Write(Plain.Value, "F", "Number", "{sales.amount}", "Crystal").InsertGroup(new("", "@F", "Ascending", "sales.amount")));
+        doc = Open(doc.SetScript(new("", "F", "Basic", "Number", text) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "F").Ordinal }));
+        Assert.Equal("1 Oslo 10.00 2 Rome 40.00 2.4 Bergen 240.00", await Print(doc, sales));
     }
 
     // The converter has no expression for the shared variable. The print pass gives the value on the finished page.

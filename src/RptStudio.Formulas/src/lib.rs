@@ -628,8 +628,11 @@ fn result_type(
 
 // Whether a Basic formula reads the value so far. The word can also begin an assignment.
 fn reads_result(text: &str) -> bool {
+    let Ok(text) = basic::logical_lines(text, Syntax::Basic) else {
+        return true;
+    };
     let mut start = true;
-    let mut tokens = tokenize(text, Syntax::Basic)
+    let mut tokens = tokenize(&text, Syntax::Basic)
         .into_iter()
         .filter(|token| token.kind != TokenKind::Comment)
         .peekable();
@@ -1515,6 +1518,7 @@ mod array_tests {
             // An assignment can read the value before it.
             ("If 1 > 2 Then formula = 5\nformula = formula + 1", json!(1.0)),
             ("If formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
+            ("If _\n formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
             ("formula = formula & \"x\" ' formula", json!("x")),
             ("formula = 1\nformula = CStr(formula, 0)", json!("1")),
         ] {
