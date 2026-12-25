@@ -127,12 +127,22 @@ public sealed class FormulaEvaluationTimeTests
     }
 
     // Without the other directive the print does not calculate this one before it selects the groups.
-    [Fact]
-    public void AGroupSelectionCannotTotalAVariableThatIsSetBeforeTheRecordsAreRead()
+    [Theory]
+    [InlineData("BeforeReadingRecords; NumberVar r := 2; r", "Line", true)]
+    [InlineData("BeforeReadingRecords; Global NumberVar Array a := [1, 2]; a[1]", "Rate", true)]
+    [InlineData("BeforeReadingRecords; Global NumberVar Array a := [1, 2]; a[1]", "Line", false)]
+    public async Task AGroupSelectionCannotTotalAVariableThatIsSetBeforeTheRecordsAreRead(string text, string total, bool refused)
     {
-        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Rate", "Crystal", "Number", "BeforeReadingRecords; NumberVar r := 2; r")));
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Rate", "Crystal", "Number", text)));
         doc = ReportDocument.Open(doc.SetScript(new("", "Line", "Crystal", "Number", "{ledger.amount} * {@Rate}")));
-        Assert.Contains("the summary Sum({@Line})", Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, "Group selection", "Sum({@Line}, {ledger.region}) > 1"))).Message);
+        var change = Selection(doc, "Group selection", $"Sum({{@{total}}}, {{ledger.region}}) > 1");
+        if (refused)
+        {
+            Assert.Contains($"the summary Sum({{@{total}}})", Assert.Throws<ArgumentException>(() => doc.SetScript(change)).Message);
+            return;
+        }
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["ledger.id"] = 5, ["ledger.region"] = "West", ["ledger.amount"] = 3 } } });
+        Assert.NotEmpty((await PrintedReport.RenderAsync(doc.SetScript(change), rows)).Pdf);
     }
 
     // Some reports store the selection as a formula field after the list of fields.
@@ -145,7 +155,8 @@ public sealed class FormulaEvaluationTimeTests
         ScriptChange Edit(string text, string type = "Boolean") => new("", stored.Name, stored.Syntax, type, text) { Ordinal = stored.Ordinal, Kind = stored.Kind };
         Assert.Equal("The record selection cannot use Rnd. RptStudio cannot calculate it there, and the print of a record would stop.",
             Assert.Throws<ArgumentException>(() => doc.SetScript(Edit("Rnd(1) >= 0"))).Message);
-        Assert.Contains("The formula returns Number.", Assert.Throws<ArgumentException>(() => doc.SetScript(Edit("5", "Number"))).Message);
+        foreach (var change in new[] { Edit("5", "Number"), Edit("5"), Edit("True", "Number") })
+            Assert.Equal("This formula selects the records of the report and needs the result type Boolean.", Assert.Throws<ArgumentException>(() => doc.SetScript(change)).Message);
         Assert.NotEmpty(doc.SetScript(Edit("True")));
     }
 
@@ -173,6 +184,7 @@ public sealed class FormulaEvaluationTimeTests
     [InlineData("Record selection", "PreviousIsNull({ledger.id}) Or Previous({ledger.id}) <> {ledger.id}")]
     [InlineData("Record selection", "NumberVar Timer := 5; {ledger.id} < Timer")]
     [InlineData("Record selection", "Local NumberVar Timer := 5; {ledger.id} < Timer")]
+    [InlineData("Record selection", "NumberVar a, Timer; Timer := 5; {ledger.id} < Timer")]
     [InlineData("Record selection", "Named({ledger.region}) > 1")]
     [InlineData("Record selection", "{ledger.region} <> \"Rnd DataDate\" // ReportTitle")]
     [InlineData("Group selection", "Sum({@Twice}, {ledger.region}) > 3")]

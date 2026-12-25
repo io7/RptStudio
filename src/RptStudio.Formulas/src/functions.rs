@@ -237,6 +237,14 @@ pub(super) fn parameter_count(name: &str, formula: &Formula) -> Result<usize, St
     Ok(definition(name, formula)?.params.len())
 }
 
+/// The type of each parameter, as the raw code of a result kind.
+pub(super) fn parameter_kinds(name: &str, formula: &Formula) -> Option<Vec<u8>> {
+    let kind = |p: &Parameter| {
+        rpt_formula::deduce_type(&p.type_sample(Default::default()), &|_, _| None).raw()
+    };
+    Some(definition(name, formula).ok()?.params.iter().map(kind).collect())
+}
+
 pub(super) fn compile(
     mut node: Node,
     functions: &HashMap<String, Formula>,

@@ -145,6 +145,9 @@ internal static partial class FormulaEngine
         /// <summary>The variables and parameters that the formula declares itself, in lower case.</summary>
         public IReadOnlyList<string> Declared { get; init; } = [];
 
+        /// <summary>The type of each parameter of a custom function.</summary>
+        public IReadOnlyList<int>? ParameterKinds { get; init; }
+
         /// <summary>The first problem that the formula did not have before the edit.</summary>
         internal TypeProblem? NewTypeProblem(Check? before) =>
             TypeProblems.GroupBy(p => p.Message).Select(g => g.ElementAtOrDefault(before?.TypeProblems.Count(old => old.Message == g.Key) ?? 0)).FirstOrDefault(p => p != null);

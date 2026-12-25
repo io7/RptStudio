@@ -76,7 +76,7 @@ internal static partial class FormulaEvaluationTime
                 var check = node[0] == '@' ? Named.TryGetValue(node[1..], out var called) ? Formula(called) : null : Function(node[2..])?.Check;
                 if (check == null) continue;
                 if (check.Identifiers.Contains("whilereadingrecords")) pass = Pass.Directive;
-                else if (pass == Pass.None && node[0] == '@' && ReadsList(node[1..], new(StringComparer.OrdinalIgnoreCase))) pass = Pass.List;
+                else if (pass == Pass.None && node[0] == '@' && !check.Identifiers.Contains("beforereadingrecords") && ReadsList(node[1..], new(StringComparer.OrdinalIgnoreCase))) pass = Pass.List;
                 // Without the directive, a formula with a shared variable waits for the print.
                 var variables = check.Variables.Where(v => pass == Pass.None || pass == Pass.List && v.Scope == 0).ToArray();
                 if (!GroupSelection.HasRecordValue(check with { Error = null, Variables = variables })) return false;
@@ -428,7 +428,7 @@ internal static partial class FormulaEvaluationTime
         {
             // A variable, a parameter or a custom function can have one of these names.
             bool Reads(string name) => read.Identifiers.Contains(name, StringComparer.OrdinalIgnoreCase) &&
-                !read.Declared.Contains(name, StringComparer.OrdinalIgnoreCase) && known.Function(name) == null;
+                !read.Declared.Concat(read.Variables.Select(v => v.Name)).Contains(name, StringComparer.OrdinalIgnoreCase) && known.Function(name) == null;
             foreach (string name in WithoutValue.Where(Reads)) yield return (name, NoValue);
             // The converter has these for the selection's own text.
             if (!(groups && root) && Reads("DefaultAttribute")) yield return ("DefaultAttribute", NoValue);

@@ -618,8 +618,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             BasicConditions = nativeFormulas.GroupBy(f => f.Formula.Text).Where(g => g.All(f => f.Formula.Basic))
                 .Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
             Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
-                    ?? (byName[g.Key].Count() == 1 ? byName[g.Key].First().Formula : StoredFormulaFields.Field(part, g.Key)?.Expression ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }), StringComparer.OrdinalIgnoreCase),
+                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => (byName[g.Key].Count() > 1 ? StoredFormulaFields.Field(part, g.Key)?.Expression : null) ?? byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
+                    ?? (byName[g.Key].Count() == 1 ? byName[g.Key].First().Formula : new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }), StringComparer.OrdinalIgnoreCase),
             Groups = groups, RecordSorts = RecordSortList.Describe(report, part, groups),
             Parameters = report.Fields.OfType<ParameterField>()
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),

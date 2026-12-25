@@ -20,6 +20,7 @@ const NUMBER_FUNCTIONS: &[&str] = &[
     "atn",
     "average",
     "ceiling",
+    "choose",
     "correlation",
     "cos",
     "covariance",
@@ -113,7 +114,12 @@ impl Walk<'_> {
     }
 
     fn condition(&mut self, node: &Node) {
-        let kind = self.visit(node).to_scalar();
+        let kind = self.visit(node);
+        self.condition_of(kind, node);
+    }
+
+    fn condition_of(&mut self, kind: ResultKind, node: &Node) {
+        let kind = kind.to_scalar();
         if kind == ResultKind::String || temporal(kind) {
             self.report(format!("a condition cannot be {}", noun(kind)), node);
         }
@@ -192,7 +198,13 @@ impl Walk<'_> {
                     self.alike(first, kind, node);
                 }
                 // A declared variable keeps its type. In Basic syntax a value gives one to the other variables.
-                self.variables.entry(name.to_lowercase()).or_insert(kind);
+                let known = self.variables.entry(name.to_lowercase()).or_insert(kind);
+                if self.basic
+                    && *known == ResultKind::Unknown
+                    && name.eq_ignore_ascii_case("formula")
+                {
+                    *known = kind;
+                }
                 kind
             }
             NodeKind::Ident(name) => match self.variables.get(&name.to_lowercase()) {
@@ -321,6 +333,11 @@ impl Walk<'_> {
                         format!("function `{name}` cannot be applied to {}", noun(kind)),
                         node,
                     );
+                }
+                for (place, (kind, arg)) in kinds.iter().zip(args).enumerate() {
+                    if function == "iif" && place == 0 || function == "switch" && place % 2 == 0 {
+                        self.condition_of(*kind, arg);
+                    }
                 }
                 // The values that one of these functions chooses from. All have one type.
                 let choices: Vec<_> = kinds
@@ -468,8 +485,9 @@ pub(super) fn declared(tokens: &[Token], basic: bool) -> Vec<String> {
                 && (word(before, &VARIABLE_TYPES)
                     || basic
                         && !word(Some(*at), &VARIABLE_TYPES)
-                        && (word(before, &["dim", "local", "global", "shared"])
-                            || word(Some(if empty { at + 3 } else { at + 1 }), &["as"])))
+                        && (word(before, &SCOPES)
+                            || word(Some(if empty { at + 3 } else { at + 1 }), &["as"]))
+                    || !word(Some(*at), &VARIABLE_TYPES) && listed(tokens, *at, basic))
         })
         .map(|at| tokens[at].text.to_lowercase())
         .collect();
@@ -478,6 +496,21 @@ pub(super) fn declared(tokens: &[Token], basic: bool) -> Vec<String> {
     names
 }
 
+// A later name of `NumberVar a, b` or `Dim a, b`.
+fn listed(tokens: &[Token], at: usize, basic: bool) -> bool {
+    let comma = |token: &Token| token.kind == TokenKind::Op(op::COMMA);
+    let is =
+        |token: &Token, words: &[&str]| words.iter().any(|w| token.text.eq_ignore_ascii_case(w));
+    at > 0
+        && comma(&tokens[at - 1])
+        && tokens[..at]
+            .iter()
+            .rev()
+            .take_while(|t| t.kind == TokenKind::Ident || comma(t))
+            .any(|t| is(t, &VARIABLE_TYPES) || basic && is(t, &SCOPES))
+}
+
+const SCOPES: [&str; 4] = ["dim", "local", "global", "shared"];
 const VARIABLE_TYPES: [&str; 7] = [
     "numbervar",
     "currencyvar",
@@ -538,6 +571,17 @@ mod tests {
                 json!(["filename", "n"]),
             ),
             ("Rnd * Timer", false, json!([])),
+            (
+                "Local NumberVar a, Timer; Timer",
+                false,
+                json!(["a", "timer"]),
+            ),
+            (
+                "Dim i, Timer, j As Number\nformula = Timer",
+                true,
+                json!(["i", "j", "timer"]),
+            ),
+            ("NumberVar a := Choose(1, 2, Timer); a", false, json!(["a"])),
         ] {
             assert_eq!(declared(text, basic), names, "{text}");
         }
@@ -660,6 +704,25 @@ mod tests {
         }
         let basic = "If {sales.paid} Then\nformula = 0\nElse\nformula = {@text}\nEnd If";
         assert_eq!(problems(basic, true), [message]);
+        let basic = "If {sales.paid} Then\nformula = {#days}\nElseIf {sales.amount} > 1 Then\nformula = {@text}\nElse\nformula = 0\nEnd If";
+        assert_eq!(
+            problems(basic, true),
+            ["one branch gives a string and another a number"]
+        );
+        for text in [
+            "IIf({sales.city}, 1, 2)",
+            "Switch({sales.city}, 1, True, 2)",
+        ] {
+            assert_eq!(
+                problems(text, false),
+                ["a condition cannot be a string"],
+                "{text}"
+            );
+        }
+        assert_eq!(
+            problems("Choose({sales.city}, 1, 2)", false),
+            ["function `Choose` cannot be applied to a string"]
+        );
         for text in [
             "If {sales.paid} Then 0 Else {@num}",
             "If {sales.paid} Then 0 Else CCur(1)",

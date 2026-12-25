@@ -139,7 +139,14 @@ internal static class ReportScripts
         if (selects != 0 && !string.IsNullOrWhiteSpace(source)) FormulaEvaluationTime.CheckSelection(part, original!, selects == 2, formula, check);
         if (selects == 0 && original?.Purpose is 0 or 11) FormulaEvaluationTime.CheckSelectionsWith(part, original, formula, check);
         int result = change.ResultType == "Auto" ? check.ResultKind : Array.IndexOf(Types, change.ResultType);
-        if (selection || selects != 0) result = 3;
+        if (selection) result = 3;
+        else if (selects != 0)
+        {
+            // This report stores its selection as a formula field.
+            if (check.ResultKind is not (0 or 3) || change.ResultType is not ("Auto" or "Boolean"))
+                throw new ArgumentException($"This formula selects the {(selects == 1 ? "records" : "groups")} of the report and needs the result type Boolean.");
+            result = 3;
+        }
         if (!function && check.ResultKind != 0 && result != check.ResultKind)
             throw new ArgumentException($"The formula returns {(check.ResultKind < Types.Length ? Types[check.ResultKind] : "a collection")}. The selected result type is {change.ResultType}.");
         var type = function ? default : Storage(result);
@@ -207,7 +214,7 @@ internal static class ReportScripts
         IReadOnlyDictionary<string, ReportFormula> functions, ReportDefinitionPart? root)
     {
         bool function = edited.Purpose == 11;
-        bool reshaped = function && functions.FirstOrDefault(f => f.Key.Equals(edited.Name, StringComparison.OrdinalIgnoreCase)).Value is { } next && Parameters(edited.Text) != Parameters(next.Text);
+        bool reshaped = function && Reshaped(part, edited, functions);
         int listed = StoredFormulaFields.Listed(part);
         var fields = RunningTotalFormulas.Named(part).Values.Where(f => f.Ordinal != edited.Ordinal && ResultKind(f.ResultCode) != 0 &&
             StoredFormulaFields.Selects(f, listed) == 0).ToArray();
@@ -310,13 +317,13 @@ internal static class ReportScripts
         }
     }
 
-    // The parameters of a custom function, as its text spells them.
-    private static string Parameters(string text)
+    // Whether a new text of a custom function takes other parameters.
+    private static bool Reshaped(ReportDefinitionPart part, NativeFormula edited, IReadOnlyDictionary<string, ReportFormula> functions)
     {
-        int start = text.IndexOf('('), depth = 0;
-        for (int i = start; i >= 0 && i < text.Length; i++)
-            if ((depth += text[i] switch { '(' => 1, ')' => -1, _ => 0 }) == 0) return string.Concat(text[start..i].Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
-        return "";
+        if (functions.FirstOrDefault(f => f.Key.Equals(edited.Name, StringComparison.OrdinalIgnoreCase)).Value is not { } next) return true;
+        var kinds = FormulaEvaluationTime.CheckAll(part, [edited.Expression with { FunctionName = edited.Name }, next with { FunctionName = edited.Name }], functions: functions)
+            .Select(c => c.ParameterKinds).ToArray();
+        return kinds[0] == null || kinds[1] == null || !kinds[0]!.SequenceEqual(kinds[1]!);
     }
 
     private static bool Same(int one, int other) => one == other || one is 1 or 2 && other is 1 or 2;
