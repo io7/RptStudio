@@ -124,6 +124,16 @@ internal static partial class PrintScripts
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
     // The formulas of a report that the formula engine evaluates for each record before the print.
+    private const string TypedSelection = "RptStudioRecordSelection";
+
+    /// <summary>Whether the formula engine selects the records of the print. It leaves out some that the report engine takes, such as one without the time that is compared.</summary>
+    internal static bool CalculatesSelection(ReportDefinition report, string selection)
+    {
+        bool Reads(string name) => report.RecordSelectionFormula?.Contains("{@" + name, StringComparison.Ordinal) == true;
+        // One that is there for its texts goes back to the report engine where the formula engine cannot evaluate it. With a date literal it never did.
+        return Reads(TypedSelection) || Reads(ReportEngineFormulas.LostSelection) || Reads(ReportEngineFormulas.ComparedSelection) && PrintTimeFunctions.HasDateLiteral(selection, false);
+    }
+
     internal sealed class RecordFormulaNames() : HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         // Those that are here only for a text comparison or a text position.
@@ -297,7 +307,7 @@ internal static partial class PrintScripts
                             definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains))))
                     {
                         bool typed = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
-                        string name = typed ? "RptStudioRecordSelection"
+                        string name = typed ? TypedSelection
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
                         definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });

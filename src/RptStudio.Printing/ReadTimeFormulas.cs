@@ -76,15 +76,19 @@ internal sealed class ReadTimeFormulas
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
         string? filter = PrintScripts.RecordSelection(layout);
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
-        // The print chooses its engine by the author's own text, and both must read the same records.
-        if (orderModel?.RecordSelectionFormula is { } written &&
-            ConvertedSelection.Lost(orderModel, PrintTimeFunctions.HasDateLiteral(filter!, false) ? filter! : ReportEngineTimes.ForFormulaEngine(written, false)))
+        if (orderModel?.RecordSelectionFormula is { } written)
         {
-            selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
-            orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
+            var calculated = new Field("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
+            // The print has chosen its engine by now, and both must read the same records. A record can answer an optional parameter, and only the print sees that.
+            bool optional = calculated.Check.References.Any(r => r.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional == true);
+            if (!optional && PrintScripts.CalculatesSelection(report, filter!) || ConvertedSelection.Lost(orderModel, ReportEngineTimes.ForFormulaEngine(written, false)))
+            {
+                selection = calculated;
+                orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
+            }
+            // The report engine has the clock of the computer, and the formula engine that of the print.
+            else orderModel.RecordSelectionFormula = PrintTimeFunctions.WithClock(written, clock);
         }
-        // The report engine has the clock of the computer, and the formula engine that of the print.
-        else if (orderModel?.RecordSelectionFormula is { } kept) orderModel.RecordSelectionFormula = PrintTimeFunctions.WithClock(kept, clock);
         if (orderModel == null) return;
         PrintFieldNames.Choose(orderModel);
         orderRdl = PrintTimeFunctions.Rewrite(PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel)));

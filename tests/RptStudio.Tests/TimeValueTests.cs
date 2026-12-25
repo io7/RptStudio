@@ -497,11 +497,24 @@ public sealed class TimeValueTests
     [Theory]
     [InlineData("{customer.since_date} < Time(17, 0, 0) - 3600", "1 of 100 K1 2 of 50 K2")]
     [InlineData("{customer.since_date} < CurrentTime - 60", "1 of 100 K1")]
+    [InlineData("{customer.since_date} < Time(17, 0, 0)", "1 of 100 K1 2 of 50 K2")]
+    [InlineData("{customer.since_date} + 60 < Time(17, 0, 0)", "1 of 100 K1 2 of 50 K2")]
+    [InlineData("Not ({customer.since_date} In [Time(8, 0, 0), {?Hour}])", "1 of 33 K3")]
     public async Task AReadTimeFormulaSkipsARecordWithoutATime(string selection, string printed)
     {
         var doc = Script(Select(Clocks(), selection), "Number", "String", "WhileReadingRecords; NumberVar n; n := n + 1; ToText(n, 0) + \" of \" + ToText(100 / {customer.customer_id}, 0)");
         var rows = new[] { null, "08:00:00", "12:00:00", "23:00:00" }.Select((time, i) => new Dictionary<string, object?> { ["customer.customer_id"] = i, ["customer.since_date"] = time });
         Assert.Equal(printed, (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
+    }
+
+    // The formula engine selects by the text, and a null ends the selection in both passes.
+    [Fact]
+    public async Task AReadTimeFormulaSkipsARecordWithoutATextBesideADateLiteral()
+    {
+        var doc = Script(Select(Shifts(), "Not ({Shift.Key} In [\"K1\", \"K7\"]) And #1/1/2026# <= #1/1/2026#"), "Number", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        var rows = ShiftRows();
+        rows[0]["Shift.Key"] = null;
+        Assert.Equal("1.00 K2 2.00 K3 3.00 K4", (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
     }
 
     // The report engine selects by the seconds between two values. The days of each one alone are no exact numbers.
