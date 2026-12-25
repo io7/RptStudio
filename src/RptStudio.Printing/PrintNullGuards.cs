@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Irony.Parsing;
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -14,6 +15,9 @@ namespace RptStudio.Printing;
 // formula can skip: in a branch of If or Select, to the right of And and Or, and in a formula that does so itself. It adds
 // no test at all to a selection. Here the text gets that test before the converter reads it, as a condition that takes the
 // same way through the formula: "If {a} > 0 Then -{b} Else 0" is null where {a} > 0 And IsNull({b}).
+//
+// Two more things that the converter cannot know from the text go in here: the default of an If without an Else, and that a
+// text column is a text.
 //
 // The formula engine follows this rule itself. The test is for the formulas and conditions that stay with the report engine.
 internal sealed partial class PrintNullGuards
@@ -30,13 +34,14 @@ internal sealed partial class PrintNullGuards
 
     private readonly ReportDefinition report;
     private readonly HashSet<string> columns;
+    private readonly HashSet<string> texts;
     private readonly Dictionary<string, Formula> formulas = new(StringComparer.OrdinalIgnoreCase);
 
     // Guard is the condition that the converter does not test, and Nullable says whether the formula can be null at all.
     private sealed class Formula(FormulaField field)
     {
         internal FormulaField Field { get; } = field;
-        internal string Text { get; } = field.FormulaText;
+        internal string Text { get; set; } = field.FormulaText;
         internal bool Done { get; set; }
         internal bool Nullable { get; set; }
         internal string? Written { get; set; }
@@ -47,18 +52,18 @@ internal sealed partial class PrintNullGuards
     {
         this.report = report;
         columns = report.Fields.OfType<DatabaseField>().Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (report.ConvertDatabaseNulls) return;
+        texts = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "String").Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var field in report.Fields.OfType<FormulaField>()) formulas.TryAdd(field.Name.TrimStart('@'), new(field));
     }
 
     /// <summary>The text of a formula field, which has no value where it reads a null.</summary>
     internal string Value(FormulaField field) =>
-        formulas.GetValueOrDefault(field.Name.TrimStart('@')) is { } formula && formula.Field == field ? Read(formula).Written ?? field.FormulaText : field.FormulaText;
+        formulas.GetValueOrDefault(field.Name.TrimStart('@')) is { } formula && formula.Field == field ? Read(formula).Written ?? formula.Text : field.FormulaText;
 
     /// <summary>A condition that is false where it reads a null.</summary>
     internal string? Condition(string? text)
     {
-        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || !text.Contains('{') || Script.Parse(text) is not { } script ||
+        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || !text.Contains('{') || BasicResult().IsMatch(text) || Script.Parse(text) is not { } script ||
             // The report engine takes a null for false itself.
             Reference(Unwrap(script.Root)) != null || Reaches(script, script.Root, []) is not { } reached) return text;
         // The converter looks for a comparison outside brackets, and in a section's condition for each Next and Previous.
@@ -75,22 +80,49 @@ internal sealed partial class PrintNullGuards
         formula.Done = true;
         // The parser keeps an SQL expression as a formula. Its value comes with the record.
         if (formula.Field.Name.TrimStart('@').StartsWith('%')) formula.Nullable = true;
-        if (formula.Nullable || formula.Field.DefaultValuesForNulls || formula.Field.Syntax == FormulaSyntax.Basic || BasicResult().IsMatch(formula.Text)) return formula;
-        if (Script.Parse(formula.Text) is not { } script) return formula;
+        if (formula.Nullable || formula.Field.Syntax == FormulaSyntax.Basic || BasicResult().IsMatch(formula.Text) || Script.Parse(formula.Text) is not { } script) return formula;
+        string complete = script.WithDefaults(formula.Field.ResultType);
+        if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
+        string text = KeepsTexts(formula, script) ? AsText : "";
+        if (text.Length > 0) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + text + ")");
+        if (report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls) return formula;
         // What the converter tests itself: the columns that the formula always reads, also through other formulas.
         var tested = Facts(script.Root, null, converter: true);
         formula.Nullable = tested.Any(CanBeNull);
         tested.RemoveWhere(name => name[0] == '@' && Named(name) is { Written: not null });
         if (Reaches(script, script.Root, tested) is not { } reached) return formula;
         formula.Nullable = true;
-        formula.Written = script.Guarded($"Switch(Not ({reached}), ", !report.ConvertOtherNulls ? ", False, Null)" : formula.Field.ResultType switch
+        formula.Written = script.Guarded($"Switch(Not ({reached}), ", (!report.ConvertOtherNulls ? ", False, Null" : formula.Field.ResultType switch
         {
-            "String" => ", True, \"\")",
-            "Boolean" => ", True, False)",
-            "DateTime" or "Date" or "Time" => ", False, Null)",
-            _ => ", True, 0)"
-        });
+            "String" => ", True, \"\"",
+            "Boolean" => ", True, False",
+            "DateTime" or "Date" or "Time" => ", False, Null",
+            _ => ", True, 0"
+        }) + text + ")");
         return formula;
+    }
+
+    // In a formula with a minus, a product or a quotient, the converter reads each text column as a number: "Length({note}) - 1"
+    // was 0 for each note, and IsNull({note}) never true. It does so for a column that is a number under another type, and
+    // not in a formula with a quoted text. So such a text goes in here where no text column takes part in the arithmetic.
+    private const string AsText = ", False, \"\uFDD3\"";
+
+    /// <summary>What the converter wrote, without the texts that kept it from reading text as numbers.</summary>
+    internal static string Restore(string written) => written.Contains('\uFDD3') ? written.Replace(AsText, "", StringComparison.Ordinal) : written;
+
+    private bool KeepsTexts(Formula formula, Script script)
+    {
+        if (texts.Count == 0 || !Names(script.Root).Any(IsText) || Calculates(script.Root)) return false;
+        string written = FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = formula.Text });
+        return written.IndexOfAny(['"', '&']) < 0 && written.IndexOfAny(['-', '*', '/']) >= 0;
+
+        bool IsText(string name) => name[0] is not ('@' or '?' or '#' or '%') && Column(name, texts);
+        // Two texts can be joined with a plus.
+        bool Calculates(ParseTreeNode node) =>
+            Operator(node) is { } sign && (sign is "*" or "/" or "\\" or "^" or "mod" or "-" ||
+                sign == "+" && node.ChildNodes.Where(c => c.ChildNodes.Count > 0 || c.Token?.Terminal is not KeyTerm).Any(c => Unwrap(c).Term.Name == CrystalFormulaGrammar.NumberTerm)) &&
+                node.ChildNodes.Any(c => Reference(Unwrap(c)) is { } name && IsText(name)) || node.ChildNodes.Any(Calculates);
+        static IEnumerable<string> Names(ParseTreeNode node) => Reference(node) is { } name ? [name] : node.ChildNodes.SelectMany(Names);
     }
 
     // The converter takes a formula with such an assignment for Basic, whatever its syntax says.
@@ -105,8 +137,11 @@ internal sealed partial class PrintNullGuards
         '%' => true,
         // A parameter and a running total are never null.
         '?' or '#' => false,
-        _ => columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..])
+        _ => Column(name, columns)
     };
+
+    private static bool Column(string name, HashSet<string> columns) =>
+        columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..]);
 
     // The condition, as Crystal text, that the node reads a null that is not known to have a value, or null where it reads none.
     private string? Reaches(Script script, ParseTreeNode node, HashSet<string> known)
@@ -298,14 +333,65 @@ internal sealed partial class PrintNullGuards
         }
 
         /// <summary>The start of a clause, up to its result: "Case 1, 2:".</summary>
-        internal string Before(ParseTreeNode clause, ParseTreeNode result) => text[clause.Span.Location.Position..Part(result).Start];
+        internal string Before(ParseTreeNode clause, ParseTreeNode result)
+        {
+            // A bracket can stand between the colon and the result.
+            var colon = tokens.Last(t => t.Text == ":" && t.Location.Position < result.Span.Location.Position);
+            return text[clause.Span.Location.Position..(colon.Location.Position + 1)];
+        }
 
-        /// <summary>The formula with these texts around its last statement, which gives the value.</summary>
+        /// <summary>
+        /// The formula with the value that an If without an Else, or a Select without a Default, has where no test holds. The
+        /// converter knows it from the first value, but not from one in brackets.
+        /// </summary>
+        internal string WithDefaults(string? resultType)
+        {
+            string? value = resultType switch { "Boolean" => "False", "Float64" or "Currency" => "0", _ => null };
+            if (value == null) return text;
+            var missing = new SortedDictionary<int, string>();
+            Add(Value);
+            return missing.Count == 0 ? text : missing.Reverse().Aggregate(text, (result, m) => result.Insert(m.Key, m.Value));
+
+            void Add(ParseTreeNode node)
+            {
+                node = Unwrap(node);
+                var children = node.ChildNodes;
+                if (node.Term.Name == CrystalFormulaGrammar.StmtListRule) Add(children[^1]);
+                else if (node.Term.Name == CrystalFormulaGrammar.IfExprRule)
+                {
+                    foreach (var branch in children.Skip(1)) Add(branch);
+                    if (children.Count == 2) Append(" Else " + value);
+                }
+                else if (node.Term.Name == CrystalFormulaGrammar.SelectExprRule)
+                {
+                    foreach (var clause in children[1].ChildNodes) Add(clause.ChildNodes[^1]);
+                    if (children.Count == 2 && children[1].ChildNodes.All(c => c.ChildNodes.Count > 1)) Append(" Default: " + value);
+                    else if (children.Count == 3) Add(children[2]);
+                }
+
+                void Append(string added)
+                {
+                    int end = Part(node).End;
+                    missing[end] = missing.GetValueOrDefault(end) + added;
+                }
+            }
+        }
+
+        // The last statement, which gives the value.
+        private ParseTreeNode Value
+        {
+            get
+            {
+                var last = Root;
+                while (last.Term.Name == CrystalFormulaGrammar.StmtListRule) last = last.ChildNodes[^1];
+                return last;
+            }
+        }
+
+        /// <summary>The formula with these texts around its last statement.</summary>
         internal string Guarded(string before, string after)
         {
-            var last = Root;
-            while (last.Term.Name == CrystalFormulaGrammar.StmtListRule) last = last.ChildNodes[^1];
-            var (start, end) = Part(last);
+            var (start, end) = Part(Value);
             return string.Concat(text[..start], before, text[start..end], after + text[end..]);
         }
 

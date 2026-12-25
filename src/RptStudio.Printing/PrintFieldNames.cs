@@ -152,11 +152,13 @@ internal sealed class PrintFieldNames
     }
 
     /// <summary>Runs the converter on a report that has the print names, in the culture that RDL needs.</summary>
-    internal static string? Convert(ReportDefinition report, Func<string?> convert) => Run(report, convert) is { } written ? QuotedText.Restore(written) : null;
+    internal static string? Convert(ReportDefinition report, Func<string?> convert) => Run(report, convert) is { } written ? Restore(written) : null;
 
     /// <summary>The expressions that the converter gives a subreport's parameters, by name.</summary>
     internal static List<(string Name, string Expression)> Convert(ReportDefinition report, Func<List<(string Name, string Expression)>> convert) =>
-        [.. Run(report, convert).Select(b => (b.Name, QuotedText.Restore(b.Expression)))];
+        [.. Run(report, convert).Select(b => (b.Name, Restore(b.Expression)))];
+
+    private static string Restore(string written) => QuotedText.Restore(PrintNullGuards.Restore(written));
 
     private static T Run<T>(ReportDefinition report, Func<T> convert)
     {
@@ -183,8 +185,8 @@ internal sealed class PrintFieldNames
     internal static (string Main, Dictionary<string, string> Subreports) ConvertReport(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
     {
         var (main, children) = Run(report, convert);
-        main = QuotedText.Restore(main);
-        foreach (string name in children.Keys.ToArray()) children[name] = QuotedText.Restore(children[name]);
+        main = Restore(main);
+        foreach (string name in children.Keys.ToArray()) children[name] = Restore(children[name]);
         if (Definitions(report).Any(d => Chosen.TryGetValue(d, out _)))
         {
             var placements = SubreportCompilation.PlacementsOf(report);

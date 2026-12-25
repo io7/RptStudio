@@ -1,0 +1,142 @@
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+// Crystal stops a formula at the first null field that it reads, and the formula then has no value. A read that the formula
+// skips does no harm. The right values here are calculated by hand from that rule.
+public sealed class NullInFormulaTests
+{
+    // K0 is Ada with 10 units and Low 4, K1 has only Low 4, and K2 is Moss with -3 units.
+    private static IEnumerable<Dictionary<string, object?>> Some => new (string? Name, double? Units, double? Low)[] { ("Ada", 10, 4), (null, null, 4), ("Moss", -3, null) }
+        .Select((r, i) => new Dictionary<string, object?> { ["Crew.Name"] = r.Name, ["Crew.Key"] = "K" + i, ["Crew.Units"] = r.Units, ["Crew.Low"] = r.Low });
+
+    // The value of each record, in the order of the records.
+    private static async Task<string> Values(ReportDocument doc, IEnumerable<Dictionary<string, object?>>? rows = null)
+    {
+        var (text, warnings) = await PrintAsync(doc, rows: rows ?? Some);
+        Assert.Empty(warnings);
+        return string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim()));
+    }
+
+    [Theory]
+    [InlineData("Number", "If {Crew.Key} <> \"\" Then -{Crew.Units} Else 0", "-10.00 |  | 3.00")]
+    [InlineData("Number", "If {Crew.Key} <> \"\" Then {Crew.Units} + {Crew.Low} Else 0", "14.00 |  | ")]
+    [InlineData("Number", "If {Crew.Key} = \"\" Then 0 Else If {Crew.Units} > 0 Then 1 Else -{Crew.Units}", "1.00 |  | 3.00")]
+    [InlineData("Number", "If {Crew.Units} > 0 Then -{Crew.Low} Else 0", "-4.00 |  | 0.00")]
+    [InlineData("Number", "If {Crew.Key} <> \"\" And {Crew.Units} < 5 Then 1 Else 2", "2.00 |  | 1.00")]
+    [InlineData("Number", "If {Crew.Key} = \"\" And {Crew.Units} < 5 Then 1 Else 2", "2.00 | 2.00 | 2.00")]
+    [InlineData("Number", "If {Crew.Key} <> \"\" Or {Crew.Units} < 5 Then 1 Else 2", "1.00 | 1.00 | 1.00")]
+    [InlineData("Number", "If {Crew.Key} = \"\" Or {Crew.Units} < 5 Or {Crew.Low} = 4 Then 1 Else 2", "1.00 |  | 1.00")]
+    [InlineData("Number", "Select {Crew.Key} Case \"K0\", \"K1\": -{Crew.Units} Case \"K2\": (-{Crew.Low}) Default: 7", "-10.00 |  | ")]
+    [InlineData("Number", "If {Crew.Key} <> \"\" Then IIf({Crew.Key} = \"K1\", 5, -{Crew.Units}) Else 0", "-10.00 | 5.00 | 3.00")]
+    [InlineData("Number", "If {Crew.Key} <> \"\" Then Switch({Crew.Key} = \"K0\", 5, True, -{Crew.Units}) Else 0", "5.00 |  | 3.00")]
+    [InlineData("Number", "If IsNull({Crew.Units}) Then 0 Else -{Crew.Units}", "-10.00 | 0.00 | 3.00")]
+    [InlineData("Number", "If Not IsNull({Crew.Units}) And {Crew.Units} > 5 Then -{Crew.Units} Else -1", "-10.00 | -1.00 | -1.00")]
+    [InlineData("String", "If {Crew.Key} <> \"\" Then {Crew.Name} & \"!\" Else \"x\"", "Ada! |  | Moss!")]
+    [InlineData("String", "If {Crew.Key} <> \"\" Then \"No \" & ToText({Crew.Units}, 0) Else \"x\"", "No 10 |  | No -3")]
+    // A total and WhilePrintingRecords leave the formula to the report engine.
+    [InlineData("Number", "If Count({Crew.Key}) > 2 Then -{Crew.Units} Else 0", "-10.00 |  | 3.00")]
+    [InlineData("Number", "WhilePrintingRecords; // the cost\nIf ({Crew.Key} <> \"\") Then (-({Crew.Units})) Else 0", "-10.00 |  | 3.00")]
+    public async Task AFormulaStopsAtTheNullThatItReads(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+
+    [Theory]
+    [InlineData("If {Crew.Key} <> \"\" Then {@Cost} + 1 Else 0", "-9.00 |  | 4.00")]
+    [InlineData("{@Cost} + 1", "-9.00 |  | 4.00")]
+    [InlineData("If IsNull({@Cost}) Then 5 Else {@Cost}", "-10.00 | 5.00 | 3.00")]
+    [InlineData("If {Crew.Key} = \"K1\" Then 5 Else {@Cost}", "-10.00 | 5.00 | 3.00")]
+    public async Task AFormulaWithoutAValueStopsItsCaller(string formula, string expected) =>
+        Assert.Equal(expected, await Values(Formula(Cost(New), "Number", formula)));
+
+    private static ReportDocument Cost(ReportDocument doc) => Open(doc.SetScript(new("", "Cost", "Crystal", "Number", "If {Crew.Key} <> \"\" Then -{Crew.Units} Else 0")));
+
+    [Theory]
+    [InlineData("If {Crew.Key} <> \"\" Then -{Crew.Units} Else 5", "-10.00 | 0.00 | 3.00")]
+    [InlineData("If {Crew.Key} <> \"\" And {Crew.Units} < 5 Then 1 Else 2", "2.00 | 1.00 | 1.00")]
+    public async Task AFormulaWithDefaultValuesForNullsGoesOn(string formula, string expected)
+    {
+        var doc = Formula(New, "Number", formula);
+        var script = doc.Layout.Scripts.Single(s => s.Name == "Answer");
+        Assert.Equal(expected, await Values(Open(doc.SetScript(new("", "Answer", "Crystal", "Number", formula) { Ordinal = script.Ordinal, DefaultValuesForNulls = true }))));
+    }
+
+    // -10 and 3, and no value for the null.
+    [Theory]
+    [InlineData("Sum({@Cost})", "-7.00")]
+    [InlineData("Count({@Cost})", "2.00")]
+    [InlineData("Maximum({@Cost})", "3.00")]
+    [InlineData("Minimum({@Cost})", "-10.00")]
+    [InlineData("Average({@Cost})", "-3.50")]
+    [InlineData("Average({@Twice})", "7.00")]
+    [InlineData("Average({@Twice}, {Crew.Low})", "20.00")]
+    [InlineData("Average({Crew.Units})", "3.50")]
+    public async Task ATotalLeavesOutTheRecordsWithoutAValue(string total, string expected)
+    {
+        var doc = Open(Cost(New).SetScript(new("", "Twice", "Crystal", "Number", "{Crew.Units} * 2")));
+        if (total.Contains(',')) doc = Open(doc.InsertGroup(new("", "Crew.Low", "Descending", null)));
+        var (text, warnings) = await PrintAsync(Formula(doc, "Number", total, section: "Details"), rows: Some);
+        Assert.Empty(warnings);
+        Assert.Equal(expected + " K0", text.Split('\n').First(line => line.EndsWith("K0", StringComparison.Ordinal)));
+    }
+
+    // Each condition selects the same records in the record selection, in the saved data selection and in a subreport.
+    [Theory]
+    [InlineData("{Crew.Units} <= 0", "K2")]
+    [InlineData("{Crew.Units} <= 0 And {Crew.Key} <> \"\"", "K2")]
+    [InlineData("{Crew.Units} <> 10 And {Crew.Key} <> \"\"", "K2")]
+    [InlineData("{Crew.Key} <> \"\" And {Crew.Units} < 5", "K2")]
+    [InlineData("Not ({Crew.Units} > 5)", "K2")]
+    [InlineData("Not ({Crew.Units} In 5 To 20)", "K2")]
+    [InlineData("-{Crew.Units} > -5", "K2")]
+    [InlineData("If {Crew.Key} = \"K0\" Then {Crew.Low} = 4 Else {Crew.Units} < 5", "K0 K2")]
+    [InlineData("IsNull({Crew.Units}) Or {Crew.Units} > 5", "K0 K1")]
+    [InlineData("{Crew.Units} > 5 Or IsNull({Crew.Units})", "K0")]
+    [InlineData("{Crew.Low} = 4 Or {Crew.Units} < 5", "K0 K1")]
+    public async Task ASelectionTakesNoRecordWhoseNullItReads(string condition, string expected)
+    {
+        var selected = Select(New, condition);
+        Assert.Equal(expected.Split(' '), (await PrintAsync(selected, rows: Some)).Text.Split('\n'));
+
+        var saved = await PrintedReport.RenderAsync(Select(New, condition, "Saved data selection").SaveDesign(new()), Data(rows: Some), applySavedSelection: true);
+        Assert.Equal(expected, string.Join(' ', PrintedReport.ReadPage(saved.Pdf, 1).Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
+        var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = selected.SaveDesign(new()) });
+        var child = await PrintAsync(file, JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } },
+            subreports = new Dictionary<string, object?> { ["Lines"] = Some }
+        }));
+        Assert.Equal(expected.Split(' '), child.Text.Split('\n'));
+    }
+
+    [Theory]
+    [InlineData("{Crew.Units} < 5", "K0 K1")]
+    [InlineData("Not ({Crew.Units} > 5)", "K0 K1")]
+    [InlineData("{Crew.Key} <> \"\" And {Crew.Units} < 5", "K0 K1")]
+    [InlineData("IsNull({Crew.Units}) Or {Crew.Units} < 5", "K0")]
+    public async Task ASuppressionThatReadsANullShowsTheSection(string condition, string expected)
+    {
+        var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        Assert.Equal(expected.Split(' '), (await PrintAsync(doc, rows: Some)).Text.Split('\n'));
+    }
+
+    // A minus, a product or a quotient made the print read each text column as a number.
+    [Theory]
+    [InlineData("Number", "Length({Crew.Name}) - 1", "2.00 |  | 3.00")]
+    [InlineData("Number", "Len({Crew.Name}) * 2", "6.00 |  | 8.00")]
+    [InlineData("Number", "If IsNull({Crew.Name}) Then 1 Else -{Crew.Units}", "-10.00 | 1.00 | 3.00")]
+    [InlineData("Number", "If IsNumeric({Crew.Key}) Then ToNumber({Crew.Key}) Else -1", "-1.00 | -1.00 | -1.00")]
+    [InlineData("String", "If {Crew.Low} * 2 > 5 Then {Crew.Key} Else {Crew.Name}", "K0 | K1 | ")]
+    public async Task ATextBesideACalculationStaysAText(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+
+    [Theory]
+    [InlineData("Number", "If {Crew.Units} > 5 Then (If {Crew.Units} > 50 Then 3 Else 2)", "2.00 |  | 0.00")]
+    [InlineData("Number", "If {Crew.Units} > 5 Then ({Crew.Units} + 1)", "11.00 |  | 0.00")]
+    [InlineData("Number", "If {Crew.Key} <> \"\" Then If {Crew.Units} > 5 Then ({Crew.Units} + 1)", "11.00 |  | 0.00")]
+    [InlineData("Boolean", "If {Crew.Units} > 5 Then ({Crew.Units} > 50)", "False |  | False")]
+    public async Task AnIfWithoutAnElseHasTheDefaultOfItsType(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+}

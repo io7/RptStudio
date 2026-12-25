@@ -16,6 +16,7 @@ internal static partial class PrintTimeFunctions
 {
     internal static string Rewrite(string rdl)
     {
+        rdl = PrintNullAverages.Rewrite(rdl);
         if (!Candidate().IsMatch(rdl)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         bool changed = false;
