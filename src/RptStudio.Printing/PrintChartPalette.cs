@@ -56,7 +56,7 @@ internal static class PrintChartPalette
             if (section != SectionType.ReportHeader || chart.CategoryConditions is not [GroupCondition.Monthly] ||
                 !string.IsNullOrWhiteSpace(report.RecordSelectionFormula)) continue;
 
-            changed |= ApplyMonthly(plot, rows, chart, Name(field),
+            changed |= ApplyMonthly(plot, PrintAllRecords.Records(plot, rows), chart, Name(field),
                 Name(chart.SeriesField));
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
@@ -74,7 +74,7 @@ internal static class PrintChartPalette
         if (scopes.Length == 0) return true;
         if (scopes is not [var table] || table.Name != ns + "Table" ||
             table.Parent?.Parent?.Name != ns + "Body" ||
-            (string?)table.Element(ns + "DataSetName") != (string?)plot.Element(ns + "DataSetName") ||
+            !PrintAllRecords.ReadsAll(plot) && (string?)table.Element(ns + "DataSetName") != (string?)plot.Element(ns + "DataSetName") ||
             table.Element(ns + "Filters") != null) return false;
         if (plot.Ancestors(ns + "Footer").FirstOrDefault() is { } footer && footer.Parent == table)
             return (string?)table.Attribute("Name") == "Table1" &&

@@ -21,7 +21,7 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null)
+        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -55,7 +55,7 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :
                     await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
@@ -82,7 +82,7 @@ internal static class PrintGroupSelection
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
-        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null)
+        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null, PrintAllRecords? counts = null)
     {
         if (data.HasErrors)
         {
@@ -95,8 +95,10 @@ internal static class PrintGroupSelection
                 break;
             }
         }
+        if (counts != null) data = await counts.CountAsync(data, bound);
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings, cut);
+        if (counts != null) ranked = counts.Bind(ranked, warnings);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }

@@ -43,6 +43,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             using var fontSizes = originalFormats == null ? null : new PrintFontSize(report.PrinterName != null);
             using var pagination = new PrintPagination(report.Page, printClock, warnings);
             using var matrixFormats = new PrintCrossTabFormats(printClock, overrides);
+            using var bands = new PrintAllRecords.Bands();
             var plan = await PrepareAsync(directory.FullName, pagination);
             using var output = new MemoryStreamGen();
             var links = await pagination.RenderAsync(plan, output, originalFormats, fontSizes, recordErrors);
@@ -230,6 +231,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         mainRdl = PrintTimeFunctions.Rewrite(mainRdl);
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
+        PrintAllRecords? counts = null;
+        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, mainRdl, mainRdl);
+
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
         var childTotalStems = new Dictionary<string, PrintRunningTotals>(StringComparer.Ordinal);
         // Formula inputs for a group filter live only for that invocation.
@@ -245,6 +249,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 string childRdl = subreportRdls[stem];
                 if (wholeRdls.TryGetValue(stem, out var whole))
                     (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
+                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, subreportRdls[stem], childRdl);
+                if (cut == null) childRdl = subreportRdls[stem];
+                else cut = subreportRdls[stem];
                 var supplied = placement.ParameterValueOverrides;
                 var childValues = overrides.Parameters;
                 System.Collections.IDictionary? staticValues = null;
@@ -267,11 +274,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
-                        totals, warnings, cut, opening);
+                        totals, warnings, cut, opening, childCounts);
                     continue;
                 }
                 subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
-                    availableCells: availableCells, warnings: warnings, cut: cut);
+                    availableCells: availableCells, warnings: warnings, cut: cut, counts: childCounts);
                 if (totals != null)
                     subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
             }
@@ -310,7 +317,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
             rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections,
-                availableCells: availableCells, warnings: warnings);
+                availableCells: availableCells, warnings: warnings, counts: counts);
             if (runningTotals != null)
             {
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
@@ -345,8 +352,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             missingData.Clear();
             foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             {
-                string childRdl = PrintConditionalFormats.ScopeOutsideDataRegions(
-                    HtmlFontSize.Rewrite(pagination.Flow.Rewrite(name, pagination.VisibleRecords.ApplyGroupLayout(name, rdl), measure)));
+                string childRdl = PrintConditionalFormats.ScopeOutsideDataRegions(PrintAllRecords.Finish(
+                    HtmlFontSize.Rewrite(pagination.Flow.Rewrite(name, pagination.VisibleRecords.ApplyGroupLayout(name, rdl), measure))));
                 if (keptChildren.Contains(name) && subreportData.TryGetValue(name, out var data) && data.Rows.Count > 0)
                     childRdl = PrintKeptSubreport.Apply(childRdl);
                 File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), childRdl);
@@ -354,9 +361,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
             // The continuation's markers go on last, so they are the first read after pagination.
             string main = HtmlFontSize.Rewrite(pagination.Continuation.Rewrite(pagination.FooterRecords.Rewrite(pagination.Flow.Rewrite("Report", pagination.VisibleRecords.ApplyGroupLayout("Report", printRdl), measure), variables)));
+            if (counts?.HasRegions == true) main = PrintConditionalFormats.ScopeOutsideDataRegions(PrintAllRecords.Finish(main));
             var engineReport = await compilation.ParseAsync(main, tempDir, (printSubreports ?? subreportRdls).Keys);
             pagination.Continuation.Attach(engineReport);
-            if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);
+            if (rows != null) await PrintAllRecords.SetDataAsync(engineReport, rows);
 
             // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
             // about to fetch its data, with the report switched to that subreport's definition, so
@@ -377,11 +385,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     if (e.Report.Description is not string stem) return;
                     if (missingByStem.TryGetValue(stem, out var message)) missingData.Add(message);
                     if (subreportData.TryGetValue(stem, out var table)
-                        && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                        && e.Report.DataSets?["DataSet1"] is not null)
                     {
                         if (linkedSelections.TryGetValue(stem, out var selection))
                             table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
-                        dataSet.SetData(table).GetAwaiter().GetResult();
+                        PrintAllRecords.SetDataAsync(e.Report, table).GetAwaiter().GetResult();
                     }
                 };
             }

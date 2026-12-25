@@ -203,6 +203,15 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
 
     internal static bool NeedsOrder(ReportLayout? layout) => layout != null && Active.Value?.boundaryFields.ContainsKey(layout) == true;
 
+    /// <summary>The report's own names of the fields in a printed cross-tab.</summary>
+    internal static IEnumerable<string> Fields(ReportLayout? layout, string printed) => Active.Value?.names.Where(n => n.Key.Layout == layout && n.Value == printed)
+        .SelectMany(n => layout!.Sections.SelectMany(s => s.Objects).Where(o => o.Id == n.Key.Id)).Select(o => o.CrossTab).OfType<CrossTabDefinition>()
+        .SelectMany(grid => grid.Rows.Concat(grid.Columns).Select(axis => axis.Field).Concat(grid.Measures.Select(m => m.Field))) ?? [];
+
+    /// <summary>The columns with the first or last record of a group, and the level of the group.</summary>
+    internal static IEnumerable<(string Column, int Level)> BoundaryColumns(ReportLayout? layout) =>
+        layout != null && Active.Value?.boundaryFields.TryGetValue(layout, out var fields) == true ? fields.Select(f => (f.Value, f.Key.Level)) : [];
+
     // The probe uses the converted report's record selection, group sorting and detail sorting.
     // A linked child can see a different first or last record for each parent invocation.
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, ReportLayout? layout, string rdl, DataTable data, IDictionary? parameters)

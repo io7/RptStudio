@@ -1,0 +1,288 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+using static RptStudio.Tests.TopNPrintTests;
+
+namespace RptStudio.Tests;
+
+/// <summary>What a report counts when a group selection or a top N leaves groups out. A total counts them too, as SAP Knowledge
+/// Base article 1212705 says: "the records for those groups are still included with the report data". A running total and a
+/// chart on the groups themselves have only the groups that print. The expected numbers come from a calculation by hand.</summary>
+public sealed class GroupTotalsPrintTests
+{
+    private const string Amount = "ledger.amount";
+
+    // Region has North 75, South 53 and West 7, together 135. The ids have 10, 25, 40, 50, 3 and 7.
+    private static readonly (string? Region, int Id, decimal Amount)[] Ledger =
+        [("North", 1, 10m), ("North", 2, 20m), ("North", 2, 5m), ("North", 3, 40m), ("South", 4, 50m), ("South", 5, 3m), ("West", 6, 7m)];
+
+    // Leaves the ids 1, 5 and 6 out, and West with the last one.
+    private const string Large = "Sum({ledger.amount}, {ledger.id}) >= 25";
+
+    private static byte[] Selected(byte[] report, string selection = Large) => Select(report, "Group selection", selection);
+
+    // Groups on region and id. Each region and the report have the functions.
+    private static byte[] Summaries(params string[] functions)
+    {
+        byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
+        foreach (string function in functions)
+        {
+            report = ReportDocument.Open(report).InsertGroupSummary(new(":g0", Amount, function));
+            report = ReportDocument.Open(report).InsertGroupSummary(new(":g0", Amount, function, WholeReport: true));
+        }
+        return report;
+    }
+
+    // The report without a rule, with a group selection, with a top N, and with both.
+    private static IEnumerable<(string Kind, byte[] Report)> Kinds(byte[] report) =>
+        [("all", report), ("selection", Selected(report)), ("top", Rank(report, 1, level: 1)), ("both", Rank(Selected(report), 1, level: 1))];
+
+    private static async Task<string> Text(byte[] report, JsonElement? rows = null, params string[] warnings) => string.Join(' ', await Lines(report, rows ?? Rows(Ledger), warnings));
+
+    [Theory]
+    [InlineData("Sum", "75.00", "53.00", "7.00", "135.00")]
+    [InlineData("Average", "18.75", "26.50", "7.00", "19.29")]
+    [InlineData("Count", "4.00", "2.00", "1.00", "7.00")]
+    [InlineData("Minimum", "5.00", "3.00", "7.00", "3.00")]
+    [InlineData("Maximum", "40.00", "50.00", "7.00", "50.00")]
+    [InlineData("DistinctCount", "4.00", "2.00", "1.00", "7.00")]
+    [InlineData("Median", "15.00", "26.50", "7.00", "10.00")]
+    [InlineData("StandardDeviation", "15.48", "33.23", "", "18.62")]
+    [InlineData("PopulationVariance", "179.69", "552.25", "0.00", "297.06")]
+    public async Task ATotalCountsTheGroupsThatDoNotPrint(string function, string north, string south, string west, string report)
+    {
+        string blank = west.Length == 0 ? "" : " " + west;
+        foreach (var (kind, bytes) in Kinds(Summaries(function)))
+            Assert.Equal((kind, kind switch
+            {
+                "all" => $"North 1 10.00 2 25.00 3 40.00 {north} South 4 50.00 5 3.00 {south} West 6 7.00{blank} {report}",
+                "selection" => $"North 2 25.00 3 40.00 {north} South 4 50.00 {south} {report}",
+                "top" => $"North 3 40.00 {north} South 4 50.00 {south} West 6 7.00{blank} {report}",
+                _ => $"North 3 40.00 {north} South 4 50.00 {south} {report}"
+            }), (kind, await Text(bytes)));
+    }
+
+    // Each total stands in a formula. What a record or the number of a record prints does not change.
+    [Theory]
+    [InlineData("Page header", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "55.56 North 2 25.00 3 40.00 South 4 50.00")]
+    [InlineData("Group header 0", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "North 55.56 2 25.00 3 40.00 South 39.26 4 50.00")]
+    [InlineData("Group header 1", "Sum({ledger.amount}, {ledger.id}) / Sum({ledger.amount}, {ledger.region}) * 100", "North 2 33.33 25.00 3 53.33 40.00 South 4 94.34 50.00")]
+    [InlineData("Details", "{ledger.amount} / Sum({ledger.amount}) * 100", "North 2 14.81 3.70 25.00 3 29.63 40.00 South 4 37.04 50.00")]
+    [InlineData("Group footer 1", "Sum({ledger.amount}, {ledger.id}) / Sum({ledger.amount}) * 100", "North 2 25.00 18.52 3 40.00 29.63 South 4 50.00 37.04")]
+    [InlineData("Group footer 0", "Sum({ledger.amount}, {ledger.region}) - Average({ledger.amount}, {ledger.region})", "North 2 25.00 3 40.00 56.25 South 4 50.00 26.50")]
+    [InlineData("Report footer", "Sum({ledger.amount}) - Maximum({ledger.amount}) + Count({ledger.id})", "North 2 25.00 3 40.00 South 4 50.00 92.00")]
+    [InlineData("Page footer", "If Sum({ledger.amount}) = 135 Then 'all' Else 'some'", "North 2 25.00 3 40.00 South 4 50.00 all")]
+    // The number of the record that prints. SAP does not say what Crystal counts here.
+    [InlineData("Group footer 1", "RecordNumber & '/' & Count({ledger.amount})", "North 2 25.00 2/7 3 40.00 3/7 South 4 50.00 4/7")]
+    // The variable adds the totals of the groups that print.
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "North 2 25.00 3 40.00 75 South 4 50.00 128")]
+    [InlineData("Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "North 2 25.00 25 3 40.00 65 South 4 50.00 115")]
+    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "North 2 20 25 25.00 3 65 40.00 South 4 115 50.00")]
+    public async Task ATotalInAFormulaCountsTheGroupsThatDoNotPrint(string section, string formula, string expected) =>
+        Assert.Equal(expected, await Text(Selected(Whole(Summaries(), section, formula))));
+
+    // A variable that the details add to has only the records that print.
+    [Theory]
+    [InlineData("Group header 0", "Group footer 0", "65.00", "50.00")]
+    [InlineData("Report header", "Report footer", "115.00", null)]
+    public async Task AVariableHasTheRecordsThatPrint(string reset, string show, string first, string? second)
+    {
+        byte[] report = Summaries("Sum");
+        foreach (var (name, section, text) in new[] { ("Reset", reset, "x := 0; ''"), ("Add", "Details", "x := x + {ledger.amount}; ''"), ("Show", show, "x") })
+            report = Whole(report, section, "WhilePrintingRecords; Global NumberVar x; " + text, name);
+        Assert.Equal(second == null ? $"North 2 25.00 3 40.00 75.00 South 4 50.00 53.00 135.00 {first}"
+            : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
+    }
+
+    // The share of a region in the report, and of an id in its region.
+    [Theory]
+    [InlineData(":g0", NewGroupSummary.Report, "North 2 25.00 3 40.00 55.56% South 4 50.00 39.26%")]
+    [InlineData(":g1", ":g0", "North 2 25.00 33.33% 3 40.00 53.33% South 4 50.00 94.34%")]
+    [InlineData(":g1", NewGroupSummary.Report, "North 2 25.00 18.52% 3 40.00 29.63% South 4 50.00 37.04%")]
+    public async Task APercentageIsOfAllRecords(string group, string whole, string expected) =>
+        Assert.Equal(expected, await Text(Selected(ReportDocument.Open(Summaries()).InsertGroupSummary(new(group, Amount, "Sum", PercentageOf: whole)))));
+
+    // Crystal adds to a running total while it prints, so it has only the groups that print.
+    [Fact]
+    public async Task ARunningTotalHasTheRecordsThatPrint()
+    {
+        byte[] report = ReportDocument.Open(Summaries("Sum")).InsertRunningTotal(new("", "Printed", Amount, "Sum"));
+        var doc = ReportDocument.Open(report);
+        report = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0"), "Field", "Printed1", new(9000, 0, 1500, 240)) { Binding = "#Printed", BindingKind = "Running total" });
+        Assert.Equal("North 2 25.00 3 40.00 75.00 65.00 South 4 50.00 53.00 115.00 135.00", await Text(Selected(report)));
+        Assert.Equal("North 3 40.00 75.00 40.00 South 4 50.00 53.00 90.00 West 6 7.00 7.00 97.00 135.00", await Text(Rank(report, 1, level: 1)));
+    }
+
+    // Each subreport has the amounts below its key: 85 and 45 in all, with 75 and 35 in North.
+    [Fact]
+    public async Task ATotalInALinkedSubreportCountsTheRecordsOfItsLink()
+    {
+        byte[] child = Select(ReportDocument.Open(Summaries("Sum")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" })), "Record selection", "{ledger.amount} < {?Key}");
+        Assert.Equal("North 2 25.00 3 40.00 75.00 85.00 North 2 25.00 35.00 45.00", await Text(Linked(Selected(child)), LinkedRows([45, 30], Ledger)));
+        Assert.Equal("North 3 40.00 75.00 South 5 3.00 3.00 West 6 7.00 7.00 85.00 North 2 25.00 35.00 South 5 3.00 3.00 West 6 7.00 7.00 45.00",
+            await Text(Linked(Rank(child, 1, level: 1)), LinkedRows([45, 30], Ledger)));
+    }
+
+    // The report has 135 in all and South 53. The groups that print have 115 and 50.
+    [Theory]
+    [InlineData("Group footer 0", "Sum({ledger.amount}, {ledger.region}) In 52 To 54", false)]
+    [InlineData("Report footer", "Sum({ledger.amount}) < 120", true)]
+    [InlineData("Report footer", "Sum({ledger.amount}) > 120", false)]
+    public async Task ARuleThatHidesAnObjectReadsTheWholeTotal(string section, string rule, bool shown)
+    {
+        var doc = ReportDocument.Open(Summaries("Sum"));
+        doc = ReportDocument.Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), "Text", "Note", new(9000, 0, 1500, 240), "Note")));
+        byte[] report = doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Note").FormatIndex!.Value), [new("Suppress", Formula: rule)]));
+        // The first note that prints after the total of South.
+        foreach (var (kind, file) in Kinds(report))
+        {
+            string text = await Text(file);
+            Assert.Equal((kind, shown), (kind, text[(text.IndexOf("53.00", StringComparison.Ordinal) + 6)..].Split(' ')[section == "Report footer" ? ^1 : 0] == "Note"));
+        }
+    }
+
+    private static IEnumerable<(string Kind, byte[] Report)> Ranked(byte[] report) => Kinds(report).Where(k => k.Kind is "all" or "top");
+
+    // A cross-tab on region and id in the report header or footer, or in the band of a region.
+    private static byte[] Grid(byte[] report, string section, bool field = false, string column = "ledger.id")
+    {
+        var doc = ReportDocument.Open(report);
+        int band = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
+        if (field) doc = ReportDocument.Open(doc.InsertControl(new("", band, "Field", "Beside", new(9000, 0, 1500, 240)) { Binding = "ledger.region" }));
+        return doc.InsertCrossTab(new("", band, "Grid", 0, 0, ["ledger.region"], [column], Amount));
+    }
+
+    private static readonly string[] GridRows = ["10.00 25.00 40.00 0.00 0.00 0.00 75.00", "0.00 0.00 0.00 50.00 3.00 0.00 53.00", "0.00 0.00 0.00 0.00 0.00 7.00 7.00", "10.00 25.00 40.00 50.00 3.00 7.00 135.00"];
+
+    // Crystal makes a cross-tab on the fields of the records in its first pass over the data. The groups leave in the second.
+    [Theory]
+    [InlineData("Report header", false)]
+    [InlineData("Report header", true)]
+    [InlineData("Report footer", false)]
+    [InlineData("Report footer", true)]
+    public async Task ACrossTabCountsTheGroupsThatDoNotPrint(string section, bool field)
+    {
+        foreach (var (kind, report) in Ranked(Grid(Summaries(), section, field: field)))
+        {
+            string text = await Text(report);
+            Assert.All(GridRows, row => Assert.Contains(row, kind + " " + text));
+        }
+    }
+
+    // The cross-tab has a dataset of its own, and each other band still reads a field and a total from the records that print.
+    [Theory]
+    [InlineData("Report header")]
+    [InlineData("Page header")]
+    [InlineData("Group header 0")]
+    [InlineData("Details")]
+    [InlineData("Page footer")]
+    public async Task ACrossTabLeavesTheOtherSectionsAsTheyWere(string section)
+    {
+        const string Formula = "{ledger.region} & ' ' & ToText(Sum({ledger.amount}), 0) & ' ' & {ledger.id}";
+        foreach (var (kind, report) in Ranked(Whole(Summaries(), section, Formula)))
+        {
+            string text = await Text(report), beside = await Text(Grid(report, "Report footer"));
+            foreach (string row in GridRows.Append("1.00 2.00 3.00 4.00 5.00 6.00 Total")) beside = beside.Replace(row, "");
+            Assert.Equal((kind, string.Join(' ', $"{text} North South West Total".Split(' ').Order())), (kind, string.Join(' ', beside.Split(' ', StringSplitOptions.RemoveEmptyEntries).Order())));
+        }
+    }
+
+    // A print of a report with something that RptStudio does not insert.
+    private static async Task<(string[] Lines, byte[][] Images)> Print(byte[] report, Func<ReportDefinition, ReportLayout, ReportLayout> change, params string[] warnings)
+    {
+        var parsed = RptParser.Parse(new MemoryStream(report)).Report!;
+        var layout = ReportDocument.Open(report).Layout;
+        parsed.GroupSelectionFormula = layout.Selections.Group ?? "";
+        layout = change(parsed, layout);
+        var (pdf, given) = await RunningTotalPageFooterTests.RenderPipelineAsync(parsed, layout, System.Text.Json.Nodes.JsonNode.Parse(Rows(Ledger).GetRawText())!.AsObject());
+        Assert.Equal(warnings, given);
+        using var document = UglyToad.PdfPig.PdfDocument.Open(pdf);
+        return (RunningTotalPrintTests.Lines(pdf).Select(l => l[(l.IndexOf(' ') + 1)..]).ToArray(), document.GetPages().SelectMany(p => p.GetImages()).Select(i => i.RawBytes.ToArray()).ToArray());
+    }
+
+    // Moves the cross-tab or the chart from the report footer to the footer of a group.
+    private static Task<(string[] Lines, byte[][] Images)> InGroup(byte[] report, int level = 0) => Print(report, (parsed, layout) =>
+    {
+        var from = parsed.Sections.Single(s => s.Type == SectionType.ReportFooter);
+        var to = parsed.Sections.Single(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level);
+        to.Objects.AddRange(from.Objects);
+        from.Objects.Clear();
+        to.HeightTwips = from.HeightTwips;
+        int source = parsed.Sections.IndexOf(from), target = parsed.Sections.IndexOf(to);
+        var moved = layout.Sections.Single(s => s.FileIndex == source).Objects;
+        return layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == target ? [.. s.Objects, .. moved] : s.FileIndex == source ? [] : s.Objects })] };
+    });
+
+    // Each region that prints has a grid with all its own records.
+    [Fact]
+    public async Task ACrossTabInAGroupCountsTheGroupsInItThatDoNotPrint()
+    {
+        foreach (var (kind, report) in Ranked(Grid(Summaries(), "Report footer")))
+        {
+            string text = string.Join(' ', (await InGroup(report)).Lines);
+            Assert.Contains("10.00 25.00 40.00 75.00", kind + " " + text);
+            Assert.Contains("50.00 3.00 53.00", kind + " " + text);
+            Assert.Equal((kind, kind is "all" or "top"), (kind, text.Contains("West")));
+            Assert.DoesNotContain("135.00", text);
+        }
+    }
+
+    private static byte[] Chart(byte[] report, string category, string section = "Report footer")
+    {
+        var doc = ReportDocument.Open(report);
+        return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", category, [new(Amount)]) });
+    }
+
+    private static async Task<byte[]> Bars(byte[] report, params int[] ids)
+    {
+        var print = await PrintedReport.RenderAsync(report, Rows(ids.Length == 0 ? Ledger : Ledger.Where(r => ids.Contains(r.Id))));
+        Assert.Empty(print.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+        return Assert.Single(pdf.GetPages().SelectMany(p => p.GetImages())).RawBytes.ToArray();
+    }
+
+    // The expected chart is that of a report where every group prints, on the records with these ids.
+    private static byte[] EveryGroup(byte[] report) => Selected(report, "Sum({ledger.amount}, {ledger.region}) > 0");
+
+    [Theory]
+    // A chart on a group shows the groups that print, each with all its records.
+    [InlineData("ledger.region", "top", 1, 2, 3, 4, 5, 6)]
+    [InlineData("ledger.id", "top", 3, 4, 6)]
+    public async Task AChartOnAGroupShowsTheGroupsThatPrint(string category, string kind, params int[] ids)
+    {
+        byte[] report = Chart(Summaries(), category);
+        Assert.Equal(await Bars(EveryGroup(report), ids), await Bars(Kinds(report).Single(k => k.Kind == kind).Report));
+        Assert.NotEqual(await Bars(EveryGroup(report), 4), await Bars(EveryGroup(report), ids));
+    }
+
+    [Theory]
+    [InlineData("Report header")]
+    [InlineData("Report footer")]
+    public async Task AChartOnAFieldCountsTheGroupsThatDoNotPrint(string section)
+    {
+        byte[] report = Chart(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "ledger.id", section);
+        byte[] all = await Bars(EveryGroup(report));
+        Assert.Equal(all, await Bars(Rank(report, 1)));
+        Assert.NotEqual(all, await Bars(EveryGroup(report), 1, 2, 3));
+    }
+
+    // The kind of each amount comes from the print, where the records that do not print have none. RptStudio inserts no such cross-tab.
+    [Fact]
+    public async Task ACrossTabOnAValueFromThePrintCountsTheGroupsThatPrint()
+    {
+        byte[] report = Script(Grid(Summaries(), "Report footer", field: true), "Size", "WhilePrintingRecords; If {ledger.amount} > 10 Then 'Large' Else 'Small'");
+        async Task<string> Sizes(byte[] file, params string[] warnings) => string.Join(' ', (await Print(file, (parsed, layout) =>
+        {
+            parsed.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().ColumnGroupFields[0] = "@Size";
+            return layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = [.. s.Objects.Select(o => o.CrossTab is { } grid ? o with { CrossTab = grid with { Columns = [new("@Size", null)] } } : o)] })] };
+        }, warnings)).Lines);
+        Assert.Contains("60.00 15.00 75.00", await Sizes(report));
+        Assert.Contains("60.00 5.00 65.00", await Sizes(Selected(report)));
+        Assert.Contains("90.00 7.00 97.00", await Sizes(Rank(report, 1, level: 1),
+            "The cross-tab beside a field in the report header or footer counts only the groups that print: it reads a value that a report calculates while it prints."));
+    }
+}

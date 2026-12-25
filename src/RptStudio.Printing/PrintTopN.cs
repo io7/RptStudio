@@ -123,7 +123,7 @@ internal static partial class PrintTopN
     private static bool Names(ReportField field, string name) => field.Name.TrimStart('@').Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The rows with the rank of each instance that the report prints, 1 first.</summary>
-    internal static async Task<DataTable> AddRanksAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string> warnings, string? cut = null)
+    internal static async Task<DataTable> AddRanksAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms, List<string> warnings)
     {
         // The instance of a record at each level, numbered in the order in which they would print without ranks.
         var rows = await SelectionProbe.GroupRowsAsync(report, rdl, data, parms, []).ConfigureAwait(false);
@@ -167,9 +167,6 @@ internal static partial class PrintTopN
             }
             if (others && !top.DiscardOthers)
                 warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
-            if (others && top.DiscardOthers)
-                foreach (string part in Partial(report, cut ?? rdl, level, column.ColumnName, Name))
-                    warnings.Add($"{part} only the {which} of {Name(level)}: RptStudio cannot add the groups that are left out.");
         }
         return ranked;
 
@@ -305,18 +302,19 @@ internal static partial class PrintTopN
     private static XElement? MainTable(XDocument document) =>
         document.Descendants(document.Root!.Name.Namespace + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
 
-    // The expressions of a row, without those of a chart or cross-tab in it, which has its own records.
-    private static IEnumerable<XText> Expressions(XElement row) => row.DescendantNodes().OfType<XText>().Where(t => t.Value.TrimStart().StartsWith('=') &&
-        !t.Ancestors().TakeWhile(e => e != row).Any(e => e.Name.LocalName is "Table" or "Matrix" or "Chart" or "List" or "Subreport"));
+    /// <summary>The expressions of a row or a report, without those of a chart or cross-tab in it, which has its own groups.</summary>
+    internal static IEnumerable<XText> Expressions(XElement row) => row.DescendantNodes().OfType<XText>().Where(t => t.Value.TrimStart().StartsWith('=') &&
+        !t.Ancestors().TakeWhile(e => e != row).Any(e => e.Name.LocalName is "Matrix" or "Chart" or "List"));
 
     private static readonly HashSet<string> Summaries = new(StringComparer.OrdinalIgnoreCase)
         { "Sum", "Avg", "Count", "CountDistinct", "Max", "Min", "StDev", "StDevP", "Var", "VarP", "Aggregate" };
 
-    // Where each summary call in an expression ends, and the scope that it names.
-    private static IEnumerable<(int End, string? Scope)> Calls(string expression)
+    /// <summary>Where each summary call in an expression starts and ends, where its second argument starts, and the scope that it names.</summary>
+    internal static IEnumerable<(int Start, int End, int Second, string? Scope)> Calls(string expression, IReadOnlySet<string>? functions = null)
     {
-        // The start of the last argument of each open call, and whether the call is a summary.
-        var open = new Stack<(bool Summary, int Argument)>();
+        functions ??= Summaries;
+        // The start of each open call and of its second and last arguments, and whether the call is a summary.
+        var open = new Stack<(bool Summary, int Start, int Second, int Argument)>();
         for (int i = 0; i < expression.Length; i++)
             switch (expression[i])
             {
@@ -327,77 +325,21 @@ internal static partial class PrintTopN
                 case '(':
                     int name = i;
                     while (name > 0 && (char.IsLetterOrDigit(expression[name - 1]) || expression[name - 1] is '_' or '.' or '!')) name--;
-                    open.Push((Summaries.Contains(expression[name..i]), -1));
+                    open.Push((functions.Contains(expression[name..i]), name, -1, -1));
                     break;
                 case ',' when open.TryPop(out var call):
-                    open.Push(call with { Argument = i + 1 });
+                    open.Push(call with { Second = call.Second < 0 ? i + 1 : call.Second, Argument = i + 1 });
                     break;
                 case ')' when open.TryPop(out var call) && call.Summary:
-                    yield return (i, call.Argument < 0 ? null : expression[call.Argument..i].Trim().Trim('"'));
+                    yield return (call.Start, i + 1, call.Second, call.Argument < 0 ? null : expression[call.Argument..i].Trim().Trim('"'));
                     break;
             }
     }
 
-    private static string OverAllRecords(string expression, string data)
+    internal static string OverAllRecords(string expression, string data)
     {
-        foreach (var (end, _) in Calls(expression).Where(c => c.Scope == null).Reverse()) expression = expression.Insert(end, $", \"{data}\"");
+        foreach (var (_, end, _, _) in Calls(expression).Where(c => c.Scope == null).Reverse()) expression = expression.Insert(end - 1, $", \"{data}\"");
         return expression;
-    }
-
-    // What the converted report counts after the filter: the totals of the groups above a level, and a chart or cross-tab in a row
-    // of the table that is outside the level. The print engine gives that one the records of the row.
-    private static IEnumerable<string> Partial(ReportDefinition report, string rdl, int level, string rank, Func<int, string> name)
-    {
-        if (MainTable(XDocument.Parse(rdl)) is not { } table) return [];
-        XNamespace ns = table.Name.Namespace;
-        table.Descendants().Where(e => e.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim() == "true").Remove();
-        var above = Enumerable.Range(0, level).ToDictionary(l => $"Group{l + 1}");
-        var totals = Expressions(table).SelectMany(text => Calls(text.Value).Select(c => c.Scope ??
-                (string?)text.Ancestors(ns + "TableGroup").FirstOrDefault()?.Element(ns + "Grouping")?.Attribute("Name") ?? ""))
-            .Concat(Calculated(table).SelectMany(Calls).Select(c => c.Scope ?? ""))
-            .Where(above.ContainsKey).Select(scope => above[scope])
-            .Concat(Carried(report).SelectMany(field => above.Values.Where(l => new[] { Field(report.Groups[l]), Qualified(report.Groups[l].TableName, report.Groups[l].FieldName) }
-                .Contains(field, StringComparer.OrdinalIgnoreCase))))
-            .Distinct().Order().Select(l => $"The totals of {name(l)} count");
-        var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? []).Take(level).Select((g, l) => (Band: g, Place: $"in {name(l)}"))
-            .Prepend((Band: table, Place: "beside a field in the report header or footer"));
-        return totals.Concat(bands.SelectMany(b => b.Band.Elements(ns + "Header").Concat(b.Band.Elements(ns + "Footer")).Descendants()
-            // Crystal charts the printed groups in a chart on the group itself. The converter gives that one the filter of the group.
-            .Where(e => e.Name.LocalName == "Matrix" || e.Name.LocalName == "Chart" && !e.Descendants(ns + "FilterExpression").Any(f => f.Value.Contains($"Fields!{rank}.Value", StringComparison.Ordinal)))
-            .Select(e => $"The {(e.Name.LocalName == "Chart" ? "chart" : "cross-tab")} {b.Place} counts")).Distinct());
-    }
-
-    // The calculated fields of the dataset that the table and the page bands read, also through each other. A total in a formula is
-    // in one of them, with the name of its group.
-    private static IEnumerable<string> Calculated(XElement table)
-    {
-        XNamespace ns = table.Name.Namespace;
-        var fields = table.Document!.Descendants(ns + "Field").Where(f => f.Element(ns + "Value") != null)
-            .ToLookup(f => (string?)f.Attribute("Name") ?? "", f => f.Element(ns + "Value")!.Value, StringComparer.OrdinalIgnoreCase);
-        var bands = table.Document.Root!.Elements().Where(e => e.Name.LocalName is "PageHeader" or "PageFooter");
-        var written = bands.SelectMany(Expressions).Select(t => t.Value).ToArray();
-        var pending = new Queue<string>(table.DescendantNodes().OfType<XText>().Select(t => t.Value).Where(t => t.TrimStart().StartsWith('=')).Concat(written));
-        var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (pending.TryDequeue(out string? expression))
-            foreach (Match reference in FieldReference().Matches(expression).Where(m => m.Groups[1].Success))
-                if (read.Add(reference.Groups[1].Value))
-                    foreach (string value in fields[reference.Groups[1].Value]) pending.Enqueue(value);
-        return read.SelectMany(name => fields[name]).Concat(written);
-    }
-
-    // Passes over the quoted texts.
-    [GeneratedRegex("""
-        "[^"]*"|\bFields!(\w+)\.Value\b
-        """, RegexOptions.CultureInvariant)]
-    private static partial Regex FieldReference();
-
-    // The group of each total that a formula adds to a variable, also in a hidden section, which still calculates. The converted
-    // report adds the records in its place, and no longer names the group.
-    private static IEnumerable<string> Carried(ReportDefinition report)
-    {
-        var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return report.Fields.OfType<FormulaField>().Where(f => placed.Contains(f.Name.TrimStart('@')) && (f.Syntax == FormulaSyntax.Basic || f.FormulaText.Contains(":=", StringComparison.Ordinal)))
-            .SelectMany(f => PrintGroupOrders.TotalledGroups(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic)));
     }
 
     /// <summary>The report before a top or bottom N leaves groups out.</summary>
