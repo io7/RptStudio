@@ -326,6 +326,16 @@ public sealed class PageFooterRecordTests
         Assert.Equal(["40.00", "90.00"], pdf.GetPages().Select(p => p.GetWords().Last(w => w.Text.EndsWith(".00", StringComparison.Ordinal)).Text));
     }
 
+    // The converter can put the footer in the table of the groups.
+    [Theory]
+    [InlineData("Sum({customer.credit_limit}, {customer.tier}) > 100000")]
+    [InlineData("Sum({customer.credit_limit}) > 100000")]
+    public async Task ARuleWithATotalKeepsTheFooterOfItsPage(string hidden)
+    {
+        byte[] report = Format(Report("field", 1), "FootAmount", new PropertyEdit("Suppress", Formula: hidden, Syntax: "Crystal"), new PropertyEdit("DecimalPlaces", Formula: "2", Syntax: "Crystal"));
+        Assert.Equal(["40.00", "90.00"], await Amounts(Break(report, "Details", "NewPageAfter", "{customer.credit_limit} = 40"), 9));
+    }
+
     [Fact]
     public async Task ARecordNumberInTheFooterIsThatOfTheLastRecordOnThePage()
     {
