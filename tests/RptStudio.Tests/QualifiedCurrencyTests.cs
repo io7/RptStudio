@@ -205,6 +205,16 @@ public sealed class QualifiedCurrencyTests
         Assert.Empty(print.Warnings);
     }
 
+    // Only the list of columns of the table has the field, and the rows name it without the table.
+    [Fact]
+    public async Task ASuppressionReadsAColumnWithoutItsTable()
+    {
+        var print = await Print(true, false, schemaOnly: true, noSign: true, otherSign: "Other", extraColumn: "Sign", suppress: "{Orders.Sign} = \"CC\" And Previous({Orders.Sign}) = \"AA\"");
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("12,34", text);
+        Assert.DoesNotContain("56,78", text);
+    }
+
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
         bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null, bool noSign = false,

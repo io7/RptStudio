@@ -133,6 +133,19 @@ public sealed class PrintPassInputTests
         Assert.Equal(converts ? ["n", "0"] : [], answers);
     }
 
+    // The share of the second record is null because its amount is. That null has the default value, although the formula reads a total too.
+    [Fact]
+    public async Task ANullShareOfATotalHasItsDefaultValue()
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        doc = Open(doc.SetScript(new("", "Share", "Crystal", "Number", "{t.amount} / Sum({t.amount})")));
+        doc = Open(doc.SetScript(new("", "Mark", "Crystal", "String", "WhilePrintingRecords; If PreviousIsNull({t.id}) Then \"<first>\" Else \"<\" & ToText({@Share} + 1, 0) & \">\"") { DefaultValuesForNulls = true }));
+        var (answers, warnings) = await Print(Place(doc, "Details", "MarkField", "@Mark", "Formula", 0), [],
+            [new Dictionary<string, object?> { ["t.id"] = 1, ["t.amount"] = 5 }, new Dictionary<string, object?> { ["t.id"] = 2, ["t.amount"] = null }]);
+        Assert.Equal(["first", "1"], answers);
+        Assert.Empty(warnings);
+    }
+
     // When no record is selected, a heading prints as for record 1 of 1, in a suppression as in a field.
     [Theory]
     [InlineData("OnFirstRecord")]
@@ -170,6 +183,23 @@ public sealed class PrintPassInputTests
                     Assert.Equal(["y", "yes", "y", "yes", "y", "yes"], answers);
                     Assert.Empty(warnings);
                 }
+    }
+
+    // The report engine decides the suppression of a section. When no record is selected, it has position 0 for that.
+    [Theory]
+    [InlineData("{@Position} > 0", "<band>")]
+    [InlineData("Not ({@First})", "")]
+    public async Task ASectionWithoutARecordKeepsThePositionOfTheReportEngine(string condition, string expected)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        doc = Open(doc.SetScript(new("", "First", "Crystal", "Boolean", "OnFirstRecord")));
+        doc = Open(doc.SetScript(new("", "Position", "Crystal", "Number", "RecordNumber * 10")));
+        int section = Section(doc, "Report footer");
+        doc = Open(doc.InsertControl(new("", section, "Text", "Band", new(0, 0, 1900, 240)) { Text = "<band>" }));
+        doc = Select(Open(doc.SetObjectFormat(new(new("", Section: section), [new("SectionSuppress", Formula: condition, Syntax: "Crystal")]))), "{t.amount} > 1000");
+        var (answers, warnings) = await Print(doc, [], [new Dictionary<string, object?> { ["t.id"] = 1, ["t.amount"] = 5 }]);
+        Assert.Equal(expected, string.Concat(answers.Select(a => $"<{a}>")));
+        Assert.Empty(warnings);
     }
 
     // The data has no column for the amount. A formula reads a null there, also on the record before.

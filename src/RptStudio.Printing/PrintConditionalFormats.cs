@@ -1168,8 +1168,10 @@ internal static class PrintConditionalFormats
         var native = rules.Where(r => orderedRules.Contains(r.Id) && ruleSites[r.Id].Rule.Property is "Suppress" or "SectionSuppress")
             .Select(r => (r.Id, Text: r.Formula.Basic || ReadsList(r.Formula) || !ordered.ReportEngineDecides(r.Formula, report) ? null : PrintOrderedFormats.OneExpression(r.Formula.Text)))
             .Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
-        // The same rule for a print without a record, when it reads the position of the record.
-        var withoutRecord = native.Select(r => (r.Key, Text: ordered.WithoutRecord(r.Value))).Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Key, r => r.Text!);
+        // The same rule for a print without a record, when it reads the position of the record. The report engine decides the other objects and the
+        // sections with a position of its own, as it does without this pass.
+        var fieldLike = placedRules.Where(t => PrintPassSets(t.Obj, t.Rule)).Select(t => t.Key).ToHashSet(StringComparer.Ordinal);
+        var withoutRecord = native.Where(r => fieldLike.Contains(r.Key)).Select(r => (r.Key, Text: ordered.WithoutRecord(r.Value))).Where(r => r.Text != null && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Key, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
         string? answered = withoutRecord.Count > 0 || native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
         foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, neighbors.Contains(column));

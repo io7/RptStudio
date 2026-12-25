@@ -132,12 +132,15 @@ internal sealed partial class PrintOrderedFormats
     internal string? WithoutRecord(string text)
     {
         var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int found = 0;
         string result = Read(text);
-        return result == text ? null : result;
+        // Formulas that name each other many times would give a text without end.
+        return found is 0 or > 1000 ? null : result;
 
         string Read(string part) => PositionOrField().Replace(part, match =>
         {
-            if (match.Groups["position"].Success) return match.Value.StartsWith("on", StringComparison.OrdinalIgnoreCase) ? "(RecordNumber <= 1)" : "IIF(RecordNumber < 1, 1, RecordNumber)";
+            if (found > 1000) return match.Value;
+            if (match.Groups["position"].Success && ++found > 0) return match.Value.StartsWith("on", StringComparison.OrdinalIgnoreCase) ? "(RecordNumber <= 1)" : "IIF(RecordNumber < 1, 1, RecordNumber)";
             // The report engine writes the text of a formula in the place of its name.
             if (match.Groups["formula"].Value.Trim() is not { Length: > 0 } name || !formulas.TryGetValue(name, out var called) || called.Basic || OneExpression(called.Text) is not { } inner || !open.Add(name)) return match.Value;
             string read = Read(inner);
@@ -378,11 +381,15 @@ internal sealed partial class PrintOrderedFormats
                 // Only a picture's presence can be used by a format formula.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
-            // A field of the report that the data does not have is a null, as in the formula of a record.
-            foreach (var (name, column) in renamed) fields[name] = column == null ? null : fields.GetValueOrDefault(column.ColumnName);
+            foreach (var (name, column) in renamed)
+                if (column != null) fields[name] = fields.GetValueOrDefault(column.ColumnName);
             var raw = JsonSerializer.SerializeToElement(fields);
-            return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
+            var input = answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);
+            // A field of the report that the data does not have is a null, as in the formula of a record.
+            foreach (var (name, column) in renamed)
+                if (column == null) input.TryAdd(name, null);
+            return input;
         }
     }
 

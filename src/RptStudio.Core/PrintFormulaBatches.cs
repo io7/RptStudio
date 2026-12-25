@@ -38,15 +38,24 @@ internal static partial class FormulaEngine
             Evaluate(start, Math.Min(PrintBatchSize, events.Count - start));
         return results;
 
-        // The default value of a null formula depends on its type, as that of a field does. A total without records stays a null, also in the formulas that read it.
+        // The default value of a null formula depends on its type, as that of a field does. A total without records stays a null, also in a formula
+        // that reads it and no field of a record.
         static FormulaNulls WithFormulas(ReportLayout scope)
         {
             var totals = scope.SeparatedTotals.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
             for (int before = 0; before < totals.Count;)
             {
                 before = totals.Count;
-                totals.UnionWith(scope.Formulas.Where(f => !totals.Contains(f.Key) && totals.Any(total => f.Value.Text.Contains("{@" + total + "}", StringComparison.OrdinalIgnoreCase))).Select(f => f.Key).ToArray());
+                totals.UnionWith(scope.Formulas.Where(f => !totals.Contains(f.Key) && ReadsOnlyTotals(f.Value)).Select(f => f.Key).ToArray());
             }
+
+            bool ReadsOnlyTotals(ReportFormula formula)
+            {
+                var names = new List<string>();
+                FormulaReferences.Rename(formula.Text, formula.Basic, name => { names.Add(name); return null; });
+                return names.Any(name => name.StartsWith('@') && totals.Contains(name[1..])) && names.All(name => name is ['@' or '?', ..]);
+            }
+
             var kinds = new Dictionary<string, int>(scope.Inputs?.Nulls?.Fields ?? new Dictionary<string, int>());
             foreach (var (name, formula) in scope.Formulas)
                 if (formula.ResultKind != 0 && !totals.Contains(name)) kinds["@" + name.ToLowerInvariant()] = formula.ResultKind;
