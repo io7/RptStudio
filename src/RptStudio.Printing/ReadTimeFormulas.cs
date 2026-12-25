@@ -29,7 +29,6 @@ internal sealed class ReadTimeFormulas
     private readonly IReadOnlySet<DataTable> tables;
     private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
-    private readonly Dictionary<string, string> linkedOrders = [];
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
     private readonly ReportDefinition? orderModel;
@@ -175,7 +174,8 @@ internal sealed class ReadTimeFormulas
     // The layout from before the read pass, with the prompts.
     internal ReportLayout Source => source;
 
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, IReadOnlySet<string> emptyLinks,
+        PrintClock clock, int instance, string rdl)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
@@ -183,7 +183,7 @@ internal sealed class ReadTimeFormulas
             return input;
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
+        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, emptyLinks);
         // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
         var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
         foreach (var field in fields)
@@ -197,7 +197,8 @@ internal sealed class ReadTimeFormulas
     }
 
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
-        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null)
+        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null,
+        IReadOnlySet<string>? emptyLinks = null)
     {
         var parameters = Parameters(definition, source.Inputs, fields, supplied, ranges);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
@@ -205,8 +206,11 @@ internal sealed class ReadTimeFormulas
         var rows = table.Rows.Cast<DataRow>().ToArray();
         if (orderModel != null && rows.Length > 0)
         {
-            var bound = ParameterCoercion.Coerce(orderModel, Answered(source.Inputs, supplied, ranges)).Values;
-            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, printedRdl == null ? orderRdl! : OrderOf(printedRdl), TableJoiner.QualifyColumns(orderModel, table), bound, []);
+            var answers = Answered(source.Inputs, supplied, ranges);
+            // A link has an answer, also when it is empty: it selects the records with the empty value of its type, and not every record.
+            foreach (string name in emptyLinks ?? new HashSet<string>()) answers.TryAdd(name, null);
+            var bound = ParameterCoercion.Coerce(orderModel, answers).Values;
+            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
@@ -224,14 +228,6 @@ internal sealed class ReadTimeFormulas
         var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
         return events;
-    }
-
-    // The converter lets every record through for a parameter without a value. A link without one selects no record, as in the print.
-    private string OrderOf(string printedRdl)
-    {
-        if (!linkedOrders.TryGetValue(printedRdl, out var rdl))
-            linkedOrders[printedRdl] = rdl = PrintSubreportParameters.RequireParentKeysOf(printedRdl, orderRdl!);
-        return rdl;
     }
 
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)

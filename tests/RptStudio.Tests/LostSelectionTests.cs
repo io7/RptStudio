@@ -371,20 +371,52 @@ public sealed class LostSelectionTests
 
     // HasValue of a link is true for the whole print. The read pass must not leave out a record that prints.
     [Theory]
-    [InlineData("HasValue({?Note}) And {sales.city} = {?Town}", "10 11 30 31")]
-    [InlineData("{sales.city} = {?Town} And (HasValue({?Note}) Or {sales.amount} > 20)", "10 11 30 31")]
-    public async Task ALinkWithoutAValueLosesNoValueOfTheReadPass(string selection, string printed)
+    [InlineData("HasValue({?Note}) And {sales.city} = {?Town}")]
+    [InlineData("{sales.city} = {?Town} And (HasValue({?Note}) Or {sales.amount} > 20)")]
+    public async Task ALinkWithoutAValueLosesNoValueOfTheReadPass(string selection)
     {
         var child = Parameter(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), new() { Name = "Note", Type = "String" });
-        child = Script(Select(child, selection), "Score", "Number", "WhileReadingRecords; {sales.amount} + 1");
+        child = Script(Select(child, selection), "Score", "Number", "WhileReadingRecords; 100 / ({sales.amount} - 5)");
         child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Score", new(5000, 0, 2000, 240)) { Binding = "@Score", BindingKind = "Formula" }));
         var doc = Open(ReportDocument.CreateFromTable("lead", [new("id", TableColumnType.Text), new("note", TableColumnType.Text)]));
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 0, 9000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
         string id = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id;
         doc = Open(doc.SetSubreportLinks([new(id, "Town", "lead.id", "Add"), new(id, "Note", "lead.note", "Add")]));
+        // The record of Bergen has a zero, and it belongs to another parent.
         var (text, _) = await Print(doc, new { rows = new[] { new Dictionary<string, object?> { ["lead.id"] = "Oslo", ["lead.note"] = null } },
-            subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
-        Assert.Equal(printed, text);
+            subreports = new { Lines = new[] { Row("Oslo", 25), Row("Bergen", 5), Row("Oslo", 30) } }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal("25 5 30 4", text);
+    }
+
+    // Earlier versions linked a parameter that takes only a range. It has the one value of the link in the selection.
+    [Theory]
+    [InlineData("{sales.city} = {?Town}")]
+    [InlineData("{sales.city} = {?Town} And Sgn({sales.amount} - 5) = 1")]
+    public async Task AnOlderLinkToARangeSelectsInTheReadPass(string selection)
+    {
+        var child = Parameter(Plain.Value, new() { Name = "Town", Type = "String", ValueKind = "Range" });
+        child = Script(Select(child, selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        var doc = ControlTests.LinkAsEarlier(Inside(child, "lead", TableColumnType.Text), "Lines", "Town", "lead.id");
+        var (text, _) = await Print(doc, new { rows = new[] { new Dictionary<string, object?> { ["lead.id"] = "Oslo" } },
+            subreports = new { Lines = new[] { Row("Bergen", 200), Row("Oslo", 10), Row("Oslo", 30) } }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal("10 1 30 2", text);
+    }
+
+    // A selection that was saved with the data comes after the read pass, so its link counts the records as before.
+    [Fact]
+    public async Task ALinkOfTheSavedSelectionLeavesTheCounterAlone()
+    {
+        var child = Select(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), "{sales.amount} > 0");
+        child = Script(Script(Select(child, "{sales.city} = {?Town}", "Saved data selection"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"),
+            "Total", "String", "WhilePrintingRecords; NumberVar n; \"n\" & ToText(n, 0)");
+        int footer = child.Layout.Sections.ToList().FindIndex(x => x.Name.StartsWith("Report Footer", StringComparison.OrdinalIgnoreCase));
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        child = Open(child.InsertControl(new("", footer, "Field", "Total", new(0, 0, 2000, 240)) { Binding = "@Total", BindingKind = "Formula" }));
+        var doc = Inside(child, "lead", TableColumnType.Text);
+        doc = Open(doc.SetSubreportLinks([new(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id, "Town", "lead.id", "Add")]));
+        var (text, _) = await Print(doc, new { rows = new[] { new Dictionary<string, object?> { ["lead.id"] = null } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } }, saved: true);
+        Assert.Equal("n3", text);
     }
 
     // The selection that was saved with the data can read a formula of the read pass, and that has its value after it.

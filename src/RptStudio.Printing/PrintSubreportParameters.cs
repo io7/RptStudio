@@ -306,7 +306,10 @@ internal static class PrintSubreportParameters
         var keys = SelectionLinks(placement).Select(p => $"IsNothing(Parameters!{RdlConverter.ParameterRdlName(p)}.Value)").ToArray();
         if (keys.Length == 0) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
-        var filter = Filter(doc);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var data = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+            .FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1");
+        var filter = data?.Element(ns + "Filters")?.Element(ns + "Filter")?.Element(ns + "FilterExpression");
         if (filter?.Value is not { } expression || !expression.StartsWith("=(IsNothing(Parameters!", StringComparison.Ordinal)) return rdl;
         // Replace only the leading IsNothing(...) OrElse ... wrapper. The
         // parenthesized predicate contains both the link and the child's rules.
@@ -315,27 +318,8 @@ internal static class PrintSubreportParameters
         if (body < 0) return rdl;
         var wrapper = expression[..body];
         if (!keys.Any(key => wrapper.Contains(key, StringComparison.Ordinal))) return rdl;
-        filter.Value = RequiredStart + string.Join(separator, keys) + RequiredEnd + expression[(body + separator.Length)..];
+        filter.Value = "=(Not (" + string.Join(separator, keys) + ") AndAlso " + expression[(body + separator.Length)..];
         return doc.ToString(SaveOptions.DisableFormatting);
-    }
-
-    private const string RequiredStart = "=(Not (", RequiredEnd = ") AndAlso ";
-
-    // Another filter for the same records also needs the parent keys that this subreport needs. The rest of that filter stays as it is.
-    internal static string RequireParentKeysOf(string subreport, string rdl)
-    {
-        if (Filter(XDocument.Parse(subreport))?.Value is not { } expression || !expression.StartsWith(RequiredStart + "IsNothing(Parameters!", StringComparison.Ordinal)) return rdl;
-        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
-        if (Filter(doc) is not { Value: ['=', .. var own] } filter) return rdl;
-        filter.Value = expression[..(expression.IndexOf(RequiredEnd, StringComparison.Ordinal) + RequiredEnd.Length)] + "(" + own + "))";
-        return doc.ToString(SaveOptions.DisableFormatting);
-    }
-
-    private static XElement? Filter(XDocument doc)
-    {
-        XNamespace ns = doc.Root!.Name.Namespace;
-        return doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1")
-            ?.Element(ns + "Filters")?.Element(ns + "Filter")?.Element(ns + "FilterExpression");
     }
 
     private static string Needs(string parameter, string place, string remedy) => $"The record selection for '{place}' needs '{parameter}'. {remedy}";
