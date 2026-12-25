@@ -167,6 +167,58 @@ public sealed partial class ObjectLookPrintTests
         Assert.NotEqual(await Places(), await Places(new PropertyEdit("BottomLine", "1")));
     }
 
+    // The stored line has its room already. A record that the selection leaves out does not count.
+    [Theory]
+    [InlineData("crSingleLine", "1", null)]
+    [InlineData("If {sales.amount} > 1000 Then crDoubleLine Else crSingleLine", "1", null)]
+    [InlineData("If {sales.amount} > 2 Then crSingleLine Else crNoLine", null, "{sales.amount} > 2")]
+    public async Task ABottomLineOfEveryPrintedRecordHasTheRoomOfTheFixedSetting(string rule, string? stored, string? selection)
+    {
+        async Task<string[]> Places(PropertyEdit edit)
+        {
+            var doc = Framed("Details", edit);
+            return Lines((await PrintFramed(selection == null ? doc : CrewReport.Select(doc, selection))).Pdf).Select(l => $"{l.Page} {l.Text} {l.Y:0.00}").ToArray();
+        }
+        Assert.Equal(await Places(new("BottomLine", "1")), await Places(Formula("BottomLine", rule) with { Value = stored }));
+    }
+
+    [Theory]
+    [InlineData("If {sales.amount} > 0 Then crSingleLine Else crNoLine")]
+    [InlineData("If PageNumber > 0 Then crSingleLine Else crNoLine")]
+    public async Task ALineByFormulaHasTheStoredColor(string rule)
+    {
+        var (pdf, _) = await PrintFramed(Framed("Details", new PropertyEdit("BorderColor", "#FF0000"), new("BackColor", "#FFFF00"), Formula("LeftLine", rule), Formula("BottomLine", rule)), 1);
+        Assert.Equal(["FF0000", "FF0000"], FrameOf(pdf, "R1").Where(i => i.Stroke != null).Select(i => i.Stroke));
+    }
+
+    // A frame with four lines that starts a page stands 2 points lower there, also when a formula takes a line from another record.
+    [Fact]
+    public async Task ALineThatOneRecordLosesLeavesThePlaceOfTheOthers()
+    {
+        foreach (int items in new[] { 12, 16, 20, 24 })
+        {
+            async Task<string[]> Places(PropertyEdit left) => Lines((await PrintFramed(Framed("Details", [.. Lines4("1").Where(line => line.Key != "LeftLine"), left]), 6, items)).Pdf)
+                .Where(l => l.Page > 1).Select(l => $"{l.Page} {l.Text} {l.Y:0.00}").ToArray();
+            Assert.Equal(await Places(new("LeftLine", "1")), await Places(Formula("LeftLine", "If {sales.amount} = 1 Then crNoLine Else crSingleLine") with { Value = "1" }));
+        }
+    }
+
+    [Fact]
+    public async Task AShadowConditionWithoutAResultLeavesTheStoredShadow()
+    {
+        async Task<(int, IReadOnlyList<string>)> Print(PropertyEdit edit)
+        {
+            var doc = Format(FramedParent.Value, "City", edit);
+            var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object?> { ["sales.city"] = "R1", ["sales.amount"] = null } } }));
+            return (Inks(print.Pdf).Count(i => i.Fill == "000000"), print.Warnings);
+        }
+        var (expected, none) = await Print(new("DropShadow", "true"));
+        Assert.Equal(2, expected);
+        var (shadow, warnings) = await Print(Formula("DropShadow", "{sales.amount} > PageNumber") with { Value = "true" });
+        Assert.Equal(expected, shadow);
+        Assert.Equal(none, warnings);
+    }
+
     // The converter draws a shadow at the size of the design. A subreport grows with its lines, on each page that it reaches.
     [Theory]
     [InlineData(false, 2)]

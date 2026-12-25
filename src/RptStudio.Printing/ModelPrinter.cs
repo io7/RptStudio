@@ -195,7 +195,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = divisions.Convert(printModel, () => PrintFieldNames.ConvertReport(printModel,
-                    () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true)), formats);
+                    () => PrintPageFooter.PaintBands(printModel, () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true))), formats);
                 if (divisions.Active) recordErrors = formats;
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
                 fields.Rewrite(ref mainRdl, subreportRdls);
@@ -330,7 +330,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             printRdl = pagination.Patterns.Rewrite(printRdl);
             foreach (var name in printed.Keys.ToList()) printed[name] = pagination.Patterns.Rewrite(printed[name]);
         }
-        if (formats != null) PrintObjectLooks.SettleFrames(ref printRdl, printed, rows);
+        if (formats != null) printRdl = await PrintObjectLooks.SettleFramesAsync(printRdl, printed, rows, () => SelectionProbe.SelectedIndicesAsync(mainRdl, rows!, parms));
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
         pagination.PaintOrder.Mark(printModel, ref printRdl, printed);

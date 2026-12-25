@@ -99,8 +99,8 @@ internal sealed class PrintPageBreakOffsets(PageLayout paper)
         }
 
         // RM-8130: Details section containing a single-bordered subreport that can grow and overflow whole.
-        // A formula can give the lines for every record, so read them from the frame and not from the design.
-        bool HasFourLines(XElement frame) => frame.Element(ns + "Style")!.Element(ns + "BorderStyle")!.Elements().Count(line => line.Value != "None" && !line.Value.StartsWith('=')) == 4;
+        // A formula can give or take a line, so read them from the frame and not from the design. The printed frame tells which records have all four.
+        bool HasFourLines(XElement frame) => frame.Element(ns + "Style")!.Element(ns + "BorderStyle")!.Elements().Count(line => line.Value != "None") == 4;
         if (detail.Objects.OfType<SubreportObject>().Any())
         {
             var subFrames = detailsEl.Descendants(ns + "Subreport")

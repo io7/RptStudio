@@ -226,6 +226,9 @@ internal sealed class PrintObjectLooks
     internal void FrameSubreport(int index, XElement frame)
     {
         XNamespace ns = frame.Name.Namespace;
+        // Without a stored line the converter leaves the color out, which a line by formula has all the same.
+        if (looks[index].Object.Format.BorderColor is { } color && Child(frame, "Style").Element(ns + "BorderColor") == null)
+            Child(Child(Child(frame, "Style"), "BorderColor"), "Default").Value = color;
         if (!WithoutRecords(frame))
             foreach (var (property, column) in looks[index].Columns)
             {
@@ -249,20 +252,30 @@ internal sealed class PrintObjectLooks
         }
     }
 
-    // A formula that gives a side of a subreport the same line for every record is the fixed setting. Below a fixed bottom line
-    // the converter leaves 2 points in the child, which every record has. So a line that only some records have gets none.
-    internal static void SettleFrames(ref string main, Dictionary<string, string> children, System.Data.DataTable? rows)
+    // A formula that gives a side of a subreport the same line for every record that prints is the fixed setting. Below a fixed
+    // bottom line the converter leaves 2 points in the child, which every record has. So a line that only some
+    // have adds none, and neither does one that waits for the print.
+    internal static async Task<string> SettleFramesAsync(string main, Dictionary<string, string> children, System.Data.DataTable? rows, Func<Task<ISet<int>?>> select)
     {
-        if (rows is not { Rows.Count: > 0 } || !main.Contains(Site.LocalName, StringComparison.Ordinal)) return;
+        if (rows is not { Rows.Count: > 0 } || !main.Contains(Site.LocalName, StringComparison.Ordinal)) return main;
         var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         bool changed = false;
+        var printed = Enumerable.Range(0, rows.Rows.Count);
+        bool selected = false;
         var roomy = new HashSet<string>();
         foreach (var side in doc.Descendants(ns + "Rectangle").Where(frame => frame.Attribute(Site) != null)
             .SelectMany(frame => frame.Elements(ns + "Style").Elements(ns + "BorderStyle").Elements()).ToArray())
         {
             if (!side.Value.StartsWith("=Fields!", StringComparison.Ordinal) || rows.Columns[side.Value["=Fields!".Length..^".Value".Length]] is not { } column) continue;
-            var lines = rows.Rows.Cast<System.Data.DataRow>().Select(row => row[column] as string).Distinct().Take(2).ToArray();
+            string?[] Lines() => [.. printed.Select(row => rows.Rows[row][column] as string).Distinct().Take(2)];
+            var lines = Lines();
+            if (lines.Length > 1 && !selected)
+            {
+                selected = true;
+                printed = await select() ?? printed;
+                lines = Lines();
+            }
             if (lines is not [{ Length: > 0 } line]) continue;
             side.Value = line;
             changed = true;
@@ -270,10 +283,10 @@ internal sealed class PrintObjectLooks
             foreach (string name in side.Ancestors(ns + "Rectangle").First().Descendants(ns + "ReportName").Select(n => n.Value).Where(n => children.ContainsKey(n) && roomy.Add(n)).ToArray())
                 children[name] = AddRoom(children[name]);
         }
-        if (changed) main = doc.ToString(SaveOptions.DisableFormatting);
+        return changed ? doc.ToString(SaveOptions.DisableFormatting) : main;
     }
 
-    // As the converter does it for a stored line: an empty last row of the last table.
+    // As the converter does it for a stored line, where it has not done so: an empty last row of the last table.
     private static string AddRoom(string child)
     {
         var doc = XDocument.Parse(child, LoadOptions.PreserveWhitespace);
@@ -283,6 +296,7 @@ internal sealed class PrintObjectLooks
         if (footer == null) (table.Element(ns + "Details") ?? table.Element(ns + "TableGroups") ?? table.Elements().Last()).AddAfterSelf(footer = new XElement(ns + "Footer"));
         var last = footer.Element(ns + "TableRows");
         if (last == null) footer.AddFirst(last = new XElement(ns + "TableRows"));
+        if (last.Elements().Any(row => row.Descendants(ns + "Textbox").Any(t => ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true))) return child;
         int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1;
         last.Add(new XElement(ns + "TableRow", new XElement(ns + "Height", "2pt"), new XElement(ns + "TableCells", new XElement(ns + "TableCell",
             columns > 1 ? new XElement(ns + "ColSpan", columns) : null,

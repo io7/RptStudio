@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Xml.Linq;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
+using Model = Majorsilence.Crystal.Model;
 
 namespace RptStudio.Tests;
 
@@ -131,6 +133,46 @@ public sealed class PageBandFormatTests
         // One that reads a record has none to read.
         report = Format(Select(Mark("Page footer", "@Fixed"), "{Crew.Units} > 1000"), new PropertyEdit("FontColor", Formula: "If {Crew.Units} > 0 Then crRed Else crBlue", Syntax: "Crystal"));
         Assert.Equal((0, 0, 0), Colour(Assert.Single(Assert.Single((await Print(report, 5)).Pages).Words)));
+    }
+
+    // The converter puts a footer with a field into the table, and only the other one is the page's own band.
+    [Theory]
+    [InlineData("PageNumber = 1", null, false)]
+    [InlineData(null, "PageNumber = 2", true)]
+    [InlineData("PageNumber = 1", "PageNumber = 2", true)]
+    public void ABandHasTheSuppressionOfItsOwnSection(string? ofTheTable, string? ofTheBand, bool hidden)
+    {
+        static Model.Section Footer(string? rule, Model.Objects.ReportObject item) => new() { Type = Model.SectionType.PageFooter, HeightTwips = 300, BackColor = "#FFFF00", SuppressFormula = rule, Objects = [item] };
+        static Model.Objects.FieldObject Field(string name) => new() { Name = name, FieldName = "Crew.Units", Bounds = new(0, 0, 2000, 240), Format = new() };
+        var report = new Model.ReportDefinition
+        {
+            Sections = [new() { Type = Model.SectionType.Details, HeightTwips = 300, Objects = [Field("Units")] }, Footer(ofTheTable, Field("Last")),
+                Footer(ofTheBand, new Model.Objects.TextObject { Name = "Foot", Text = "Foot", Bounds = new(0, 0, 2000, 240), Format = new() })]
+        };
+        report.Fields.Add(new Model.Fields.DatabaseField { Name = "Crew.Units", TableName = "Crew", ColumnName = "Units" });
+        string rdl = PrintPageFooter.PaintBands(report, () => (new Majorsilence.Crystal.Converter.RdlConverter().Convert(report), [])).Main;
+        var band = Assert.Single(XDocument.Parse(rdl).Descendants(), e => e.Name.LocalName == "PageFooter");
+        Assert.Contains("Foot", band.Value, StringComparison.Ordinal);
+        var box = Assert.Single(band.Descendants(), e => e.Name.LocalName == "Rectangle");
+        Assert.Equal("#FFFF00", Assert.Single(box.Descendants(), e => e.Name.LocalName == "BackgroundColor").Value);
+        string? rule = box.Descendants().SingleOrDefault(e => e.Name.LocalName == "Hidden")?.Value;
+        if (hidden) Assert.Matches(@"PageNumber.*2", rule);
+        else Assert.Null(rule);
+        Assert.DoesNotContain('\uE0F7', rdl);
+        Assert.All(report.Sections.Skip(1), s => Assert.Equal("#FFFF00", s.BackColor));
+    }
+
+    // A formula with the name of the column takes the name in the RDL. The color goes with the text all the same.
+    [Fact]
+    public async Task TheColourReadsTheFieldThatTheTextReads()
+    {
+        var report = Open(Mark("Page footer", "@Fixed").SetScript(new("", "Units", "Crystal", "Number", "1")));
+        report = Open(report.SetObjectFormat(new(new("", Section: Section(report, "Page footer")),
+            [new("SectionSuppress", Formula: "PageNumber > 0 And {Crew.Units} > 30", Syntax: "Crystal"), new("SectionBackColor", "#FFFF00")])));
+        var (pages, _) = await Print(report, 70);
+        var texts = pages.Select(p => p.Words.Count(w => w.Text.StartsWith("12", StringComparison.Ordinal))).ToArray();
+        Assert.Equal(texts, pages.Select(p => p.Fills.Count));
+        Assert.Contains(0, texts);
     }
 
     // One result that is no such format leaves only its own format out. When the group selection leaves no group, the page

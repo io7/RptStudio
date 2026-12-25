@@ -1633,6 +1633,8 @@ internal sealed partial class PrintVariables
                             {
                                 string warning = $"Print variables: @{script.Name}: {ex.Message}";
                                 if (result.ValueKind != JsonValueKind.Null && !warnings.Contains(warning)) warnings.Add(warning);
+                                // The stored shadow waits for its formula.
+                                if (script.Property is "DropShadow" or "DeltaX" or "DeltaWidth") format.Set(script.Property, DefaultAttribute, null, dropShadowDefaults.GetValueOrDefault(id));
                             }
                         }
                         else

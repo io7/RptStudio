@@ -103,27 +103,41 @@ internal sealed class NativePictureFormat
     {
         if (control.Embedding is not int slot || part.Pictures.GetValueOrDefault(slot)?.IsOle != true ||
             !FindScale(part, control, out var rec) || rec == null) return;
-        NativeOleObject.Extent? shown = null;
-        for (var (extent, best) = (part.Pictures[slot].Ole?.Extents, long.MaxValue); extent != null; extent = extent.Next)
+        var (before, scale) = (control.Bounds, (Width: rec.ReadInt32BE(8), Height: rec.ReadInt32BE(12)));
+        var shown = Shown(scale, before);
+        var resized = (Width: Resized(scale.Width, shown?.Width, before.Width, after.Width, keep: true), Height: Resized(scale.Height, shown?.Height, before.Height, after.Height, keep: true));
+        // At a small size, a scale that was cut off can fit another presentation better. A return would follow that one, so it is rounded.
+        if (shown != null && !ReferenceEquals(Shown(resized, after), shown))
+            resized = (Resized(scale.Width, shown.Width, before.Width, after.Width, keep: false), Resized(scale.Height, shown.Height, before.Height, after.Height, keep: false));
+        Write(8, resized.Width);
+        Write(12, resized.Height);
+
+        // More than one can be within a unit. The nearest is the one that is shown.
+        NativeOleObject.Extent? Shown((int Width, int Height) scale, ObjectBounds size)
         {
-            var (width, height) = (Along(extent.Width, 8), Along(extent.Height, 12));
-            if (!width.Matches(control.Bounds.Width) || !height.Matches(control.Bounds.Height)) continue;
-            // At a small size, more than one can be within a unit. The nearest is the one that is shown.
-            long off = Math.Abs((long)width.ScaleFor(control.Bounds.Width) - width.Scale) + Math.Abs((long)height.ScaleFor(control.Bounds.Height) - height.Scale);
-            if (off < best) (shown, best) = (extent, off);
+            NativeOleObject.Extent? nearest = null;
+            for (var (extent, best) = (part.Pictures[slot].Ole?.Extents, long.MaxValue); extent != null; extent = extent.Next)
+            {
+                var (width, height) = (Along(extent.Width, scale.Width), Along(extent.Height, scale.Height));
+                if (!width.Matches(size.Width) || !height.Matches(size.Height)) continue;
+                long off = Math.Abs((long)width.ScaleFor(size.Width) - scale.Width) + Math.Abs((long)height.ScaleFor(size.Height) - scale.Height);
+                if (off < best) (nearest, best) = (extent, off);
+            }
+            return nearest;
         }
-        Axis Along(int extent, int at) => new(extent * 1440m / 2540, rec.ReadInt32BE(at)); // In 0.01 mm
-        void ResizeAxis(int at, int previous, int next)
+        static Axis Along(int extent, int scale) => new(extent * 1440m / 2540, scale); // In 0.01 mm
+        static int Resized(int scale, int? extent, int previous, int next, bool keep)
         {
-            int scale = rec.ReadInt32BE(at);
-            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous) return;
-            var natural = shown == null ? null : Along(at == 8 ? shown.Width : shown.Height, at);
-            decimal changed = natural != null ? (decimal)scale + natural.ScaleFor(next) - natural.ScaleFor(previous)
-                : decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero);
-            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(rec.StreamOffset + 8 + at), (int)Math.Clamp(changed, 1, int.MaxValue) ^ 0x09090909);
+            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous) return scale;
+            var natural = extent is int length ? Along(length, scale) : null;
+            decimal changed = natural == null ? decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero)
+                : keep ? (decimal)scale + natural.ScaleFor(next) - natural.ScaleFor(previous) : natural.ScaleFor(next);
+            return (int)Math.Clamp(changed, 1, int.MaxValue);
         }
-        ResizeAxis(8, control.Bounds.Width, after.Width);
-        ResizeAxis(12, control.Bounds.Height, after.Height);
+        void Write(int at, int scale)
+        {
+            if (scale != rec.ReadInt32BE(at)) BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(rec.StreamOffset + 8 + at), scale ^ 0x09090909);
+        }
     }
 
     internal void Resize(byte[] payload, ObjectBounds before, ObjectBounds after)

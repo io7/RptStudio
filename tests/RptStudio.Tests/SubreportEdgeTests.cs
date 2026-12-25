@@ -84,16 +84,25 @@ public sealed class SubreportEdgeTests
     // SP40 SapGroupedSub and SapSubFooters both start from LinkedCountedChild.
     // The PDF contains all the amounts, but each child clips at x=526 pt.
     // A formula that runs while the pages print marks the frame. The amounts are cut off at it as with the fixed color.
-    [Fact]
-    public async Task AFormulaForTheFrameKeepsItsEdge()
+    // Before a print with a field that can grow by formula, the heights are measured in a print of its own.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFormulaForTheFrameKeepsItsEdge(bool measured)
     {
         byte[] basic = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
         var main = ReportDocument.Open(basic);
         // A subreport with a box past its edge is always cut off, whatever its frame has.
         var child = main;
         while (child.Layout.Sections.SelectMany(s => s.Objects).FirstOrDefault(o => o.Kind == "Box") is { } box) child = ReportDocument.Open(child.DeleteControl(box.Id));
-        main = ReportDocument.Open(main.InsertControl(new("", main.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Subreport", "First",
-            new(0, 240, 10000, 300)) { Report = child.SaveDesign(new()), ReportName = "First.rpt" }));
+        // Only a row with nothing but fields is measured.
+        main = ReportDocument.Open(main.InsertControl(new("", main.Layout.Sections.ToList().FindIndex(s => s.Name == (measured ? "Report footer" : "Details")), "Subreport", "First",
+            new(0, measured ? 0 : 240, 10000, 300)) { Report = child.SaveDesign(new()), ReportName = "First.rpt" }));
+        if (measured)
+        {
+            var field = main.Layout.Sections.Single(s => s.Name == "Details").Objects.First(o => o.Kind == "Field" && o.FormatIndex != null);
+            main = ReportDocument.Open(main.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", Formula: "{customer.credit_limit} > 0", Syntax: "Crystal")])));
+        }
         int index = main.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "First").FormatIndex!.Value;
         static Dictionary<string, object> Row(string name, int limit) => new() { ["customer.name"] = name, ["customer.account_code"] = name, ["customer.tier"] = "A", ["customer.credit_limit"] = limit };
         var data = JsonSerializer.SerializeToElement(new { rows = new[] { Row("M1", 1), Row("M2", 2) }, subreports = new Dictionary<string, object> { ["/1"] = new[] { Row("S1", 11), Row("S2", 22) } } });

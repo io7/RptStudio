@@ -74,6 +74,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             looks?.ReadMarks(pages);
             PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
+            Edges.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
             var pageEndAmounts = plan.RunningTotals?.ApplyPages(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true, pageEndAmounts: pageEndAmounts, looks: looks);

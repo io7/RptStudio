@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -8,7 +9,7 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-internal static class PrintPageFooter
+internal static partial class PrintPageFooter
 {
     // A statically suppressed footer takes no room. One with a page condition keeps
     // its room on every page, even if there are no objects to put in the RDL band.
@@ -17,18 +18,33 @@ internal static class PrintPageFooter
     internal static string? Apply(ReportDefinition report, ref string rdl, List<string>? warnings = null, ReportLayout? layout = null)
     {
         string? hidden = ApplySingleFooter(report, ref rdl, out var handledFooter);
-        rdl = PaintBands(report, rdl);
         if (warnings != null)
             WarnUnsupportedPageSections(report, rdl, layout, handledFooter, warnings);
         return hidden;
     }
 
+    private const char BandMark = '\uE0F7';
+
     // The engine reads the background of a page header and a page footer and does not paint it. A box behind the
-    // items takes the colour, fixed or by formula. The converter writes the same box when there are two footers. It hides
-    // that box with the section, and here each item of the band has the section's suppression.
-    private static string PaintBands(ReportDefinition report, string rdl)
+    // items takes the colour, fixed or by formula. The converter writes the same box when there are two footers, and hides
+    // it with its section. It does not say which section a band is: a footer with a field goes into the table instead.
+    // So each color carries the index of its section through the conversion.
+    internal static (string Main, Dictionary<string, string> Subreports) PaintBands(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
     {
-        if (!rdl.Contains("<PageHeader", StringComparison.Ordinal) && !rdl.Contains("<PageFooter", StringComparison.Ordinal)) return rdl;
+        var sections = report.Sections.Where(s => s.Type is SectionType.PageHeader or SectionType.PageFooter && s.BackColor != null).ToArray();
+        if (sections.Length == 0) return convert();
+        var colors = sections.Select(s => s.BackColor).ToArray();
+        try
+        {
+            for (int i = 0; i < sections.Length; i++) SetBackColor(sections[i], FormattableString.Invariant($"{colors[i]}{BandMark}{i}{BandMark}"));
+            var (main, children) = convert();
+            return (BandMarks().Replace(PaintBands(report, main, sections), ""), children);
+        }
+        finally { for (int i = 0; i < sections.Length; i++) SetBackColor(sections[i], colors[i]); }
+    }
+
+    private static string PaintBands(ReportDefinition report, string rdl, Section[] sections)
+    {
         var doc = XElement.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Name.Namespace;
         var names = new Lazy<HashSet<string>>(() => doc.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase));
@@ -36,9 +52,8 @@ internal static class PrintPageFooter
         foreach (var band in new[] { "PageHeader", "PageFooter" }.Select(name => doc.Element(ns + name)).OfType<XElement>())
         {
             if (band.Element(ns + "Style")?.Element(ns + "BackgroundColor") is not { } color || Points("PageWidth") is not (> 0 and var width)) continue;
-            var type = band.Name.LocalName == "PageHeader" ? SectionType.PageHeader : SectionType.PageFooter;
-            var section = report.Sections.Where(s => s.Type == type && s.BackColor != null).OrderBy(s => s.Suppress && string.IsNullOrWhiteSpace(s.SuppressFormula)).FirstOrDefault();
-            string? hidden = RdlCulture.Convert(() => Hidden(null, section?.SuppressFormula, report)) ?? (section?.Suppress == true ? "true" : null);
+            var section = sections[int.Parse(color.Value.Split(BandMark)[^2], CultureInfo.InvariantCulture)];
+            string? hidden = Hidden(null, section.SuppressFormula, report) ?? (section.Suppress ? "true" : null);
             width -= Points("LeftMargin") + Points("RightMargin");
             var items = band.Element(ns + "ReportItems");
             if (items == null) band.Add(items = new XElement(ns + "ReportItems"));
@@ -56,6 +71,12 @@ internal static class PrintPageFooter
         double Points(string name) => doc.Element(ns + name)?.Value is { } value && value.EndsWith("pt", StringComparison.Ordinal) &&
             double.TryParse(value.AsSpan(0, value.Length - 2), NumberStyles.Float, CultureInfo.InvariantCulture, out double points) ? points : 0;
     }
+
+    [GeneratedRegex("\uE0F7[0-9]+\uE0F7")]
+    private static partial Regex BandMarks();
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_BackColor")]
+    private static extern void SetBackColor(Section section, string? color);
 
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSuppressFormula")]
     private static extern string? Hidden(RdlConverter? _, string? formula, ReportDefinition? report);
