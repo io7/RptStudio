@@ -209,7 +209,9 @@ internal sealed class ReadTimeFormulas
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
-        if (selection == null || printedRdl == null) rows = Selected(rows, names, supplied, ranges, clock);
+        // The order model lets every record through for a parameter without a value, but a link without one selects no record.
+        bool open = orderModel?.RecordSelectionFormula != null && supplied.Any(p => p.Value == null && !ranges.Contains(p.Key));
+        if (printedRdl == null || selection == null && !open) rows = Selected(rows, names, supplied, ranges, clock);
         else
         {
             var answers = new Hashtable(StringComparer.OrdinalIgnoreCase);

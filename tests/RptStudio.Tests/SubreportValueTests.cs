@@ -455,6 +455,17 @@ public sealed class SubreportValueTests
         // The formula engine takes 4 MiB. It needs the link only for a record that fails.
         var texts = Select(Open(Child(("Key", "String", "{line.word}")).SaveDesign(new())), "{@Key} = {?Word} And {?Limit} / {line.amount} > 0");
         Assert.Equal("Alpha Rome Beta", Text(await PrintRows(texts, [Row("Rome", 5, "Oslo"), Row("Oslo", 5, new string('x', 4_300_000))], linked: true)));
+        texts = Select(texts, "{@Key} = {?Word} And ({@Key} = \"Never\" Or 100 / {line.amount} > 0)");
+        Assert.Equal("Alpha Rome Beta", Text(await PrintRows(texts, [Row("Rome", 5, "Oslo"), Row("Oslo", 5, new string('x', 4_300_000))], linked: true)));
+        // A note is no text of the formula.
+        var noted = Select(Open(child.SetScript(new("", "Gate", "Crystal", "Number", "// cap & floor\n{line.amount} + 1"))), "{@Gate} > 0 And {?Cut} / ({line.amount} - 5) < 0 // \"&\"");
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(noted, [Row("Oslo", 5)], linked: true));
+        Assert.Equal("Subreport Lines: Record selection on row 1: Division by zero.", error.Message);
+        // A position that a text does not have fails too.
+        var letter = Select(child, "({line.word}[{line.amount}] & \"x\") = \"Ax\" And {?Cut} / {line.amount} > 0");
+        print = await PrintRows(letter, [Row("Oslo", 70_000, "AB")], linked: true);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.StartsWith("Subreport Lines: Record selection on row 1: ", Assert.Single(print.Warnings));
         // The link can be part of a longer condition.
         var longer = Select(child, "({@Key} = {?Word} Or {?Word} = \"All\") And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
         Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(longer, [Row("Oslo", 5)], linked: true)));
@@ -547,12 +558,22 @@ public sealed class SubreportValueTests
         // A rule that asks for an answer has its value.
         var asks = Band(child, "Details", "SectionSuppress", "HasValue({?Due}) And {@Day} > {?Due}");
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(asks, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
-        var other = Band(child, "Details", "SectionSuppress", "// HasValue({?Due})\nHasValue({?Limit}) And {@Day} > {?Due}");
+        var other = Band(child, "Details", "SectionSuppress", "// HasValue({?Due})\n{@Day} > {?Due}");
         Assert.Equal("Alpha Beta", Text(await PrintRows(other, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
         // The answer can be one of the record.
         var answered = Row("Oslo", 10);
         answered["?Due"] = "2026-01-15";
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(late, [answered], own: new { Word = "Oslo", Limit = 1 })));
+    }
+
+    // The formula engine has a limit for one request. Records that reach it together are checked in smaller parts.
+    [Fact]
+    public async Task ManyHeavyRecordsAreStillChecked()
+    {
+        var child = Select(Child(("Slow", "Number", "Local NumberVar i := 0; While i < 3000 Do i := i + 1; i")), "{@Slow} > 0 And {?Limit} / ({line.amount} - 5) > 0");
+        var rows = Enumerable.Range(0, 40).Select(i => Row("Oslo", i == 39 ? 5 : 6)).ToArray();
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, rows, own: new { Word = "Oslo", Limit = 1 }));
+        Assert.Equal("Subreport Lines: Record selection on row 40: Division by zero.", error.Message);
     }
 
     // The group with the zero is left out after the records are read.

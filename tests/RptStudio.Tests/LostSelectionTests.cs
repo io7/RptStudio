@@ -352,10 +352,12 @@ public sealed class LostSelectionTests
     }
 
     // A link without a value selects no record, so its report footer counts none.
-    [Fact]
-    public async Task TheReadPassCountsNothingForALinkWithoutAValue()
+    [Theory]
+    [InlineData("{sales.city} = {?Town} And Sgn({sales.amount} - 5) = 1")]
+    [InlineData("{sales.city} = {?Town}")]
+    public async Task TheReadPassCountsNothingForALinkWithoutAValue(string selection)
     {
-        var child = Select(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), "{sales.city} = {?Town} And Sgn({sales.amount} - 5) = 1");
+        var child = Select(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), selection);
         child = Script(Script(child, "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n"), "Total", "String", "WhilePrintingRecords; NumberVar n; \"n\" & ToText(n, 0)");
         child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
         int footer = child.Layout.Sections.ToList().FindIndex(x => x.Name.StartsWith("Report Footer", StringComparison.OrdinalIgnoreCase));

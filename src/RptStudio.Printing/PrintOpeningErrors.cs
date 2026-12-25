@@ -41,7 +41,7 @@ internal static partial class PrintOpeningErrors
             // The report engine decides about a part that makes a text, because the two engines can write a number or a date in different ways.
             var onText = conditions.Where(c => MakesText(c.Formula)).ToArray();
             // They are needed only beside a part that fails, so a long text that only they read stays out of the first request.
-            var onlyLinks = onText.Where(c => !PrintGroupSelection.Dependencies(c.Formula, own.Formulas, own.Functions).Any(Divides)).ToList();
+            var onlyLinks = onText.Where(c => !PrintGroupSelection.Dependencies(c.Formula, own.Formulas, own.Functions).Any(check => Divides(check) || check.ArrayOperation)).ToList();
             List<FormulaEngine.Rule> rules = [.. formulas, .. conditions.Except(onlyLinks)];
             if (rules.Count == 0) continue;
             var asked = pass?.Source ?? own;
@@ -85,8 +85,20 @@ internal static partial class PrintOpeningErrors
                     if (checkedBefore.Values.Sum(e => e.Count) + errors.Count > 20_000) checkedBefore.Clear();
                     checkedBefore[(origin, values.GetRawText())] = errors;
 
-                    Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<(int Row, JsonElement Values)> records, List<FormulaEngine.Rule> of) => FormulaEngine.EvaluateRows(
-                        [.. records.Select(r => r.Values)], own.Formulas, of, clock, true, own.Parameters.Select(p => p.Name).ToArray(), own.Functions, selections: own.Selections, inputs: own.Inputs);
+                    Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<(int Row, JsonElement Values)> records, List<FormulaEngine.Rule> of)
+                    {
+                        try
+                        {
+                            return FormulaEngine.EvaluateRows([.. records.Select(r => r.Values)], own.Formulas, of, clock, true, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
+                                selections: own.Selections, inputs: own.Inputs);
+                        }
+                        catch (Exception error) when (FormulaEngine.ReachedLimit(error))
+                        {
+                            // A record that is too much for the formula engine on its own stops nothing. The report engine prints it.
+                            int half = records.Count / 2;
+                            return half == 0 ? [[]] : [.. Evaluate(records[..half], of), .. Evaluate(records[half..], of)];
+                        }
+                    }
 
                     // The values of a record for these names. A column that a record or the whole data leaves out has no value, as in the report engine.
                     Func<int, JsonElement> Records(string[] of)
@@ -111,8 +123,8 @@ internal static partial class PrintOpeningErrors
             });
 
             // Whether a formula, or one that it reads, has a text as its result or on the way to it.
-            bool MakesText(ReportFormula formula) => Text().IsMatch(formula.Text) || PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).SelectMany(c => c.References)
-                .Where(r => r.Name.StartsWith('@')).Any(r => own.Formulas.GetValueOrDefault(r.Name[1..]) is { } read && (read.ResultKind is 0 or 7 || Text().IsMatch(read.Text)));
+            bool MakesText(ReportFormula formula) => Converts(formula) || PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).SelectMany(c => c.References)
+                .Where(r => r.Name.StartsWith('@')).Any(r => own.Formulas.GetValueOrDefault(r.Name[1..]) is { } read && (read.ResultKind is 0 or 7 || Converts(read)));
 
             // Only a record that leaves out a column has its own list of names. Two places with rows of their own can have copies.
             bool Gives(DataRow row, string name) => originals == null || !tables.Contains(row.Table) ? !row.IsNull(name) : !originals.TryGetValue(row, out var record) ||
@@ -141,9 +153,11 @@ internal static partial class PrintOpeningErrors
             }
         }
 
+        static bool Converts(ReportFormula formula) => Text().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
         static bool Divides(FormulaEngine.Check check) => check.ZeroDivisor || check.ComputedPosition;
         static bool Fails(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => result.TryGetValue(rule.Id, out var answer) && answer.NativeError;
-        static bool Fits(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => Fails(result, rule) || result[rule.Id] is { Error: null, Value.ValueKind: JsonValueKind.True };
+        static bool Fits(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => result.TryGetValue(rule.Id, out var answer) &&
+            answer is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True };
         // One of the two can be without the name of its table.
         static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase) || left.Contains('.') != right.Contains('.') && Short(left).Equals(Short(right), StringComparison.OrdinalIgnoreCase);
         static string Short(string name) => name[(name.LastIndexOf('.') + 1)..];
