@@ -126,6 +126,31 @@ public sealed class FormulaEvaluationTimeTests
         Assert.NotEmpty(doc.SetScript(Edit(text + " + 1")));
     }
 
+    // Every print stopped on these: "Global variable 'x' needs the report's evaluation order." A variable is global by default.
+    [Theory]
+    [InlineData("NumberVar x := 1; Sum({ledger.amount}, {ledger.region}) > x", null, "the global variable x")]
+    [InlineData("WhileReadingRecords; Global NumberVar x := 1; x > 0", null, "the global variable x")]
+    [InlineData("NumberVar Array a := [1, 2]; Sum({ledger.amount}, {ledger.region}) > a[1]", null, "the global variable a")]
+    [InlineData("{@G} > 0", "NumberVar x := {ledger.amount}; x", "{@G}, which uses the global variable x")]
+    [InlineData("{@G} > 0", "BeforeReadingRecords; NumberVar x := 1; x", "{@G}, which uses the global variable x")]
+    [InlineData("Local NumberVar x := 1; Sum({ledger.amount}, {ledger.region}) > x", null, null)]
+    [InlineData("{@G} > 0", "WhileReadingRecords; NumberVar x := 1; x", null)]
+    [InlineData("{@G} > 0", "NumberVar Array a := [1, 2]; a[1]", null)]
+    public async Task AGroupSelectionHasNoGlobalVariables(string text, string? formula, string? value)
+    {
+        var doc = ReportDocument.Open(Ledger());
+        if (formula != null) doc = ReportDocument.Open(doc.SetScript(new("", "G", "Crystal", "Number", formula)));
+        var change = Selection(doc, "Group selection", text);
+        if (value != null)
+        {
+            Assert.Equal($"The group selection cannot use {value}. RptStudio keeps no global variables there, and every print would stop. Declare it as Local.",
+                Assert.Throws<ArgumentException>(() => doc.SetScript(change)).Message);
+            return;
+        }
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["ledger.id"] = 5, ["ledger.region"] = "West", ["ledger.amount"] = 3 } } });
+        Assert.NotEmpty((await PrintedReport.RenderAsync(doc.SetScript(change), rows)).Pdf);
+    }
+
     // Without the other directive the print does not calculate this one before it selects the groups.
     [Theory]
     [InlineData("BeforeReadingRecords; NumberVar r := 2; r", "Line", true)]

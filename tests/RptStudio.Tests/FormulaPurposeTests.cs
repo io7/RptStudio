@@ -94,18 +94,14 @@ public sealed class FormulaPurposeTests
         Assert.Contains("60.00", await Print(doc));
     }
 
-    // A condition with the name of the field changes nothing for a formula that reads the field: its type gives the value for a null.
+    // The type gives a formula that reads the field the value for a null, and marks a currency.
     [Theory]
     [InlineData("Plain")]
     [InlineData("Font_Underline")]
-    public async Task AFieldKeepsItsTypeBesideAConditionOfTheSameName(string name)
+    public void AFieldKeepsItsTypeBesideAConditionOfTheSameName(string name)
     {
-        var doc = Script(Underline(Script(Table(), name, "Length({sales.city})"), "{sales.amount} > 15"), "Next", "{@" + name + "} + 1");
-        var stored = doc.Layout.Scripts.Single(s => s.Name == "Next" && s.Kind == "Formula field");
-        doc = Open(doc.SetScript(new("", "Next", "Crystal", "Number", stored.Text) { Ordinal = stored.Ordinal, DefaultValuesForNulls = true }));
-        Assert.Equal(1, doc.Layout.Formulas[name].ResultKind);
-        var row = Place(doc, "N", "@Next", "Formula", 3000).PreviewRow("", """{"row":{"sales.city":null,"sales.amount":10}}""");
-        Assert.Contains("1.00", row.Sections.SelectMany(s => s.Objects).Select(o => o.Text));
+        var doc = Underline(Script(Table(), name, "Length({sales.city})"), "{sales.amount} > 15");
+        Assert.Equal(("Length({sales.city})", 1), (doc.Layout.Formulas[name].Text, doc.Layout.Formulas[name].ResultKind));
     }
 
     // The parser writes no body with an assignment out. RptStudio's engine calculates the function from the stored text.

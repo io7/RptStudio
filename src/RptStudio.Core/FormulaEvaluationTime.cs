@@ -75,8 +75,7 @@ internal static partial class FormulaEvaluationTime
                 if (!visited.Add((node.ToLowerInvariant(), pass))) continue;
                 var check = node[0] == '@' ? Named.TryGetValue(node[1..], out var called) ? Formula(called) : null : Function(node[2..])?.Check;
                 if (check == null) continue;
-                if (check.Identifiers.Contains("whilereadingrecords")) pass = Pass.Directive;
-                else if (pass == Pass.None && node[0] == '@' && !check.Identifiers.Contains("beforereadingrecords") && ReadsList(node[1..], new(StringComparer.OrdinalIgnoreCase))) pass = Pass.List;
+                pass = PassOf(node, check, pass);
                 // Without the directive, a formula with a shared variable waits for the print.
                 var variables = check.Variables.Where(v => pass == Pass.None || pass == Pass.List && v.Scope == 0).ToArray();
                 if (!GroupSelection.HasRecordValue(check with { Error = null, Variables = variables })) return false;
@@ -85,8 +84,16 @@ internal static partial class FormulaEvaluationTime
             return true;
         }
 
-        // Why the print calculates a formula while it reads the records.
-        private enum Pass { None, List, Directive }
+        /// <summary>Why the print calculates a formula while it reads the records.</summary>
+        internal enum Pass { None, List, Directive }
+
+        /// <summary>The same for a formula field ("@name") or custom function that one with a pass of its own can call.</summary>
+        internal Pass PassOf(string node, FormulaEngine.Check check, Pass caller)
+        {
+            if (check.Identifiers.Contains("whilereadingrecords")) return Pass.Directive;
+            if (caller != Pass.None || node[0] != '@' || check.Identifiers.Contains("beforereadingrecords")) return caller;
+            return ReadsList(node[1..], new(StringComparer.OrdinalIgnoreCase)) ? Pass.List : Pass.None;
+        }
 
         // Without a directive the print also calculates a formula with a global list there, and each formula that reads it.
         private bool ReadsList(string field, HashSet<string> visited) =>
@@ -375,6 +382,7 @@ internal static partial class FormulaEvaluationTime
 
     private const string NoValue = "RptStudio cannot calculate it there, and the print of a record would stop.",
         OneRecord = "It has a value for one record, and the selection reads a group.",
+        NoGlobals = "RptStudio keeps no global variables there, and every print would stop. Declare it as Local.",
         NoRecordValue = "RptStudio totals a formula there only when it has its value on each record before the report prints.";
 
     // Functions and special fields that RptStudio has no value for in a selection, so that every print stops. It has none
@@ -398,13 +406,13 @@ internal static partial class FormulaEvaluationTime
         // The values of the selection's own text, and those of each formula field and custom function that it calls.
         IEnumerable<Missing> Walk(ReportFormula root, FormulaEngine.Check rootCheck)
         {
-            foreach (var (name, reason) in Values(rootCheck, root: true, total: false)) yield return new(name, name, reason);
-            var visited = new HashSet<(string Node, bool Total)>();
-            var pending = new Queue<(string Node, bool Total)>(Called(rootCheck, references: root.FunctionName == null, total: false));
+            foreach (var (name, reason) in Values(rootCheck, root: true, total: false, Known.Pass.None)) yield return new(name, name, reason);
+            var visited = new HashSet<(string Node, bool Total, Known.Pass Pass)>();
+            var pending = new Queue<(string Node, bool Total, Known.Pass Pass)>(Called(rootCheck, references: root.FunctionName == null, total: false, Known.Pass.None));
             while (pending.TryDequeue(out var next))
             {
-                var (node, total) = next;
-                if (!visited.Add((node.ToLowerInvariant(), total))) continue;
+                var (node, total, pass) = next;
+                if (!visited.Add((node.ToLowerInvariant(), total, pass))) continue;
                 FormulaEngine.Check called;
                 string label;
                 if (node[0] == '@')
@@ -414,17 +422,18 @@ internal static partial class FormulaEvaluationTime
                 }
                 else if (known.Function(node[2..]) is var (function, functionCheck)) (called, label) = (functionCheck, $"the custom function {function.FunctionName ?? node[2..]}");
                 else continue;
-                foreach (var (name, reason) in Values(called, root: false, total)) yield return new(node + " " + name, $"{label}, which uses {name}", reason);
-                foreach (var inner in Called(called, references: node[0] == '@', total)) pending.Enqueue(inner);
+                pass = known.PassOf(node, called, pass);
+                foreach (var (name, reason) in Values(called, root: false, total, pass)) yield return new(node + " " + name, $"{label}, which uses {name}", reason);
+                foreach (var inner in Called(called, references: node[0] == '@', total, pass)) pending.Enqueue(inner);
             }
         }
 
         // A total reads its formula on each record. A record selection has no totals.
-        IEnumerable<(string Node, bool Total)> Called(FormulaEngine.Check read, bool references, bool total) =>
-            Next(read with { References = [.. read.References.Where(r => r.Summary == null)] }, references).Select(node => (node, total))
-                .Concat(read.References.Where(r => groups && references && r.Summary != null && r.Name.StartsWith('@')).Select(r => (r.Name, true)));
+        IEnumerable<(string Node, bool Total, Known.Pass Pass)> Called(FormulaEngine.Check read, bool references, bool total, Known.Pass pass) =>
+            Next(read with { References = [.. read.References.Where(r => r.Summary == null)] }, references).Select(node => (node, total, pass))
+                .Concat(read.References.Where(r => groups && references && r.Summary != null && r.Name.StartsWith('@')).Select(r => (r.Name, true, pass)));
 
-        IEnumerable<(string Name, string Reason)> Values(FormulaEngine.Check read, bool root, bool total)
+        IEnumerable<(string Name, string Reason)> Values(FormulaEngine.Check read, bool root, bool total, Known.Pass pass)
         {
             // A variable, a parameter or a custom function can have one of these names.
             bool Reads(string name) => read.Identifiers.Contains(name, StringComparer.OrdinalIgnoreCase) &&
@@ -436,6 +445,8 @@ internal static partial class FormulaEvaluationTime
             if (total && Reads("CurrentFieldValue")) yield return ("CurrentFieldValue", NoValue);
             if (!groups || total) yield break;
             foreach (string name in OfOneRecord.Where(Reads)) yield return (name, OneRecord);
+            if (pass == Known.Pass.None)
+                foreach (var variable in read.Variables.Where(v => v.Scope == 1)) yield return ($"the global variable {variable.Name}", NoGlobals);
             foreach (var adjacent in read.Adjacent) yield return ($"the value of {{{adjacent.Name}}} in another record", OneRecord);
             foreach (var summary in read.References.Where(r => r.Summary != null && r.Name.StartsWith('@') && !known.HasRecordValue(r.Name[1..])))
                 yield return ($"the summary {SummaryNames.GetValueOrDefault(summary.Summary!, summary.Summary!)}({{{summary.Name}}})", NoRecordValue);

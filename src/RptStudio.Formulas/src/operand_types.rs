@@ -501,7 +501,12 @@ fn listed(tokens: &[Token], at: usize, basic: bool) -> bool {
     let comma = |token: &Token| token.kind == TokenKind::Op(op::COMMA);
     let is =
         |token: &Token, words: &[&str]| words.iter().any(|w| token.text.eq_ignore_ascii_case(w));
+    // `optional` before a type is no name.
+    let followed = tokens
+        .get(at + 1)
+        .is_some_and(|t| t.kind == TokenKind::Ident && !is(t, &["as"]));
     at > 0
+        && !followed
         && comma(&tokens[at - 1])
         && tokens[..at]
             .iter()
