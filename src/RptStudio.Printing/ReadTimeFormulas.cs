@@ -79,10 +79,11 @@ internal sealed class ReadTimeFormulas
         if (orderModel?.RecordSelectionFormula is { } written)
         {
             var calculated = new Field("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
-            // The print has chosen its engine by now, and both must read the same records. A record can answer an optional parameter, and only the print
-            // sees that. The report engine reads every record without that answer, which it never did with a date literal.
-            bool optional = !PrintTimeFunctions.HasDateLiteral(filter!, false) && calculated.Check.References.Any(r => r.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional == true);
-            if (!optional && PrintScripts.CalculatesSelection(report, filter!) || ConvertedSelection.Lost(orderModel, ReportEngineTimes.ForFormulaEngine(written, false)))
+            // The print has chosen its engine by now, and both must read the same records. The read pass does not know an answer on a record, a part
+            // that an optional answer switches off, or a column by a part of its name. There it tests the text that the author wrote.
+            bool known = !tables.Any(t => t.Columns.Cast<DataColumn>().Any(c => c.ColumnName.StartsWith('?'))) && calculated.Check.References.All(r =>
+                r.Name.StartsWith('?') ? layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional != true : r.Name.Contains('.'));
+            if (known && PrintScripts.CalculatesSelection(report) || ConvertedSelection.Lost(orderModel, ReportEngineFormulas.Write(filter!, layout.Inputs, dates: false)))
             {
                 selection = calculated;
                 orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);

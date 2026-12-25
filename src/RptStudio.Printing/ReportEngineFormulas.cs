@@ -104,10 +104,11 @@ internal static partial class ReportEngineFormulas
         return (start, end);
     }
 
-    internal static string Write(string formula, FormulaInputs? inputs)
+    /// <summary>The formula as the report engine reads it. Without dates, those and their calculations stay as the author wrote them.</summary>
+    internal static string Write(string formula, FormulaInputs? inputs, bool dates = true)
     {
-        formula = PrintTimeFunctions.WithDates(formula);
-        if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !ReportEngineTimes.MayCalculate(formula, inputs)) return formula;
+        if (dates) formula = PrintTimeFunctions.WithDates(formula);
+        if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !(dates && ReportEngineTimes.MayCalculate(formula, inputs))) return formula;
         var tree = Parse(formula, out var percents);
         if (tree.Root == null || tree.HasErrors()) return formula;
         var before = new SortedDictionary<int, string>();
@@ -146,7 +147,7 @@ internal static partial class ReportEngineFormulas
                     after[end] = after.GetValueOrDefault(end) + "))";
                     return;
                 }
-                else if (ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } function)
+                else if (dates && ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } function)
                 {
                     calculates = true;
                     int sign = children[1].Span.Location.Position, start = Balanced(children[0].Span.Location.Position, sign).Start,
@@ -161,7 +162,7 @@ internal static partial class ReportEngineFormulas
             else if (node.Term.Name == CrystalFormulaGrammar.SelectExprRule && children.Count >= 2)
                 Compare([children[0], .. children[1].ChildNodes.SelectMany(clause => clause.ChildNodes.SkipLast(1)).SelectMany(Values)]);
             var ends = new List<int>();
-            foreach (var (value, function) in ReportEngineTimes.Texts(node, inputs))
+            foreach (var (value, function) in dates ? ReportEngineTimes.Texts(node, inputs) : [])
             {
                 // The text of a side starts after the sign or the opening bracket of the call, and on the left where its own brackets open.
                 int start = value == children[0] ? Balanced(value.Span.Location.Position, children[1].Span.Location.Position).Start

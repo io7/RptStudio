@@ -127,12 +127,8 @@ internal static partial class PrintScripts
     private const string TypedSelection = "RptStudioRecordSelection";
 
     /// <summary>Whether the formula engine selects the records of the print. It leaves out some that the report engine takes, such as one without the time that is compared.</summary>
-    internal static bool CalculatesSelection(ReportDefinition report, string selection)
-    {
-        bool Reads(string name) => report.RecordSelectionFormula?.Contains("{@" + name, StringComparison.Ordinal) == true;
-        // One that is there for its texts goes back to the report engine where the formula engine cannot evaluate it. With a date literal it never did.
-        return Reads(TypedSelection) || Reads(ReportEngineFormulas.LostSelection) || Reads(ReportEngineFormulas.ComparedSelection) && PrintTimeFunctions.HasDateLiteral(selection, false);
-    }
+    internal static bool CalculatesSelection(ReportDefinition report) => report.RecordSelectionFormula is { } selection &&
+        (selection.Contains("{@" + TypedSelection, StringComparison.Ordinal) || selection.Contains("{@" + ReportEngineFormulas.LostSelection, StringComparison.Ordinal));
 
     internal sealed class RecordFormulaNames() : HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {

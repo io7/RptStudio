@@ -509,6 +509,15 @@ public sealed class TimeValueTests
         Assert.Equal(printed, (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
     }
 
+    // A row can have a column that the report does not know, here one with the same last name.
+    [Fact]
+    public async Task AReadTimeFormulaCountsBesideAColumnOfAnotherTable()
+    {
+        var doc = Script(Select(Clocks(), "{since_date} < Time(17, 0, 0)"), "Number", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        var rows = new[] { "08:00:00", "23:00:00", "12:00:00" }.Select((time, i) => new Dictionary<string, object?> { ["customer.customer_id"] = i, ["customer.since_date"] = time, ["audit.since_date"] = "20:00:00" });
+        Assert.Equal("1.00 K0 2.00 K2", (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
+    }
+
     // The formula engine selects by the text, and a null ends the selection in both passes.
     [Theory]
     [InlineData("Not ({Shift.Key} In [\"K1\", \"K7\"]) And #1/1/2026# <= #1/1/2026#")]
