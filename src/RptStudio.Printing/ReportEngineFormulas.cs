@@ -190,7 +190,7 @@ internal static partial class ReportEngineFormulas
     /// with variables by rules of its own, which know no null, percentage or part of a text.</summary>
     internal static bool Knows(ReportFormula formula, WholeNumbers numbers)
     {
-        if (!Known(formula, steps: false) || ReadsNumbers(formula) || RoundsComparison(formula.Text, formula.Basic, numbers) || numbers.Rounds(formula) || formula.Basic && BasicFormulas.LeavesOutARead(formula)) return false;
+        if (!Known(formula, steps: false) || RoundsComparison(formula.Text, formula.Basic, numbers) || numbers.Rounds(formula) || formula.Basic && BasicFormulas.LeavesOutARead(formula)) return false;
         string words = FormulaCalls.Words(formula.Text, formula.Basic);
         // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
         return formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text);
@@ -248,14 +248,6 @@ internal static partial class ReportEngineFormulas
         });
         return known && !Literal().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
     }
-
-    // Beside arithmetic, main read "12.5" as 12.5 in every language, because the converter put Val around the text. The report engine
-    // reads a text in the computer's language alone, and the formula engine in English and in that language.
-    private static bool ReadsNumbers(ReportFormula formula) => FormulaCulture.Current?.Decimal != null && formula.Text.IndexOfAny(['"', '\'']) < 0 &&
-        FormulaCalls.Words(formula.Text, formula.Basic) is var words && words.IndexOfAny(['-', '*', '/']) >= 0 && NumberReader().IsMatch(words);
-
-    [GeneratedRegex(@"\b(?:tonumber|cdbl|isnumeric)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex NumberReader();
 
     /// <summary>Whether the formula engine must not get the current value in place of a summary that no argument of a call has.</summary>
     internal static bool Summarizes(string function) => Summaries.Contains(function);

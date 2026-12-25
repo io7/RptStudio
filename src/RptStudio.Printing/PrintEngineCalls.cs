@@ -97,8 +97,7 @@ internal static partial class PrintEngineCalls
         var source = new Source(text, formula.Basic, result, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
         // The report engine says itself what it does not know, where the formula engine does not know it either.
-        var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))));
-        string? error = Evaluate(source, row).Error;
+        string? error = Try(source);
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
             ReportEngineFormulas.Compiles(formula) && (HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
@@ -111,11 +110,19 @@ internal static partial class PrintEngineCalls
             bool found = false;
             FormulaCalls.Replace(text, formula.Basic, call =>
             {
-                found = found || HasOtherTypes(Evaluate(source with { Text = call.Text, Basic = false }, row).Error);
+                found = found || HasOtherTypes(Try(source with { Text = call.Text, Basic = false }));
                 return null;
             });
             return found;
         }
+
+        // A text can hold a number or a date.
+        string? Try(Source part)
+        {
+            string? answer = Evaluate(part, Row("1")).Error;
+            return HasOtherTypes(answer) && kinds.Contains(7) ? Evaluate(part, Row("2000-01-01")).Error : answer;
+        }
+        Dictionary<string, object?> Row(string example) => new(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), kind == 7 ? example : Example(kind))));
 
         string Add(string source, int kind, bool column = false)
         {
@@ -314,7 +321,9 @@ internal static partial class PrintEngineCalls
             });
         }
         var answer = print.Evaluate(source, row);
-        // The field shows what is wrong, as it shows a function that the report engine does not know.
+        // ToNumber of a word leaves the field empty, as on a record before the print.
+        if (source.Kind != 3 && answer.Error?.EndsWith("string is not numeric", StringComparison.Ordinal) == true) return null;
+        // The field shows what else is wrong, as it shows a function that the report engine does not know.
         if (answer.Error != null) return source.Kind == 3 ? new Failed($"A condition has no value: {answer.Error.TrimEnd('.')}. The condition is: {source.Shown}") : answer.Error;
         return answer.Value.ValueKind switch
         {
@@ -350,7 +359,6 @@ internal static partial class PrintEngineCalls
         4 => new { date = "2000-01-01" },
         5 => new { date = "12:00:00" },
         6 => new { date = "2000-01-01 12:00:00" },
-        7 => "1",
         _ => 1
     };
 }

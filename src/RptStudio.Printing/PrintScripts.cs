@@ -204,7 +204,9 @@ internal static partial class PrintScripts
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
             // The formulas that the report engine is not known to calculate as Crystal does.
-            var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name])).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var guards = FormulaCulture.Current?.Decimal == null ? null : new PrintNullGuards(definition);
+            var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name]) ||
+                f.Syntax != FormulaSyntax.Basic && guards?.ReadsNumbers(ReportEngineFormulas.Write(f.FormulaText, scope.Inputs)) == true).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             bool knownSelection = ReportEngineFormulas.KnowsSelection(selection, numbers);
             // The formula engine has the types and the nulls of the author's text. It applies the selections that the report engine
             // would lose as they are written, also where that has a value now.
@@ -266,9 +268,8 @@ internal static partial class PrintScripts
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
                     // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
-                    // formula engine writes the text of a number in English only.
-                    bool otherLanguage = checks[i].NumericText && FormulaCulture.Current?.Decimal != null;
-                    if (checks[i].ArrayOperation || !otherLanguage && (checks[i].NumericText || ConvertsNulls(fields[i]))) printText.Add(fields[i].Name);
+                    // formula engine writes the text of a number in English only. A null still counts more than a comma.
+                    if (checks[i].NumericText && FormulaCulture.Current?.Decimal == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name)) crystalTypes.Add(fields[i].Name);
@@ -354,6 +355,7 @@ internal static partial class PrintScripts
                         string helper = "{@" + name + "}";
                         definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
+                        if (!lost && !interpreted) interpret.Added.Add(name);
                         if (!typed)
                         {
                             interpret.Compared.Add(name);

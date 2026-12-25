@@ -36,6 +36,10 @@ internal sealed class TextAsNumber(Func<string, TextAsNumber.Kind> type)
     /// <summary>Whether the formula, or a part of it, may have a text where it needs a number.</summary>
     internal bool Calculates(ParseTreeNode formula, bool number) => number && Of(formula) == Kind.Text || Calculates(formula);
 
+    /// <summary>Whether a part of the formula reads the number in a text.</summary>
+    internal bool Reads(ParseTreeNode node) => node.Term.Name == CrystalFormulaGrammar.FuncCallRule &&
+        Function(node).ToLowerInvariant() is "tonumber" or "cdbl" or "isnumeric" && Of(Argument(node)) == Kind.Text || node.ChildNodes.Any(Reads);
+
     private bool Calculates(ParseTreeNode node)
     {
         node = PrintNullGuards.Unwrap(node);

@@ -219,6 +219,16 @@ internal sealed partial class PrintNullGuards
         }
     }
 
+    /// <summary>
+    /// Whether a formula needs the formula engine to read a number in a text column, "12.5" or "12,5", where the computer's language has
+    /// a decimal comma. The report engine reads the second form alone. The converter puts Val around such a column, which reads the
+    /// first form and makes 0 of a word, and the guard keeps it from that.
+    /// </summary>
+    internal bool ReadsNumbers(string text) => NumberReader().IsMatch(text) && Script.Parse(text) is { } script && new TextAsNumber(Type).Reads(script.Root) && CountsTexts(text);
+
+    [GeneratedRegex(@"\b(?:tonumber|cdbl|isnumeric)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NumberReader();
+
     // Whether the converter puts Val around a column of the formula. It finds the text columns by their names without a table.
     private bool CountsTexts(string text)
     {
