@@ -204,7 +204,10 @@ internal static partial class PrintScripts
             // The formulas that the report engine is not known to calculate as Crystal does.
             var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name])).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             bool knownSelection = ReportEngineFormulas.KnowsSelection(selection, numbers);
-            bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
+            bool lost = !string.IsNullOrWhiteSpace(selection) && (ConvertedSelection.Lost(definition, selection) || ReadsRestated()) && !PrintLateSelections.IsLate(scope, selection);
+            bool ReadsRestated() => scope.Formulas.Values.Any(BasicFormulas.Restates) &&
+                PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).SelectMany(check => check.References)
+                    .Any(r => r.Name.StartsWith('@') && scope.Formulas.TryGetValue(r.Name[1..], out var formula) && BasicFormulas.Restates(formula));
             bool Opened(ReportDefinition part) => part == report || Opens(report, part);
             // Steps with local variables need no other record, and a selection always runs while the records are read.
             bool ForOneRecord(FormulaEngine.Check check) => !NeedsChildParameter(check) && !NeedsPrintContext(check with { Variables = check.Variables.Where(v => v.Scope != 2).ToArray(),

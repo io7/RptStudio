@@ -17,7 +17,11 @@ internal static class BasicFormulas
     // Each If that keeps the value so far repeats it.
     private const int LongestExpression = 64 * 1024;
 
+    // The converter reads the start of such a text, so it gets one that prints nothing.
+    private const string NoValue = "formula = \"\"";
+
     private sealed class Unread : Exception;
+    private sealed class TooLong : Exception;
 
     // Spaced: a space or a joined line stands before it.
     private readonly record struct Token(string Text, bool Spaced)
@@ -40,6 +44,13 @@ internal static class BasicFormulas
     /// branch that is not taken loses no record.</summary>
     internal static string Condition(string text) => ForConverter(new(text, true), "Boolean", readsBranches: false) is { Basic: false } restated ? restated.Text : text;
 
+    /// <summary>A part of a Basic formula in Crystal syntax, or as it is where it has more than one expression.</summary>
+    internal static string Part(string text)
+    {
+        try { return InCrystal(Tokens(text), null); }
+        catch (Unread) { return text; }
+    }
+
     /// <summary>The formula as the converter reads it: in Crystal syntax, unless it has variables of its own. A selection and a
     /// condition have no name.</summary>
     internal static ReportFormula ForConverter(ReportFormula formula, string? type = null, bool readsBranches = true) =>
@@ -54,7 +65,20 @@ internal static class BasicFormulas
 
     /// <summary>Whether the converter gets no expression of a Basic formula. It then prints an empty field.</summary>
     internal static bool Unreadable(ReportFormula formula, ReportLayout layout, string name) =>
-        formula.Basic && Restated(formula, ResultType(layout, name), readsBranches: true) == null;
+        formula.Basic && Restated(formula, ResultType(layout, name), readsBranches: true) is null or { Basic: true, Text: NoValue };
+
+    /// <summary>Whether the converter has the value of a Basic formula only from this class. A record selection that reads one stays
+    /// with the formula engine, which has the types and the nulls of the author's text.</summary>
+    internal static bool Restates(ReportFormula formula)
+    {
+        if (!formula.Basic) return false;
+        try
+        {
+            var tokens = Tokens(FormulaCalls.WithoutComments(formula.Text, basic: true));
+            return !IsPlain(formula.Text, tokens, new Reader(tokens).Formula());
+        }
+        catch (Unread) { return false; }
+    }
 
     /// <summary>The formulas that would print an empty field for that reason, because they read a total or a page and the formula
     /// engine has no value for them.</summary>
@@ -76,10 +100,11 @@ internal static class BasicFormulas
             var tokens = Tokens(FormulaCalls.WithoutComments(formula.Text, basic: true));
             var steps = new Reader(tokens).Formula();
             if (HasVariables(steps)) return formula with { Text = Lines(steps) };
-            bool chain = steps is [Choice one] && IsChain(one) && tokens.First(t => !t.EndsStatement).Is("If");
-            return formula with { Text = Expression(steps, type, fractions: type == "Number" && !chain && steps.Any(step => step is Choice), readsBranches), Basic = false };
+            bool fractions = type == "Number" && steps.Any(step => step is Choice) && !IsPlain(formula.Text, tokens, steps);
+            return formula with { Text = Expression(steps, type, fractions, readsBranches), Basic = false };
         }
         catch (Unread) { return null; }
+        catch (TooLong) { return formula with { Text = NoValue }; }
     }
 
     /// <summary>
@@ -118,8 +143,20 @@ internal static class BasicFormulas
             _ => []
         };
     }
-    // An If with one value in each branch. The converter reads it itself, and its print stays as it is.
-    private static bool IsChain(Choice choice) => choice.Then is [Result] && (choice.Else is [] or [Result] || choice.Else is [Choice next] && IsChain(next));
+
+    // One value, or an If with one value in each branch. The converter reads that itself, and its print stays as it is. Of the
+    // comments it takes out those on a line of their own.
+    private static bool IsPlain(string text, List<Token> tokens, List<Statement> steps)
+    {
+        string kept = string.Join('\n', text.Split('\n').Where(line => !line.TrimStart().StartsWith('\'')));
+        return FormulaCalls.WithoutComments(kept, basic: true) == kept && !tokens.Any(t => t.Text == ":") &&
+            (steps is [Result value] && IsOwn(value.Value) || steps is [Choice choice] && IsChain(choice) && tokens.First(t => !t.EndsStatement).Is("If"));
+
+        static bool IsChain(Choice choice) => IsOwn(choice.Test) && choice.Then is [Result then] && IsOwn(then.Value) &&
+            (choice.Else is [] || choice.Else is [Result other] && IsOwn(other.Value) || choice.Else is [Choice next] && IsChain(next));
+
+        static bool IsOwn(List<Token> value) => !value.Any(t => t.Is("Formula"));
+    }
 
     private static bool HasVariables(List<Statement> steps) => steps.Any(step => step is Step || step is Choice choice && (HasVariables(choice.Then) || HasVariables(choice.Else)));
 
@@ -147,8 +184,8 @@ internal static class BasicFormulas
                     end++;
                 }
             else if (c == '{') end = text.IndexOf('}', i) is > 0 and var close ? close + 1 : throw new Unread();
-            // The colon of a time is inside the literal.
-            else if (c == '#') end = text.IndexOf('#', end) is > 0 and var close ? close + 1 : throw new Unread();
+            // The colon of a time is inside the literal. The check for divisions writes the name of a formula between the others.
+            else if (c is '#' or '\u0001') end = text.IndexOf(c, end) is > 0 and var close ? close + 1 : throw new Unread();
             else if (IsName(c))
                 while (end < text.Length && IsName(text[end])) end++;
             else if (c == ';') throw new Unread();
@@ -338,12 +375,12 @@ internal static class BasicFormulas
         var asked = Tests(steps).SelectMany(AskedForNull).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A null field ends the formula, also where a later statement gives another value. The report engine calculates with
         // it in a branch of an If and printed -79,228,162,514,264,337,593,543,950,335. A statement of its own reads a field
-        // first, unless the formula asks whether it is null.
+        // first, unless the formula asks whether it is null. The last one does that itself, unless its fraction is an If.
         var read = new List<string>();
         var last = new List<string>();
         string value = (Value(steps, null, inBranch: false) is { } end ? fractions ? end.Fraction : end.Text : null) ?? "";
         if (value.Length == 0) return "";
-        string first = !LeavesOutARead(steps) ? "" : string.Concat(read.Except(last, StringComparer.OrdinalIgnoreCase).Select(field => field + "; "));
+        string first = !LeavesOutARead(steps) ? "" : string.Concat(read.Except(fractions ? [] : last, StringComparer.OrdinalIgnoreCase).Select(field => field + "; "));
         return times + (first.Length == 0 ? value : "(" + first + value + ")");
 
         Worth? Value(List<Statement> block, Worth? value, bool inBranch)
@@ -376,7 +413,7 @@ internal static class BasicFormulas
                         break;
                     default: throw new Unread();
                 }
-                if (value?.Text.Length > LongestExpression) throw new Unread();
+                if (value?.Text.Length > LongestExpression) throw new TooLong();
             }
             return value;
         }
@@ -396,7 +433,10 @@ internal static class BasicFormulas
             string More(Result result, bool inBranch)
             {
                 Read(result.Value, inBranch);
-                return InCrystal(result.Value[2..], null);
+                var more = result.Value[2..];
+                // The converter binds a plus tighter than &, and the report engine has no sum of two characters.
+                if (type == "String" && result.Value[1].Text == "+") more = [.. Parts(more, "+").SelectMany((part, i) => i == 0 ? part : part.Prepend(new("&", true)))];
+                return InCrystal(more, null);
             }
 
             string Part(List<Statement> block, bool inBranch)
