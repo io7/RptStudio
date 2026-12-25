@@ -632,7 +632,7 @@ internal static class PrintConditionalFormats
                 value.Value = $"=IIF({condition}, Nothing, {ValueExpression(value)})";
         }
 
-        internal static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
+        private static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
 
         private static void SetStyleElement(XElement style, XNamespace ns, string name, string value)
         {
@@ -1226,6 +1226,13 @@ internal static class PrintConditionalFormats
         rendererSuppression.ExceptWith(comparedSuppression);
         // Preserve the converter's own print-time handling if no row supplied a usable result.
         objectColumns.RemoveAll(column => !resolved.Contains(column.Key));
+        // Selection can discard every input row, and the frame of a subreport in a report header still prints.
+        var frameColumns = objectColumns.Where(c => c.Obj is SubreportObject && PrintObjectLooks.FramesSubreport(c.Rule.Property)).ToArray();
+        if (frameColumns.Length > 0)
+        {
+            var answers = WithoutRecord(frameColumns.Select(c => byKey[c.Key]).Distinct().ToList());
+            foreach (var (obj, rule, key, primary, _) in frameColumns) plan.Looks.SetWithoutRecord(primary, rule.Property, obj.Format, answers.GetValueOrDefault(key));
+        }
         // Bind synthetic columns onto model objects (apply colors first, then style tokens).
         foreach (var (obj, rule, _, primary, _) in objectColumns)
         {

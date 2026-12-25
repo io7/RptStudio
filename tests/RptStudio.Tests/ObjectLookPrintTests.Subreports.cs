@@ -182,19 +182,23 @@ public sealed partial class ObjectLookPrintTests
         Assert.Equal(await Places(new("BottomLine", "1")), await Places(Formula("BottomLine", rule) with { Value = stored }));
     }
 
-    // When the selection keeps no record, the section prints without one and has the stored frame.
+    // When the selection keeps no record, the section prints without one. Then a formula that reads a record leaves the stored
+    // setting, and one that reads none has its result all the same.
     [Theory]
-    [InlineData("Report header")]
-    [InlineData("Report footer")]
-    public async Task AFrameWithoutAPrintedRecordHasItsStoredSettings(string section)
+    [InlineData("Report header", false)]
+    [InlineData("Report footer", false)]
+    [InlineData("Report footer", true)]
+    public async Task AFrameWithoutAPrintedRecordHasItsStoredSettings(string section, bool onDemand)
     {
         async Task<string> Print(params PropertyEdit[] edits)
         {
+            if (onDemand) edits = [.. edits, new("OnDemand", "true")];
             var (pdf, warnings) = await PrintFramed(CrewReport.Select(Framed(section, edits), "{sales.amount} < 0"));
             Assert.Empty(warnings);
-            return Drawn(pdf);
+            return string.Join('\n', Drawn(pdf).Split('\n').Order()); // A shadow beside its frame can be drawn before or after it.
         }
         PropertyEdit[] stored = [new("LeftLine", "1"), new("BorderColor", "#FF0000"), new("BackColor", "#FFFF00"), new("DropShadow", "true")];
+        PropertyEdit[] Stored(params PropertyEdit[] rules) => [.. rules.Select(r => r with { Value = stored.SingleOrDefault(s => s.Key == r.Key)?.Value })];
         string plain = await Print(), framed = await Print(stored);
         Assert.NotEqual(plain, framed);
         foreach (string rule in new[] { "{sales.amount} > 0", "{sales.amount} > 2" })
@@ -202,8 +206,13 @@ public sealed partial class ObjectLookPrintTests
             PropertyEdit[] rules = [Formula("LeftLine", $"If {rule} Then crNoLine Else crDoubleLine"), Formula("BottomLine", $"If {rule} Then crSingleLine Else crNoLine"),
                 Formula("BorderColor", $"If {rule} Then crBlue Else crGreen"), Formula("BackColor", $"If {rule} Then crSilver Else crAqua"), Formula("DropShadow", $"Not ({rule})")];
             Assert.Equal(plain, await Print(rules));
-            Assert.Equal(framed, await Print([.. rules.Select(r => r with { Value = stored.SingleOrDefault(s => s.Key == r.Key)?.Value })]));
+            Assert.Equal(framed, await Print(Stored(rules)));
         }
+
+        PropertyEdit[] constants = [Formula("LeftLine", "crNoLine"), Formula("BottomLine", "crSingleLine"), Formula("BorderColor", "crBlue"), Formula("BackColor", "crAqua"), Formula("DropShadow", "False")];
+        string fixedSettings = await Print(new("BottomLine", "1"), new("BorderColor", "#0000FF"), new("BackColor", "#00FFFF"));
+        Assert.Equal(fixedSettings, await Print(constants));
+        Assert.Equal(fixedSettings, await Print(Stored(constants)));
     }
 
     [Theory]

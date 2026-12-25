@@ -107,7 +107,7 @@ internal sealed class NativePictureFormat
         var shown = Shown(scale, before);
         var resized = (Width: Resized(scale.Width, shown?.Width, before.Width, after.Width, keep: true), Height: Resized(scale.Height, shown?.Height, before.Height, after.Height, keep: true));
         // At a small size, a scale that was cut off can fit another presentation better. A return would follow that one, so both are rounded.
-        if (shown != null && !ReferenceEquals(Shown(resized, after), shown))
+        if (shown != null && Shown(resized, after) is { } other && !ReferenceEquals(other, shown))
             resized = (Resized(scale.Width, shown.Width, before.Width, after.Width, keep: false), Resized(scale.Height, shown.Height, before.Height, after.Height, keep: false));
         Write(8, resized.Width);
         Write(12, resized.Height);
@@ -116,16 +116,17 @@ internal sealed class NativePictureFormat
         NativeOleObject.Extent? Shown((int Width, int Height) scale, ObjectBounds size)
         {
             NativeOleObject.Extent? nearest = null;
-            for (var (extent, best) = (part.Pictures[slot].Ole?.Extents, long.MaxValue); extent != null; extent = extent.Next)
+            for (var (extent, best) = (part.Pictures[slot].Ole?.Extents, decimal.MaxValue); extent != null; extent = extent.Next)
             {
                 var (width, height) = (Along(extent.Width, scale.Width), Along(extent.Height, scale.Height));
                 if (!width.Matches(size.Width) || !height.Matches(size.Height)) continue;
-                long off = Math.Abs((long)width.ScaleFor(size.Width) - scale.Width) + Math.Abs((long)height.ScaleFor(size.Height) - scale.Height);
+                decimal off = Off(width, size.Width) + Off(height, size.Height);
                 if (off < best) (nearest, best) = (extent, off);
             }
             return nearest;
         }
         static Axis Along(int extent, int scale) => new(extent * 1440m / 2540, scale); // In 0.01 mm
+        static decimal Off(Axis axis, int twips) => Math.Abs(twips * 1000m / axis.UnscaledTwips - axis.Scale);
         static int Resized(int scale, int? extent, int previous, int next, bool keep)
         {
             if (scale <= 0 || previous <= 0 || next <= 0 || next == previous && keep) return scale;
