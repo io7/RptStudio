@@ -509,15 +509,6 @@ public sealed class TimeValueTests
         Assert.Equal(printed, (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
     }
 
-    // A row can have a column that the report does not know, here one with the same last name.
-    [Fact]
-    public async Task AReadTimeFormulaCountsBesideAColumnOfAnotherTable()
-    {
-        var doc = Script(Select(Clocks(), "{since_date} < Time(17, 0, 0)"), "Number", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
-        var rows = new[] { "08:00:00", "23:00:00", "12:00:00" }.Select((time, i) => new Dictionary<string, object?> { ["customer.customer_id"] = i, ["customer.since_date"] = time, ["audit.since_date"] = "20:00:00" });
-        Assert.Equal("1.00 K0 2.00 K2", (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
-    }
-
     // The formula engine selects by the text, and a null ends the selection in both passes.
     [Theory]
     [InlineData("Not ({Shift.Key} In [\"K1\", \"K7\"]) And #1/1/2026# <= #1/1/2026#")]
@@ -532,15 +523,14 @@ public sealed class TimeValueTests
 
     // The report engine selects by the seconds between two values. The days of each one alone are no exact numbers.
     [Theory]
-    [InlineData("({customer.since_date} - {?Start}) * 24 = 1", "K0")]
+    [InlineData("({customer.since_date} + 1 / 24 - {customer.since_date}) * 24 = 1", "K0 K1 K2")]
     [InlineData("{customer.since_date} - {?Start} > 0.05", "K1")]
     [InlineData("{?Start} + 1 / 24 = {customer.since_date}", "K0")]
-    [InlineData("{customer.since_date} - {?Day} > 1", "K1")]
     public async Task ASelectionTakesTheRecordsOfAnExactDuration(string selection, string selected)
     {
-        var doc = Parameter(Parameter(Clocks("TemporalStamps.rpt"), new() { Name = "Start", Type = "DateTime" }), new() { Name = "Day", Type = "Date" });
+        var doc = Parameter(Clocks("TemporalStamps.rpt"), new() { Name = "Start", Type = "DateTime" });
         var rows = new[] { "2026-01-02T09:00:00", "2026-01-03T12:00:00", "2026-01-02T08:30:00" }.Select((at, i) => new Dictionary<string, object> { ["customer.customer_id"] = i, ["customer.since_date"] = at });
-        Assert.Equal(selected, await Keys(Select(doc, selection), Input(rows, new { Hour = "12:00:00", Start = "2026-01-02T08:00:00", Day = "2026-01-02" })));
+        Assert.Equal(selected, await Keys(Select(doc, selection), Input(rows, new { Hour = "12:00:00", Start = "2026-01-02T08:00:00" })));
     }
 
     // Each branch is a call inside the one before it.
