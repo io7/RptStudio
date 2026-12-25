@@ -195,7 +195,10 @@ internal static partial class PrintScripts
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
-            bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
+            bool lost = !string.IsNullOrWhiteSpace(selection) && (ConvertedSelection.Lost(definition, selection) || ReadsRestated()) && !PrintLateSelections.IsLate(scope, selection);
+            bool ReadsRestated() => scope.Formulas.Values.Any(BasicFormulas.Restates) &&
+                PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).SelectMany(check => check.References)
+                    .Any(r => r.Name.StartsWith('@') && scope.Formulas.TryGetValue(r.Name[1..], out var formula) && BasicFormulas.Restates(formula));
             bool Opened(ReportDefinition part) => part == report || Opens(report, part);
             // Steps with local variables need no other record, and a selection always runs while the records are read.
             bool ForOneRecord(FormulaEngine.Check check) => !NeedsChildParameter(check) && !NeedsPrintContext(check with { Variables = check.Variables.Where(v => v.Scope != 2).ToArray(),

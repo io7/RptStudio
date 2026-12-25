@@ -12,7 +12,7 @@ namespace RptStudio.Printing;
 // calculated field of a dataset whether or not anything prints it, and printing the subreport
 // then throws. Rewrite each call with functions the engine has: the seconds of the day added to
 // 0001-01-01, the day the row interpreter gives a time and the engine's own TimeValue returns.
-// The calls of PrintText get their class here too.
+// The calls of PrintText get their class here too, and a function that takes a whole number gets one.
 internal static partial class PrintTimeFunctions
 {
     internal static string Rewrite(string rdl)
@@ -78,8 +78,13 @@ internal static partial class PrintTimeFunctions
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1, 1, 1))",
         ("time" or "ctime", 1) => $"TimeValue({arguments[0]})",
+        ("round", 2 or 3) when !IsWhole(arguments[1]) => $"{name}({arguments[0]}, CInt({arguments[1]}){string.Concat(arguments.Skip(2).Select(a => ", " + a))})",
+        ("chr" or "space" or "weekdayname", 1 or 2) when !IsWhole(arguments[0]) => $"{name}(CInt({arguments[0]}){string.Concat(arguments.Skip(1).Select(a => ", " + a))})",
         _ => PrintText.Call(name, arguments),
     };
+
+    // The engine finds these functions only with a whole number, and the value of a formula can be a fraction.
+    private static bool IsWhole(string argument) => argument.Trim() is var number && (number.All(char.IsAsciiDigit) || number.StartsWith("CInt(", StringComparison.Ordinal));
 
     // The arguments of a call whose opening parenthesis follows position at, and the position
     // after its closing parenthesis; null when no parenthesis follows or it is never closed.
@@ -127,6 +132,6 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|strcmp|sgn|rptstudio(?:textkey|textstart|range))\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|round|chr|space|weekdayname|strcmp|sgn|rptstudio(?:textkey|textstart|range))\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 }

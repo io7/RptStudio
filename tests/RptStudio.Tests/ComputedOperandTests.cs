@@ -64,6 +64,8 @@ public sealed class ComputedOperandTests
     [InlineData("Formula = Sum({Crew.Units})\nIf Formula > 1000 Then Formula = Formula / Sum({Crew.Low})", "63.00")]
     [InlineData("Formula = Sum({Crew.Low})\nFormula = 100 / Formula", null)]
     [InlineData("If {Crew.Key}(1) > \" \" Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", null)]
+    [InlineData("If {Crew.Key} In Array(\"K1\", \"none\") Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", "7.00")]
+    [InlineData("If Not ({Crew.Key} In Array(\"K1\", \"none\")) Then Formula = 100 / Sum({Crew.Low}) Else Formula = 7", null)]
     public async Task ABasicDivisionStopsOnlyWhereItRuns(string formula, string? expected)
     {
         var doc = Formula(Open(New.SetScript(new("", "Rate", "Crystal", "Number", "100 / Sum({Crew.Low})"))), "Number", formula, "Basic", "Report footer");
