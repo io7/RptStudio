@@ -134,15 +134,55 @@ public sealed class PrintPassInputTests
     }
 
     // The share of the second record is null because its amount is. That null has the default value, although the formula reads a total too.
-    [Fact]
-    public async Task ANullShareOfATotalHasItsDefaultValue()
+    [Theory]
+    [InlineData("{t.amount}")]
+    [InlineData("{@Line}")]
+    public async Task ANullShareOfATotalHasItsDefaultValue(string amount)
     {
         var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
-        doc = Open(doc.SetScript(new("", "Share", "Crystal", "Number", "{t.amount} / Sum({t.amount})")));
+        doc = Open(doc.SetScript(new("", "Line", "Crystal", "Number", "{t.amount}")));
+        doc = Open(doc.SetScript(new("", "Share", "Crystal", "Number", amount + " / Sum({t.amount})")));
         doc = Open(doc.SetScript(new("", "Mark", "Crystal", "String", "WhilePrintingRecords; If PreviousIsNull({t.id}) Then \"<first>\" Else \"<\" & ToText({@Share} + 1, 0) & \">\"") { DefaultValuesForNulls = true }));
         var (answers, warnings) = await Print(Place(doc, "Details", "MarkField", "@Mark", "Formula", 0), [],
             [new Dictionary<string, object?> { ["t.id"] = 1, ["t.amount"] = 5 }, new Dictionary<string, object?> { ["t.id"] = 2, ["t.amount"] = null }]);
         Assert.Equal(["first", "1"], answers);
+        Assert.Empty(warnings);
+    }
+
+    // No record stands before the first one, so a section has no text to compare. An object keeps the rule of the print pass, where that is an empty text.
+    [Theory]
+    [InlineData("Previous({t.name}) = \"\"", "a - c", "- c")]
+    [InlineData("Next({t.name}) = \"\" And RecordNumber > 0", "- b c", "- b")]
+    [InlineData("{t.name} = \"\" And RecordNumber > 0", "a b c", "a b c")]
+    public async Task ASectionHasNoTextOfARecordThatIsNotThere(string condition, string expected, string ofObject)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("name", TableColumnType.Text));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Text", "Mark", new(0, 0, 1900, 240)) { Text = "<{t.name}>" }));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        foreach (bool section in new[] { true, false })
+        {
+            var format = section ? new ObjectFormatChange(new("", Section: Section(doc, "Details")), [new("SectionSuppress", Formula: condition, Syntax: "Crystal")])
+                : new(new("", index), [new("Suppress", Formula: condition, Syntax: "Crystal")]);
+            var (answers, warnings) = await Print(Open(doc.SetObjectFormat(format)), [], new string?[] { "a", "", "b", "c" }.Select((name, i) => (object)new Dictionary<string, object?> { ["t.id"] = i, ["t.name"] = name }).ToArray());
+            Assert.Equal(section ? expected : ofObject, string.Join(" ", answers.Select(a => a.Length == 0 ? "-" : a)));
+            Assert.Empty(warnings);
+        }
+    }
+
+    // The rows can give a number as a text. The report has the type of the column.
+    [Theory]
+    [InlineData("{@First} And {t.amount} > 0")]
+    [InlineData("Count({t.id}) = 2 And {@First} And {t.amount} > 0")]
+    [InlineData("PageNumber > 0 And {@First} And {t.amount} > 0")]
+    public async Task AFormatReadsANumberThatTheDataHasAsAText(string condition)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("amount", TableColumnType.Number));
+        doc = Open(doc.SetScript(new("", "First", "Crystal", "Boolean", "OnFirstRecord")));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Text", "Mark", new(0, 0, 1900, 240)) { Text = "<shown>" }));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", index), [new("Suppress", Formula: condition, Syntax: "Crystal")])));
+        var (answers, warnings) = await Print(doc, [], [new Dictionary<string, object?> { ["t.id"] = 1, ["t.amount"] = "1200" }, new Dictionary<string, object?> { ["t.id"] = 2, ["t.amount"] = "5" }]);
+        Assert.Equal(["shown"], answers);
         Assert.Empty(warnings);
     }
 

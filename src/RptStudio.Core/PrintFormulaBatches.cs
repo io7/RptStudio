@@ -42,18 +42,28 @@ internal static partial class FormulaEngine
         // that reads it and no field of a record.
         static FormulaNulls WithFormulas(ReportLayout scope)
         {
-            var totals = scope.SeparatedTotals.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            for (int before = 0; before < totals.Count;)
-            {
-                before = totals.Count;
-                totals.UnionWith(scope.Formulas.Where(f => !totals.Contains(f.Key) && ReadsOnlyTotals(f.Value)).Select(f => f.Key).ToArray());
-            }
+            var separated = scope.SeparatedTotals.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var formulas = scope.Formulas.Select(f => (Name: f.Key, Reads: Reads(f.Value))).ToArray();
+            var ofRecord = Through(formulas.Where(f => !separated.Contains(f.Name) && f.Reads.Any(name => name is not ['@' or '?', ..])).Select(f => f.Name), separated);
+            var totals = Through(separated, ofRecord);
 
-            bool ReadsOnlyTotals(ReportFormula formula)
+            static List<string> Reads(ReportFormula formula)
             {
                 var names = new List<string>();
                 FormulaReferences.Rename(formula.Text, formula.Basic, name => { names.Add(name); return null; });
-                return names.Any(name => name.StartsWith('@') && totals.Contains(name[1..])) && names.All(name => name is ['@' or '?', ..]);
+                return names;
+            }
+
+            // These formulas and each one that names one of them, also through another formula.
+            HashSet<string> Through(IEnumerable<string> names, HashSet<string> except)
+            {
+                var found = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                for (int before = -1; before < found.Count;)
+                {
+                    before = found.Count;
+                    found.UnionWith(formulas.Where(f => !except.Contains(f.Name) && f.Reads.Any(name => name.StartsWith('@') && found.Contains(name[1..]))).Select(f => f.Name).ToArray());
+                }
+                return found;
             }
 
             var kinds = new Dictionary<string, int>(scope.Inputs?.Nulls?.Fields ?? new Dictionary<string, int>());

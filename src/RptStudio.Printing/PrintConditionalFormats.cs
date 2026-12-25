@@ -1202,7 +1202,7 @@ internal static class PrintConditionalFormats
         {
             var (level, place) = At(site);
             plan.Ordered[report] = ordered;
-            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor);
+            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor, section: !fieldLike.Contains(site));
         }
 
         // The answer of a suppression, with the report engine's own one where there is none.
