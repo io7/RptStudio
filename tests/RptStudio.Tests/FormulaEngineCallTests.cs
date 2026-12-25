@@ -127,6 +127,23 @@ public sealed class FormulaEngineCallTests
         Assert.Equal("K2", (await InSubreport(child, [.. Rows().Take(3)])).Text);
     }
 
+    // The report engine compiles each formula and condition, also where no record needs it.
+    [Theory]
+    [InlineData("Sqr({Crew.Units}) > 1")]
+    [InlineData("({Crew.Units} > 1) Xor ({Crew.Low} = 1)")]
+    [InlineData("{Crew.Name} Like [\"A*\", \"*ia\"]")]
+    [InlineData("{Crew.Units} In 1 _To 4")]
+    public async Task AReportWithoutRecordsPrintsItsHeading(string condition)
+    {
+        var headed = Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
+        foreach (var doc in new[] { Formula(headed, "Boolean", condition), Select(headed, condition),
+            Open(headed.SetObjectFormat(new(new("", Section: Section(headed, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")]))) })
+        {
+            Assert.Equal("Heading", (await PrintAsync(doc, rows: [])).Text);
+            Assert.Equal("Heading", (await InSubreport(doc, [])).Text);
+        }
+    }
+
     // The report engine gives a choice the type of its first value, and a comparison the type of its left side. Units is 0.4, 2.4 and 3,
     // the formula Two and the running total Rows have a whole number, and Mixed only for the last record.
     [Theory]
@@ -162,6 +179,8 @@ public sealed class FormulaEngineCallTests
     [InlineData("If 2 < {Crew.Units} Or HasValue({?Least}) Then Sum({Crew.Units}) Else 0", 3, "4.00 |  | 4.00")]
     [InlineData("If {Crew.Units} > 2 Or HasValue({?Least}) Then Length({Crew.Key}) Else 0", null, "0.00 |  | 2.00")]
     [InlineData("If {Crew.Units} > 2 Or HasValue({?Least}) Then Length({Crew.Key}) Else 0", 3, "2.00 |  | 2.00")]
+    [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", null, "0.00 |  | 4.00")]
+    [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", 3, "4.00 | 4.00 | 4.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", null, "5.00 | 5.00 | 5.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", 3, "1.00 | 1.00 | 1.00")]
     public async Task AFormulaAsksWhetherAParameterHasAnAnswer(string formula, int? answer, string expected)

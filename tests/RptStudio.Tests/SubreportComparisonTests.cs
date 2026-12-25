@@ -378,7 +378,7 @@ public sealed class SubreportComparisonTests
         Assert.Equal("Oslo 1.00 Bergen 0.00 Aardal 41.00 7.00", await Print(Inside(doc), Bergen, Towns).WaitAsync(TimeSpan.FromMinutes(1)));
     }
 
-    private static async Task InEachLanguage(Func<Task> check)
+    internal static async Task InEachLanguage(Func<Task> check)
     {
         var before = CultureInfo.CurrentCulture;
         try

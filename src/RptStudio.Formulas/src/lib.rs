@@ -692,10 +692,12 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &lookup,
                 row.culture.is_some(),
             )?;
-            // A custom function has a type once its body stands in its place, and it can have the name of a function of Crystal.
-            // What stands in the place of some functions of Crystal has none.
+            // A condition has no type of its own. A custom function has one once its body stands in its place, and it can have the
+            // name of a function of Crystal. What stands in the place of some functions of Crystal has none.
             if formula.basic {
-                let kind = result_type(&ast, &lookup).or(named);
+                let kind = ResultKind::from_raw(formula.result_kind)
+                    .filter(|kind| *kind != ResultKind::Unknown)
+                    .or_else(|| result_type(&ast, &lookup).or(named));
                 start_result(&mut ast, kind, &scopes);
             }
             Ok(ast)
@@ -1473,8 +1475,17 @@ mod array_tests {
             assert_eq!(record(&text)["value"], expected, "{text}");
             assert_eq!(record(&text)["error"], Json::Null, "{text}");
         }
-        let text = "Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i";
-        assert_eq!(record(text)["value"], json!(0.0));
+        for (text, expected) in [
+            ("Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i", json!(0.0)),
+            // An assignment can read the value before it.
+            ("If 1 > 2 Then formula = 5\nformula = formula + 1", json!(1.0)),
+            ("If formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
+            ("If _\n formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
+            ("formula = formula & \"x\" ' formula", json!("x")),
+            ("formula = 1\nformula = CStr(formula, 0)", json!("1")),
+        ] {
+            assert_eq!(record(text)["value"], expected, "{text}");
+        }
         let request = json!({
             "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
             "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}, "space": {"text": "Function (NumberVar n) n * 2", "basic": false}},
@@ -1482,12 +1493,14 @@ mod array_tests {
                 {"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}},
                 {"id": "own", "formula": {"text": "If 1 > 2 Then formula = Space(5)", "basic": true}},
                 {"id": "test", "formula": {"text": "If IsBig(5) Then formula = HasLowerBound(2 To 8)", "basic": true}},
+                {"id": "typed", "formula": {"text": "If 1 > 2 Then formula = {@Other}", "basic": true, "resultKind": 1}},
             ],
         });
         let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
         assert_eq!(answer["results"][0]["case"]["value"], json!(false));
         assert_eq!(answer["results"][0]["own"]["value"], json!(0.0));
         assert_eq!(answer["results"][0]["test"]["value"], json!(false));
+        assert_eq!(answer["results"][0]["typed"]["value"], json!(0.0));
         let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
         assert_eq!(record(text)["value"], json!(2.0));
     }

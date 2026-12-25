@@ -76,6 +76,11 @@ internal static class PrintRecordFormulas
             // A division among constants fails without a record too.
             scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
+            // The report engine compiles each formula, also for no record, and one that it cannot compile stops a subreport.
+            foreach (var formula in report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !ReportEngineFormulas.Compiles(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic))))
+                if (helpers.Contains(formula)) formula.FormulaText = "True";
+                else if (layout.Formulas.TryGetValue(formula.Name, out var source) && PrintEngineCalls.Write(source, formula.ResultType, layout, report.ConvertOtherNulls) is { } call)
+                    (formula.FormulaText, formula.Syntax) = (call, FormulaSyntax.Crystal);
             return;
         }
         // The saved clock and selection text still print in a heading when selection removes every row.

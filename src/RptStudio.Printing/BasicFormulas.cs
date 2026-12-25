@@ -56,7 +56,7 @@ internal static class BasicFormulas
     /// engine has no value for them.</summary>
     internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout)
     {
-        var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, null)).ToArray();
+        var fields = report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Basic && layout.Formulas.TryGetValue(f.Name, out var formula) && Unreadable(formula, ResultType(layout, f.Name))).ToArray();
         if (fields.Length == 0) return [];
         var used = PrintScripts.Used(report, layout);
         return fields.Where(f => used.Contains(f.Name) && PrintGroupSelection.Dependencies(layout.Formulas[f.Name], layout.Formulas, layout.Functions).ToArray() is [{ Error: null, Variables.Count: 0 }, ..] checks &&
@@ -330,9 +330,8 @@ internal static class BasicFormulas
         // not from another formula or another If. A date has none.
         string? unset = type switch { "Number" => "0", "Currency" => "CCur(0)", "Boolean" => "False", "String" => "\"\"", _ => null };
         string otherwise = unset == null ? "" : " Else " + unset;
-        // The report engine gives an If the type of its first value, and beside a whole number it rounds the other one. Only the
-        // converter knows a number that stands alone. A lone If is what the converter reads itself, and its print stays as it is.
-        bool lone = steps is [Choice { Then: [Result], Else: [Result] }];
+        // Formula can hold a number first and a text later. A sum of parts is right only where it is a number all the time.
+        bool isNumber = type == "Number" && !Results(steps).Any(ChangesType);
         // The value where it is a sum or a text of parts already. One bracket around each step would nest too deeply.
         string? joined = null;
         var times = new StringBuilder();
@@ -342,12 +341,12 @@ internal static class BasicFormulas
         // first, unless the formula asks whether it is null.
         var read = new List<string>();
         var last = new List<string>();
-        string value = Value(steps, null, inBranch: false) ?? "";
+        string value = Value(steps, null, inBranch: false)?.Text ?? "";
         if (value.Length == 0) return "";
         string first = !LeavesOutARead(steps) ? "" : string.Concat(read.Except(last, StringComparer.OrdinalIgnoreCase).Select(field => field + "; "));
         return times + (first.Length == 0 ? value : "(" + first + value + ")");
 
-        string? Value(List<Statement> block, string? value, bool inBranch)
+        Worth? Value(List<Statement> block, Worth? value, bool inBranch)
         {
             foreach (var step in block)
             {
@@ -355,49 +354,54 @@ internal static class BasicFormulas
                 switch (step)
                 {
                     case EvaluationTime time when !inBranch: times.Append(Write(time.Text)).Append("; "); break;
+                    case Result or Choice when value != null && Added(value.Text, step, inBranch) is { } longer:
+                        value = new(joined = longer, true);
+                        break;
                     case Result result:
                         Read(result.Value, inBranch);
-                        value = InCrystal(result.Value, value ?? unset);
-                        break;
-                    case Choice choice when value != null && Added(value, choice, inBranch) is { } longer:
-                        value = joined = longer;
+                        value = new(InCrystal(result.Value, value?.Text ?? unset), IsWhole(result.Value, value?.Whole != false));
                         break;
                     case Choice choice:
                         Read(choice.Test, inBranch);
-                        string test = InCrystal(choice.Test, value ?? unset);
+                        string test = InCrystal(choice.Test, value?.Text ?? unset);
                         value = (Value(choice.Then, value, inBranch: true), Value(choice.Else, value, inBranch: true)) switch
                         {
                             (null, null) => null,
-                            (null, { } other) => $"If Not ({test}) Then {Branch(other)}{otherwise}",
-                            ({ } then, null) => $"If {test} Then {Branch(then)}{otherwise}",
-                            ({ } then, { } other) when type == "Number" && !lone && !(IsNumber(then) || other.All(char.IsAsciiDigit)) =>
-                                $"(If {test} Then {Branch(then)} Else 0) + (If Not ({test}) Then {Branch(other)} Else 0)",
-                            ({ } then, { } other) => $"If {test} Then {Branch(then)} Else {other}"
+                            (null, { } other) => other with { Text = $"If Not ({test}) Then {Branch(other.Text)}{otherwise}" },
+                            ({ } then, null) => then with { Text = $"If {test} Then {Branch(then.Text)}{otherwise}" },
+                            // The converter knows a number that stands alone, and a whole number fits in each type.
+                            ({ Whole: true } then, { } other) when type == "Number" && !IsNumber(then.Text) && !other.Text.All(char.IsAsciiDigit) =>
+                                new($"If {test} Then CDbl({Branch(then.Text)}) Else {other.Text}", false),
+                            ({ } then, { } other) => then with { Text = $"If {test} Then {Branch(then.Text)} Else {other.Text}" }
                         };
                         break;
                     default: throw new Unread();
                 }
-                if (value?.Length > LongestExpression) throw new Unread();
+                if (value?.Text.Length > LongestExpression) throw new Unread();
             }
             return value;
         }
 
-        // The value with what a choice adds to it, or null where the choice does something else. Each If that repeats the value
-        // doubles the text, and an address or a score has many of them. The report engine gives an If the type of its first value,
-        // so each part of a text is a text. A part of a number stands beside 0 alone, where it keeps its fraction.
-        string? Added(string value, Choice choice, bool inBranch)
+        // The value with what a step adds to it, or null where the step does something else. Each If that repeats the value
+        // doubles the text, and an address or a score has many of them. So the If chooses the part alone. Each part of a number
+        // has an If of its own beside 0, where no other value decides its type.
+        string? Added(string value, Statement step, bool inBranch)
         {
             string start = value == joined ? value : $"({value})";
-            if (type == "Number" && Adds([choice], "+")) return string.Join(" + ", Terms([choice], inBranch).Prepend(start));
-            return type == "String" && (Adds([choice], "&") || Adds([choice], "+")) ? $"{start} & {Part([choice], inBranch)}" : null;
+            if (isNumber && Adds([step], "+")) return string.Join(" + ", Terms([step], inBranch).Prepend(start));
+            return type == "String" && (Adds([step], "&") || Adds([step], "+")) ? $"{start} & {(step is Result result ? More(result, inBranch) : Part([step], inBranch))}" : null;
+
+            string More(Result result, bool inBranch)
+            {
+                Read(result.Value, inBranch);
+                return InCrystal(result.Value[2..], null);
+            }
 
             string Part(List<Statement> block, bool inBranch)
             {
                 switch (block)
                 {
-                    case [Result { Value: [_, _, .. var more] }]:
-                        Read(more, inBranch);
-                        return "\"\" & " + InCrystal(more, null);
+                    case [Result result]: return "\"\" & " + More(result, inBranch);
                     case [Choice next]:
                         Read(next.Test, inBranch);
                         return $"(If {InCrystal(next.Test, null)} Then {Part(next.Then, true)} Else {Part(next.Else, true)})";
@@ -409,13 +413,11 @@ internal static class BasicFormulas
             {
                 switch (block)
                 {
-                    case [Result { Value: [_, _, .. var more] }]:
-                        Read(more, inBranch);
-                        return [InCrystal(more, null)];
+                    case [Result result]: return [More(result, inBranch)];
                     case [Choice next]:
                         Read(next.Test, inBranch);
                         string test = InCrystal(next.Test, null);
-                        return [.. Terms(next.Then, true).Select(term => $"(If {test} Then {term} Else 0)"), .. Terms(next.Else, true).Select(term => $"(If Not ({test}) Then {term} Else 0)")];
+                        return [.. Terms(next.Then, true).Select(term => $"(If {test} Then {term} Else 0)"), .. Terms(next.Else, true).Select(term => $"(If {test} Then 0 Else {term})")];
                     default: return [];
                 }
             }
@@ -423,7 +425,9 @@ internal static class BasicFormulas
             bool Adds(List<Statement> block, string sign) => block switch
             {
                 [] => true,
-                [Result { Value: [var first, var operation, _, ..] value }] => first.Is("Formula") && operation.Text == sign && !value.Skip(1).Any(t => t.Is("Formula")) && Binds(value.Skip(2), sign, type),
+                [Result { Value: [var first, var operation, _, ..] value }] => first.Is("Formula") && operation.Text == sign && !value.Skip(1).Any(t => t.Is("Formula")) && Binds(value.Skip(2), sign, type) &&
+                    // Beside a text, a plus joins. Without one it can also add two numbers.
+                    (sign == "&" || IsText(value.Skip(2)) == (type == "String")),
                 [Choice next] => !next.Test.Any(t => t.Is("Formula")) && Adds(next.Then, sign) && Adds(next.Else, sign),
                 _ => false
             };
@@ -441,9 +445,37 @@ internal static class BasicFormulas
         static string Branch(string value) => IsIf(value) ? "(" + value + ")" : value;
 
         static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
-
-        static bool IsNumber(string value) => value.All(c => char.IsAsciiDigit(c) || c == '.');
     }
+
+    // A value so far, and whether it can be a whole number for the report engine. An If has the type of its first value there, and
+    // it rounds the other one to a whole number.
+    private sealed record Worth(string Text, bool Whole);
+
+    private static bool IsNumber(string text) => text.All(c => char.IsAsciiDigit(c) || c == '.');
+
+    // The text shows it for a number and for these functions. The type of a field or of another formula is not known here.
+    private static bool IsWhole(List<Token> value, bool formula)
+    {
+        for (int i = 0; i < value.Count; i++)
+        {
+            string text = value[i].Text;
+            if (WholeCalls.Contains(text))
+            {
+                if (i + 1 == value.Count || value[i + 1].Text != "(") continue;
+                int depth = 0;
+                do depth += value[++i].Text switch { "(" => 1, ")" => -1, _ => 0 };
+                while (depth > 0 && i + 1 < value.Count);
+            }
+            else if (!(IsNumber(text) || text is "+" or "-" or "*" or "\\" or "(" or ")" || formula && value[i].Is("Formula"))) return false;
+        }
+        return true;
+    }
+
+    private static readonly HashSet<string> WholeCalls = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Count", "DistinctCount", "RecordNumber", "GroupNumber", "PageNumber", "TotalPageCount", "Len", "Length", "InStr", "InStrRev", "Asc", "AscW",
+        "Year", "Month", "Day", "Hour", "Minute", "Second", "Weekday", "DayOfWeek", "DatePart", "DateDiff"
+    };
 
     // Whether nothing in the rest binds less than the sign. A number is one term, because another order of a sum can end in
     // another number.
@@ -456,6 +488,34 @@ internal static class BasicFormulas
             else if (depth == 0 && (token.Text is "=" or "<" or ">" || token.Text == "&" && sign == "+" || type == "Number" && token.Text is "+" or "-" || Loose.Contains(token.Text))) return false;
         return true;
     }
+
+    private static bool IsText(IEnumerable<Token> tokens)
+    {
+        int depth = 0;
+        foreach (var token in tokens)
+            if (token.Text == "(") depth++;
+            else if (token.Text == ")") depth--;
+            else if (depth == 0 && token.Text[0] == '"') return true;
+        return false;
+    }
+
+    private static IEnumerable<List<Token>> Results(List<Statement> steps) => steps.SelectMany(step => step switch
+    {
+        Result result => [result.Value],
+        Choice choice => Results(choice.Then).Concat(Results(choice.Else)),
+        _ => []
+    });
+
+    // Whether an assignment can give Formula a value of another type than the one that it reads from it: Len(Formula), Formula > 5.
+    private static bool ChangesType(List<Token> value)
+    {
+        if (!value.Any(t => t.Is("Formula"))) return false;
+        return value.Where((token, i) => token.Text is "=" or "<" or ">" or "&" || Loose.Contains(token.Text) ||
+            token.Text == "(" && i > 0 && char.IsLetter(value[i - 1].Text[0]) && !NumberCalls.Contains(value[i - 1].Text)).Any();
+    }
+
+    private static readonly HashSet<string> NumberCalls = new(StringComparer.OrdinalIgnoreCase)
+        { "Round", "RoundUp", "Truncate", "Int", "Fix", "Abs", "Sgn", "Sqr", "Exp", "Log", "Remainder", "Mod", "Sum", "Count", "Average", "Maximum", "Minimum", "DistinctCount" };
 
     private static readonly HashSet<string> Loose = new(StringComparer.OrdinalIgnoreCase)
         { "And", "Or", "Not", "Xor", "Eqv", "Imp", "In", "Like", "StartsWith", "To", "_To", "To_", "_To_", "UpTo", "UpTo_", "UpFrom", "UpFrom_" };

@@ -75,7 +75,7 @@ public sealed class ComputedOperandTests
     [Fact]
     public async Task AScoreOfManyStepsNamesItsDivisionByZero()
     {
-        string steps = string.Join("\n", Enumerable.Range(100, 12).Select(units => $"If {{Crew.Units}} > {units} Then Formula = Formula + 1"));
+        string steps = string.Join("\n", Enumerable.Range(100, 140).Select(units => $"If {{Crew.Units}} > {units} Then Formula = Formula + 1"));
         var doc = Formula(New, "Number", $"Formula = 0\n{steps}\nFormula = Sum({{Crew.Units}}) / Formula", "Basic", "Report footer");
         Assert.Equal("@Answer: " + Zero, (await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc))).Message);
     }

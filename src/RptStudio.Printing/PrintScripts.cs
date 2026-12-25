@@ -191,7 +191,7 @@ internal static partial class PrintScripts
             string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.Condition(text) : text;
             var numbers = new WholeNumbers(scope, definition);
             string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition &&
-                (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition))
+                (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition) || ReportEngineFormulas.Lacks(condition))
                 ? PrintEngineCalls.Write(condition, "Boolean", scope) : null;
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
             // The converter gets the value of a Basic formula in Crystal syntax. Which engine calculates it depends on the author's words.

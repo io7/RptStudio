@@ -35,7 +35,7 @@ internal sealed partial class PrintDivisions : IDisposable
         var checks = Check(names).ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // A condition has no place for a Basic comment or a joined line, and the converter reads no Basic subscript. The restated
         // formula has none of them.
-        var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null } check &&
+        var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null } check && (check.ZeroDivisor || check.References.Any(r => r.Name.StartsWith('@'))) &&
             (check.ZeroDivision is not { } zero || !ReportEngineFormulas.CanRead(ReportEngineFormulas.Write(NestedFormula().Replace(zero, "False"), layout.Inputs)))).ToArray();
         foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], BasicFormulas.ResultType(layout, name));
         foreach (var (name, check) in Check(unread)) checks[name] = check;
