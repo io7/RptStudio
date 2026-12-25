@@ -93,9 +93,8 @@ internal static partial class PrintEngineCalls
 
         int result = Result(check, type);
         if (result == 0) return null;
-        // A null column is an empty text in {field} = "". A null of another formula ends this one there.
-        if (text.Contains("\"\"", StringComparison.Ordinal) || text.Contains("''", StringComparison.Ordinal))
-            text = FormulaCalls.Replace(text, formula.Basic, _ => null, field => read[Index(field)] is { Kind: 7, Column: false } value && !value.Text.StartsWith("{?", StringComparison.Ordinal) ? $"({field} & \"\")" : null);
+        // The engine takes a null column for an empty text in {field} = "". A null of another formula ends this one there.
+        text = EmptyTest().Replace(text, test => read[Index(test.Value)] is { Kind: 7 } value && value.Text.StartsWith("{@", StringComparison.Ordinal) ? $"({test.Value} & \"\")" : test.Value);
         var functions = check.Calls.Any(layout.Functions.ContainsKey) ? layout.Functions.ToDictionary(f => f.Key, f => f.Value) : null;
         var source = new Source(text, formula.Basic, result, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
@@ -193,7 +192,8 @@ internal static partial class PrintEngineCalls
         }
         var source = Decode(inner);
         string[] read = [.. values];
-        return new(FormulaCalls.Replace(Joined().Replace(source.Text, "$1"), source.Basic, _ => null, field => read[Index(field)]), source.Basic) { ResultKind = source.Kind };
+        string written = Joined().Replace(source.Text, joined => read[Index(joined.Groups[1].Value)].StartsWith("{@", StringComparison.Ordinal) ? joined.Groups[1].Value : joined.Value);
+        return new(FormulaCalls.Replace(written, source.Basic, _ => null, field => read[Index(field)]), source.Basic) { ResultKind = source.Kind };
 
         // The call that is the whole text.
         static FormulaCalls.Call? Only(string text)
@@ -207,6 +207,10 @@ internal static partial class PrintEngineCalls
             return found;
         }
     }
+
+    // {v.0} in {v.0} = "" and in "" <> {v.0}, also with brackets.
+    [GeneratedRegex(@"\{v\.\d+\}(?=[\s)]*(?:=|<>)[\s(]*(?:""""(?!"")|''(?!')))|(?<=(?:(?<!"")""""|(?<!')'')[\s)]*(?:=|<>)[\s(]*)\{v\.\d+\}", RegexOptions.CultureInvariant)]
+    private static partial Regex EmptyTest();
 
     [GeneratedRegex(@"\((\{v\.\d+\}) & """"\)", RegexOptions.CultureInvariant)]
     private static partial Regex Joined();
