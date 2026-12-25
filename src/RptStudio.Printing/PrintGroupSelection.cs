@@ -111,11 +111,14 @@ internal static class PrintGroupSelection
         if (data.HasErrors)
         {
             var selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, bound);
+            bool reported = false;
             foreach (var row in data.GetErrors())
             {
                 bool linked = row.RowError.StartsWith(LinkMark, StringComparison.Ordinal), leftOut = selected != null && !selected.Contains(data.Rows.IndexOf(row));
-                if (leftOut && !linked) continue;
-                if (leftOut || !HasError(row))
+                if (leftOut && (!linked || reported)) continue;
+                reported |= leftOut;
+                // Without a list of warnings the caller asks only whether the subreport has something to say.
+                if (leftOut && warnings != null || !HasError(row))
                 {
                     string warning = row.RowError[WarningMark.Length..] + (leftOut ? " The print leaves this record out." : "");
                     if (warnings?.Contains(warning) == false) warnings.Add(warning);

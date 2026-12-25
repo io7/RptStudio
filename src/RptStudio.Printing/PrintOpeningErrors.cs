@@ -34,15 +34,21 @@ internal static class PrintOpeningErrors
             // A record that one part leaves out is not in the subreport, whatever the other parts are: it can belong to another parent.
             FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked))
                 ? [.. PrintSubreportParameters.Conditions(selection!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
-            List<FormulaEngine.Rule> rules = [.. formulas, .. conditions];
+            // The report engine decides about a part that reads the text of a formula, because the two engines can write a number or a date in
+            // different ways.
+            var onText = conditions.Where(c => PrintGroupSelection.Dependencies(c.Formula, own.Formulas, own.Functions).SelectMany(check => check.References)
+                .Any(r => r.Name.StartsWith('@') && own.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind is 0 or 7)).ToArray();
+            // They are needed only beside a part that fails, so a long text that only they read stays out of the first request.
+            var onlyLinks = onText.Where(c => !CanFail(c.Formula)).ToList();
+            List<FormulaEngine.Rule> rules = [.. formulas, .. conditions.Except(onlyLinks)];
             if (rules.Count == 0) continue;
             var asked = pass?.Source ?? own;
-            var prompts = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
             var tables = scope.Tables;
             // The columns that the formulas read, before the print adds columns of its own. A long text that none of them reads stays out.
-            string[] read = [.. rules
+            string[] Read(List<FormulaEngine.Rule> of) => [.. of
                 .SelectMany(rule => PrintGroupSelection.Dependencies(rule.Formula, own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => r.Name)
                 .Where(name => name[0] != '#').Distinct(StringComparer.OrdinalIgnoreCase)];
+            string[] read = Read(rules), readByLinks = Read(onlyLinks);
             var names = tables.ToDictionary(t => t, Names);
             // The print opens the subreport again for each pass, and often with the same answers.
             var checkedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, string Error)>>();
@@ -50,57 +56,59 @@ internal static class PrintOpeningErrors
             {
                 var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
                 var table = opened;
-                FormulaEngine.Rule[]? linkedFormulas = null;
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
                 if (!checkedBefore.TryGetValue((origin, values.GetRawText()), out var errors))
                 {
                     errors = [];
-                    // A column that a record or the whole data leaves out has no value, as in the report engine.
-                    var columns = read.Where(name => name[0] != '@').Select(name => (Name: name, Column: PrintData.FindColumn(opened, name)))
-                        .Where(c => c.Column?.DataType != typeof(byte[]))
-                        .Select(c => pass?.IsColumn(c.Name) == true || supplied.Any(s => Same(s, c.Name)) ? c : (c.Name, null)).ToArray();
-                    // The data can give the value of a formula for a record, also no value, and the print takes that one.
-                    string[] given = [.. read.Where(name => name[0] == '@' && opened.Columns.Contains(name) && supplied.Contains(name, StringComparer.OrdinalIgnoreCase))];
                     var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers);
-                    foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(i => linked(opened.Rows[i])),
-                        i => Inputs(opened.Rows[i], [.. columns, .. given.Where(name => Gives(origin.Rows[i], name)).Select(name => (name, opened.Columns[name]))], values)))
-                    {
-                        var results = FormulaEngine.EvaluateRows(batch.Select(r => r.Values).ToArray(), own.Formulas, rules, clock, given.Length > 0, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
-                            selections: own.Selections, inputs: own.Inputs);
-                        foreach (var ((index, _), result) in batch.Zip(results))
+                    var undecided = new Dictionary<int, (string Error, Dictionary<string, FormulaEngine.Answer> Result)>();
+                    foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(i => linked(opened.Rows[i])), Records(read)))
+                        foreach (var ((index, _), result) in batch.Zip(Evaluate(batch, rules)))
                         {
-                            if (conditions.FirstOrDefault(c => result[c.Id].NativeError) is { } failed && conditions.Except(OnFormula()).All(Fits))
+                            if (conditions.FirstOrDefault(c => Fails(result, c)) is { } failed && conditions.Except(onText).All(c => Fits(result, c)))
                             {
                                 string message = $"Record selection on row {index + 1}: {result[failed.Id].Error}";
-                                var links = OnFormula().Where(c => !result[c.Id].NativeError).ToArray();
-                                if (links.Length == 0) throw new ArgumentException(message);
-                                errors.Add((index, (links.All(Fits) ? PrintGroupSelection.LinkMark : "") + message));
+                                if (onText.All(c => Fails(result, c))) throw new ArgumentException(message);
+                                undecided.Add(index, (message, result));
                             }
-                            else if (formulas.FirstOrDefault(f => result[f.Id].NativeError) is { } formula) errors.Add((index, $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}"));
-
-                            bool Fits(FormulaEngine.Rule condition) => result[condition.Id] is { NativeError: true } or { Error: null, Value.ValueKind: JsonValueKind.True };
+                            else if (formulas.FirstOrDefault(f => Fails(result, f)) is { } formula) errors.Add((index, $"{formula.Id} on row {index + 1}: {result[formula.Id].Error}"));
                         }
-                    }
+                    if (onlyLinks.Count > 0)
+                        foreach (var batch in SubreportAnswers.Batches(undecided.Keys, Records(readByLinks)))
+                            foreach (var ((index, _), result) in batch.Zip(Evaluate(batch, onlyLinks)))
+                                foreach (var (id, answer) in result) undecided[index].Result[id] = answer;
+                    errors.AddRange(undecided.Select(u => (u.Key, (onText.All(c => Fits(u.Value.Result, c)) ? PrintGroupSelection.LinkMark : "") + u.Value.Error)));
                     if (checkedBefore.Values.Sum(e => e.Count) + errors.Count > 20_000) checkedBefore.Clear();
                     checkedBefore[(origin, values.GetRawText())] = errors;
+
+                    Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<(int Row, JsonElement Values)> records, List<FormulaEngine.Rule> of) => FormulaEngine.EvaluateRows(
+                        [.. records.Select(r => r.Values)], own.Formulas, of, clock, true, own.Parameters.Select(p => p.Name).ToArray(), own.Functions, selections: own.Selections, inputs: own.Inputs);
+
+                    // The values of a record for these names. A column that a record or the whole data leaves out has no value, as in the report engine.
+                    Func<int, JsonElement> Records(string[] of)
+                    {
+                        var columns = of.Where(name => name[0] != '@').Select(name => (Name: name, Column: PrintData.FindColumn(opened, name)))
+                            .Where(c => c.Column?.DataType != typeof(byte[]))
+                            .Select(c => pass?.IsColumn(c.Name) == true || supplied.Any(s => Same(s, c.Name)) ? c : (c.Name, null)).ToArray();
+                        // The data can give the value of a formula for a record, also no value, and the print takes that one.
+                        string[] given = [.. of.Where(name => name[0] == '@' && opened.Columns.Contains(name) && supplied.Contains(name, StringComparer.OrdinalIgnoreCase))];
+                        return i => Inputs(opened.Rows[i], [.. columns, .. given.Where(name => Gives(origin.Rows[i], name)).Select(name => (name, opened.Columns[name]))], values);
+                    }
                 }
                 foreach (var (index, error) in errors)
                 {
-                    if (table.Rows[index].HasErrors) continue;
+                    // A record that is left out would lose this message behind one from before the opening.
+                    if (table.Rows[index].HasErrors && !error.StartsWith(PrintGroupSelection.LinkMark, StringComparison.Ordinal)) continue;
                     if (ReferenceEquals(table, source)) table = source.Copy();
                     // Only a record that this opening selects reports it.
                     table.Rows[index].RowError = error;
                 }
                 return table;
-
-                // The report engine decides about a link on a formula, because the two engines can write its text in different ways.
-                FormulaEngine.Rule[] OnFormula() => linkedFormulas ??= [.. conditions.Where(c => PrintSubreportParameters.LinkFields(
-                    PrintParameters.FoldOptional(c.Formula.Text, prompts, name => answers.GetValueOrDefault(name) != null), prompts.Keys).Any(l => l.Field[0] == '@'))];
             });
 
-            // Only a record that leaves out a column has its own list of names.
-            bool Gives(DataRow row, string name) => originals == null || !originals.TryGetValue(row, out var record) ||
+            // Only a record that leaves out a column has its own list of names. Two places with rows of their own can have copies.
+            bool Gives(DataRow row, string name) => originals == null || !tables.Contains(row.Table) ? !row.IsNull(name) : !originals.TryGetValue(row, out var record) ||
                 record.EnumerateObject().Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
             // Crystal evaluates it for each record, so it must not need the printed order, a total or a page.
@@ -126,6 +134,8 @@ internal static class PrintOpeningErrors
             }
         }
 
+        static bool Fails(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => result.TryGetValue(rule.Id, out var answer) && answer.NativeError;
+        static bool Fits(Dictionary<string, FormulaEngine.Answer> result, FormulaEngine.Rule rule) => Fails(result, rule) || result[rule.Id] is { Error: null, Value.ValueKind: JsonValueKind.True };
         // One of the two can be without the name of its table.
         static bool Same(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase) || left.Contains('.') != right.Contains('.') && Short(left).Equals(Short(right), StringComparison.OrdinalIgnoreCase);
         static string Short(string name) => name[(name.LastIndexOf('.') + 1)..];

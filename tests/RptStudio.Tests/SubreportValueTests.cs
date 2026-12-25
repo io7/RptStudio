@@ -393,6 +393,11 @@ public sealed class SubreportValueTests
         // The next record has no value of its own.
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [rated, Row("Rome", 0)], own: new { Word = "Oslo", Limit = 10 }));
         Assert.Equal("Subreport Lines: @Part on row 2: Division by zero.", error.Message);
+        // Without the group nothing else calculates a formula for each record.
+        var footer = Child(("Rate", "Number", "{line.amount} + 0"), ("Part", "Number", "{?Limit} / {@Rate}"));
+        footer = Open(footer.InsertControl(new("", Section(footer, "Report footer"), "Text", "Caption", new(0, 0, 4000, 300), "Total {Sum of @Part}")));
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(footer, [rated, Row("Rome", 0)], own: new { Word = "Oslo", Limit = 10 }));
+        Assert.Equal("Subreport Lines: @Part on row 2: Division by zero.", error.Message);
         // The value of the record is for that formula only, and it can be no value.
         var selected = Select(child, "{?Limit} / {line.amount} > 0");
         error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(selected, [rated], own: new { Word = "Oslo", Limit = 10 }));
@@ -433,6 +438,22 @@ public sealed class SubreportValueTests
         var print = await PrintRows(plain, [Row("Oslo", 1), Row("Rome", 20), Row("Rome", 2)], linked: true);
         Assert.Equal("Alpha Oslo Beta Rome", Text(print));
         Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero. The print leaves this record out.", Assert.Single(print.Warnings));
+        // A total that fails for the same record hides nothing.
+        var total = Open(plain.SetScript(new("", "Part", "Crystal", "Number", "10 / ({line.amount} - 20)")));
+        total = Open(total.InsertControl(new("", Section(total, "Report footer"), "Text", "Caption", new(0, 0, 4000, 300), "Total {Sum of @Part}")));
+        print = await PrintRows(total, [Row("Oslo", 1), Row("Rome", 20), Row("Rome", 2)], linked: true);
+        Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero. The print leaves this record out.", Assert.Single(print.Warnings));
+        // Neither does a blank section.
+        var (file, data) = Stored(plain, [Row("Oslo", 1), Row("Rome", 20)], null, true, null, null, false);
+        var main = Band(ReportDocument.Open(file), "Details", "SuppressBlankSection", "True");
+        print = await PrintedReport.RenderAsync(main.SetObjectFormat(new(new("", main.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "First").FormatIndex!.Value), [new("SuppressBlankSubreport", "true")])), data);
+        Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero. The print leaves this record out.", Assert.Single(print.Warnings));
+        // The formula engine takes 4 MiB. It needs the link only for a record that fails.
+        var texts = Select(Open(Child(("Key", "String", "{line.word}")).SaveDesign(new())), "{@Key} = {?Word} And {?Limit} / {line.amount} > 0");
+        Assert.Equal("Alpha Rome Beta", Text(await PrintRows(texts, [Row("Rome", 5, "Oslo"), Row("Oslo", 5, new string('x', 4_300_000))], linked: true)));
+        // The link can be part of a longer condition.
+        var longer = Select(child, "({@Key} = {?Word} Or {?Word} = \"All\") And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
+        Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(longer, [Row("Oslo", 5)], linked: true)));
     }
 
     // Many long texts are more than one request to the formula engine takes.
@@ -513,7 +534,7 @@ public sealed class SubreportValueTests
         // A rule that asks for an answer has its value.
         var asks = Band(child, "Details", "SectionSuppress", "HasValue({?Due}) And {@Day} > {?Due}");
         Assert.Equal("Alpha Oslo Beta Oslo", Text(await PrintRows(asks, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
-        var other = Band(child, "Details", "SectionSuppress", "HasValue({?Limit}) And {@Day} > {?Due}");
+        var other = Band(child, "Details", "SectionSuppress", "// HasValue({?Due})\nHasValue({?Limit}) And {@Day} > {?Due}");
         Assert.Equal("Alpha Beta", Text(await PrintRows(other, [Row("Oslo", 10)], own: new { Word = "Oslo", Limit = 1 })));
         // The answer can be one of the record.
         var answered = Row("Oslo", 10);
