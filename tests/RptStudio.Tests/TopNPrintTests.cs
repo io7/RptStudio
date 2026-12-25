@@ -15,18 +15,18 @@ public sealed class TopNPrintTests
 
     private static readonly (string? Region, int Id, decimal Amount)[] Regions = [.. GroupOrderPrintTests.Records.Where(r => r.Region != null)];
 
-    private static JsonElement Rows(IEnumerable<(string? Region, int Id, decimal Amount)>? records = null) => GroupOrderPrintTests.Rows(records ?? Regions);
+    internal static JsonElement Rows(IEnumerable<(string? Region, int Id, decimal Amount)>? records = null) => GroupOrderPrintTests.Rows(records ?? Regions);
 
-    private static byte[] Table() => ReportDocument.CreateFromTable("ledger",
+    internal static byte[] Table() => ReportDocument.CreateFromTable("ledger",
         [new("id", TableColumnType.Integer), new("region", TableColumnType.Text), new("amount", TableColumnType.Decimal)]);
 
-    private static byte[] Script(byte[] report, string name, string text)
+    internal static byte[] Script(byte[] report, string name, string text)
     {
         var doc = ReportDocument.Open(report);
         return doc.SetScript(new("", name, "Crystal", "Auto", text) { Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == name)?.Ordinal });
     }
 
-    private static byte[] Select(byte[] report, string kind, string text)
+    internal static byte[] Select(byte[] report, string kind, string text)
     {
         var doc = ReportDocument.Open(report);
         var selection = doc.Layout.Scripts.Single(s => s.Kind == kind);
@@ -34,29 +34,29 @@ public sealed class TopNPrintTests
     }
 
     // Prints the name and the sum of each group, and the id of each record where the report has details.
-    private static byte[] Report(bool details, string field = "ledger.region", byte[]? table = null, string order = "Ascending")
+    internal static byte[] Report(bool details, string field = "ledger.region", byte[]? table = null, string order = "Ascending")
     {
         byte[] report = ReportDocument.Open(table ?? Table()).InsertGroup(new("", field, order, Amount));
         return details ? Place(report) : report;
     }
 
-    private static byte[] Place(byte[] report)
+    internal static byte[] Place(byte[] report)
     {
         var doc = ReportDocument.Open(report);
         return doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "Id", new(4000, 0, 1500, 240)) { Binding = "ledger.id" });
     }
 
-    private static byte[] Nested(string band, string formula)
+    internal static byte[] Nested(string band, string formula)
     {
         byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
         return Whole(report, band, formula);
     }
 
-    private static byte[] Whole(byte[] report, string section, string formula)
+    internal static byte[] Whole(byte[] report, string section, string formula, string name = "Whole")
     {
-        var doc = ReportDocument.Open(Script(report, "Whole", formula));
+        var doc = ReportDocument.Open(Script(report, name, formula));
         int index = doc.Layout.Sections.ToList().FindIndex(s => s.Name.Equals(section, StringComparison.OrdinalIgnoreCase));
-        return doc.InsertControl(new("", index, "Field", "Whole1", new(6000, 0, 3000, 240)) { Binding = "@Whole", BindingKind = "Formula" });
+        return doc.InsertControl(new("", index, "Field", name + "1", new(6000, 0, 3000, 240)) { Binding = "@" + name, BindingKind = "Formula" });
     }
 
     // A group on a formula, which RptStudio inserts only for some of the formulas that Crystal takes.
@@ -91,7 +91,7 @@ public sealed class TopNPrintTests
         static (int, int, byte[]) Replace(TslvRecord record, byte[] with) => (record.StreamOffset, record.StreamOffset + 8 + record.Data.Length, with);
     });
 
-    private static Task<string[]> Lines(byte[] report, JsonElement? rows = null, params string[] warnings) => GroupOrderPrintTests.Lines(report, rows ?? Rows(), warnings);
+    internal static Task<string[]> Lines(byte[] report, JsonElement? rows = null, params string[] warnings) => GroupOrderPrintTests.Lines(report, rows ?? Rows(), warnings);
 
     [Theory]
     [InlineData(2, false, "Center 70.00 North 70.00")]
@@ -119,29 +119,27 @@ public sealed class TopNPrintTests
         Assert.Equal(expected, (await Lines(Rank(report, 2)))[^5..]);
     }
 
-    private const string OuterTotal = "The totals of Group 1 ({ledger.region}) count only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
-
-    // The total stands in a formula, and the outer group shows none of its own. North has records of 20 and 50.
+    // The total stands in a formula, and the outer group shows none of its own. North has records of 20 and 50, and the first is left out.
     [Theory]
-    [InlineData("Details", "Sum({ledger.amount}, {ledger.region})", "70.00", "50.00", true)]
-    [InlineData("Group footer 1", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "31.82", "22.73", true)]
-    [InlineData("Page footer", "If Sum({ledger.amount}, {ledger.region}) > 0 Then 'some' Else 'none'", "some", "some", true)]
-    [InlineData("Group header 0", "{@Twice} + 1", "141.00", "101.00", true)]
-    [InlineData("Group header 1", "{@tWICE} + 1", "141.00", "101.00", true)]
-    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "220", "200", true)]
-    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum((({ledger.amount})), {ledger.region} // by region\n); ToText(bal, 0)", "220", "200", true)]
-    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200", false)]
-    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; // Average({ledger.amount}, {ledger.region})\nbal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200", false)]
-    [InlineData("Details", "If {ledger.amount} > 0 Then 'x := Sum({ledger.amount}, {ledger.region})' Else ''", "{ledger.region})", "{ledger.region})", false)]
-    [InlineData("Details", "If {ledger.amount} > 0 Then 'Fields!Twice.Value' Else ''", "Fields!Twice.Value", "Fields!Twice.Value", false)]
-    [InlineData("Details", "Sum({ledger.amount})", "220.00", "220.00", false)]
-    [InlineData("Details", "Sum({ledger.amount}, {ledger.id}) * 3", "60.00", "150.00", false)]
-    public async Task ATotalInAFormulaAroundATopNSaysWhatItCounts(string section, string formula, string all, string ranked, bool warns)
+    [InlineData("Details", "Sum({ledger.amount}, {ledger.region})", "70.00", "70.00")]
+    [InlineData("Group footer 1", "Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100", "31.82", "31.82")]
+    [InlineData("Page footer", "If Sum({ledger.amount}, {ledger.region}) > 0 Then 'some' Else 'none'", "some", "some")]
+    [InlineData("Group header 0", "{@Twice} + 1", "141.00", "141.00")]
+    [InlineData("Group header 1", "{@tWICE} + 1", "141.00", "141.00")]
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "220", "220")]
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum((({ledger.amount})), {ledger.region} // by region\n); ToText(bal, 0)", "220", "220")]
+    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200")]
+    [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; // Average({ledger.amount}, {ledger.region})\nbal := bal + {ledger.amount}; ToText(bal, 0)", "220", "200")]
+    [InlineData("Details", "If {ledger.amount} > 0 Then 'x := Sum({ledger.amount}, {ledger.region})' Else ''", "{ledger.region})", "{ledger.region})")]
+    [InlineData("Details", "If {ledger.amount} > 0 Then 'Fields!Twice.Value' Else ''", "Fields!Twice.Value", "Fields!Twice.Value")]
+    [InlineData("Details", "Sum({ledger.amount})", "220.00", "220.00")]
+    [InlineData("Details", "Sum({ledger.amount}, {ledger.id}) * 3", "60.00", "150.00")]
+    public async Task ATotalInAFormulaAroundATopNCountsTheOtherGroups(string section, string formula, string all, string ranked)
     {
         byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
         report = Whole(Script(report, "Twice", "Sum({ledger.amount}, {ledger.region}) * 2"), section, formula);
         Assert.Contains(all, string.Join(' ', await Lines(report)).Split(' '));
-        Assert.Contains(ranked, string.Join(' ', await Lines(Rank(report, 1, level: 1), null, warns ? [OuterTotal] : [])).Split(' '));
+        Assert.Contains(ranked, string.Join(' ', await Lines(Rank(report, 1, level: 1))).Split(' '));
     }
 
     // The subreport leaves the records out before it counts, so the total of the whole report needs its scope in a formula too.
@@ -161,58 +159,25 @@ public sealed class TopNPrintTests
 
     // A specified order gives the group a column of its own.
     [Fact]
-    public async Task ABalanceOfNamedGroupsAroundATopNSaysWhatItCounts()
+    public async Task ABalanceOfNamedGroupsAroundATopNCountsTheOtherGroups()
     {
         byte[] report = Nested("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)");
         report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Up", "Equal", "North")));
         Assert.Contains("220", await Lines(report));
-        Assert.Contains("200", await Lines(Rank(report, 1, level: 1), null, OuterTotal));
+        Assert.Contains("220", await Lines(Rank(report, 1, level: 1)));
     }
 
     // Basic splits a line after an underscore, and a comment ends with its line, also where only a carriage return ends it.
     [Theory]
     [InlineData("Basic", "WhilePrintingRecords\nGlobal bal As Number\nbal = bal + Sum({ledger.amount}, _\n    {ledger.region})\nformula = ToText(bal, 0)")]
     [InlineData("Crystal", "WhilePrintingRecords; // The balance\rGlobal NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)")]
-    public async Task ABalanceOnSeveralLinesAroundATopNSaysWhatItCounts(string syntax, string formula)
+    public async Task ABalanceOnSeveralLinesAroundATopNCountsTheOtherGroups(string syntax, string formula)
     {
         byte[] report = Nested("Group footer 0", "'x'");
         var doc = ReportDocument.Open(report);
         report = doc.SetScript(new("", "Whole", syntax, "Auto", formula) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Whole").Ordinal });
         Assert.Contains("220", await Lines(report));
-        Assert.Contains("200", await Lines(Rank(report, 1, level: 1), null, OuterTotal));
-    }
-
-    // A total that no group of the print shows: in a hidden section, or around a group that the outer top N leaves out.
-    [Fact]
-    public async Task ATotalThatDoesNotPrintGivesNoWarning()
-    {
-        byte[] report = Nested("Details", "Sum({ledger.amount}, {ledger.region}) * 2");
-        await Lines(Rank(report, 1, level: 1), null, OuterTotal);
-        var doc = ReportDocument.Open(report);
-        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
-        await Lines(Rank(doc.SetObjectFormat(new(new("", Section: details), [new("SectionSuppress", "true")])), 1, level: 1));
-
-        // Only North has two groups inside, and East, with one, comes first.
-        var rows = GroupOrderPrintTests.Rows([("East", 1, 100), ("North", 2, 20), ("North", 3, 10)]);
-        report = Rank(ReportDocument.Open(report).InsertGroupSummary(new(":g0", Amount, "Sum")), 1, level: 1);
-        await Lines(report, rows, OuterTotal);
-        await Lines(Rank(report, 1), rows);
-    }
-
-    // The converted report leaves the records out before it counts for the group around them.
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TheTotalOfAGroupAroundATopNSaysWhatItCounts(bool details)
-    {
-        const string Problem = OuterTotal;
-        byte[] report = ReportDocument.Open(Report(details)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        await Lines(Rank(report, 1, level: 1), null, Problem);
-        // No group is left out, or no total is around them.
-        await Lines(Rank(report, 2, level: 1));
-        await Lines(Rank(report, 1));
-        report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        await Lines(Rank(report, 1, level: 1));
+        Assert.Contains("220", await Lines(Rank(report, 1, level: 1)));
     }
 
     [Theory]
@@ -228,7 +193,7 @@ public sealed class TopNPrintTests
     }
 
     // The report links the field of each of its records to the parameter of the subreport.
-    private static byte[] Linked(byte[] child)
+    internal static byte[] Linked(byte[] child)
     {
         var parent = ReportDocument.Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Integer)]));
         int details = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
@@ -245,7 +210,7 @@ public sealed class TopNPrintTests
         return doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value) { FormatDialog = true }, [new("SuppressBlankSubreport", "true")]));
     }
 
-    private static JsonElement LinkedRows(int[] ids, IEnumerable<(string? Region, int Id, decimal Amount)>? records = null) => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+    internal static JsonElement LinkedRows(int[] ids, IEnumerable<(string? Region, int Id, decimal Amount)>? records = null) => JsonSerializer.SerializeToElement(new Dictionary<string, object?>
     {
         ["rows"] = ids.Select(id => new Dictionary<string, object?> { ["ledger.id"] = id }), ["parameters"] = new { },
         ["subreports"] = new Dictionary<string, object?> { ["Sub.rpt"] = Rows(records).GetProperty("rows") }
@@ -255,11 +220,10 @@ public sealed class TopNPrintTests
     [Fact]
     public async Task ASubreportThatDoesNotPrintGivesNoWarning()
     {
-        byte[] child = ReportDocument.Open(Nested("Group header 0", "Sum({ledger.amount}, {ledger.region}) * 2")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
-        byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, level: 1)));
-        // North has 20 and 50.
-        await Lines(report, LinkedRows([100, 45]), OuterTotal);
-        await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 45]));
+        byte[] child = ReportDocument.Open(Report(false)).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, caption: "Sum of elsewhere")));
+        await Lines(report, LinkedRows([100, 5]), "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
+        await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 5]));
     }
 
     // The child of the record that the report leaves out has a record of 0.
@@ -346,14 +310,6 @@ public sealed class TopNPrintTests
     }
 
     [Fact]
-    public async Task TheOtherGroupsAsOneGroupIsNotPossibleYetAndSaysSo()
-    {
-        Assert.Equal(["Center", "70.00", "North", "70.00", "East", "40.00", "West", "30.00", "South", "10.00"], await Lines(Rank(Report(false), 2, others: "The rest"), null,
-            "Group 1 ({ledger.region}) prints each group after the top 2 by itself: RptStudio cannot gather them as \"The rest\"."));
-        Assert.Equal(10, (await Lines(Rank(Report(false), 5, others: "The rest"))).Length);
-    }
-
-    [Fact]
     public async Task TheOriginalOrderBesideATopNSaysThatItPrintsAscending()
     {
         byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
@@ -367,8 +323,7 @@ public sealed class TopNPrintTests
     {
         byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
         var rows = Rows([("North", 1, 10m), ("North", 2, 20m), ("South", 3, 25m), ("South", 4, 15m), ("South", 4, 11m), ("West", 5, 1m)]);
-        string[] best = await Lines(Rank(Rank(report, 2), 1, level: 1), rows,
-            "The totals of Group 1 ({ledger.region}) count only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.");
+        string[] best = await Lines(Rank(Rank(report, 2), 1, level: 1), rows);
         Assert.Equal(["South", "4", "26.00"], best[..3]);
         Assert.Contains("North", best);
         Assert.DoesNotContain("West", best);
@@ -579,37 +534,6 @@ public sealed class TopNPrintTests
     public async Task AnNthLargestWithoutAnNIsTheLargest() =>
         Assert.Equal("b", (await Lines(Rank(Report(false), 1, function: "NthLargest", operation: 15), Rows([("a", 1, 5m), ("a", 2, 6m), ("b", 3, 7m)])))[0]);
 
-    // The print engine gives a cross-tab or chart in a row of the report the records of that row that print.
-    [Theory]
-    [InlineData("Report footer", "ledger.id", "The cross-tab beside a field in the report header or footer counts")]
-    [InlineData("Report footer", "ledger.region", "The chart beside a field in the report header or footer counts")]
-    // A chart on the ranked group shows the groups that print, as in Crystal.
-    [InlineData("Report footer", "ledger.id", null)]
-    public async Task ACrossTabOrChartSaysWhatItCounts(string section, string category, string? warning)
-    {
-        byte[] report = ReportDocument.Open(Report(false)).InsertGroupSummary(new(":g0", Amount, "Sum", WholeReport: true));
-        report = ReportDocument.Open(report).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        var doc = ReportDocument.Open(report);
-        int band = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
-        report = warning?.Contains("cross-tab") == true ? doc.InsertCrossTab(new("", band, "Grid", 0, 400, ["ledger.region"], [category], Amount))
-            : doc.InsertControl(new("", band, "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", category, [new(Amount)]) });
-        await Lines(report);
-        // North has two records.
-        string rest = " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
-        await Lines(Rank(report, 1, level: 1), null, ["The totals of Group 1 ({ledger.region}) count" + rest, .. warning == null ? Array.Empty<string>() : [warning + rest]]);
-    }
-
-    // The chart on the first group has the filter of that group, and the records that the second leaves.
-    [Fact]
-    public async Task AChartOnOneRankedGroupSaysThatAnotherLeavesRecordsOut()
-    {
-        byte[] report = ReportDocument.Open(ReportDocument.Open(Report(false)).InsertGroupSummary(new(":g0", Amount, "Sum", WholeReport: true))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        var doc = ReportDocument.Open(report);
-        report = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Chart", "Bars", new(0, 400, 7200, 4320)) { Chart = new("Bar", "ledger.region", [new(Amount)]) });
-        const string Rest = " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.";
-        await Lines(Rank(Rank(report, 2), 1, level: 1), null, "The totals of Group 1 ({ledger.region}) count" + Rest, "The chart beside a field in the report header or footer counts" + Rest);
-    }
-
     // The header with the chart fills the box, so the groups themselves do not print. The chart still shows only the ranked ones.
     [Theory]
     [InlineData("Sum", (byte)0, Amount)]
@@ -716,31 +640,6 @@ public sealed class TopNPrintTests
         string text = string.Join(' ', await Lines(Linked(child), JsonSerializer.SerializeToElement(rows)));
         Assert.Contains("South 10.00", text);
         Assert.DoesNotContain("Center", text);
-    }
-
-    // RptStudio inserts neither in a group, so the test moves them there.
-    [Theory]
-    [InlineData(true, "The cross-tab in Group 1 ({ledger.region}) counts")]
-    [InlineData(false, "The chart in Group 1 ({ledger.region}) counts")]
-    public async Task ACrossTabOrChartInAGroupAroundATopNSaysWhatItCounts(bool grid, string warning)
-    {
-        byte[] report = ReportDocument.Open(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending"))).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        var doc = ReportDocument.Open(report);
-        int band = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
-        report = grid ? doc.InsertCrossTab(new("", band, "Grid", 0, 0, ["ledger.region"], ["ledger.id"], Amount))
-            : doc.InsertControl(new("", band, "Chart", "Bars", new(0, 0, 7200, 4320)) { Chart = new("Bar", "ledger.region", [new(Amount)]) });
-        report = Rank(report, 1, level: 1);
-        var parsed = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(report)).Report!;
-        var from = parsed.Sections.Single(s => s.Type == Majorsilence.Crystal.Model.SectionType.ReportFooter);
-        var to = parsed.Sections.Single(s => s.Type == Majorsilence.Crystal.Model.SectionType.GroupHeader && s.GroupLevel == 0);
-        to.Objects.AddRange(from.Objects);
-        from.Objects.Clear();
-        to.HeightTwips = from.HeightTwips;
-        var layout = ReportDocument.Open(report).Layout;
-        var moved = layout.Sections[band].Objects;
-        layout = layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = s.FileIndex == parsed.Sections.IndexOf(to) ? moved : s.FileIndex == parsed.Sections.IndexOf(from) ? [] : s.Objects })] };
-        var (_, warnings) = await RunningTotalPageFooterTests.RenderPipelineAsync(parsed, layout, System.Text.Json.Nodes.JsonNode.Parse(Rows().GetRawText())!.AsObject());
-        Assert.Contains(warning + " only the top 1 of Group 2 ({ledger.id}): RptStudio cannot add the groups that are left out.", warnings);
     }
 
     [Theory]

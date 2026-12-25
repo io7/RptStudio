@@ -178,13 +178,13 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             var record = c is { Record: >= 0 } && group.TopN == null && !unidentifiedSort && !ambiguousColumn &&
                 (companion.Length == 0 || companion is [{ Ordinary: true }] && repetitions[field] == 1) ? OrderRecord(part, c, group.Level) : null;
             if (record != null) part.GroupOrderRecords.Add(id, (c!.Record, record, companion.FirstOrDefault()?.Offset));
-            var details = group.TopN != null ? null : formula ? OrderFormula(part, c) : c?.Named;
+            var details = !formula ? c?.Named : group.TopN != null ? null : OrderFormula(part, c);
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
                 CanAddSummary = canPlace, Level = group.Level, SharesLabel = labels[group.Level].Shared,
                 PrintedInterval = interval == null && group.Condition != GroupCondition.EachValue ? group.Condition.ToString() : null,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null,
-                Ranking = c is { Rank: { Count: > 0 } rank } ? GroupRanking.Read(rank.Count, rank.Discard, rank.OthersName, group.Level, summarySorts, summaries) : null,
+                Ranking = c is { Rank: { Count: >= 0 } rank } ? GroupRanking.Read(rank.Count, rank.Discard, rank.OthersName, group.Level, summarySorts, summaries) : null,
                 OrderDetails = details, CanSetOrder = record != null, NamedGroupOperators = record == null ? null : Kind(part, record.Field) switch
                 {
                     null => null,

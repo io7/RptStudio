@@ -61,7 +61,7 @@ internal static class PrintBlankSections
                 }
                 if (rows is not { Rows.Count: > 0 } || !knownParameters || PrintData.TableAliases(parent).Length == 0) continue;
                 if (candidates.Any(s => string.IsNullOrWhiteSpace(s.Report!.RecordSelectionFormula) &&
-                    string.IsNullOrWhiteSpace(s.Report.GroupSelectionFormula) && !s.Report.Groups.Any(g => g.TopN != null))) continue;
+                    string.IsNullOrWhiteSpace(s.Report.GroupSelectionFormula) && !s.Report.Groups.Any(PrintTopN.Chooses))) continue;
 
                 string column = "RptStudioBlankSection" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 while (rows.Columns.Contains(column) || parent.Fields.Any(f => f.Name.Equals(column, StringComparison.OrdinalIgnoreCase)))

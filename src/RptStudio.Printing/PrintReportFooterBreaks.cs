@@ -11,6 +11,9 @@ namespace RptStudio.Printing;
 
 internal sealed class PrintReportFooterBreaks : IDisposable
 {
+    /// <summary>The start of the field that is true on the last record that prints. The number of those records follows.</summary>
+    internal const string IsLastRecord = "=RowNumber(Nothing) = ";
+
     private readonly Dictionary<ReportDefinition, Dictionary<string, Section>> bands = [];
     private readonly Dictionary<Section, string> blankVisibility = [];
     private readonly HashSet<ReportDefinition> splittingReports = [];
@@ -245,7 +248,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             records = $"Sum(IIf({string.Join(" AndAlso ", filters.Select(f => $"({f.Element(ns + "FilterExpression")!.Value.TrimStart('=')}) <= {f.Descendants(ns + "FilterValue").First().Value.TrimStart('=')}"))}, 1, 0), \"{source}\")";
         string last = name();
         fields.Add(new XElement(ns + "Field", new XAttribute("Name", last),
-            new XElement(ns + "Value", $"=RowNumber(Nothing) = {records}")));
+            new XElement(ns + "Value", IsLastRecord + records)));
         rule.Add(new XElement(ns + "PageBreakAtEnd", true), new XElement(ns + "PageBreakCondition", $"=Fields!{last}.Value"));
         return source;
     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -19,7 +20,8 @@ internal sealed class RunningTotalAccumulator
     private readonly List<object> sorted = [];
     private readonly Dictionary<object, int> frequency;
     private int count;
-    private double sum, mean, m2, meanY, sumY, comoment, m2Y, weighted;
+    private ExactSum sum = new(), sumY = new();
+    private double mean, m2, meanY, comoment, m2Y, weighted;
     private object? extreme;
     private bool changed = true;
     private object? last;
@@ -36,7 +38,8 @@ internal sealed class RunningTotalAccumulator
         sorted.Clear();
         frequency.Clear();
         count = 0;
-        sum = mean = m2 = meanY = sumY = comoment = m2Y = weighted = 0;
+        (sum, sumY) = (new(), new());
+        mean = m2 = meanY = comoment = m2Y = weighted = 0;
         extreme = null;
         changed = true;
     }
@@ -70,7 +73,7 @@ internal sealed class RunningTotalAccumulator
                 return;
         }
         double value = (double)x;
-        sum += value;
+        sum.Add(value);
         // Welford's update keeps the variances exact enough for two printed decimals.
         double delta = value - mean;
         mean += delta / count;
@@ -81,7 +84,7 @@ internal sealed class RunningTotalAccumulator
             meanY += deltaY / count;
             comoment += delta * (second - meanY);
             m2Y += deltaY * (second - meanY);
-            sumY += second;
+            sumY.Add(second);
             weighted += value * second;
         }
     }
@@ -102,8 +105,8 @@ internal sealed class RunningTotalAccumulator
         int n = parameter;
         return operation switch
         {
-            0 => sum,
-            1 => sum / count,
+            0 => sum.Total,
+            1 => sum.Average(count),
             2 => count > 1 ? m2 / (count - 1) : 0d,
             3 => count > 1 ? Math.Sqrt(m2 / (count - 1)) : 0d,
             4 or 5 => extreme,
@@ -111,7 +114,7 @@ internal sealed class RunningTotalAccumulator
             8 => Math.Sqrt(m2 / count),
             10 => m2 * m2Y is > 0 and var product ? comoment / Math.Sqrt(product) : 1d,
             11 => comoment / count,
-            12 => sumY == 0 ? null : weighted / sumY,
+            12 => sumY.Total == 0 ? null : weighted / sumY.Total,
             13 => Percentile(sorted, 50),
             14 => Percentile(sorted, n),
             // N 0 is the first.

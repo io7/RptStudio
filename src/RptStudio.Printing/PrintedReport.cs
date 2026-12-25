@@ -105,7 +105,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintParameters.SettleTimes(parsed.Report, layout, overrides);
         foreach (var sub in PrintData.Descendants(parsed.Report).Select(placement => placement.Report).Distinct())
             if (sub?.RecordSelectionFormula is { } selection) sub.RecordSelectionFormula = PrintTimeFunctions.WithClock(selection, printClock);
-        var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock);
+        IReadOnlyList<string> orderWarnings = [.. PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock), .. PrintTopN.KeepOriginalOrder(parsed.Report, layout, overrides)];
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
         // A formula that was calculated while the records were read is a column by now.

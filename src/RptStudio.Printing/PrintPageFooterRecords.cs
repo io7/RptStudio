@@ -545,7 +545,8 @@ internal sealed partial class PrintPageFooterRecords
     [GeneratedRegex(@"\bRowNumber\s*\(\s*Nothing\s*\)", RegexOptions.IgnoreCase)]
     private static partial Regex RecordNumber();
 
-    [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|StDev|StDevP|Var|VarP|RunningValue|Previous)\s*\(", RegexOptions.IgnoreCase)]
+    // A total of PrintAllRecords is the first value of its column.
+    [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|StDev|StDevP|Var|VarP|RunningValue|Previous|First(?=\(Fields!RptStudioTotal\d))\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex Total();
 
     [GeneratedRegex(@"(?:^|,)\s*""([^""]*)""\s*$")]
