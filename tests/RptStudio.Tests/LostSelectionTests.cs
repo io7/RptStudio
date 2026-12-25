@@ -327,11 +327,13 @@ public sealed class LostSelectionTests
     }
 
     // An optional parameter without a value is an answer too.
-    [Fact]
-    public async Task TheReadPassAppliesASelectionWithAnOptionalParameter()
+    [Theory]
+    [InlineData("HasValue({?Least}) Or Sgn({sales.amount} - 100) = 1")]
+    [InlineData("HasValue({?Least}) Or {sales.amount} > 100")]
+    public async Task TheReadPassAppliesASelectionWithAnOptionalParameter(string selection)
     {
         var doc = Parameter(Plain.Value, new() { Name = "Least", Type = "Number", Optional = true });
-        doc = Script(Select(doc, "HasValue({?Least}) Or Sgn({sales.amount} - 100) = 1"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Script(Select(doc, selection), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
         Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
     }
@@ -339,6 +341,7 @@ public sealed class LostSelectionTests
     // The print of a subreport leaves out what HasValue turns off, also when the main report has a parameter with that name.
     [Theory]
     [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} > 20")]
+    [InlineData("If HasValue({?Least}) Then {sales.amount} > {?Least} Else {sales.amount} > 20")]
     [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} % 100 > 20 Or {sales.amount} = 200")]
     public async Task TheReadPassAppliesTheSamePartAsASubreport(string selection)
     {
