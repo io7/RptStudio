@@ -1,0 +1,206 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+// The lines, the fill and the shadow of a subreport when a formula gives them. The invented parent has the records
+// R1 to R4 with the amounts 1 to 4, and its subreport prints two lines for each. No print of such a formula
+// by Crystal Reports is on file (unmeasured); a formula's result prints like the same fixed setting.
+public sealed partial class ObjectLookPrintTests
+{
+    // The subreport's place in its section, in twips, and its sides on the page in points.
+    private static readonly ObjectBounds FrameBounds = new(4000, 60, 3000, 300);
+    private const double FrameLeft = Margin + 200, FrameRight = FrameLeft + 150;
+    private static PropertyEdit Formula(string property, string text) => new(property, Formula: text, Syntax: "Crystal");
+    private static PropertyEdit[] Lines4(string line) => [new("TopLine", line), new("BottomLine", line), new("LeftLine", line), new("RightLine", line)];
+
+    private static readonly Lazy<byte[]> FramedChild = new(() =>
+        CrewReport.Place(CrewReport.Open(ReportDocument.CreateFromTable("items", [new("name", TableColumnType.Text)])), "Details", "Item", "items.name", null, 0).SaveDesign(new()));
+    private static readonly Lazy<ReportDocument> FramedParent = new(() => CrewReport.Place(CrewReport.Open(ReportDocument.CreateFromTable("sales",
+        [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)])), "Details", "City", "sales.city", null, 0));
+
+    private static ReportDocument InsertChild(ReportDocument doc, string section, string name, ObjectBounds bounds) =>
+        CrewReport.Open(doc.InsertControl(new("", CrewReport.Section(doc, section), "Subreport", name, bounds) { Report = FramedChild.Value, ReportName = name }));
+
+    private static ReportDocument Format(ReportDocument doc, string name, params PropertyEdit[] edits) => edits.Length == 0 ? doc :
+        CrewReport.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value), edits)));
+
+    private static ReportDocument Framed(string section, params PropertyEdit[] edits) => Format(InsertChild(FramedParent.Value, section, "Inner", FrameBounds), "Inner", edits);
+
+    private static async Task<(byte[] Pdf, IReadOnlyList<string> Warnings)> PrintFramed(ReportDocument doc, int records = 4, int items = 2)
+    {
+        static Dictionary<string, object?>[] Items(int count) => [.. Enumerable.Range(1, count).Select(i => new Dictionary<string, object?> { ["items.name"] = "item" + i })];
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = Enumerable.Range(1, records).Select(i => new Dictionary<string, object?> { ["sales.city"] = "R" + i, ["sales.amount"] = i }),
+            subreports = doc.Layout.Subreports.ToDictionary(s => s.Name, _ => Items(items))
+        });
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
+        return (print.Pdf, print.Warnings);
+    }
+
+    // The lines and fills beside one record: the frame starts 3 points below the top of its section.
+    private static Ink[] FrameOf(byte[] pdf, string record)
+    {
+        var label = Assert.Single(Lines(pdf), l => l.Text == record);
+        double top = label.Y - Baseline + 3;
+        var next = Lines(pdf).Where(l => l.Page == label.Page && l.Text.StartsWith('R') && l.Y > label.Y).Select(l => l.Y - Baseline).DefaultIfEmpty(792).Min();
+        return Inks(pdf).Where(i => i.Page == label.Page && i.Left >= FrameLeft - 5 && i.Right <= FrameRight + 8 && i.Top >= top - 2 && i.Top < next).ToArray();
+    }
+
+    [Theory]
+    [InlineData("{sales.amount} > 2")]
+    [InlineData("RecordNumber > 2")]
+    [InlineData("WhilePrintingRecords; NumberVar n; n := n + 1; n > 2")]
+    public async Task EachOccurrenceOfASubreportHasTheFrameOfItsFormulas(string condition)
+    {
+        // A variable counts the evaluations, so it stands in one formula alone.
+        bool counts = condition.Contains(":=", StringComparison.Ordinal);
+        string If(string yes, string no) => condition.Contains(';') ? condition[..(condition.LastIndexOf(';') + 1)] + $" If {condition[(condition.LastIndexOf(';') + 1)..]} Then {yes} Else {no}" : $"If {condition} Then {yes} Else {no}";
+        PropertyEdit[] rules = counts ? [Formula("BackColor", If("crYellow", "crSilver"))] :
+            [Formula("TopLine", If("crDashedLine", "crNoLine")), Formula("BottomLine", If("crNoLine", "crSingleLine")), Formula("BorderColor", If("crRed", "crBlue")),
+             Formula("BackColor", If("crYellow", "crSilver")), Formula("DropShadow", condition)];
+        var (pdf, warnings) = await PrintFramed(Framed("Details", [new("LeftLine", "1"), .. rules]));
+        Assert.Empty(warnings);
+        for (int i = 1; i <= 4; i++)
+        {
+            var frame = FrameOf(pdf, "R" + i);
+            var fill = Assert.Single(frame, f => f.Fill is "FFFF00" or "C0C0C0");
+            Assert.Equal(i > 2 ? "FFFF00" : "C0C0C0", fill.Fill);
+            Assert.InRange(fill.Left, FrameLeft - 0.1, FrameLeft + 0.1);
+            Assert.InRange(fill.Right, FrameRight - 0.1, FrameRight + 0.1);
+            // It is as high as the two lines that the subreport prints, and not as high as its box in the design.
+            Assert.True(fill.Bottom - fill.Top > 100);
+            string color = counts ? "000000" : i > 2 ? "FF0000" : "0000FF";
+            var strokes = frame.Where(f => f.Stroke != null).ToArray();
+            Assert.All(strokes, s => Assert.Equal(color, s.Stroke));
+            Assert.Single(strokes, s => s.Right - s.Left < 0.1 && Math.Abs(s.Left - FrameLeft) < 0.1);
+            if (counts) { Assert.Single(strokes); continue; }
+            var level = Assert.Single(strokes, s => s.Bottom - s.Top < 0.1);
+            Assert.InRange(level.Top - (i > 2 ? fill.Top : fill.Bottom), -0.1, 0.1);
+            Assert.Equal(i > 2 ? 2 : 0, frame.Count(f => f.Fill == "000000"));
+        }
+    }
+
+    public static TheoryData<string, string> FramedPlaces
+    {
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (string section in new[] { "Report header", "Page header", "Details", "Report footer", "Page footer" })
+                foreach (string shape in new[] { "two lines", "45 lines", "on demand" }) data.Add(section, shape);
+            return data;
+        }
+    }
+
+    // Fixed lines, colors, fills and shadows are the measure: at every place, and where the subreport runs over a page.
+    [Theory]
+    [MemberData(nameof(FramedPlaces))]
+    public async Task AFormulaFramesASubreportLikeTheFixedSetting(string section, string shape)
+    {
+        PropertyEdit[] Always(PropertyEdit[] settings, string on) => [.. settings.Select(s => Formula(s.Key, on + s.Key switch
+        {
+            "BorderColor" => "crRed", "BackColor" => "crYellow", "DropShadow" => "True", _ => "crSingleLine"
+        }))];
+        async Task<string> Print(PropertyEdit[] edits)
+        {
+            var doc = Framed(section, edits);
+            if (shape == "on demand") doc = Format(doc, "Inner", new PropertyEdit("OnDemand", "true"));
+            // The converter writes the two sides of a fixed shadow in the other order.
+            return string.Join('\n', Drawn((await PrintFramed(doc, 2, shape == "45 lines" ? 45 : 2)).Pdf).Split('\n').Order(StringComparer.Ordinal));
+        }
+        string plain = await Print([]);
+        foreach (var settings in new PropertyEdit[][] { Lines4("1"), [new("TopLine", "1"), new("BottomLine", "1"), new("BorderColor", "#FF0000")], [new("BackColor", "#FFFF00")], [new("DropShadow", "true")] })
+        {
+            string expected = await Print(settings);
+            Assert.NotEqual(plain, expected);
+            Assert.Equal(expected, await Print(Always(settings, "")));
+            // With print state the formula runs while the pages print. A new page then keeps the place of a plain subreport.
+            if (settings[0].Key is "BackColor" or "DropShadow") Assert.Equal(expected, await Print(Always(settings, "WhilePrintingRecords; ")));
+        }
+    }
+
+    // The converter draws a shadow at the size of the design. A subreport grows with its lines, on each page that it reaches.
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    [InlineData(false, 45)]
+    [InlineData(true, 45)]
+    public async Task TheShadowOfASubreportFollowsItsFrame(bool formula, int items)
+    {
+        var (pdf, _) = await PrintFramed(Framed("Details", new("BackColor", "#FFFF00"), formula ? Formula("DropShadow", "{sales.amount} = 1") : new("DropShadow", "true")), 1, items);
+        var fills = Inks(pdf).Where(i => i.Fill == "FFFF00").ToArray();
+        Assert.Equal(items == 2 ? 1 : 2, fills.Length);
+        foreach (var fill in fills)
+        {
+            var shadow = Inks(pdf).Where(i => i.Page == fill.Page && i.Fill == "000000").ToArray();
+            Assert.Equal(2, shadow.Length);
+            // 3.1 points wide, 1.5 points outside the subreport, below it and to its right.
+            var below = Assert.Single(shadow, s => s.Right - s.Left > 10);
+            var beside = Assert.Single(shadow, s => s.Right - s.Left < 10);
+            Assert.InRange(below.Top - fill.Bottom, 1.4, 1.6);
+            Assert.InRange(below.Bottom - below.Top, 3, 3.2);
+            Assert.InRange(beside.Left - fill.Right, 1.4, 1.6);
+            Assert.InRange(beside.Bottom - fill.Bottom, 4.5, 4.7);
+        }
+    }
+
+    // A plain subreport that must stay together starts on a new page. One with a shadow has its own frame, which stays with its record.
+    [Fact]
+    public async Task AShadowDoesNotMoveASubreportToTheNextPage()
+    {
+        async Task<string[]> Texts(params PropertyEdit[] edits) => Lines((await PrintFramed(Framed("Details", edits), 2, 45)).Pdf).Select(l => $"{l.Page} {l.Text} {l.Y:0.0}").ToArray();
+        var filled = await Texts(new PropertyEdit("BackColor", "#FFFF00"));
+        Assert.Contains(filled, l => l.StartsWith("1 item1 ", StringComparison.Ordinal));
+        Assert.Equal(filled, await Texts(new PropertyEdit("DropShadow", "true")));
+    }
+
+    [Fact]
+    public async Task EachOfTwoSubreportsHasItsOwnFrame()
+    {
+        var doc = Format(InsertChild(Framed("Details", Formula("BackColor", "If {sales.amount} > 1 Then crRed Else crGreen")), "Details", "Second", new(8000, 60, 2500, 300)),
+            "Second", Formula("BackColor", "If RecordNumber > 3 Then crBlue Else crYellow"));
+        var (pdf, warnings) = await PrintFramed(doc);
+        Assert.Empty(warnings);
+        var fills = Inks(pdf).Where(i => i.Fill != null).OrderBy(i => i.Page).ThenBy(i => i.Top).ThenBy(i => i.Left).Select(i => i.Fill).ToArray();
+        Assert.Equal(["008000", "FFFF00", "FF0000", "FFFF00", "FF0000", "FFFF00", "FF0000", "0000FF"], fills);
+    }
+
+    // No color leaves the color of the section behind the subreport visible.
+    [Theory]
+    [InlineData("If {sales.amount} > 2 Then crYellow Else crNoColor")]
+    [InlineData("If RecordNumber > 2 Then crYellow Else crNoColor")]
+    public async Task AFillWithoutAColorPaintsNothing(string rule)
+    {
+        var (pdf, warnings) = await PrintFramed(Framed("Details", Formula("BackColor", rule)));
+        Assert.Empty(warnings);
+        for (int i = 1; i <= 4; i++) Assert.Equal(i > 2 ? ["FFFF00"] : [], FrameOf(pdf, "R" + i).Select(f => f.Fill));
+    }
+
+    // Without records the copy of the section has the stored frame, and a formula has no record to read.
+    [Fact]
+    public async Task ASectionWithoutRecordsKeepsTheStoredFrame()
+    {
+        var (pdf, warnings) = await PrintFramed(Framed("Details", new("BackColor", "#FFFF00"), new("LeftLine", "1"), Formula("BottomLine", "If {sales.amount} > 2 Then crSingleLine Else crDoubleLine")), 0);
+        Assert.Empty(warnings);
+        Assert.Single(Inks(pdf), i => i.Fill == "FFFF00");
+        var line = Assert.Single(Inks(pdf), i => i.Stroke != null);
+        Assert.InRange(line.Right - line.Left, 0, 0.1);
+    }
+
+    // A result that is no line keeps the stored line and does not stop the report. As on a picture, only a formula that
+    // waits for the print is named.
+    [Theory]
+    [InlineData("{sales.amount} + 98", false)]
+    [InlineData("PageNumber + 98", true)]
+    public async Task ALineFormulaWithoutALineKeepsTheStoredOne(string rule, bool named)
+    {
+        var (pdf, warnings) = await PrintFramed(Framed("Details", Formula("TopLine", rule) with { Value = "1" }), 1);
+        if (named) Assert.Contains("Inner", Assert.Single(warnings), StringComparison.Ordinal);
+        else Assert.Empty(warnings);
+        Assert.Single(FrameOf(pdf, "R1"), i => i.Stroke == "000000");
+    }
+}

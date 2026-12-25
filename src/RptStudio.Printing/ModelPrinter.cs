@@ -84,7 +84,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
             updated = PrintTopN.Rewrite(definition, updated);
             updated = PrintGroupNames.DateCaptions(definition, updated);
-            updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
+            updated = PrintCrossTabFormats.Rewrite(definition, layout, updated, formats?.Looks);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
             // A subreport in the page footer prints one page there, with its own page numbers. The converter
             // writes them so, and the fields written since need the same.
@@ -223,7 +223,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (design?.FormatIndex == null) continue;
             var stem = RdlConverter.SubreportRdlName("Report_", placement.SubreportName);
             if (!design.KeepObjectTogether) pagination.Continuation.Splitting.Add(stem);
-            else if (PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
+            else if (formats?.Frames(placement) != true && PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
         }
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
         // Crystal's Time functions in terms the engine has; the probes below run it on these too.

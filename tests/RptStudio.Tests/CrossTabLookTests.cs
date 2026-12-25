@@ -1,0 +1,183 @@
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+// Text rotation and vertical alignment in the cells of a cross-tab. No print of them by Crystal Reports is on file
+// (unmeasured): a cell's text turns and moves inside its own object as text elsewhere does (ObjectLookPrintTests).
+public sealed class CrossTabLookTests
+{
+    private static readonly object[][] Records = [["Ashby", "Q1", 100], ["Ashby", "Q2", 50], ["Brook", "Q2", 20], ["Cliff", "Q1", 200]];
+
+    // The grid stands at the left margin (18 points) and the top one. Its caption column is 75 points wide, a value
+    // column 70 and each row 22 points high. A text's object is 5 points inside its cell and 12 points high.
+    private const double Edge = 18, Captions = 75, Column = 70, Row = 22, Inside = 5, High = 12, Baseline = 9;
+
+    // Which object of the design holds each kind of cell, by its place there in twips, and the cells that it prints.
+    private static readonly Dictionary<string, (string Kind, int Left, int Top, (int Column, int Row, string Text)[] Cells)> Roles = new()
+    {
+        ["column heading"] = ("Field", 1600, 100, [(0, -1, "Q1"), (1, -1, "Q2")]),
+        ["column of totals"] = ("Text", 3000, 100, [(2, -1, "Total")]),
+        ["row heading"] = ("Field", 100, 540, [(-1, 0, "Ashby"), (-1, 1, "Brook"), (-1, 2, "Cliff")]),
+        ["row of totals"] = ("Text", 100, 980, [(-1, 3, "Total")]),
+        ["value"] = ("Field", 1600, 540, [(0, 0, "100.00"), (1, 0, "50.00"), (0, 1, "0.00"), (1, 1, "20.00"), (0, 2, "200.00"), (1, 2, "0.00")]),
+        ["row total"] = ("Field", 3000, 540, [(2, 0, "150.00"), (2, 1, "20.00"), (2, 2, "200.00")]),
+        ["column total"] = ("Field", 1600, 980, [(0, 3, "300.00"), (1, 3, "70.00")]),
+        ["grand total"] = ("Field", 3000, 980, [(2, 3, "370.00")])
+    };
+    public static TheoryData<string> RoleNames => new(Roles.Keys);
+
+    private sealed record Run(int Page, string Text, int Degrees, double X, double Y, double EndX, double EndY);
+
+    private static ReportDocument Insert(string[]? rows = null, string[]? columns = null, string section = "Report header")
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [new("Region", TableColumnType.Text), new("City", TableColumnType.Text), new("Quarter", TableColumnType.Text), new("Amount", TableColumnType.Number)]));
+        return ReportDocument.Open(doc.InsertCrossTab(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == section), "SalesGrid", 0, 0,
+            rows ?? ["Sales.City"], columns ?? ["Sales.Quarter"], "Sales.Amount")));
+    }
+
+    private static LayoutObject Cell(ReportDocument doc, string role) => doc.Layout.Sections.SelectMany(s => s.Objects)
+        .Last(o => o.GridId != null && o.Kind == Roles[role].Kind && o.Bounds.Left == Roles[role].Left && o.Bounds.Top == Roles[role].Top);
+
+    private static ReportDocument Set(ReportDocument doc, string role, params PropertyEdit[] edits) =>
+        ReportDocument.Open(doc.SetObjectFormat(new(new("", Cell(doc, role).FormatIndex!.Value), edits)));
+
+    private static async Task<Run[]> Print(ReportDocument doc, IEnumerable<object[]>? records = null)
+    {
+        var data = JsonSerializer.SerializeToElement((records ?? Records).Select(r => new Dictionary<string, object> { ["Region"] = "East", ["City"] = r[0], ["Quarter"] = r[1], ["Amount"] = r[2] }));
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var runs = new List<Run>();
+        foreach (var page in pdf.GetPages())
+        {
+            Letter? last = null;
+            foreach (var letter in page.Letters)
+            {
+                int degrees = letter.TextOrientation switch { TextOrientation.Rotate270 => 90, TextOrientation.Rotate90 => 270, _ => 0 };
+                double x = letter.EndBaseLine.X, y = page.Height - letter.EndBaseLine.Y;
+                if (last != null && Math.Abs(last.EndBaseLine.X - letter.StartBaseLine.X) + Math.Abs(last.EndBaseLine.Y - letter.StartBaseLine.Y) < 1)
+                    runs[^1] = runs[^1] with { Text = runs[^1].Text + letter.Value, EndX = x, EndY = y };
+                else runs.Add(new(page.Number, letter.Value, degrees, letter.StartBaseLine.X, page.Height - letter.StartBaseLine.Y, x, y));
+                last = letter;
+            }
+        }
+        return [.. runs.Select(r => r with { Text = r.Text.Trim() })];
+    }
+
+    private static (double Left, double Top, double Right) Object(int column, int row)
+    {
+        double left = Edge + (column < 0 ? 0 : Captions + column * Column) + Inside;
+        return (left, Edge + (row + 1) * Row + Inside, left + (column < 0 ? Captions : Column) - 2 * Inside);
+    }
+
+    private static void Near(double expected, double actual) => Assert.InRange(actual, expected - 0.5, expected + 0.5);
+
+    // One object of the grid turns alone. The other cells of the same matrix box print as they did.
+    [Theory]
+    [MemberData(nameof(RoleNames))]
+    public async Task EachKindOfCellTurnsAlone(string role)
+    {
+        var plain = await Print(Insert());
+        Assert.All(plain, r => Assert.Equal(0, r.Degrees));
+        foreach (int degrees in new[] { 90, 270 })
+        {
+            var runs = await Print(Set(Insert(), role, new PropertyEdit("Rotation", degrees.ToString())));
+            var turned = runs.Where(r => r.Degrees != 0).ToArray();
+            Assert.Equal(Roles[role].Cells.Length, turned.Length);
+            foreach (var (column, row, text) in Roles[role].Cells)
+            {
+                var (left, top, right) = Object(column, row);
+                bool number = char.IsAsciiDigit(text[0]);
+                // Upwards, a line starts at the bottom and has its top at the left. A number ends where its object ends.
+                var run = Assert.Single(turned, r => r.Text == text && Math.Abs(r.X - (degrees == 90 ? left + Baseline : right - Baseline)) < 0.5 &&
+                    Math.Abs((number ? r.EndY : r.Y) - ((degrees == 90) == number ? top : top + High)) < 0.5);
+                Assert.Equal(degrees, run.Degrees);
+            }
+            var others = plain.ToList();
+            foreach (var (column, row, text) in Roles[role].Cells)
+                Assert.Equal(1, others.RemoveAll(r => r.Text == text && r.X >= Object(column, row).Left - 1 && r.X < Object(column, row).Right && Math.Abs(r.Y - Object(column, row).Top - Baseline) < 1));
+            Assert.Equal(others, runs.Where(r => r.Degrees == 0));
+        }
+    }
+
+    // The text's own object is a little higher than its line, so centered and bottom text stand lower, by the same step twice.
+    [Theory]
+    [MemberData(nameof(RoleNames))]
+    public async Task EachKindOfCellAlignsAlone(string role)
+    {
+        // A smaller font leaves more room in the object: 12 points less a line of 6 points.
+        PropertyEdit small = new("FontSize", "6");
+        var top = await Print(Set(Insert(), role, small));
+        var middle = await Print(Set(Insert(), role, small, new("VerticalAlignment", "7")));
+        var bottom = await Print(Set(Insert(), role, small, new("VerticalAlignment", "8")));
+        Assert.Equal(top.Select(r => (r.Text, r.X)), bottom.Select(r => (r.Text, r.X)));
+        int moved = 0;
+        for (int i = 0; i < top.Length; i++)
+        {
+            double half = middle[i].Y - top[i].Y, whole = bottom[i].Y - top[i].Y;
+            if (whole < 0.01) { Assert.Equal(top[i], middle[i]); continue; }
+            moved++;
+            Assert.InRange(whole, 4.5, 5.7);
+            Assert.InRange(whole - 2 * half, -0.1, 0.1);
+        }
+        Assert.Equal(Roles[role].Cells.Length, moved);
+    }
+
+    // Turned text has its top at the side, so vertical alignment moves it across its cell.
+    [Fact]
+    public async Task ATurnedHeadingAlignsAcrossItsColumn()
+    {
+        var runs = await Print(Set(Insert(), "column heading", new("Rotation", "90"), new("VerticalAlignment", "8")));
+        var heading = Assert.Single(runs, r => r.Text == "Q1");
+        Assert.Equal(90, heading.Degrees);
+        var (_, _, right) = Object(0, -1);
+        Assert.InRange(right - heading.X, 1.5, 3.5);
+        Near(Object(0, -1).Top + High, heading.Y);
+    }
+
+    [Fact]
+    public async Task AFormulaAlignsEachValue()
+    {
+        var plain = await Print(Insert());
+        var runs = await Print(Set(Insert(), "value", new("FontSize", "6"), new("VerticalAlignment", Formula: "If CurrentFieldValue > 60 Then crBottomAligned Else crTopAligned", Syntax: "Crystal")));
+        var small = await Print(Set(Insert(), "value", new PropertyEdit("FontSize", "6")));
+        Assert.Equal(["100.00", "200.00"], runs.Where((r, i) => r.Y - small[i].Y > 4).Select(r => r.Text));
+        Assert.Equal(plain.Length, runs.Length);
+        Assert.Equal(2, runs.Where((r, i) => r != small[i]).Count());
+    }
+
+    // A grid with two row levels has a caption for the subtotal of each region and one for the grand total.
+    [Theory]
+    [InlineData(0, "Total")]
+    [InlineData(1, "Total")]
+    [InlineData(1, "East")]
+    [InlineData(2, "Ashby", "Brook", "Cliff")]
+    public async Task EachLevelHasItsOwnHeadingAndCaption(int level, params string[] texts)
+    {
+        var doc = Insert(["Sales.Region", "Sales.City"]);
+        // The caption of the grand total starts where the grid does, the one of a region under the cities.
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.GridId != null && (texts[0] == "Total" ?
+            o.Kind == "Text" && o.Bounds.Left == (level == 0 ? 100 : 1600) : o.Text == $"Row #{level} Name")).FormatIndex!.Value;
+        var runs = await Print(ReportDocument.Open(doc.SetObjectFormat(new(new("", index), [new("Rotation", "90")]))));
+        Assert.Equal(texts, runs.Where(r => r.Degrees == 90).Select(r => r.Text));
+        // The subtotal stands in the row after the three cities, and the grand total in the one after that.
+        if (texts[0] == "Total") Near(Edge + (level == 0 ? 5 : 4) * Row + Inside + High, Assert.Single(runs, r => r.Degrees == 90).Y);
+    }
+
+    // Columns that do not fit move to a second sheet after the cells are laid out. Their headings stay turned there.
+    [Fact]
+    public async Task TurnedHeadingsStayTurnedOnTheSecondSheet()
+    {
+        var records = Enumerable.Range(1, 12).Select(i => new object[] { "Ashby", $"C{i:00}", i });
+        var runs = await Print(Set(Insert(), "column heading", new PropertyEdit("Rotation", "270")), records);
+        var headings = runs.Where(r => r.Text.StartsWith('C')).ToArray();
+        Assert.Equal(12, headings.Length);
+        Assert.All(headings, h => Assert.Equal(270, h.Degrees));
+        Assert.Equal([1, 2], headings.Select(h => h.Page).Distinct().Order());
+    }
+}

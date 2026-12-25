@@ -95,6 +95,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     /// <summary>Rotation, vertical alignment, field indents and picture borders; null when all have their defaults.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ObjectLook? Look { get; init; }
+    /// <summary>The rotation and vertical alignment of a cross-tab cell. The canvas shows neither.</summary>
+    internal ObjectLook? CellLook { get; init; }
     public bool WholePointFont { get; init; }
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
@@ -701,7 +703,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
-            LinkFormat = c?.LinkFormat, Look = ObjectLook.Read(part, c),
+            LinkFormat = c?.LinkFormat, Look = ObjectLook.Read(part, c), CellLook = ObjectLook.ReadCell(part, c),
             CanEditParagraphs = c?.Caption != null,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",

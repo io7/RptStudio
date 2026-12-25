@@ -377,10 +377,10 @@ internal sealed partial class PrintVariables
             var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             // A suppressed picture has no image here, nor has one outside the fixed frame of its subreport.
             string rdl = scope.Stem == "Report" ? mainRdl : children!.GetValueOrDefault(scope.Stem) ?? "";
-            bool HasImage(string name) => rdl.Contains($"<Image Name=\"{name}\"", StringComparison.Ordinal);
+            bool HasImage(string name, string element = "Image") => rdl.Contains($"<{element} Name=\"{name}\"", StringComparison.Ordinal);
             var missing = scope.Definition.Sections.SelectMany((s, section) => s.Objects.OfType<ImageObject>()
                 .Where(p => !HasImage(formats?.PictureName(p) ?? RdlConverter.SubreportRdlName("", p.Name))).Select(p => (section, p.Name, p.Bounds))).ToHashSet();
-            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name))).ToArray();
+            var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat((formats?.Images.GetValueOrDefault(scope.Stem) ?? []).Where(image => HasImage(image.Name, image.Element))).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
