@@ -236,13 +236,18 @@ impl RowError {
 }
 
 impl Row<'_> {
+    // A read or print event has no definitions. The kinds of the formulas stand beside those of the fields.
+    fn formula_kind(&self, key: &str) -> Option<u8> {
+        match self.definitions.get(key) {
+            Some(formula) => Some(formula.result_kind),
+            None => self.nulls?.fields.get(&format!("@{key}")).copied(),
+        }
+    }
+
     fn reference_type(&self, kind: RefKind, name: &str) -> Option<ResultKind> {
         let key = name.to_lowercase();
         let known = match kind {
-            RefKind::Formula => self
-                .definitions
-                .get(&key)
-                .and_then(|f| ResultKind::from_raw(f.result_kind)),
+            RefKind::Formula => self.formula_kind(&key).and_then(ResultKind::from_raw),
             RefKind::Field | RefKind::SqlExpr => self
                 .nulls
                 .and_then(|n| n.fields.get(&key))
@@ -349,7 +354,7 @@ impl EvalContext for Row<'_> {
     fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
         let key = name.to_lowercase();
         let result_kind = match kind {
-            RefKind::Formula => self.definitions.get(&key)?.result_kind,
+            RefKind::Formula => self.formula_kind(&key)?,
             RefKind::Field | RefKind::SqlExpr => *self.nulls?.fields.get(&key)?,
             _ => return None,
         };
@@ -1928,6 +1933,26 @@ mod null_tests {
             printed(text, &names),
             vec![json!(11.0), Json::Null, json!(32.0)]
         );
+    }
+
+    #[test]
+    fn an_event_knows_the_kind_of_a_null_formula() {
+        let run = |text: &str, defaults: bool, fields: Json| {
+            let request = json!({
+                "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01", "preferInputs": true,
+                "printScripts": [{"name": "zero", "scope": 0, "formula": {"text": text, "defaultValuesForNulls": defaults}}],
+                "printFunctions": [{}],
+                "printNulls": [{"fields": fields, "convertDatabase": false}],
+                "events": [{"script": 0, "instance": 0, "values": {"@Amount": null}}],
+            });
+            preview(&serde_json::to_vec(&request).unwrap()).unwrap()["results"][0].clone()
+        };
+        let kinds = || json!({"@amount": 1});
+        assert_eq!(run("{@Amount} = 0", true, kinds()), json!(true));
+        assert_eq!(run("{@Amount} + 1", true, kinds()), json!(1.0));
+        assert_eq!(run("IsNull({@Amount})", true, kinds()), json!(true));
+        assert_eq!(run("{@Amount} + 1", false, kinds()), Json::Null);
+        assert_eq!(run("{@Amount} + 1", true, json!({})), Json::Null);
     }
 
     // The compiler supplies PreviousIsNull and range queries as fields named with \u{1}. The row

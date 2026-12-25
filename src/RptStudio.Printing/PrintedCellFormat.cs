@@ -52,13 +52,13 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
         switch (property)
         {
             case "DecimalPlaces":
-                if (isDefault) { numberOverrides.Decimals = null; return; }
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.Decimals = null; return; }
                 if (FormatResult.DecimalPlaces(value) is not { } digits)
                     throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
                 numberOverrides.Decimals = digits;
                 return;
             case "Rounding":
-                if (isDefault) { numberOverrides.RoundPlaces = null; return; }
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.RoundPlaces = null; return; }
                 if (FormatResult.RoundingPlaces(value) is not { } places)
                     throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
                 numberOverrides.RoundPlaces = places;
@@ -210,7 +210,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
 
     internal void SuppressDuplicate(JsonElement value, bool fallback)
     {
-        suppress |= value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.GetBoolean();
+        suppress |= value.ValueKind == JsonValueKind.Null || value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.GetBoolean();
     }
 
     internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null, bool dropShadowDefault = false)

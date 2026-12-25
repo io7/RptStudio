@@ -699,7 +699,7 @@ internal static class PrintConditionalFormats
         var displayFields = new Dictionary<ReportObject, PrintDisplayTarget>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var vertical = new Dictionary<ReportObject, string?>();
-        var ordered = new PrintOrderedFormats(layout);
+        var ordered = new PrintOrderedFormats(layout, reading?.Source);
         // The rules that the ordered pass decides.
         var orderedRules = new HashSet<string>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -743,6 +743,9 @@ internal static class PrintConditionalFormats
                 // The report engine prints the page bands, which have no row of their own to read an answer from.
                 if ((rule.Property == "SectionBackColor" || rule.Property is "SectionSuppress" or "NewPageBefore" or "NewPageAfter" &&
                     section.Type is not (SectionType.PageHeader or SectionType.PageFooter)) && ordered.Of(source, null) is { Order: true, Print: false }) orderedRules.Add(key);
+                // A subreport knows its lists when it opens.
+                else if (!mainReport && rule.Property == "SectionSuppress" && section.Type is not (SectionType.PageHeader or SectionType.PageFooter) &&
+                    ReadsList(source) && !ordered.Of(source, null).Print) orderedRules.Add(key);
                 rules.Add(new(key, source));
                 ruleSites.Add(key, (section, layoutSection.Name, rule));
                 // The converter already prints ordinary Crystal suppression. Evaluate it for
@@ -838,11 +841,14 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        // The report engine cannot compare a number or a date with a list of them.
+        bool ReadsList(ReportFormula formula) => layout.Inputs?.Prompts.Count > 0 && FormulaCalls.Fields(formula.Text, formula.Basic)
+            .Any(field => field.StartsWith('?') && layout.Inputs.Prompts.GetValueOrDefault(field[1..]) is { Multiple: true } or { Range: true });
         // The formula engine decides a suppression that the report engine compares, divides or cuts text for differently.
         // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
-        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && PrintScripts.MayNeedOperations(r.Formula.Text)).ToArray();
+        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && (PrintScripts.MayNeedOperations(r.Formula.Text) || ReadsList(r.Formula))).ToArray();
         var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .Where(p => PrintScripts.NeedsTextRule(p.Second) || !p.First.Formula.Basic && PrintScripts.PercentSigns(p.First.Formula.Text).Any()).Select(p => p.First.Id).ToHashSet();
+            .Where(p => PrintScripts.NeedsTextRule(p.Second) || ReadsList(p.First.Formula) || !p.First.Formula.Basic && PrintScripts.PercentSigns(p.First.Formula.Text).Any()).Select(p => p.First.Id).ToHashSet();
         bool ReadsParameter(ReportFormula formula) => childReading?.WaitsForOpening(formula, layout) == true ||
             PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(check => check.References.Any(input => input.Name.StartsWith('?')));
         var comparedSuppression = suppressions.Where(r => writtenSuppression.Contains(r.Id) && (mainReport || !ReadsParameter(r.Formula)))
@@ -887,7 +893,8 @@ internal static class PrintConditionalFormats
             {
                 string column = AddAnswer(AnswerType(rule.Property));
                 answerColumns.Add((script, rule.Property, column));
-                byKey[key] = script with { Formula = new($"If IsNull({{{column}}}) Then DefaultAttribute Else {{{column}}}") };
+                // Nothing in the column keeps the stored setting.
+                byKey[key] = script with { Formula = new("{" + column + "}") };
             }
             else orderedRules.Add(key);
         }
@@ -1182,8 +1189,11 @@ internal static class PrintConditionalFormats
             Write(row, answers);
             foreach (var combine in combinations) combine(row);
             foreach (var (rule, property, column) in answerColumns)
-                if (answers.TryGetValue(rule.Id, out var answer) && answer.Error == null && !answer.Default && (property.Length == 0 || FormatResult.Problem(property, answer) == null) && Stored(answer) is { } value)
-                    row[column] = value;
+            {
+                if (!answers.TryGetValue(rule.Id, out var answer) || answer.Error != null || property.Length > 0 && FormatResult.Problem(property, answer) != null) continue;
+                // This one hides the text, as it does in the print pass.
+                if ((answer.Default ? property == "DisplayString" ? "" : null : Stored(answer)) is { } value) row[column] = value;
+            }
         }
 
         ordered.Write = WriteOrdered;

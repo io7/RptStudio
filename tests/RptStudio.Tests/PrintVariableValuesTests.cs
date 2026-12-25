@@ -52,7 +52,8 @@ public sealed class PrintVariableValuesTests
         Assert.Equal("hello", PrintVariableValues.Scalar("hello", "String"));
         var dt = Assert.IsType<PrintDisplayFormats.DateInput>(PrintVariableValues.Scalar("2026-03-14T09:26:53", "DateTime"));
         Assert.Equal("2026-03-14 09:26:53", dt.date);
-        Assert.Throws<FormatException>(() => PrintVariableValues.Scalar("1", "Currency"));
+        Assert.Equal("""{"currency":1234.5}""", JsonSerializer.Serialize(PrintVariableValues.Scalar("1,234.5", "Currency")));
+        Assert.Throws<FormatException>(() => PrintVariableValues.Scalar("1", "Money"));
     }
 
     [Fact]

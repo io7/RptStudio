@@ -51,11 +51,15 @@ internal static class PrintVariableValues
         return number;
     }
 
+    // A currency amount, as the formula engine reads it.
+    internal sealed record CurrencyInput([property: System.Text.Json.Serialization.JsonPropertyName("currency")] decimal Amount);
+
     internal static object Scalar(string value, string type) => type switch
     {
         "Byte" or "Int16" or "Int32" or "Int64" or "Integer" or "Single" or "Double" or "Float" =>
             double.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
         "Decimal" => decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
+        "Currency" => new CurrencyInput(decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture)),
         "Boolean" => value == "1" ? true : value == "0" ? false : bool.Parse(value),
         "DateTime" => new PrintDisplayFormats.DateInput(value.Replace('T', ' ')),
         "String" => value,

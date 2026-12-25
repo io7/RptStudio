@@ -361,4 +361,80 @@ public sealed class FormatFormulaTests
         Assert.Equal(["7.00", "kr50.00", "kr100.00", "kr0.00", "USD5.00", "0.00"], amounts.Select(a => a.Replace(" ", "", StringComparison.Ordinal).Replace("-", "", StringComparison.Ordinal)));
         Assert.Empty(print.Warnings);
     }
+
+    // The report engine cannot compare a number or a date with a list. The ids in printed order are 6 4 5 1 2 3.
+    [Theory]
+    [InlineData("Number", "{ledger.id} In {?Limit}", "6 4 5 2")]
+    [InlineData("Number", "{ledger.id} = {?Limit}", "6 4 5 2")]
+    [InlineData("Number", "Not ({ledger.id} In {?Limit})", "1 3")]
+    [InlineData("Number", "{@Hidden}", "6 4 5 2")]
+    [InlineData("Date", "Date(2024, 3, {ledger.id}) In {?Limit}", "6 4 5 2")]
+    [InlineData("String", "ToText({ledger.id}, 0) In {?Limit}", "6 4 5 2")]
+    [InlineData("Range", "{ledger.id} In {?Limit}", "6 5 1")]
+    [InlineData("Ranges", "Not ({ledger.id} In {?Limit})", "6 1 3")]
+    public async Task ASectionIsHiddenByAListOrARange(string kind, string condition, string printed)
+    {
+        bool range = kind is "Range" or "Ranges";
+        object limit = kind switch
+        {
+            "Date" => new[] { "2024-03-01", "2024-03-03" }, "String" => new[] { "1", "3" }, "Range" => new { lower = 2, upper = 4 },
+            "Ranges" => new[] { new { lower = 1, upper = 1 }, new { lower = 3, upper = 3 }, new { lower = 6, upper = 9 } }, _ => new[] { 1, 3 }
+        };
+        var doc = Parameter(WithId(Grouped.Value, "Details"), new() { Name = "Limit", Type = range ? "Number" : kind, AllowMultipleValues = kind != "Range", ValueKind = range ? "Range" : "Discrete" });
+        doc = Open(doc.SetScript(new("", "Hidden", "Crystal", "Boolean", range || kind != "Number" ? "False" : "{ledger.id} In {?Limit}")));
+        doc = FormatSection(doc, "Details", "SectionSuppress", condition);
+        // A list or a range of a subreport is the answer of the main report.
+        var main = Parameter(Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)])), new() { Name = "Limit", Type = range ? "Number" : kind, AllowMultipleValues = kind != "Range", ValueKind = range ? "Range" : "Discrete" });
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+        foreach (var (report, data) in new (ReportDocument, object)[] { (doc, new { rows = Ledger, parameters = new { Limit = limit } }),
+            (main, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Ledger }, parameters = new { Limit = limit } }) })
+        {
+            var print = await PrintedReport.RenderAsync(report.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+            Assert.Equal(printed, Ids(print.Pdf).Pages);
+            Assert.Empty(print.Warnings);
+        }
+    }
+
+    // A formula that is calculated while the records are read takes the prompts out of the layout. The answers keep their types.
+    [Theory]
+    [InlineData("Date(2024, 3, {ledger.id}) > {?From} And Sum({ledger.amount}) = 92", "6 4 5 3")]
+    [InlineData("ToText({?Price}) = \"$2.50\" And {@Again} > 3", "4 5 1")]
+    [InlineData("{ledger.id} In {?List} And {ledger.amount} > Average({ledger.amount})", "1 3")]
+    public async Task AnAnswerKeepsItsTypeBesideAReadTimeFormula(string condition, string marked)
+    {
+        ReportDocument Ask(ReportDocument doc) => Parameter(Parameter(Parameter(doc, new() { Name = "From", Type = "Date" }), new() { Name = "Price", Type = "Currency" }), new() { Name = "List", Type = "Number", AllowMultipleValues = true });
+        var parameters = new { From = "2024-03-02", Price = 2.5, List = new[] { 1, 3, 4 } };
+        foreach (string? read in new[] { null, "WhileReadingRecords; NumberVar n; n := n + 1; n" })
+        {
+            var doc = Marked(Ask(Grouped.Value), "Details", condition);
+            if (read != null) doc = Place(Open(doc.SetScript(new("", "Read", "Crystal", "Number", read))), "Report header", "ReadField", "@Read", "Formula", 9500);
+            var main = Ask(Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)])));
+            main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = doc.SaveDesign(new()) }));
+            foreach (var (report, data) in new (ReportDocument, object)[] { (doc, new { rows = Ledger, parameters }),
+                (main, new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Ledger }, parameters }) })
+            {
+                var print = await PrintedReport.RenderAsync(report.SaveDesign(new()), JsonSerializer.SerializeToElement(data));
+                var marks = Records(print.Pdf).Where(r => r.Words.TryGetValue("DisplayString", out var word) && word.Text == "yes").Select(r => r.Id);
+                Assert.Equal(marked, string.Join(" ", marks));
+                Assert.Empty(print.Warnings);
+            }
+        }
+    }
+
+    // The amount of the second record is null, so the formula has no value there and the stored setting stays. A null stopped the print.
+    [Theory]
+    [InlineData("DecimalPlaces", "1", "If {t.amount} > 0 Then 3 Else 0", "1.500 1.5")]
+    [InlineData("Rounding", "10", "If {t.amount} > 0 Then 0 Else -1", "2.00 1.50")]
+    [InlineData("SuppressDuplicate", "false", "{t.amount} > 0", "1.50 1.50")]
+    [InlineData("SuppressDuplicate", "true", "{t.amount} < 0", "1.50")]
+    public async Task ANullInAFormattingFormulaKeepsTheStoredSetting(string property, string stored, string rule, string printed)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("value", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Place(doc, "Details", "Value", "t.value", null, 0);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Value").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("SystemDefaults", "false"), new(property, stored, rule, "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { 5, (int?)null }.Select(a => new Dictionary<string, object?> { ["t.value"] = 1.5, ["t.amount"] = a }) }));
+        Assert.Equal(printed, text.Replace("\n", " ", StringComparison.Ordinal));
+        Assert.Empty(warnings);
+    }
 }

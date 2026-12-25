@@ -36,6 +36,8 @@ internal sealed class PrintOrderedFormats
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
     private readonly ReportLayout layout;
+    // The layout from before a read pass. The other one has no prompts then, and an answer would lose its type.
+    private readonly ReportLayout asked;
     // The formulas of the report with a reference to a helper in the place of each total.
     private readonly Dictionary<string, ReportFormula> formulas;
     private readonly HashSet<string> candidates;
@@ -47,9 +49,10 @@ internal sealed class PrintOrderedFormats
 
     internal bool Active => targets.Count > 0;
 
-    internal PrintOrderedFormats(ReportLayout layout)
+    internal PrintOrderedFormats(ReportLayout layout, ReportLayout? asked = null)
     {
         this.layout = layout;
+        this.asked = asked ?? layout;
         formulas = layout.Formulas.ToDictionary(f => f.Key, f => PrintedTotals.Is(layout, f.Key) ? f.Value : PrintedTotals.FromHelpers(layout, f.Value), StringComparer.OrdinalIgnoreCase);
         candidates = formulas.Where(f => PrintedTotals.Is(layout, f.Key) || MayNeedOrder(f.Value)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         for (int before = 0; before < candidates.Count;)
@@ -126,6 +129,8 @@ internal sealed class PrintOrderedFormats
         var result = own ? data : data.Copy();
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
         var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && !c.ColumnName.StartsWith("RptStudioFormatValue", StringComparison.Ordinal)).ToArray();
+        var answered = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
+        answered = asked.Inputs?.Bind(answered) ?? answered;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
         // What stops the value of a total or of a neighbor on a record.
         var missing = new Dictionary<(string Input, int Position), string>();
@@ -248,10 +253,9 @@ internal sealed class PrintOrderedFormats
                 // Only a picture's presence can be used by a format formula.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
-            foreach (var (name, value) in parameters) fields["?" + name] = value;
             var raw = JsonSerializer.SerializeToElement(fields);
-            return (layout.Inputs?.Bind(raw) ?? raw).EnumerateObject()
-                .ToDictionary(p => p.Name, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+            return (layout.Inputs?.Bind(raw) ?? raw).EnumerateObject().Concat(answered.EnumerateObject())
+                .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);
         }
     }
 

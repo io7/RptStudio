@@ -266,6 +266,9 @@ internal sealed partial class PrintVariables
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
         // Summaries and running totals have their own evaluation passes.
         static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
+        // The report engine has no currency, so an amount beside a page number would lose its symbol there.
+        static bool ReadsCurrency(Formula f) => WithoutTotals(f) && (f.Check.Calls.Contains("ccur") || f.Check.References.Any(r => r.Name.StartsWith('@')
+            ? f.Scope.Layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2 : f.Scope.Layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2));
         // A child can span several pages while the last parent row stays the
         // same. Re-evaluate PageNumber for each occurrence of its page footer.
         var footerFields = report.Sections.Where(s => s.Type == SectionType.PageFooter)
@@ -285,7 +288,7 @@ internal sealed partial class PrintVariables
             f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) && (f.Condition != null ||
                 WithoutTotals(f) && (f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") ||
                     footerFields.Contains("@" + f.Name)) ||
-                f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
+                ReadsCurrency(f) || f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
@@ -1054,11 +1057,11 @@ internal sealed partial class PrintVariables
         {
             var parameter = scope.Definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name[1..], StringComparison.OrdinalIgnoreCase));
             if (scope.Stem == "Report" && rangeParameters?.TryGetValue(name[1..], out var range) == true)
-                return new(name, "", "", Constant: range);
+                return new(name, "", "", Constant: Bound(range));
             var rdlName = parameter == null ? null : RdlConverter.ParameterRdlName(parameter);
             var xml = doc.Descendants(ns + "ReportParameter").FirstOrDefault(e => (string?)e.Attribute("Name") == rdlName);
             if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
-            return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
+            return new(name, "Parameters!" + rdlName + ".Value", Typed(xml.Element(ns + "DataType")?.Value ?? "String"));
         }
         var readColumns = reading?.GetValueOrDefault(scope.Layout)?.Columns;
         string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
@@ -1076,7 +1079,17 @@ internal sealed partial class PrintVariables
         if (matches.Length != 1 || Ambiguous(scope.Definition, fieldName))
             throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
-        return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
+        return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", Typed(field.Element(ns + "TypeName")?.Value ?? "String"));
+
+        // The report engine has numbers only. The formula engine gives an amount its symbol.
+        string Typed(string type) => type is not ("String" or "Boolean" or "DateTime") && scope.Layout.Inputs?.Types.GetValueOrDefault(name.ToLowerInvariant()) == 2 ? "Currency" : type;
+
+        // A range has the types of its bounds, as in every other formula.
+        object? Bound(object? range)
+        {
+            var raw = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [name] = range });
+            return (scope.Layout.Inputs?.Bind(raw) ?? raw).GetProperty(name);
+        }
     }
 
     // Conversion may have retained only the first table's column for a bare name.
@@ -1146,7 +1159,7 @@ internal sealed partial class PrintVariables
             },
             _ => throw new NotSupportedException($"Unsupported calculated field type '{definition.ResultType}' for {name}.")
         };
-        return new(name, $"Fields!{rdlFieldName}.Value", type);
+        return new(name, $"Fields!{rdlFieldName}.Value", kind == 2 && type is not ("String" or "Boolean" or "DateTime") ? "Currency" : type);
 
         void Validate(string currentName, bool isRoot)
         {

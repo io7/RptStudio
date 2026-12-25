@@ -186,6 +186,10 @@ internal static partial class PrintScripts
                 Identifiers = check.Identifiers.Where(t => t is not ("whilereadingrecords" or "beforereadingrecords")).ToArray() });
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
+            // WhilePrintingRecords alone changes no value: the formula reads the record that it stands beside. The print has the clock.
+            bool IsForItsRecord(FormulaEngine.Check check) => !UsesReportClock(check) && check.Identifiers.Contains("whileprintingrecords") &&
+                !NeedsPrintContext(check with { Identifiers = check.Identifiers.Where(t => t != "whileprintingrecords").ToArray() });
+
             bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false) =>
                 NeedsTextRule(check) || NeedsCrystalTypes(check, convertNulls, currencyResult);
             bool NeedsCrystalTypes(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
@@ -220,7 +224,7 @@ internal static partial class PrintScripts
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
-                    else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
+                    else if (NeedsPrintContext(checks[i]) && !IsForItsRecord(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);

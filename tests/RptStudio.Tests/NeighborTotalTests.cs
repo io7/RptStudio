@@ -54,7 +54,7 @@ public sealed class NeighborTotalTests
     [InlineData("if OnFirstRecord then \"-\" else Previous({ledger.region}) & Maximum({ledger.region})", "- EastWest NorthWest NorthWest SouthWest SouthWest")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + DistinctCount({ledger.region}), 0)", "- 10 8 9 5 6")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.fee}) + Sum({ledger.fee}, {ledger.region}), 2)", "- 38.50 -18.50 116.50 66.50 26.00")]
-    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Price}) + Sum({@Price}, {ledger.region}), 2)", "- 38.50 -18.50 116.50 66.50 26.00")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Price}) + Sum({@Price}, {ledger.region}), 2)", "- $38.50 ($18.50) $116.50 $66.50 $26.00")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0) & ToText(Maximum({@Day}, {ledger.region}), \"/dd\")", "- 6/14 4/14 5/11 1/11 2/12")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Twice}) + Sum({ledger.amount}), 0)", "- 104 100 102 94 96")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + {@Total}, 0)", "- 36 34 40 36 22")]

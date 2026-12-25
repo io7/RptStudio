@@ -18,7 +18,7 @@ internal static partial class FormulaEngine
     {
         var results = new JsonElement[events.Count];
         var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
-        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null).ToArray();
+        var printNulls = scopes.Select((s, i) => defaultScopes.Contains(i) ? WithFormulas(s) : s.Inputs?.Nulls is { ConvertDatabase: true } n ? n : null).ToArray();
         var shared = JsonSerializer.SerializeToElement(new { });
         var globals = new Dictionary<(int Scope, int Instance), Globals>();
         var saved = new Dictionary<int, JsonElement>();
@@ -36,6 +36,15 @@ internal static partial class FormulaEngine
         for (int start = 0; start < events.Count; start += PrintBatchSize)
             Evaluate(start, Math.Min(PrintBatchSize, events.Count - start));
         return results;
+
+        // The default value of a null formula depends on its type, as that of a field does.
+        static FormulaNulls WithFormulas(ReportLayout scope)
+        {
+            var kinds = new Dictionary<string, int>(scope.Inputs?.Nulls?.Fields ?? new Dictionary<string, int>());
+            foreach (var (name, formula) in scope.Formulas)
+                if (formula.ResultKind != 0) kinds["@" + name.ToLowerInvariant()] = formula.ResultKind;
+            return new(kinds, scope.Inputs?.Nulls?.ConvertDatabase == true);
+        }
 
         (int Scope, int Instance) Instance(PrintEvent e) => (printScripts[e.Script].Scope, e.Instance);
 
