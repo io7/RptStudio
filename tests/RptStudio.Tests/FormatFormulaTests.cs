@@ -236,6 +236,8 @@ public sealed class FormatFormulaTests
     [InlineData("Details", "SectionSuppress", "{@Again} > 3", "6 2 3")]
     [InlineData("Details", "SectionSuppress", "{#Run} > 40", "6 4 5")]
     [InlineData("Details", "SectionSuppress", "{ledger.id} <> Next({ledger.id}) And CurrentDate > Date(2000, 1, 1)", "3")]
+    // The report engine has no Sgn.
+    [InlineData("Details", "SectionSuppress", "Count({ledger.id}) > 0 And Sgn({ledger.amount}) = 1", "4")]
     [InlineData("Details", "NewPageAfter", "{@Large}", "6 4 | 5 | 1 | 2 | 3")]
     // The footers of the last group and of the report follow on a page of their own, as with a condition on a field.
     [InlineData("Details", "NewPageAfter", "{@Up}", "6 4 5 | 1 2 3 | ")]
@@ -468,6 +470,125 @@ public sealed class FormatFormulaTests
         Assert.Empty(warnings);
     }
 
+    // The print pass cannot follow a field that can grow. Its condition keeps the stored setting, and the counter keeps its values.
+    [Theory]
+    [InlineData("total", "If CurrentFieldValue > 25 Then crRed Else crBlack")]
+    [InlineData("total", "If CurrentFieldValue > 25 And PageNumber = 1 Then crRed Else crBlack")]
+    [InlineData("region", "If {@FirstPage} Then crRed Else crBlack")]
+    [InlineData("region", "If PageNumber = 1 Then crRed Else crBlack")]
+    public async Task AConditionOnAFieldThatCanGrowLeavesTheOtherFormulasAlone(string on, string rule)
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Place(Open(doc.SetScript(new("", "FirstPage", "Crystal", "Boolean", "PageNumber = 1"))), "Details", "CountField", "@Count", "Formula", 1500);
+        doc = on == "total" ? Open(doc.InsertGroupSummary(new(doc.Layout.Groups[0].Id, "ledger.amount", "Sum"))) : Place(doc, "Details", "Mark", "ledger.region", null, 4000);
+        var mark = doc.Layout.Sections.SelectMany(s => s.Objects).Last(o => on == "total" ? o.PlacedSummary != null : o.Name == "Mark");
+        doc = Format(Open(doc.SetObjectFormat(new(new("", mark.FormatIndex!.Value), [new("CanGrow", "true")]))), mark.Name, "FontColor", rule);
+        var print = await Print(doc);
+        string[] words = PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["1.00", "2.00", "3.00", "4.00", "5.00", "6.00"], words.Where(w => w is ['1' or '2' or '3' or '4' or '5' or '6', '.', '0', '0']));
+        string warning = Assert.Single(print.Warnings);
+        Assert.Contains(mark.Name + ".FontColor", warning);
+        Assert.Contains(rule, warning);
+    }
+
+    // The South has 35 of 92. The other regions are not printed, but the percentage of the report counts them.
+    [Theory]
+    [InlineData("")]
+    [InlineData("If OnFirstRecord Then crRed Else crBlack")]
+    [InlineData("If {ledger.amount} > Average({ledger.amount}) Then crRed Else crBlack")]
+    public async Task ARegionThatIsLeftOutCountsInAPercentageOfALinkedSubreport(string rule)
+    {
+        var child = Open(GroupOrderAuthoringTests.WithOthers(GroupOrderPrintTests.SetOrder(Grouped.Value.SaveDesign(new()), "Specified",
+            GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("South", "Equal", "South"))), 1));
+        child = Open(child.InsertGroupSummary(new(child.Layout.Groups[0].Id, "ledger.amount", "Sum", PercentageOf: NewGroupSummary.Report)));
+        child = Place(Parameter(child, new() { Name = "Least", Type = "Number" }), "Details", "Mark", "ledger.amount", null, 4000);
+        if (rule != "") child = Format(child, "Mark", "FontColor", rule);
+        child = Select(child, "{ledger.id} >= {?Least}");
+        var main = Open(ReportDocument.CreateFromTable("area", [new("least", TableColumnType.Number)]));
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 12000, 6000)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+        main = Open(main.SetSubreportLink(new(main.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").Id!, "Least", "area.least", "Add")));
+        var print = await PrintedReport.RenderAsync(main.SaveDesign(new()), JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["area.least"] = 0 } }, subreports = new Dictionary<string, object> { ["Lines.rpt"] = Ledger }
+        }));
+        Assert.Contains("38.04%", PrintedReport.ReadPage(print.Pdf, 1).Text);
+        Assert.Empty(print.Warnings);
+    }
+
+    // The second record has no amount at all. No record is negative, so the stored setting is the answer.
+    [Theory]
+    [InlineData("FontColor", "If {t.amount} < 0 Then crRed Else DefaultAttribute")]
+    [InlineData("SectionBackColor", "If {t.amount} < 0 Then crRed Else crYellow")]
+    public async Task AnAnswerForOneRecordNeedsNoWarning(string property, string rule)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Place(doc, "Details", "Id", "t.id", null, 0);
+        doc = property == "FontColor" ? Format(doc, "Id", property, rule) : FormatSection(doc, "Details", property, rule);
+        var rows = new[] { new Dictionary<string, object> { ["t.id"] = 1, ["t.amount"] = 5 }, new Dictionary<string, object> { ["t.id"] = 2 } };
+        var (text, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Equal("1.00 2.00", text.Replace("\n", " ", StringComparison.Ordinal));
+        Assert.Empty(warnings);
+    }
+
+    // A condition that reads the printed order itself and names a formula too.
+    [Theory]
+    [InlineData("Previous({ledger.id}) > 3 And {@Twice} < 8", "1")]
+    [InlineData("Next({ledger.amount}) < 25 And {@Twice} > 1 And {@Large}", "1 2")]
+    [InlineData("RecordNumber > 2 And {@Twice} > 4", "5 3")]
+    [InlineData("WhilePrintingRecords; OnFirstRecord Or {@Twice} = 4", "6 2")]
+    public async Task AConditionOnTheOrderCanNameAFormula(string condition, string marked)
+    {
+        foreach (bool child in new[] { false, true })
+        {
+            var print = await Print(Marked(Grouped.Value, "Details", condition), child);
+            Same(marked, print.Pdf);
+            Assert.Empty(print.Warnings);
+        }
+    }
+
+    // A field in a subreport that reads the page has no value here. The others in the subreport keep theirs.
+    [Fact]
+    public async Task AFormulaOnThePageInASubreportLeavesTheOthersAlone()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "OnPage", "Crystal", "String", "If PageNumber = 1 And Previous({ledger.id}) > 0 Then \"p\" Else \"q\"")));
+        doc = Open(doc.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Place(Place(doc, "Details", "OnPageField", "@OnPage", "Formula", 6000), "Details", "CountField", "@Count", "Formula", 1500);
+        var print = await Print(doc, child: true);
+        string[] words = PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["1.00", "2.00", "3.00", "4.00", "5.00", "6.00"], words.Where(w => w.EndsWith(".00", StringComparison.Ordinal)));
+        Assert.Contains("@OnPage", Assert.Single(print.Warnings));
+    }
+
+    // Previous takes the value that a formula has for the record before the last one, also in a footer.
+    [Theory]
+    [InlineData("Details", "Previous({@Twice}) = 4", "3")]
+    [InlineData("Report footer", "Previous({@Twice}) = 4", "3")]
+    [InlineData("Details", "Previous({@Total}) = 35", "2 3")]
+    [InlineData("Report footer", "Previous({@Total}) = 35", "3")]
+    public async Task ANeighborHasTheValueOfItsOwnRecord(string section, string condition, string marked)
+    {
+        var print = await Print(Marked(Grouped.Value, section, "PageNumber > 0 And Count({ledger.id}) = 6 And " + condition));
+        Same(marked, print.Pdf);
+        Assert.Empty(print.Warnings);
+    }
+
+    // The condition decides what a null counts as, not the formula that it reads.
+    [Theory]
+    [InlineData(true, "2")]
+    [InlineData(false, "")]
+    public async Task ANullFormulaCountsAsZeroForAConditionWithThatSetting(bool defaults, string marked)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("t", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Place(Open(doc.SetScript(new("", "Amount", "Crystal", "Number", "{t.amount}"))), "Details", "Id", "t.id", null, 0);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Id").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("FontColor", Formula: "If PageNumber = 1 And {@Amount} = 0 Then crRed Else crBlack", Syntax: "Crystal") { DefaultValuesForNulls = defaults }])));
+        var rows = new[] { 5, (int?)null }.Select((a, i) => new Dictionary<string, object?> { ["t.id"] = i + 1, ["t.amount"] = a });
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal(marked, string.Join(" ", pdf.GetPage(1).GetWords().Where(Red).Select(w => w.Text.Split('.')[0])));
+        Assert.Empty(print.Warnings);
+    }
+
     // The running count of the printed records, with a condition on the field that prints it.
     [Theory]
     [InlineData("If Sum({ledger.amount}) > 0 Then DefaultAttribute Else True", "1 2 3 4 5 6")]
@@ -535,6 +656,7 @@ public sealed class FormatFormulaTests
     [InlineData("Report header", "")]
     [InlineData("Report footer", "")]
     [InlineData("Report footer", " And CurrentDate > Date(2000, 1, 1)")]
+    [InlineData("Report header", "; // none; no heading")]
     public async Task ASuppressionReadsTheCountOfNoRecords(string section, string more)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
@@ -543,10 +665,12 @@ public sealed class FormatFormulaTests
         var hidden = Format(Format(doc, "Heading", "Suppress", "Count({ledger.id}) = 0" + more), "Empty", "Suppress", "Count({ledger.id}) > 0" + more);
         var band = FormatSection(doc, section, "SectionSuppress", "Count({ledger.id}) = 0" + more);
         foreach (var (report, none, all) in new[] { (hidden, "Empty Always", "Heading Always"), (band, "", "Heading Empty Always") })
-            foreach (bool child in new[] { false, true })
+            foreach (var (child, nulls) in new[] { (false, false), (true, false), (false, true), (true, true) })
                 foreach (var (selection, text) in new[] { ("{ledger.id} > 100", none), ("{ledger.id} > 0", all) })
                 {
-                    var print = await Print(Select(report, selection), child);
+                    var selected = Select(report, selection);
+                    // "Convert Database NULL Values to Default" makes IsNull of a field false.
+                    var print = await Print(nulls ? Open(GroupOrderPrintTests.ConvertNulls(selected.SaveDesign(new()))) : selected, child);
                     Assert.Equal(text, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => w is "Heading" or "Empty" or "Always")));
                     Assert.Empty(print.Warnings);
                 }

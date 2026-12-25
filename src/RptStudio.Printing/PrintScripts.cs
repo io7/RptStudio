@@ -89,9 +89,11 @@ internal static partial class PrintScripts
         PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check => !NeedsPrintContext(check) &&
             RecordIndependent(check with { References = check.References.Where(r => !r.Name.StartsWith('?')).ToArray() }, layout));
 
-    // One that a heading can print although the selection keeps no record. WhilePrintingRecords alone changes no value.
-    private static bool IsHeading(ReportFormula formula, ReportLayout layout) => PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check =>
-        RecordIndependent(check with { References = [.. check.References.Where(r => !r.Name.StartsWith('?'))], Identifiers = [.. check.Identifiers.Where(t => t != "whileprintingrecords")] }, layout));
+    /// <summary>Whether a heading can print a formula although the selection keeps no record: one of constants and parameters. WhilePrintingRecords
+    /// alone changes no value.</summary>
+    /// <param name="answered">The parameters with an answer of their own in the records.</param>
+    internal static bool IsHeading(ReportFormula formula, ReportLayout layout, IReadOnlySet<string> answered) => PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check =>
+        RecordIndependent(check with { References = [.. check.References.Where(r => !r.Name.StartsWith('?') || answered.Contains(r.Name))], Identifiers = [.. check.Identifiers.Where(t => t != "whileprintingrecords")] }, layout));
 
     /// <summary>What comparisons show when no record is selected, such as "No sales" after IsNull, as literals of a formula.</summary>
     internal static Dictionary<string, string> WithoutRecord(IReadOnlyCollection<FormulaField> fields, ReportLayout layout, IEnumerable<string> columns, PrintClock clock,
@@ -423,7 +425,7 @@ internal static partial class PrintScripts
     private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, PrintClock clock,
-        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null, IReadOnlySet<string>? headings = null)
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
@@ -435,7 +437,7 @@ internal static partial class PrintScripts
             fields = fields.Where(field =>
             {
                 if (layout.ConstantFormulas.ContainsKey(field.Name) || compared?.Contains(field.Name) == true && ReadsNoRecord(layout.Formulas[field.Name], layout) ||
-                    IsHeading(layout.Formulas[field.Name], layout)) return true;
+                    headings?.Contains(field.Name) == true) return true;
                 var formula = layout.Formulas[field.Name];
                 bool selection = FormulaDependencies.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;

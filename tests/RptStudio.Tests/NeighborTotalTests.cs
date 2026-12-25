@@ -239,7 +239,9 @@ public sealed class NeighborTotalTests
         {
             rows = new[] { new Dictionary<string, object> { ["customer.customer_id"] = 1, ["customer.account_code"] = "A" } }, subreports = new Dictionary<string, object[]> { ["/1"] = [] }
         }));
-        Assert.Contains("@SelectedSequence: @Change refers to @Line", Assert.Single(warnings));
+        Assert.Contains(warnings, w => w.Contains("@SelectedSequence: @Change refers to @Line", StringComparison.Ordinal));
+        // Its font rules follow that value, so they keep the stored font.
+        Assert.All(warnings.Skip(1), w => Assert.Contains("It needs @SelectedSequence. Print preview uses the stored setting.", w));
     }
 
     // Its own total gives way to a formula that has the name already, and that one stays a formula as any other.

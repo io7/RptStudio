@@ -76,6 +76,11 @@ internal static partial class ConvertedSelection
     /// <summary>A selection without the comments and semicolons that can end it, so that more can follow.</summary>
     internal static string Operand(string selection) => FormulaCalls.WithoutComments(selection, false).Trim(';', ' ', '\t', '\r', '\n');
 
+    /// <summary>Whether the report engine surely has every function in a condition. One that it lacks would stop the whole report.</summary>
+    internal static bool Knows(ReportDefinition report, string condition) => Expression(report, condition) is var expression && expression != Untranslated &&
+        Name().Matches(expression).All(m => !m.Groups[1].Success || Known.Contains(m.Groups[1].Value) || m.Groups[1].Value.ToLowerInvariant() is
+            "sum" or "count" or "countdistinct" or "avg" or "max" or "min" or "first" or "last" or "dateserial" or "today" or "now");
+
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
     private static string? Unknown(ReportDefinition report, string selection, bool formulas)

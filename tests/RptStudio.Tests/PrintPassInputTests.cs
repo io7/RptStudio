@@ -204,9 +204,32 @@ public sealed class PrintPassInputTests
         Assert.Empty(warnings);
     }
 
+    // No field and no formula of the report is an amount here.
+    [Fact]
+    public async Task ATotalThatAFormulaMakesAnAmountKeepsItsFormat()
+    {
+        var doc = New(new TableColumn("amount", TableColumnType.Number));
+        var (answers, warnings) = await Print(doc, ["\"<\" & ToText(CCur(Sum({t.amount}))) & \">\""], [.. new[] { 12.5, 5 }.Select(a => new Dictionary<string, object> { ["t.amount"] = a })]);
+        Assert.Equal(["$17.50", "$17.50"], answers);
+        Assert.Empty(warnings);
+    }
+
+    // A record can have an answer of its own. The formula engine calculates a formula with an amount for each record.
+    [Fact]
+    public async Task AFormulaOfAParameterReadsTheAnswerOfItsRecord()
+    {
+        var doc = Parameter(New(new TableColumn("amount", TableColumnType.Number)), new() { Name = "On", Type = "Boolean" });
+        var (answers, warnings) = await Print(doc, ["\"<\" & (If {?On} Then ToText(CCur(1)) Else ToText(CCur(2))) & \">\""],
+            [.. new[] { true, false, true }.Select(on => new Dictionary<string, object> { ["t.amount"] = 1, ["?On"] = on })], new { On = false });
+        Assert.Equal(["$1.00", "$2.00", "$1.00"], answers);
+        Assert.Empty(warnings);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("WhilePrintingRecords; ")]
+    [InlineData("WhilePrintingRecords; NumberVar n := 1; ")]
+    [InlineData("If PageNumber > 0 Then ")]
     public async Task AHeadingPrintsWithoutARecord(string time)
     {
         var doc = Parameter(Parameter(New(new TableColumn("id", TableColumnType.Number)), new() { Name = "From", Type = "Date" }), new() { Name = "P", Type = "Currency" });

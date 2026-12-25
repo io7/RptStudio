@@ -86,6 +86,8 @@ internal sealed partial class PrintOrderedFormats
         return new(found.Order, found.Print, found.Direct);
     }
 
+    internal bool ReadsNeighbor(ReportFormula formula) => Close(formula, null).Neighbors.Length > 0;
+
     private Closure Close(ReportFormula formula, string? current)
     {
         formula = Written(formula);
@@ -112,9 +114,9 @@ internal sealed partial class PrintOrderedFormats
     /// <summary>The text of a formula that is one expression, without WhilePrintingRecords before it. Null for one with more statements.</summary>
     internal static string? OneExpression(string text)
     {
-        text = WhilePrinting().Replace(text, "", 1).TrimEnd(' ', '\t', '\r', '\n', ';');
+        text = WhilePrinting().Replace(FormulaCalls.WithoutComments(text, false), "", 1).TrimEnd(' ', '\t', '\r', '\n', ';');
         var open = text.ToCharArray();
-        // A quoted text and a comment can have a semicolon too.
+        // A quoted text can have a semicolon too.
         FormulaReferences.Rename(text, false, _ => null, (start, length) => open.AsSpan(start, length).Fill(' '));
         return open.All(char.IsWhiteSpace) || open.Contains(';') ? null : text;
     }
@@ -132,7 +134,7 @@ internal sealed partial class PrintOrderedFormats
     {
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visited = new HashSet<ReportFormula>();
-        var pending = new Stack<ReportFormula>(targets.SelectMany(t => t.Rule.Current is { Length: > 0 } current ? [t.Rule.Formula, new("{" + current + "}")] : new[] { t.Rule.Formula }));
+        var pending = new Stack<ReportFormula>(targets.SelectMany(t => t.Rule.Current is { Length: > 0 } current && t.Rule.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase) ? [t.Rule.Formula, new("{" + current + "}")] : new[] { t.Rule.Formula }));
         while (pending.TryPop(out var formula))
         {
             if (!visited.Add(formula)) continue;
@@ -167,8 +169,8 @@ internal sealed partial class PrintOrderedFormats
         }
         var order = Enumerable.Range(0, groups.Length).Where(i => groups[i] != null).OrderBy(i => groups[i]!.RecordNumber).ToArray();
         if (order.Length == 0) return data;
-        // A top or bottom N leaves records out of the table only.
-        printedOnly &= !own && report.Groups.All(g => g.TopN == null);
+        // A top or bottom N and a specified order leave records out of the table only. A percentage or a chart still reads them.
+        printedOnly &= !own && report.Groups.All(g => g.TopN == null && PrintGroupOrders.For(g)?.Discard != true);
         var result = own ? data : printedOnly ? data.Clone() : data.Copy();
         if (printedOnly)
             foreach (int index in order.Order()) result.ImportRow(data.Rows[index]);

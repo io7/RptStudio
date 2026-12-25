@@ -83,7 +83,10 @@ internal static class PrintRecordFormulas
         {
             // A record can bring its own answer to a parameter, and the selection reads that one.
             var compared = names.Compared.Where(name => "@" + name != selectionField).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: compared);
+            var answered = tables.SelectMany(t => t.Columns.Cast<DataColumn>()).Select(c => c.ColumnName).Where(name => name.StartsWith('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var headings = scripts.Where(name => "@" + name != selectionField && layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.IsHeading(formula, layout, answered))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true, compared: compared, headings: headings);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         // In a subreport with a parameter, the column of a formula that is calculated while the records are read is empty

@@ -102,7 +102,7 @@ internal static partial class PrintedTotals
 
     private static bool WritesText(FormulaEngine.Check check) => check.NumericText || check.Calls.Any(call => call is "totext" or "cstr");
 
-    private static bool WritesAmounts(ReportLayout layout) => layout.Formulas.Values.Any(f => f.ResultKind == 2) || layout.Inputs?.Types.Values.Contains(2) == true;
+    private static bool WritesAmounts(ReportLayout layout) => layout.Formulas.Values.Any(f => f.ResultKind == 2 || f.Text.Contains("ccur", StringComparison.OrdinalIgnoreCase)) || layout.Inputs?.Types.Values.Contains(2) == true;
 
     /// <summary>Whether a formula has its totals apart only to write an amount with its currency.</summary>
     internal static bool HoldsCurrency(ReportLayout layout, string name) => layout.AmountTexts.Contains(name);

@@ -232,7 +232,8 @@ internal sealed partial class PrintVariables
     private static bool JoinsForCurrency(Formula formula) => formula.CallError == null && formula.Condition == null && formula.Tab == null && ReadsCurrency(formula) &&
         formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
 
-    private static bool JoinsAlone(Formula formula) => JoinsForNeighbor(formula) || JoinsForCurrency(formula);
+    // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
+    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } || JoinsForNeighbor(formula) || JoinsForCurrency(formula);
 
     // Summaries and running totals have their own evaluation passes.
     private static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
@@ -241,9 +242,16 @@ internal sealed partial class PrintVariables
     private static bool ReadsCurrency(Formula f) => WithoutTotals(f) && (f.Check.Calls.Contains("ccur") || f.Check.References.Any(r => r.Name.StartsWith('@')
         ? f.Scope.Layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2 : f.Scope.Layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2));
 
-    private static string NoNeighbor(Formula formula, string reason) => JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name)
-        ? $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}"
-        : $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}";
+    // Why a formula leaves the print pass on its own. The report engine still decides a Suppress formula.
+    private static string LeftOut(Formula formula, string reason)
+    {
+        if (formula.Condition is { Title: { Length: > 0 } title, Property: var property })
+            return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property == "Suppress" ? "" : " Print preview uses the stored setting.")}";
+        if (JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
+            return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
+        return JoinsForCurrency(formula) || PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name) ? $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}"
+            : reason.StartsWith('@') ? reason : $"@{formula.Name}: {reason}";
+    }
 
     private static (string Stem, string Name, string? Property) Key(Formula formula) => (formula.Scope.Stem, formula.Name, formula.Condition?.Property);
 
@@ -259,6 +267,9 @@ internal sealed partial class PrintVariables
         Collect(new("Report", report, layout));
         for (int i = 0; i < candidates.Count; i++)
             if (refused.TryGetValue(Key(candidates[i]), out var reason)) candidates[i] = candidates[i] with { CallError = reason };
+            else if (candidates[i] is { CallError: null, Scope.Stem: not "Report" } inChild && FormulaDependencies.UsesPage(inChild.Check))
+                // The page of a subreport is not known here. This formula would stop all the others.
+                candidates[i] = inChild with { CallError = LeftOut(inChild, $"@{inChild.Name}: a formula in a subreport cannot read the page here") };
         // A format formula that stays in the report runs its called formulas without print state. When they write a
         // variable that a print formula shares, that formula would print values without the writes. Report the call
         // and leave the linked formulas out. The format formula itself keeps its report result.
@@ -351,7 +362,7 @@ internal sealed partial class PrintVariables
                 foreach (var other in participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray())
                 {
                     blocked.Add(other);
-                    if (JoinsAlone(other)) warnings.Add("Print variables: " + NoNeighbor(other, $"It needs @{blocked[i].Name}."));
+                    if (JoinsAlone(other)) warnings.Add("Print variables: " + LeftOut(other, $"It needs @{blocked[i].Name}."));
                 }
             participants.ExceptWith(blocked);
             if (participants.Count == 0) return null;
@@ -373,14 +384,13 @@ internal sealed partial class PrintVariables
         }
         catch (NotSupportedException ex)
         {
-            // Without a formula that joined for a neighbor or a currency, one that fails stops this pass, and the report engine prints the values.
+            // Without a formula that can leave on its own, one that fails stops this pass, and the report engine prints the values.
             var joined = candidates.Where(JoinsAlone).ToArray();
             if (plan.marking is { } failed)
             {
-                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), JoinsForCurrency(failed) || PrintedTotals.HoldsCurrency(failed.Scope.Layout, failed.Name) ? NoNeighbor(failed, ex.Message)
-                    : ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
+                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), LeftOut(failed, ex.Message));
             }
-            else foreach (var formula in joined) refused.TryAdd(Key(formula), NoNeighbor(formula, ex.Message));
+            else foreach (var formula in joined.Where(f => JoinsForNeighbor(f) || JoinsForCurrency(f))) refused.TryAdd(Key(formula), LeftOut(formula, ex.Message));
             warnings.Add("Print variables: " + ex.Message);
             return null;
         }
