@@ -76,7 +76,8 @@ internal sealed class ReadTimeFormulas
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
         string? filter = PrintScripts.RecordSelection(layout);
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
-        if (orderModel?.RecordSelectionFormula is { } written && ConvertedSelection.Lost(orderModel, written))
+        // The formula engine takes the selections that it takes for the print. It leaves out a null that the report engine compares.
+        if (orderModel?.RecordSelectionFormula is { } written && (ConvertedSelection.Lost(orderModel, written) || ReportEngineFormulas.CalculatesWithDates(filter!, layout.Inputs)))
         {
             selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
             orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);

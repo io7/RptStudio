@@ -73,6 +73,9 @@ internal static partial class ReportEngineFormulas
 
     internal static bool CanRead(string formula) => !Parse(formula, out _).HasErrors();
 
+    /// <summary>Whether the report engine cannot read the dates and times of the text as the author wrote them.</summary>
+    internal static bool CalculatesWithDates(string formula, FormulaInputs? inputs) => PrintTimeFunctions.HasDateLiteral(formula) || CalculatesTime(formula, inputs);
+
     /// <summary>Whether the text adds to a date or a time, or subtracts from one. The report engine cannot do it as written.</summary>
     internal static bool CalculatesTime(string formula, FormulaInputs? inputs)
     {

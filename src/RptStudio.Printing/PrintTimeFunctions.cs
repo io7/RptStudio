@@ -63,7 +63,8 @@ internal static partial class PrintTimeFunctions
             while (before >= 0 && char.IsWhiteSpace(text[before])) before--;
             bool member = before >= 0 && text[before] is '.' or '!';
             // The report text is written more than once, so a call that already has its date stays.
-            if (!member && !Dated(output) && Call(text, i) is { } call &&
+            // Only the arguments of a call that has a replacement are read here. Those of the others follow, and reading both doubles the work with each IIf.
+            if (!member && Replaced().IsMatch(name) && !Dated(output) && Call(text, i) is { } call &&
                 Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()) is { } replacement)
             {
                 output.Append(replacement);
@@ -176,6 +177,9 @@ internal static partial class PrintTimeFunctions
 
     [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|Rpt(?:Text|Date)\d\w*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
+
+    [GeneratedRegex(@"^(?:c?time|timeserial|timevalue|Rpt(?:Text|Date)\d\w*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Replaced();
 
     // Skip quoted literals, comments and field references, also one without braces such as Today.Units.
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(?<!\.)\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?!\s*\.)(?:\s*\(\s*\))?""",

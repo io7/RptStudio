@@ -446,6 +446,29 @@ public sealed class TimeValueTests
         Assert.DoesNotContain("K3", text);
     }
 
+    // The read pass and the print both leave out the record without a time: nothing counts it, and nothing divides by its hour.
+    [Theory]
+    [InlineData("{customer.since_date} < Time(17, 0, 0) - 3600")]
+    [InlineData("{customer.since_date} + 3600 < Time(17, 0, 0)")]
+    [InlineData("{customer.since_date} < #4:00 PM#")]
+    public async Task AReadTimeFormulaSkipsARecordWithoutATime(string selection)
+    {
+        var doc = Script(Select(Clocks(), selection), "Number", "String", "WhileReadingRecords; NumberVar n; n := n + 1; ToText(n, 0) + \" of \" + ToText(100 / {customer.customer_id}, 0)");
+        var rows = new[] { null, "08:00:00", "12:00:00", "23:00:00" }.Select((time, i) => new Dictionary<string, object?> { ["customer.customer_id"] = i, ["customer.since_date"] = time });
+        Assert.Equal("1 of 100 K1 2 of 50 K2", (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
+    }
+
+    // Each branch is a call inside the one before it.
+    [Fact]
+    public void ManyBranchesAroundATimeDoNotMultiplyTheWork()
+    {
+        string expression = "RptText5(Fields!At.Value)";
+        for (int i = 0; i < 60; i++) expression = $"IIf(Fields!Key.Value = {i}, \"{i}\", {expression})";
+        string written = PrintTimeFunctions.Expression("=" + expression);
+        Assert.StartsWith("=IIf(Fields!Key.Value = 59, \"59\", IIf(", written, StringComparison.Ordinal);
+        Assert.Contains("IIf(IsNothing(Fields!At.Value), \"\", Format(Fields!At.Value, ", written, StringComparison.Ordinal);
+    }
+
     // The read pass leaves out the record of midnight as the print does, so that nothing divides by its hour.
     [Fact]
     public async Task AReadTimeFormulaSkipsTheRecordsThatTheClockLeavesOut()
