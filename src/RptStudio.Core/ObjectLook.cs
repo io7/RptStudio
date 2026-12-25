@@ -43,9 +43,23 @@ public sealed record ObjectLook
 
     internal static bool IsPicture(string kind) => kind is "Picture" or "OLE object" or "BLOB field";
 
+    // A cross-tab cell is laid out by its grid, which has no place for paragraph indents.
+    internal static ObjectLook? ReadCell(ReportDefinitionPart part, ControlRecord? control)
+    {
+        if (control is not { GridId: not null } || control.FormatRecords(part.Records).Where(r => r.Tag == 253).Take(2).ToArray() is not [var record] ||
+            Block.Read(part, record) is not { } format) return null;
+        var look = Placement(format);
+        return look == new ObjectLook() ? null : look;
+    }
+
+    private static ObjectLook Placement(Block? format) => new()
+    {
+        Rotation = format?.Cells.ElementAtOrDefault(8)?.Value switch { "90" => 90, "270" => 270, _ => 0 },
+        VerticalAlignment = format?.Cells.ElementAtOrDefault(2)?.Value switch { "7" => "Middle", "8" => "Bottom", _ => null }
+    };
+
     internal static ObjectLook? Read(ReportDefinitionPart part, ControlRecord? control)
     {
-        // A cross-tab cell is laid out by its grid.
         if (control is not { GridId: null }) return null;
         bool text = control.Kind is "Text" or "Field" or "Field heading", picture = IsPicture(control.Kind);
         if (!text && !picture) return null;
@@ -67,17 +81,11 @@ public sealed record ObjectLook
         }
         else
         {
-            var format = Single(253);
             // Only a string field has paragraph settings.
             var paragraph = records[251].Any() && part.FieldType(control) == 11 ? Single(251) : null;
             int Indent(int field) => int.TryParse(paragraph?.Cells.ElementAtOrDefault(field)?.Value, NumberStyles.AllowLeadingSign,
                 CultureInfo.InvariantCulture, out int twips) ? twips : 0;
-            look = new()
-            {
-                Rotation = format?.Cells.ElementAtOrDefault(8)?.Value switch { "90" => 90, "270" => 270, _ => 0 },
-                VerticalAlignment = format?.Cells.ElementAtOrDefault(2)?.Value switch { "7" => "Middle", "8" => "Bottom", _ => null },
-                FirstIndent = Indent(1), LeftIndent = Indent(2), RightIndent = Indent(3)
-            };
+            look = Placement(Single(253)) with { FirstIndent = Indent(1), LeftIndent = Indent(2), RightIndent = Indent(3) };
         }
         return look == new ObjectLook() ? null : look;
     }

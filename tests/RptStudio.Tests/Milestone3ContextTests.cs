@@ -298,7 +298,10 @@ public sealed class Milestone3ContextTests
         Assert.DoesNotContain("ParentOne", run2);
         Assert.DoesNotContain("HighChild1", run2);
         Assert.DoesNotContain("CityChild1", run2);
-        Assert.DoesNotContain("VIP-ONLY", run2);
+        // The flag stays away from MidChild. The other placement has no record: its details print once, with empty fields, and
+        // a suppression that reads one of them has no answer.
+        Assert.DoesNotContain("VIP-ONLY", run2[run2.IndexOf("MidChild", StringComparison.Ordinal)..].Split('\n')[0]);
+        Assert.Single(run2.Split("VIP-ONLY").Skip(1));
     }
 
     [Fact]

@@ -179,10 +179,16 @@ internal static class PlacedFieldBindings
                     Names.Equals(RdlConverter.SubreportRdlName("", f.Name), key))) return null;
                 var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(TableName(t), alias));
                 if (schema == null || schema.Columns.FirstOrDefault(c => Names.Equals(c.Name, name)) is not { } column) return null;
-                database = new DatabaseField { Name = column.Name, ColumnName = column.Name,
-                    TableName = TableName(schema), DataType = column.DataType };
-                report.Fields.Add(database);
-                taken.Add(database.Name);
+                // The parser takes the table of a column from a formula, but only where the names have plain letters. Without its
+                // table, a column that two tables have reads neither.
+                if (!formatInput && (database = fields.FirstOrDefault(f => Names.Equals(f.ColumnName, name) && f.TableName.Length == 0)) != null) database.TableName = TableName(schema);
+                else
+                {
+                    database = new DatabaseField { Name = column.Name, ColumnName = column.Name,
+                        TableName = TableName(schema), DataType = column.DataType };
+                    report.Fields.Add(database);
+                    taken.Add(database.Name);
+                }
             }
             // PrintFieldNames tells two columns of one table apart. A bare name must then still mean the column of this table.
             if (first == null || Names.Equals(first.TableName, alias) && Names.Equals(fields.First(f => Names.Equals(f.ColumnName, name)).TableName, alias)) return null;

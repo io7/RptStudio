@@ -330,15 +330,10 @@ public sealed class PrintPassInputTests
         var (text2, warnings) = await PrintAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows = new[] { 12.5, 5 }.Select((a, i) => new Dictionary<string, object> { ["t.id"] = i + 1, ["t.amount"] = a }) }));
         string[] expected = amount switch { "{@Grand}" => ["<1 $17.50>", "<1 $17.50>"], "{@Fixed}" => ["<1 $7.00>"], _ => ["<1 $12.50>", "<1 $5.00>"] };
         Assert.Equal(["#1", "#2"], Regex.Matches(text2, @"#\d").Select(m => m.Value));
-        // The print pass writes no field that can grow. The report engine prints it, without the currency.
-        if (grows)
-        {
-            Assert.Equal(["<1 12.5>", "<1 5.0>"], Regex.Matches(text2, "<[^>]*>").Select(m => m.Value));
-            Assert.Contains("@Paged: print preview cannot write the currency", Assert.Single(warnings));
-            return;
-        }
         Assert.Equal(expected.SelectMany(e => Enumerable.Repeat(e, twice ? 2 : 1)), Regex.Matches(text2, "<[^>]*>").Select(m => m.Value));
-        Assert.Empty(warnings);
+        // The print pass writes no field that can grow. The report engine prints it.
+        if (grows) Assert.StartsWith("Print variables: @Paged: print preview needs one f", Assert.Single(warnings));
+        else Assert.Empty(warnings);
     }
 
     // A formula with a parameter goes before the subreport opens, and so does the one that it reads.

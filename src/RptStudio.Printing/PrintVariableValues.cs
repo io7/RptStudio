@@ -61,7 +61,7 @@ internal static class PrintVariableValues
         "Decimal" => decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
         "Currency" => new CurrencyInput(decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture)),
         "Boolean" => value == "1" ? true : value == "0" ? false : bool.Parse(value),
-        "DateTime" => new PrintDisplayFormats.DateInput(value.Replace('T', ' ')),
+        "DateTime" or "Time" => new PrintDisplayFormats.DateInput(value.Replace('T', ' ')),
         "String" => value,
         _ => throw new FormatException($"Unsupported print formula input type {type}.")
     };

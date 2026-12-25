@@ -209,6 +209,10 @@ internal sealed class NativeFieldPool
         }
     }
 
+    /// <summary>True when something names an entry by its slot, with a caption that holds this text.</summary>
+    internal static bool HasReference(byte[] payload, byte pool, int slot, string text) =>
+        AllReferences(payload).Any(r => r.Pool == pool && r.Slot == slot && r.Name.Contains(text, StringComparison.OrdinalIgnoreCase));
+
     private void WriteCount(byte[] target, Kind kind, int count)
     {
         if (count is < 0 or > ushort.MaxValue) throw new ArgumentException("The field list cannot hold another field of this kind.");

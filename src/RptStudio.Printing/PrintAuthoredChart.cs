@@ -62,7 +62,7 @@ internal static class PrintAuthoredChart
                 problem = "RptStudio prints this chart in the main report only.";
             else if (file.Type is not (SectionType.ReportHeader or SectionType.ReportFooter))
                 problem = "RptStudio prints this chart in the report header or report footer only.";
-            else if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Any(g => g.TopN != null))
+            else if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Any(PrintTopN.Chooses))
                 problem = "RptStudio does not print this chart in a report with a group selection.";
             // There a chart of one value keeps the report engine's print. The engine would print
             // only one of two values, so such a chart says that it is not printed.

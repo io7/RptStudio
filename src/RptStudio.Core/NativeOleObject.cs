@@ -16,10 +16,15 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
     private const int MaxLinkStream = 256 * 1024, MaxTypeStream = 4096, MaxPath = 32767, MaxShown = 260;
     private const int MaxPresentations = 8, MaxMonikers = 8;
     private const int Content = 1, Thumbnail = 2, Icon = 4, Printed = 8; // Aspects
+    private const int MaxHeader = 512;
     private static readonly Guid StandardLink = new("00000300-0000-0000-c000-000000000046");
     private static readonly Guid FileMoniker = new("00000303-0000-0000-c000-000000000046");
     private static readonly Guid ItemMoniker = new("00000304-0000-0000-c000-000000000046");
     private static readonly Guid CompositeMoniker = new("00000309-0000-0000-c000-000000000046");
+
+    /// <summary>The natural sizes that the stored presentations name, in 0.01 mm. A placement shows one of them.</summary>
+    internal Extent? Extents { get; private init; }
+    internal sealed record Extent(int Width, int Height, Extent? Next);
 
     internal static NativeOleObject Read(Storage storage, Guid type, ref int read)
     {
@@ -34,7 +39,41 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
             string? relative = Moniker(ref link);
             source = Moniker(ref link) ?? relative;
         }
-        return new(linked, Shown(UserType(Load(storage, "\u0001CompObj", MaxTypeStream, ref read))), Shown(source));
+        return new(linked, Shown(UserType(Load(storage, "\u0001CompObj", MaxTypeStream, ref read))), Shown(source)) { Extents = ReadExtents(storage) };
+    }
+
+    private static Extent? ReadExtents(Storage storage)
+    {
+        int read = 0; // The start of a stream does not count against the picture budget, as in Presentation.
+        Extent? extents = null;
+        for (int i = MaxPresentations - 1; i >= 0; i--)
+        {
+            try
+            {
+                var data = new Cursor(Load(storage, PresentationName(i), MaxHeader, ref read));
+                if (Header(ref data, out _) == null) continue;
+                data.Take(12); // Index, flags and a reserved field
+                var (width, height) = (data.Int32(), data.Int32());
+                if (!data.Failed && width > 0 && height > 0) extents = new(width, height, extents);
+            }
+            // Only a new size needs these. The picture itself can be in another stream.
+            catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException) { }
+        }
+        return extents;
+    }
+
+    private static string PresentationName(int index) => FormattableString.Invariant($"\u0002OlePres{index:000}");
+
+    // Reads up to the aspect of a presentation, which is null for a cache entry without a picture.
+    private static int? Header(ref Cursor data, out int format)
+    {
+        int marker = data.Int32();
+        format = marker is -1 or -2 ? data.Int32() : 0;
+        if (marker is not (-1 or -2)) data.Take(marker);
+        if (marker == 0 && !data.Failed) return null;
+        // The size of the target device counts its own four bytes.
+        data.Take(data.Int32() - 4);
+        return data.Int32();
     }
 
     /// <summary>
@@ -47,7 +86,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
         int? shown = null;
         for (int i = 0; i < MaxPresentations; i++)
         {
-            if (!storage.TryOpenStream(FormattableString.Invariant($"\u0002OlePres{i:000}"), out var stream)) continue;
+            if (!storage.TryOpenStream(PresentationName(i), out var stream)) continue;
             byte[] bytes;
             bool tooLarge = stream.Length > maxSize - read;
             using (stream)
@@ -57,13 +96,7 @@ internal sealed record NativeOleObject(bool Linked, string? Type, string? Source
                 if (!tooLarge) read += bytes.Length;
             }
             var data = new Cursor(bytes);
-            int marker = data.Int32();
-            if (marker == 0 && !data.Failed) continue; // A cache entry without a picture
-            int format = marker is -1 or -2 ? data.Int32() : 0;
-            if (marker is not (-1 or -2)) data.Take(marker);
-            // The size of the target device counts its own four bytes.
-            data.Take(data.Int32() - 4);
-            int aspect = data.Int32();
+            if (Header(ref data, out int format) is not { } aspect) continue;
             if (data.Failed || aspect is not (Content or Thumbnail or Icon or Printed)) aspect = Content;
             shown ??= aspect;
             if (aspect != shown) continue;

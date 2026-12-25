@@ -1,7 +1,9 @@
 mod basic;
 mod culture;
 mod divisions;
+mod earlier_values;
 mod functions;
+mod operand_types;
 mod print_state;
 mod ranges;
 mod record_layout;
@@ -47,6 +49,8 @@ struct Variable {
     kind: u8,
     scope: u8,
     assigned: bool,
+    // The formula sets it before it reads it, so no earlier value counts.
+    own: bool,
 }
 
 #[derive(Deserialize)]
@@ -617,6 +621,53 @@ fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn is_result(name: &str) -> bool {
+    name.eq_ignore_ascii_case("formula")
+}
+
+// The type of what a Basic formula assigns to Formula.
+fn result_type(
+    ast: &Node,
+    lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
+) -> Option<ResultKind> {
+    let mut variables = HashMap::new();
+    script_result_type(ast, lookup, &mut variables);
+    variables.get("formula").copied()
+}
+
+// Formula is a variable in Basic syntax. One without a value has the default of its type, as an If without an Else has in
+// Crystal syntax. Give it that value first where a statement can read it, or the end can, before every path sets it.
+fn start_result(ast: &mut Node, kind: Option<ResultKind>, scopes: &HashMap<usize, VarScope>) {
+    if !earlier_values::read(ast, scopes).iter().any(|name| is_result(name)) {
+        return;
+    }
+    let span = ast.span;
+    let NodeKind::Seq(parts) = &mut ast.kind else {
+        return;
+    };
+    let [_, result] = parts.as_slice() else {
+        return;
+    };
+    if !matches!(&result.kind, NodeKind::Ident(name) if is_result(name)) {
+        return;
+    }
+    let value = match kind {
+        Some(ResultKind::Number) => NodeKind::Number("0".into()),
+        Some(ResultKind::Currency) => NodeKind::Call {
+            name: "CCur".into(),
+            args: vec![Node::new(NodeKind::Number("0".into()), span)],
+        },
+        Some(ResultKind::Boolean) => NodeKind::Bool(false),
+        Some(ResultKind::String) => NodeKind::Str(String::new()),
+        _ => NodeKind::Empty,
+    };
+    let start = NodeKind::Assign {
+        name: "formula".into(),
+        value: Box::new(Node::new(value, span)),
+    };
+    parts.insert(0, Node::new(start, span));
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
         saved
@@ -636,7 +687,8 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
             }
-            functions::compile(
+            let named = result_type(&ast, &lookup);
+            let mut ast = functions::compile(
                 ast,
                 row.functions,
                 syntax(formula),
@@ -645,7 +697,16 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &scopes,
                 &lookup,
                 row.culture.is_some(),
-            )
+            )?;
+            // A condition has no type of its own. A custom function has one once its body stands in its place, and it can have the
+            // name of a function of Crystal. What stands in the place of some functions of Crystal has none.
+            if formula.basic {
+                let kind = ResultKind::from_raw(formula.result_kind)
+                    .filter(|kind| *kind != ResultKind::Unknown)
+                    .or_else(|| result_type(&ast, &lookup).or(named));
+                start_result(&mut ast, kind, &scopes);
+            }
+            Ok(ast)
         });
         formula.parsed.replace(Some(CompiledFormula {
             ast: compiled,
@@ -715,7 +776,8 @@ fn value(input: &Json) -> Result<Value, String> {
 fn result(value: Value) -> Json {
     match value {
         Value::Bool(x) => json!(x),
-        Value::Number(x) | Value::Currency(x) => json!(x),
+        // A zero has no sign in print, also after -{amount}.
+        Value::Number(x) | Value::Currency(x) => json!(x + 0.0),
         Value::Str(x) => json!(x),
         Value::Array(xs) => Json::Array(xs.into_iter().map(result).collect()),
         Value::Null => Json::Null,
@@ -734,10 +796,11 @@ fn civil_result(value: &Value) -> Option<(String, String)> {
             format!("{:04}-{:02}-{:02}T00:00:00", d.year, d.month, d.day),
             value.to_string(),
         ),
+        // The date that every time has in the report engine: TimeValues.Day.
         Value::Time(t) => {
             let t = wall_time(t);
             (
-                format!("0001-01-01T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
+                format!("1899-12-30T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
                 Value::Time(t).to_string(),
             )
         }
@@ -773,7 +836,11 @@ fn print_result(value: Value) -> Result<Json, String> {
 }
 
 fn syntax(formula: &Formula) -> Syntax {
-    if formula.basic {
+    dialect(formula.basic)
+}
+
+fn dialect(basic: bool) -> Syntax {
+    if basic {
         Syntax::Basic
     } else {
         Syntax::Crystal
@@ -1060,7 +1127,32 @@ fn check(
             .and_then(|t| t.get(&format!("{}{}", sigil(kind), name.to_lowercase())))
             .and_then(|code| ResultKind::from_raw(*code))
     };
+    let place = |start: usize| {
+        let prefix = formula.text.get(..offsets.original(start)).unwrap_or("");
+        let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
+        let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        format!("Line {line}, column {col}: ")
+    };
+    // A custom function reads no field.
+    let type_problems: Vec<Json> = if types.is_some() && custom.is_none() {
+        let untyped = |node: &Node, following: usize| {
+            formula.basic
+                && (following > 0
+                    || !formula
+                        .text
+                        .get(offsets.original(node.span.start)..offsets.original(node.span.end))
+                        .is_some_and(|text| text.to_lowercase().contains(" as ")))
+        };
+        let own = |name: &str| functions.keys().any(|key| key.eq_ignore_ascii_case(name));
+        operand_types::problems(&ast, &lookup, &untyped, &own, formula.basic)
+            .into_iter()
+            .map(|p| json!({"message": p.message, "place": place(p.start)}))
+            .collect()
+    } else {
+        vec![]
+    };
     let mut bindings = Bindings::default();
+    let earlier = earlier_values::read(&ast, &scopes);
     let compiled = order_directives(&mut ast, true).and_then(|_| {
         functions::compile(
             ast,
@@ -1077,6 +1169,7 @@ fn check(
         variable.assigned |= bindings
             .assigned_names
             .contains(&variable.name.to_lowercase());
+        variable.own = !earlier.contains(&variable.name.to_lowercase());
     }
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
@@ -1098,10 +1191,7 @@ fn check(
             if types.is_none() {
                 return d.message.clone();
             }
-            let prefix = formula.text.get(..offsets.original(d.start)).unwrap_or("");
-            let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
-            let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-            format!("Line {line}, column {col}: {}", d.message)
+            format!("{}{}", place(d.start), d.message)
         });
     let logical = basic::logical_lines(&formula.text, syntax)
         .unwrap_or_else(|_| std::borrow::Cow::Borrowed(&formula.text));
@@ -1132,6 +1222,7 @@ fn check(
         .collect();
     calls.sort();
     calls.dedup();
+    let declared = operand_types::declared(&tokens, formula.basic);
     let mut identifiers: Vec<String> = tokens
         .into_iter()
         .filter(|t| t.kind == TokenKind::Ident)
@@ -1139,7 +1230,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position, "typeProblems":type_problems, "declared":declared, "parameterKinds":custom.and_then(|name| functions::parameter_kinds(name, formula))})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -1401,6 +1492,48 @@ mod array_tests {
     const DIMENSION: &str = "An array's dimension must be an integer between 1 and 1000.";
 
     // One rule on one empty record, as the record preview runs a formula.
+    #[test]
+    fn a_basic_result_without_a_value_has_the_default_of_its_type() {
+        for (value, expected) in [
+            ("7", json!(0.0)),
+            ("\"x\"", json!("")),
+            ("True", json!(false)),
+            ("HasLowerBound(2 To 8)", json!(false)),
+        ] {
+            let text = format!("If 1 > 2 Then\n formula = {value}\nEnd If");
+            assert_eq!(record(&text)["value"], expected, "{text}");
+            assert_eq!(record(&text)["error"], Json::Null, "{text}");
+        }
+        for (text, expected) in [
+            ("Dim i As Number\nFor i = 1 To 0\n formula = i\nNext i", json!(0.0)),
+            // An assignment can read the value before it.
+            ("If 1 > 2 Then formula = 5\nformula = formula + 1", json!(1.0)),
+            ("If formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
+            ("If _\n formula = 0 Then formula = 3 Else formula = 4", json!(3.0)),
+            ("formula = formula & \"x\" ' formula", json!("x")),
+            ("formula = 1\nformula = CStr(formula, 0)", json!("1")),
+        ] {
+            assert_eq!(record(text)["value"], expected, "{text}");
+        }
+        let request = json!({
+            "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
+            "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}, "space": {"text": "Function (NumberVar n) n * 2", "basic": false}},
+            "rules": [
+                {"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}},
+                {"id": "own", "formula": {"text": "If 1 > 2 Then formula = Space(5)", "basic": true}},
+                {"id": "test", "formula": {"text": "If IsBig(5) Then formula = HasLowerBound(2 To 8)", "basic": true}},
+                {"id": "typed", "formula": {"text": "If 1 > 2 Then formula = {@Other}", "basic": true, "resultKind": 1}},
+            ],
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        assert_eq!(answer["results"][0]["case"]["value"], json!(false));
+        assert_eq!(answer["results"][0]["own"]["value"], json!(0.0));
+        assert_eq!(answer["results"][0]["test"]["value"], json!(false));
+        assert_eq!(answer["results"][0]["typed"]["value"], json!(0.0));
+        let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
+        assert_eq!(record(text)["value"], json!(2.0));
+    }
+
     fn record(text: &str) -> Json {
         let request = json!({
             "rows": [{}],
@@ -2254,6 +2387,45 @@ mod operation_tests {
     }
 
     #[test]
+    fn a_list_after_like_and_startswith_holds_for_any_of_its_texts() {
+        let row = json!({"crew.name": "iris", "crew.low": 0.0});
+        for (text, answer) in [
+            ("{crew.name} Like [\"a*\", \"*s\"]", json!(true)),
+            ("{crew.name} Like [\"a*\", \"b*\"]", json!(false)),
+            ("{crew.name} StartsWith [\"x\", \"ir\"]", json!(true)),
+            ("Not ({crew.name} StartsWith [\"x\"])", json!(true)),
+            // The left side is calculated once.
+            (
+                "Local StringVar s := \"\"; (s := s & {crew.name}) Like [\"a*\", \"iris\"]",
+                json!(true),
+            ),
+        ] {
+            assert_eq!(over(&row, text, false, false)["value"], answer, "{text}");
+        }
+        let null = json!({"crew.name": null, "crew.low": 0.0});
+        assert_eq!(over(&null, "{crew.name} Like [\"a*\", \"b*\"]", false, false)["value"], Json::Null);
+    }
+
+    #[test]
+    fn numbers_print_as_crystal_gives_them() {
+        let row = json!({"crew.name": "12", "crew.low": 0.0});
+        for (text, answer) in [
+            ("-{crew.low}", "0.0"),
+            ("Fix(12.349, 2)", "12.34"),
+            ("Fix(-12.349, 1)", "-12.3"),
+            ("If {crew.low} > 1 Then 5", "0.0"),
+            ("If {crew.low} > 1 Then CCur(5)", "0.0"),
+            ("If {crew.low} > 1 Then \"a\"", "\"\""),
+            ("If {crew.low} > 1 Then {crew.low} > 0", "false"),
+            ("Sum([1, 2, {crew.low}])", "3.0"),
+            ("NumericText({crew.name})", "true"),
+            ("NumericText(\"twelve\")", "false"),
+        ] {
+            assert_eq!(over(&row, text, false, false)["value"].to_string(), answer, "{text}");
+        }
+    }
+
+    #[test]
     fn text_follows_the_report_option_and_ignores_trailing_spaces() {
         let null = json!({"crew.name": null});
         for (text, answer) in [
@@ -2322,8 +2494,20 @@ mod operation_tests {
             ("Switch({t.a} = 0, 7, True, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.a}}) And (Not ({{t.a}} = 0) And ((True) And {})))", zero("{t.a}")))),
             ("Choose({t.b}, 1, 1 / {t.a})", false, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}}) = 2 And {}))", zero("{t.a}")))),
             ("If {t.b} = \"\" Then 1 / {t.a} Else 0", false, json!(format!("(({{t.b}} = \"\") And {})", zero("{t.a}")))),
+            // The brackets of a part stay with it.
+            ("If ({t.a} > 0) Or ({t.b} = \"\") Then 1 / {t.a}", false, json!(format!("(Not IsNull({{t.a}}) And ((({{t.a}} > 0) Or ({{t.b}} = \"\")) And {}))", zero("{t.a}")))),
+            ("1 / ((Sum({t.a}) - 1) * (2))", false, json!("(Not IsNull((Sum({t.a}) - 1) * (2)) And ((Sum({t.a}) - 1) * (2)) = 0)")),
             ("Previous({t.b}) / {t.a}", false, Json::Null),
             ("Select {t.a} Case 1: 1 / {t.a} Default: 0", false, Json::Null),
+            // The report engine has no value for the word Formula.
+            ("Formula = {t.a}\nFormula = 1 / Formula", true, Json::Null),
+            ("Formula = {t.a}\nIf Formula > 5 Then Formula = 1 / {t.a}", true, Json::Null),
+            // The name of a field and a text can have the mark of a comment.
+            ("Formula = 1 / Sum({t.a})\nFormula = {t.it's}", true, json!("(Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0)")),
+            ("If {t.b} <> \"it's\" Then Formula = 1 / {t.a}", true, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}} <> \"it's\") And {}))", zero("{t.a}")))),
+            ("If {t.b} = 1 Then ' it's one\n Formula = 1 / {t.a}\nEnd If", true, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}} = 1) And {}))", zero("{t.a}")))),
+            // A null that an earlier statement reads ends the formula too.
+            ("Formula = {t.b}\nFormula = 1 / Sum({t.a})", true, json!("(Not IsNull({t.b}) And (Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0))")),
         ] {
             let request = json!({
                 "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",

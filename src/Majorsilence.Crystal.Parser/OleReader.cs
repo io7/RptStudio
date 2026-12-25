@@ -1,5 +1,6 @@
 // Based on the pinned Majorsilence.Crystal parser. Copyright (c) 2026 Peter Gill, MIT.
 // A stream that claims to be longer than its file is refused before memory is set aside for it.
+using Majorsilence.Crystal.Parser.Sections;
 using OpenMcdf;
 
 namespace Majorsilence.Crystal.Parser.OleStorage;
@@ -25,6 +26,8 @@ public sealed class OleReader : IDisposable
 
     public byte[] ReadStream(string name)
     {
+        // Damaged file properties do not stop the report. SummaryInfoParser says which of them cannot be read.
+        if (name == SummaryInfoParser.StreamName) return SummaryInfoParser.Read(_storage) ?? [];
         using var cfbStream = _storage.OpenStream(name);
         return ReadAll(cfbStream);
     }

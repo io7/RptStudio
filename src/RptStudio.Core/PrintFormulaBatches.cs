@@ -17,7 +17,7 @@ internal static partial class FormulaEngine
         Action<Exception>? failed = null, Func<int, bool>? useDefaultOnError = null)
     {
         var results = new JsonElement[events.Count];
-        var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
+        var defaultScopes = printScripts.Where(s => NeedsTypes(s.Formula)).Select(s => s.Scope).ToHashSet();
         // A report that converts nulls converts those of the database only: a total without records stays a null.
         var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { ConvertDatabase: true } n ? n : defaultScopes.Contains(i) ? WithFormulas(s) : null).ToArray();
         var shared = JsonSerializer.SerializeToElement(new { });

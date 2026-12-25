@@ -60,20 +60,79 @@ public sealed class EditorFileTests : IDisposable
     }
 
     [Fact]
-    public void OnlyOneOfTwoConcurrentEditsBasedOnTheSameFileCanWin()
+    public async Task OnlyOneOfTwoConcurrentEditsBasedOnTheSameFileCanWin()
     {
         var original = new byte[] { 1, 2, 3 };
         string path = PathFor("Layout.rpt");
-        File.WriteAllBytes(path, original);
-        int accepted = 0;
-        Parallel.For(0, 2, i =>
+        // Windows named the replaced file in one of some hundred runs. The other editor then got "Access to the path is denied".
+        for (int round = 0; round < 300; round++)
         {
-            try { EditorFile.Write(path, new[] { (byte)(i + 10) }, original); Interlocked.Increment(ref accepted); }
-            catch (IOException) { }
-        });
-        Assert.Equal(1, accepted);
-        Assert.Single(File.ReadAllBytes(path));
-        Assert.Single(Directory.EnumerateFiles(folder));
+            File.WriteAllBytes(path, original);
+            using var start = new Barrier(2);
+            Task<Exception?> Save(byte marker) => Task.Factory.StartNew(() =>
+            {
+                start.SignalAndWait();
+                return Record.Exception(() => EditorFile.Write(path, [marker], original));
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var results = await Task.WhenAll(Save(0), Save(1));
+            var loser = Assert.IsType<IOException>(Assert.Single(results, e => e != null));
+            Assert.StartsWith("The report changed on disk.", loser.Message);
+            Assert.Equal([(byte)(results[0] == null ? 0 : 1)], File.ReadAllBytes(path));
+            Assert.Single(Directory.EnumerateFiles(folder));
+        }
+    }
+
+    [Theory]
+    [InlineData("the file as it was asked for", 1, Asked)]
+    [InlineData("a link", 2, @"D:\Shared\Layout.rpt", @"D:\Shared\Layout.rpt")]
+    [InlineData("a link that is changed", 3, @"D:\Shared\Layout.rpt", @"E:\New\Layout.rpt", @"E:\New\Layout.rpt")]
+    [InlineData("a file that is replaced", 3, @"C:\$Extend\$Deleted\0015000000017A3A6F1B8C2D", Asked, Asked)]
+    [InlineData("a file whose backup is still there", 3, @"C:\Reports\.rptstudio-1.bak", Asked, Asked)]
+    [InlineData("a file that is replaced twice", 4, @"C:\$Extend\$Deleted\0015", @"C:\$Extend\$Deleted\0016", Asked, Asked)]
+    [InlineData("a link to a file that is replaced", 4, @"D:\Shared\Layout.rpt", @"D:\$Extend\$Deleted\0015", @"D:\Shared\Layout.rpt", @"D:\Shared\Layout.rpt")]
+    [InlineData("a file on a share that is replaced", 3, @"\\server\$Extend\$Deleted\0015", @"\\server\reports\Layout.rpt", @"\\server\reports\Layout.rpt")]
+    public void ThePathOfAReplacedFileIsNotUsed(string file, int asked, params string[] answers)
+    {
+        int count = 0;
+        Assert.True(answers[^1] == EditorFile.Settle(Asked, () => answers[count++]), file);
+        Assert.Equal(asked, count);
+    }
+
+    private const string Asked = @"C:\Reports\Layout.rpt";
+
+    [Fact]
+    public void AFileThatIsReplacedAllTheTimeIsNotSaved()
+    {
+        int count = 0;
+        Assert.Equal("Another editor is saving this file.",
+            Assert.Throws<IOException>(() => EditorFile.Settle(Asked, () => @"C:\$Extend\$Deleted\" + count++)).Message);
+        Assert.Equal(10, count);
+    }
+
+    // What Windows answers for a file that was opened before another editor saved it, on a local disk and on a share.
+    [WindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowsNamesTheOldFileAndTheNextAnswerIsRight(bool share)
+    {
+        string path = PathFor("Layout.rpt");
+        File.WriteAllBytes(path, [1]);
+        path = EditorFile.ResolvePath(path);
+        if (share)
+        {
+            path = @"\\localhost\" + path[0] + "$" + path[2..];
+            if (!File.Exists(path)) return; // Only an administrator has this share.
+        }
+        Assert.Equal(path, EditorFile.ResolvePath(path), ignoreCase: true);
+        using var opened = EditorFile.OpenForResolution(path);
+        EditorFile.Write(path, [2], [1]);
+        string old = EditorFile.FinalPath(opened, path);
+        if (!share) Assert.Contains(@"\$Extend\$Deleted\", old);
+        bool first = true;
+        string settled = EditorFile.Settle(path, () => { string answer = first ? old : EditorFile.ResolvePath(path); first = false; return answer; });
+        Assert.Equal(path, settled, ignoreCase: true);
+        File.Delete(path);
+        Assert.Equal(path, EditorFile.ResolvePath(path), ignoreCase: true);
     }
 
     [Theory]
@@ -191,6 +250,14 @@ public sealed class EditorFileTests : IDisposable
     private sealed class WindowsFactAttribute : FactAttribute
     {
         public WindowsFactAttribute()
+        {
+            if (!OperatingSystem.IsWindows()) Skip = "Requires Windows file sharing and replacement semantics.";
+        }
+    }
+
+    private sealed class WindowsTheoryAttribute : TheoryAttribute
+    {
+        public WindowsTheoryAttribute()
         {
             if (!OperatingSystem.IsWindows()) Skip = "Requires Windows file sharing and replacement semantics.";
         }

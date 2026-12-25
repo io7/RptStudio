@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.278. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.279. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.278`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.279`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -71,7 +71,7 @@ You need x64 Visual Studio 2022 version 17.14 or later, or Visual Studio 2026, a
 2. Select the installation you use and finish the installer.
 3. Start Visual Studio. **Extensions → Manage Extensions** shows **RptStudio Report Editor** with its version.
 
-GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.278. If the installer refuses an older package, uninstall the extension first.
+GitHub installs the package on a clean Visual Studio 2026 and runs the desktop tests there for each change. An upgrade over an earlier version, a return to an earlier version and Visual Studio 2022 have not been tested with 0.3.279. If the installer refuses an older package, uninstall the extension first.
 
 ## 4. Follow an example
 
@@ -111,14 +111,14 @@ The review can name charts, cross-tabs, summaries, search formulas and table lin
 | Open | Reports in the Unicode format that came after Crystal Reports 8.5, up to 16 MiB. Older files open for reading only. | Virtual workspaces in VS Code are not supported. |
 | Create | A blank report, a report from one SQLite table, or a report from one SQL Server table or view. | No joins in the designer. |
 | Edit | Text, also with several styles, line breaks and fields in one text object. Fields, lines, boxes, pictures, running totals, sections, parameters and formulas. Cross-tabs in a report header or footer, with up to four levels on each axis. Charts in the header or footer of the main report. | A control or property that RptStudio cannot write safely is read-only. New OLE objects, maps and OLAP grids are not supported. The [control table](../ROADMAP.md#control-authoring-parity) lists the rest. |
-| Groups and summaries | Order a group up or down, by named groups in your own order, or by a formula. Add 16 kinds of summary and a weighted average, and show a sum as a percentage of the report or of an outer group. | You can name groups on text, number and currency fields only. The editors do not create a top or bottom N, a correlation or a covariance. A top or bottom N from Crystal prints, but the groups after N do not print as one group with a name of its own, and print preview says so. Print preview says so when a group prints in another order than the one stored. |
+| Groups and summaries | Order a group up or down, by named groups in your own order, or by a formula. Add 16 kinds of summary and a weighted average, and show a sum as a percentage of the report or of an outer group. | You can name groups on text, number and currency fields only. The editors do not create a top or bottom N, a sort by a summary, a correlation or a covariance. Those from Crystal print. Print preview says so when a group prints in another order than the one stored. |
 | Special fields | Page, record and group numbers, dates and times, title and comments. Also the data date and time, the record selection formula, and the author, creation date and path of the file. | A field without a known value prints blank with a warning. You cannot place the group selection formula or a template field. |
 | Subreports | Create or import a subreport. Create the parameter for a link in the same step, for text, number, Boolean, date and date-time values. | For a currency or time value, create the parameter in the subreport first. |
 | Save | **Save** rewrites only the parts you changed. A save without changes gives the same bytes. **Save As** keeps the format. | If another program changed the file, the editor refuses to overwrite it. Use **Save As**. |
 | Print and export | **Print preview** and **Save PDF…** show the same pages. **Print…** sends them to a printer, at actual size or fitted to the page, and follows the job in the print queue. | PDF is the only export format. VS Code does not list Windows printers that ask for a file name. The output on paper has not been compared with the PDF. |
 | Data | JSON rows, the rows saved in the report, a SQLite file, or one SQL Server table or view. | Up to 8 MiB of JSON and two million cells. SQL Server refresh stops above 10,000 rows. RptStudio never uses the connection saved in a report and never runs SQL from it. |
 | Parameters | Create and edit static parameters with one value, several values or ranges. Fill the list of values from SQLite, SQL Server or a CSV file, up to 10,000 values. | No dynamic lists and no list export. |
-| Formulas | Crystal and Basic syntax for formula fields, formatting, page breaks and running-total conditions. Crystal syntax for record and group selections. **Check formula** gives the line and column of an error. | You cannot make a record selection read a value that comes later, such as a summary or a page number. |
+| Formulas | Crystal and Basic syntax for formula fields, formatting, page breaks and running-total conditions. Crystal syntax for record and group selections. **Check formula** gives the line and column of an error. | You cannot make a record selection read a value that comes later, such as a summary or a page number. A selection cannot use a function that a print has no value for there, such as `Rnd` or `DataDate`. A variable of a group selection must be `Local`. A formula or a selection cannot calculate with a field of another type. |
 
 The browser editor is for small changes. It has no print preview and no PDF export.
 
@@ -126,21 +126,19 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
-- A formula that divides by zero stops the print and names the formula. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
+- A formula that divides by zero stops the print and names the formula, and the subreport when it is in one. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
 - When no record is selected, a color, font or number format with a formula that reads a summary or the position of the record keeps its fixed setting. There is no warning. **Suppress** does read them then, if its formula has Crystal syntax.
 - A counter in a `WhileReadingRecords` formula also counts the records that the record selection leaves out when that selection reads a formula, or a prompt without an answer. There is no warning.
-- A formula in Basic syntax prints an empty field when one of its lines ends with ` _`, or when it has `WhilePrintingRecords` and no variable. There is no warning.
-- A formatting formula takes a calculated time as later than any `Time(…)`. A suppression such as `{@At} > Time(12, 0, 0)` then hides every record. There is no warning.
 - A text that grows longer than a page is cut at the bottom of the page. With a database field in the page footer, a page with only the footer can follow it.
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
 - A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
-- Some properties are saved but not printed, such as text rotation in a cross-tab, a formula for a subreport's own border, and a link on a line or box.
+- Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
 - 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.278:
+These combinations have not been tested with 0.3.279:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.

@@ -107,8 +107,9 @@ internal static class OleObjectFixture
     }
 
     // The aspect is 1 for the content of the object and 4 for its icon.
-    internal static byte[] Presentation(int format, byte[] data, int aspect = 1) =>
-        [..I32(-1), ..I32(format), ..I32(4), ..I32(aspect), ..I32(-1), ..I32(2), ..I32(0), ..I32(5080), ..I32(2540), ..I32(data.Length), ..data];
+    // The placements have a scale of 2000, so the extent in 0.01 mm is half of their 2880 x 1440 twips, as Crystal stores it.
+    internal static byte[] Presentation(int format, byte[] data, int aspect = 1, int width = 2540, int height = 1270) =>
+        [..I32(-1), ..I32(format), ..I32(4), ..I32(aspect), ..I32(-1), ..I32(2), ..I32(0), ..I32(width), ..I32(height), ..I32(data.Length), ..data];
 
     // A 24-bit bitmap of one color without the 14-byte file header, as a presentation stores it.
     internal static byte[] Dib(int width, int height, (byte Red, byte Green, byte Blue) color)

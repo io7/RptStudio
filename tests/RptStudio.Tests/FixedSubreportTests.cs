@@ -117,19 +117,23 @@ public sealed class FixedSubreportTests
         Assert.Equal(6, System.Text.RegularExpressions.Regex.Matches(text, expected).Count);
     }
 
-    // The headers fill the box, so no group prints. A selection or a top N has none to read, and the box still prints.
+    // The headers fill the box, so no group prints. A selection, a top N or a rule that hides a field has none to read, and the box still prints.
     // The parameters of the subreport include a list, which the report engine does not hold.
     [Theory]
     [InlineData("selection", "false")]
     [InlineData("selection", "true")]
     [InlineData("top N", "false")]
+    [InlineData("rule", "false")]
     public async Task ABoxThatItsHeadersFillPrintsWithoutItsGroups(string choice, string grows)
     {
         var child = CrewReport.Open(CrewReport.New.SetScript(new("", "Band", "Crystal", "Number", "{Crew.Low} * 2")));
         child = CrewReport.Open(child.InsertGroup(new("", "@Band", "Ascending", "Crew.Units")));
         if (choice == "selection") child = CrewReport.Select(child, "Sum({Crew.Units}, {@Band}) > 0", "Group selection");
-        else child = CrewReport.Open(TopNPrintTests.Rank(child.SaveDesign(new()), 1, field: "Crew.Units"));
+        else if (choice == "top N") child = CrewReport.Open(TopNPrintTests.Rank(child.SaveDesign(new()), 1, field: "Crew.Units"));
         child = CrewReport.Formula(child, "Number", "Sum({Crew.Units})", section: "Report header");
+        if (choice == "rule")
+            child = CrewReport.Open(child.SetObjectFormat(new(new("", child.Layout.Sections.First(s => s.Name == "Report header").Objects.Last().FormatIndex!.Value),
+                [new("Suppress", Formula: "Sum({Crew.Units}, {@Band}) > 1000"), new("DecimalPlaces", Formula: "2", Syntax: "Crystal")])));
         int height = child.Layout.Sections.First(s => s.Name == "Report header").HeightTwips;
         var doc = CrewReport.Open(CrewReport.New.InsertControl(new("", CrewReport.Section(CrewReport.New, "Report footer"), "Subreport", "Crews", new(0, 0, 11000, height))
             { ReportName = "Crews.rpt", Report = child.SaveDesign(new()) }));

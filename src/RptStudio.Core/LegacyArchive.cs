@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json.Serialization;
+using Majorsilence.Crystal.Parser.Sections;
 using OpenMcdf;
 using RptStudio.Core.Legacy85;
 
@@ -82,7 +83,7 @@ public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
     // With missing or untested metadata, ASCII identifiers and formulas are still unambiguous.
     internal static Encoding ArchiveEncoding(Storage root)
     {
-        if (SummaryInformation.Bytes(root) is { } data && SummaryInformation.Property(data, 1, 2, 2) is { Length: 2 } page && // VT_I2
+        if (SummaryInfoParser.Read(root) is { } data && SummaryInfoParser.Property(data, 1, 2, 2) is { Length: 2 } page && // VT_I2
             BinaryPrimitives.ReadUInt16LittleEndian(page) == 1252)
             return CodePagesEncodingProvider.Instance.GetEncoding(1252, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
         return Encoding.GetEncoding(20127, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);

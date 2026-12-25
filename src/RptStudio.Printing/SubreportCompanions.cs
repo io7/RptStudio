@@ -117,6 +117,7 @@ internal sealed class SubreportCompanions
             if (rows == null) footer.AddFirst(rows = new XElement(ns + "TableRows"));
             var border = rows.Elements(ns + "TableRow").LastOrDefault(r => r.Descendants(ns + "Textbox")
                 .Any(t => ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true));
+            var written = rows.Descendants(ns + "Textbox").Select(t => (string?)t.Attribute("Name")).ToHashSet(StringComparer.Ordinal);
             var names = document.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
             int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1, next = 0;
             if (blank.Count > 1 && blank.Count == footers.Count && border == null && growing.Contains(placement) &&
@@ -128,7 +129,7 @@ internal sealed class SubreportCompanions
                 rows = separate;
                 columns = 1;
             }
-            foreach (var section in blank)
+            foreach (var section in blank.Where(s => !written.Contains(PrintBandPlaces.EmptyText(placement.Report, s))))
             {
                 string name;
                 do name = "RptStudioFooterRoom" + (++next).ToString(CultureInfo.InvariantCulture); while (!names.Add(name));

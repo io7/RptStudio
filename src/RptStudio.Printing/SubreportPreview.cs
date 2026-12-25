@@ -29,6 +29,7 @@ public static class SubreportPreview
                 throw new ArgumentException("Choose a subreport in the printed preview.");
             using var file = new MemoryStream(template, writable: false);
             var parsed = RptParser.Parse(file);
+            if (parsed.Report != null) PrintStoredReferences.Restore(parsed.Report, layout, template);
             var sub = parsed.Report?.Sections.ElementAtOrDefault(target.Section)?.Objects.OfType<SubreportObject>().ElementAtOrDefault(target.Placement);
             if (sub is not { OnDemand: true, Report: not null } || target.Parameters == null)
                 throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
@@ -59,7 +60,12 @@ public static class SubreportPreview
         foreach (var (key, value) in target.Parameters)
         {
             if (!declared.Contains(key)) throw new ArgumentException($"Unknown subreport parameter '{key}'.");
-            parameters.Add(key, value);
+            // Without a link, this is the main report's answer to a parameter with the same name. It can be of another kind, and the
+            // caption has no text for a list or a range.
+            var prompt = layout.Inputs?.Prompts.GetValueOrDefault(key);
+            bool linked = sub.Links.ContainsKey(key);
+            if (!linked && prompt is ({ Multiple: true } or { Range: true }) && Answer(key) is { } given && SubreportAnswers.Takes(prompt, given)) parameters.Add(key, given);
+            else if (SubreportAnswers.Carried(prompt, value, out var carried) || linked) parameters.Add(key, carried);
         }
         if (input.ValueKind == JsonValueKind.Object)
         {
@@ -98,6 +104,9 @@ public static class SubreportPreview
         if (!result.ContainsKey("tables") && !result.ContainsKey("rows")) result["rows"] = Array.Empty<object>();
         if (parameters.Count > 0) result["parameters"] = parameters;
         return JsonSerializer.SerializeToElement(result);
+
+        JsonElement? Answer(string name) => input.ValueKind == JsonValueKind.Object && input.TryGetProperty("parameters", out var answers) && answers.ValueKind == JsonValueKind.Object
+            ? answers.EnumerateObject().Where(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(p => (JsonElement?)p.Value).FirstOrDefault() : null;
 
         void Select(string category, IEnumerable<JsonProperty> entries, bool isData)
         {

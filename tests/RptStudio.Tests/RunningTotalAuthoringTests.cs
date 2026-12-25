@@ -487,6 +487,28 @@ public sealed class RunningTotalAuthoringTests
         Assert.DoesNotContain(afterSecondDelete.Layout.RunningTotals, t => t.Name == "SecondKeep");
     }
 
+    // A total can store its condition by the slot alone.
+    [Fact]
+    public void ADeletedRunningTotalTakesAConditionWithoutANameAlong()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("sales", [new("amount", TableColumnType.Number)]));
+        byte[] report = doc.InsertRunningTotal(new("", "Total", "sales.amount", "Sum", Evaluate: new() { Formula = "{sales.amount} > 5", Syntax = "Crystal" }));
+        report = NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            var total = TslvReader.ReadAll(payload).Single(r => r.Tag == 128);
+            var condition = Assert.Single(NativeRunningTotals.Triggers(total));
+            byte[] named = condition.Encode();
+            int at = total.Data.AsSpan().LastIndexOf(named);
+            byte[] body = [.. total.Data[..at], .. (condition with { Name = "" }).Encode(), .. total.Data[(at + named.Length)..]];
+            return ContentsCodec.Encode(NativeFieldPool.Splice(payload, [(total.StreamOffset, total.StreamOffset + 8 + total.Data.Length, NativeControlWriter.Frame(128, body))]), stored);
+        });
+        doc = ReportDocument.Open(report);
+        Assert.Equal("{sales.amount} > 5", Assert.Single(doc.Layout.RunningTotalDefinitions).Evaluate.Formula?.Text);
+        byte[] deleted = doc.SetRunningTotal(new("", "Delete", "Total"));
+        Assert.DoesNotContain(StoredFormula.Read(TslvReader.ReadAll(NativeReportFixture.Payload(deleted))), f => f.Formula.Text == "{sales.amount} > 5");
+    }
+
     [Fact]
     public void DeleteRunningTotalWithFormulaConditionRetiresItsConditionFormula()
     {

@@ -50,7 +50,15 @@ public sealed class ArchitectureHardeningTests
     }
 
     [Fact]
-    public void SubreportOptionalParameterFoldingIsolatesPlacementsAndDoesNotLeakMainParameters()
+    public void SubreportOptionalParameterFoldingIsolatesPlacements()
+    {
+        // A parameter without a link or a value of its own takes the answer of the same parameter in the report that holds the subreport.
+        Assert.Contains("{t.region} = {?Region}", SecondPlacement(new ParameterField { Name = "Region", DataType = "String" }));
+        // An answer that the report has no parameter for is not the subreport's.
+        Assert.Equal("True", SecondPlacement(new ParameterField { Name = "Other", DataType = "String" }));
+    }
+
+    private static string? SecondPlacement(ParameterField ofMain)
     {
         var sharedChild = new ReportDefinition
         {
@@ -63,7 +71,7 @@ public sealed class ArchitectureHardeningTests
         var placement2 = new SubreportObject { Name = "Sub2", SubreportName = "Child", SubdocumentIndex = 1, Report = sharedChild };
         var parent = new ReportDefinition
         {
-            Fields = [new ParameterField { Name = "Region", DataType = "String" }],
+            Fields = [ofMain],
             Sections = [new Section { Type = SectionType.Details, Objects = { placement1, placement2 } }]
         };
         var overrides = new RuntimeOverrides();
@@ -78,8 +86,7 @@ public sealed class ArchitectureHardeningTests
         Assert.NotSame(clonedSubs[0].Report, clonedSubs[1].Report);
         // Placement 1 has explicit override -> HasValue is True -> keeps predicate
         Assert.Contains("{t.region} = {?Region}", clonedSubs[0].Report!.RecordSelectionFormula);
-        // Placement 2 is unlinked and has no override -> must NOT inherit main's Region parameter -> HasValue is False -> folds to True
-        Assert.Equal("True", clonedSubs[1].Report!.RecordSelectionFormula);
+        return clonedSubs[1].Report!.RecordSelectionFormula;
     }
 
     [Fact]

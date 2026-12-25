@@ -434,10 +434,10 @@ public sealed class GroupOrderPrintTests
     public async Task ATopNInsideNamedGroupsRanksEachOfThem()
     {
         var report = SetOrder(ReportDocument.Open(Report()).InsertGroup(new("", "ledger.id", "Ascending", "ledger.amount")), "Specified", Named("Separate", Group("North", "Equal", "South")));
-        // The named group North has the region South. The best id of the region North is another one.
+        // The named group North has the region South, and its total is 30. The best id of the region North is another one.
         var rows = Rows([("South", 1, 10m), ("South", 2, 20m), ("North", 3, 5m)]);
         var lines = await PrintModel(report, rows, model => model.Groups[1].TopN = new() { Count = 1, TableName = "ledger", FieldName = "amount" });
-        Assert.Equal(["North", "2", "2.00", "20.00", "20.00", "North", "3", "3.00", "5.00", "5.00"], lines);
+        Assert.Equal(["North", "2", "2.00", "20.00", "30.00", "North", "3", "3.00", "5.00", "5.00"], lines);
     }
 
     [Fact]
@@ -910,7 +910,7 @@ public sealed class GroupOrderPrintTests
     {
         var doc = ReportDocument.Open(Script(Report(), "Odd", "{ledger.id} Mod 2"));
         var report = SetOrder(doc.InsertGroup(new("", "@Odd", "Ascending", "ledger.amount")), "Specified", Regions);
-        Assert.Equal(["Near", "1.0", "1.00", "3.00", "40.00", "40.00", "The rest", "0.0", "4.00", "6.00", "100.00", "100.00"],
+        Assert.Equal(["Near", "1.0", "1.00", "3.00", "40.00", "40.00", "The rest", "0.0", "4.00", "6.00", "100.00", "170.00"],
             // The name of the group has the decimal sign of the computer's language.
             (await Lines(Select(report, "Count({ledger.id}, {@Odd}) = 2"))).Select(line => line.Replace(',', '.')));
     }

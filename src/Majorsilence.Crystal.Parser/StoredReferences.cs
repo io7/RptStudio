@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
@@ -11,7 +12,9 @@ namespace Majorsilence.Crystal.Parser;
 
 // The parser finds the field that a placement, a cross-tab cell or a chart shows by looking for a text of
 // printable ASCII, and splits it at its first period. So a formula named "Beløp" or "Avg. price" lost its
-// placement, and a chart of the column "beløp" was left out or showed its next value.
+// placement, and a chart of the column "beløp" was left out or showed its next value. A table and a column with
+// less than five characters, the period included, are too short for it as well, such as "a.no". A formula field named
+// "Font_Size" passes for the condition of a format, and an object that shows it lost the format of its number.
 //
 // Read such a section once more from records that spell those names in ASCII, with the parser's own code,
 // so that the format, the font and the alignment follow the field's type as they do for any other name.
@@ -22,7 +25,7 @@ public sealed partial class RptParser
     private static readonly Regex Spelled = new("~([0-9A-F]{4})~", RegexOptions.CultureInvariant);
 
     /// <summary>Puts back the objects of a report whose field the parser could not read, and returns them.
-    /// The others keep their place; a chart that the parser left out goes after them.</summary>
+    /// The others keep their order; a picture that the parser left out goes back between them and a chart after them.</summary>
     /// <param name="records">The records of the report's own Contents stream.</param>
     public static IReadOnlyList<ReportObject> RestoreReferences(ReportDefinition report, List<TslvRecord> records)
     {
@@ -34,7 +37,7 @@ public sealed partial class RptParser
             if (record.Tag is TagChartObjectStart or TagChartObjectEnd) chart = record.Tag == TagChartObjectStart;
             if (record.Tag switch
                 {
-                    TagFieldObjectStart => Unread(PlacedReference(record.Data)),
+                    TagFieldObjectStart or TagBlobFieldObjectStart => Unread(PlacedReference(record.Data)),
                     TagCrossTabCellStart => record.ParseChildren().FirstOrDefault(c => c.Tag == TagFieldObjectStart) is { } cell && Unread(PlacedReference(cell.Data)),
                     TagChartSeriesFieldRecord or TagChartDetailFieldDef or TagChartDefinitionRecord => chart,
                     _ => false
@@ -51,7 +54,8 @@ public sealed partial class RptParser
         ExtractGroups(records, again);
         ExtractSortFields(records, again);
         ExtractPercentageBases(records, again);
-        again.Fields.AddRange(again.Fields.Select(SpelledCopy).OfType<ReportField>().ToArray());
+        again.Fields.AddRange(again.Fields.Concat(report.Fields.OfType<FormulaField>().Where(f => Reserved(f.Name.TrimStart('@'))))
+            .Select(SpelledCopy).OfType<ReportField>().ToArray());
         for (int i = 0; i < spelled.Count;)
             i = spelled[i].Tag is TagReportAreaStart or TagPageAreaStart or TagDetailAreaStart or TagGroupAreaStart
                 ? ParseAreaPair(spelled, i, again, []) : i + 1;
@@ -67,10 +71,20 @@ public sealed partial class RptParser
             int at = 0;
             foreach (var found in sections[s].Objects)
             {
-                if (at < objects.Count && objects[at].GetType() == found.GetType() && objects[at].Name == found.Name && objects[at].Bounds == found.Bounds)
+                if (at < objects.Count && objects[at].GetType() == found.GetType() && objects[at].Name == found.Name && objects[at].Bounds == found.Bounds
+                    // A picture of a column has no name here, and two of them can have one place.
+                    && (found is not ImageObject image || ((ImageObject)objects[at]).FieldName == Stored(image.FieldName)))
                 {
                     if (Named(found) is { } named && Differs(objects[at], named)) restored.Add(objects[at] = named);
                     at++;
+                }
+                else if (found is ImageObject && Named(found) is { } picture)
+                {
+                    // It can lie under the object that follows it.
+                    objects.Insert(at++, picture);
+                    restored.Add(picture);
+                    // Suppress Blank Section suppressed a band in which the parser saw only suppressed objects.
+                    if (!sections[s].Suppress) Suppress(report.Sections[s]) = false;
                 }
                 else if (found is ChartObject && Named(found) is { } missing) late.Add(missing);
             }
@@ -79,6 +93,9 @@ public sealed partial class RptParser
         }
         return restored;
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "<Suppress>k__BackingField")]
+    private static extern ref bool Suppress(Section section);
 
     /// <summary>Gives restored charts the text sizes and colours of their drawing templates.</summary>
     /// <param name="scope">The storage of the report in the file, empty for the main report.</param>
@@ -89,13 +106,30 @@ public sealed partial class RptParser
         ChartTemplateReader.Apply(ole, scope.Length == 0 ? "" : scope.Trim('/') + "/", charts, []);
     }
 
-    // The reference follows the object's header, which is a record of its own.
+    /// <summary>Writes the report's own functions out in a formula field, as the parser does in each one that it reads.</summary>
+    public static void ExpandCustomFunctions(FormulaField field, List<TslvRecord> records)
+    {
+        var report = new ReportBuilder();
+        report.Fields.Add(field);
+        ExpandCustomFunctionCalls(records, report);
+    }
+
+    // The parser takes a formula with one of these names for a selection or a condition, and gives the report no field for it.
+    private static bool Reserved(string name) => name is "Record Selection" or "Group Selection" || name.Contains("_Visibility", StringComparison.Ordinal) ||
+        name.StartsWith("Group #", StringComparison.Ordinal) || ObjectFormatHookNames.Contains(name);
+
+    // The reference follows the object's header, which is a record of its own: 158, or 174 for a picture.
     private static string? PlacedReference(byte[] data) =>
-        data.Length >= 8 && data[0] == 0xF8 && data[1] == 158 && BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4)) is >= 0 and var size && size <= data.Length - 8
+        data.Length >= 8 && data[0] == 0xF8 && (data[1] is 158 or 174) && BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4)) is >= 0 and var size && size <= data.Length - 8
             ? new TslvRecord { Data = data }.ReadMutf8String(8 + size, out _) : null;
 
     // A column whose name looks spelled goes along, so that it comes back as it was.
-    private static bool Unread(string? reference) => reference != null && (Marked(Summarized(reference)) ? SpellText(reference) != reference : Spelled.IsMatch(reference));
+    private static bool Unread(string? reference) => reference != null &&
+        (Short(reference) || (Marked(Summarized(reference)) ? SpellText(reference) != reference : Spelled.IsMatch(reference)));
+
+    // A column that the parser takes for something else than a reference.
+    private static bool Short(string reference) =>
+        reference is { Length: < 5 } and [not ('@' or '?' or '#' or '%'), ..] && reference.IndexOf('.') is > 0 and var dot && dot < reference.Length - 1;
 
     private static string Summarized(string reference) => ParseSummaryPrefix(reference) is (not null, var rest) ? rest : reference;
 
@@ -108,12 +142,13 @@ public sealed partial class RptParser
     private static string SpellText(string text)
     {
         string name = Summarized(text);
-        bool period = Marked(name) && name.Contains('.');
+        bool period = Marked(name) && name.Contains('.'), reserved = name is ['@', .. var formula] && Reserved(formula);
         // A name that already has such a group of characters must come back as it was too.
-        if (!period && text.All(Plain) && !Spelled.IsMatch(text)) return text;
+        bool brief = Short(text);
+        if (!period && !reserved && !brief && text.All(Plain) && !Spelled.IsMatch(text)) return text;
         var result = new StringBuilder();
         for (int i = 0; i < text.Length; i++)
-            if (!Plain(text[i]) || text[i] == '~' || period && text[i] == '.' && i >= text.Length - name.Length)
+            if (!Plain(text[i]) || text[i] == '~' || brief && i == 0 || period && text[i] == '.' && i >= text.Length - name.Length || reserved && i == text.Length - name.Length + 1)
                 result.Append('~').Append(((int)text[i]).ToString("X4", CultureInfo.InvariantCulture)).Append('~');
             else result.Append(text[i]);
         return result.ToString();
@@ -199,6 +234,9 @@ public sealed partial class RptParser
             case FieldObject field:
                 return new FieldObject { Name = field.Name, FieldName = Stored(field.FieldName), SummaryFunction = field.SummaryFunction, PercentageOfGroupLevel = field.PercentageOfGroupLevel,
                     Bounds = field.Bounds, Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = field.SuppressOverride };
+            case ImageObject { Source: ImageSourceKind.Database } picture:
+                return new ImageObject { Name = picture.Name, Source = picture.Source, FieldName = Stored(picture.FieldName), Bounds = picture.Bounds, Format = picture.Format,
+                    SuppressFormula = picture.SuppressFormula, SuppressOverride = picture.SuppressOverride };
             case CrossTabObject grid:
                 for (int i = 0; i < grid.Cells.Count; i++) grid.Cells[i] = grid.Cells[i] with { FieldName = Stored(grid.Cells[i].FieldName) };
                 return grid;
@@ -218,7 +256,7 @@ public sealed partial class RptParser
 
     private static bool Differs(ReportObject before, ReportObject after) => (before, after) switch
     {
-        (FieldObject a, FieldObject b) => a.FieldName != b.FieldName || a.SummaryFunction != b.SummaryFunction,
+        (FieldObject a, FieldObject b) => a.FieldName != b.FieldName || a.SummaryFunction != b.SummaryFunction || b.FieldName is ['@', .. var formula] && Reserved(formula),
         (CrossTabObject a, CrossTabObject b) => !a.Cells.SequenceEqual(b.Cells),
         (ChartObject a, ChartObject b) => a.SeriesField != b.SeriesField || a.SeriesFunction != b.SeriesFunction || !a.CategoryFields.SequenceEqual(b.CategoryFields),
         _ => false

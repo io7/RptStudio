@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -182,8 +183,8 @@ public sealed class RunningTotalFormulaPrintTests
         return expected.ToArray();
     }
 
-    // Crystal adds 0 for a formula that gives a text. The edit of a formula that the total does not name itself is
-    // allowed, so the preview says which formula it reads as 0.
+    // Crystal adds 0 for a formula that gives a text. The editors refuse such an edit. The preview of a report that has it
+    // says which formula it reads as 0.
     [Theory]
     [InlineData("Sum", "{@Net}", "#Checked: {@Copy} gives another type than a number. This running total reads each value that is not a number as 0.")]
     [InlineData("WeightedAverage", "{@Net}", "#Checked: {@Copy} gives another type than a number. This running total reads each value that is not a number as 0.")]
@@ -196,29 +197,45 @@ public sealed class RunningTotalFormulaPrintTests
             var doc = ReportDocument.Open(report);
             return doc.SetScript(new("", name, "Crystal", "Auto", body) { Ordinal = doc.Layout.Scripts.SingleOrDefault(s => s.Name == name)?.Ordinal });
         }
-        var report = Script(Table(), "Net", "{ledger.id} * 2");
-        report = Script(report, "Copy", copy);
-        report = Edit(report, true, function == "WeightedAverage" ? new("", "Checked", "ledger.id", function, SecondaryField: "@Copy") : new("", "Checked", "@Copy", function));
+        // The total of a formula in a stored report reads another one of the same length, with its slot.
+        static byte[] Reads(byte[] report, string old, string next) => NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            var formulas = StoredFormula.Read(records).ToList();
+            var total = records.Single(r => r.Tag == 128);
+            var named = NativeFieldPool.FindReferences(payload, "@" + old, 1, formulas.FindIndex(f => f.Name == old))
+                .Where(r => r.At > total.StreamOffset && r.At < total.StreamOffset + 8 + total.Data.Length).ToArray();
+            Assert.NotEmpty(named);
+            foreach (var reference in named)
+                for (int i = 0; i < next.Length; i++) payload[reference.At + 5 + i] = (byte)(next[i] ^ reference.Mask);
+            NativeFieldPool.Renumber(payload, named, formulas.FindIndex(f => f.Name == next));
+            return ContentsCodec.Encode(payload, stored);
+        });
+        var report = Script(Script(Table(), "Net", "{ledger.id} * 2"), "Text", "ToText({ledger.id})");
+        report = Script(Script(report, "Num1", copy), "Copy", copy.Replace("Net", "Text"));
+        report = Edit(report, true, function == "WeightedAverage" ? new("", "Checked", "ledger.id", function, SecondaryField: "@Num1") : new("", "Checked", "@Num1", function));
         report = Place(report, "", "Details", "Value", "#Checked", 0, kind: "Running total");
         async Task<IReadOnlyList<string>> Warnings() => (await PrintedReport.RenderAsync(report,
             JsonSerializer.SerializeToElement(new Dictionary<string, object> { ["rows"] = Rows() }))).Warnings;
 
         Assert.Empty(await Warnings());
-        report = Script(report, "Net", "ToText({ledger.id})");
+        report = Reads(report, "Num1", "Copy");
         Assert.Equal(warning == null ? [] : [warning], await Warnings());
         // A text that is no number does not fit a column of numbers.
-        report = Script(report, "Net", "'No ' + ToText({ledger.id})");
+        report = Script(report, "Text", "'No ' + ToText({ledger.id})");
         Assert.Equal(warning == null ? [] : [warning], await Warnings());
     }
 
     // A custom function keeps its parameters and variables to itself, and a local variable ends with its formula.
-    // Global and shared variables hold a value that depends on the print order.
+    // A shared variable, and a global one that the formula reads before it sets it, hold a value that depends on the print order.
     [Theory]
     [InlineData("Crystal", "Function (NumberVar x) x * 2", "Twice({ledger.id})", true)]
     [InlineData("Crystal", "Function (NumberVar x) Local NumberVar y := x; NumberVar z := y; y + z", "Twice({ledger.id})", true)]
     [InlineData("Basic", "Function Twice (x As Number) As Number\r\nDim y As Number\r\ny = x\r\nTwice = y + x\r\nEnd Function", "Twice({ledger.id})", true)]
     [InlineData(null, null, "Local NumberVar y := {ledger.id}; y * 2", true)]
-    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y := Twice({ledger.id}); y", false)]
+    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y := Twice({ledger.id}); y", true)]
+    [InlineData("Crystal", "Function (NumberVar x) x * 2", "Global NumberVar y; y := y + Twice({ledger.id}); y", false)]
     [InlineData(null, null, "Shared NumberVar y := {ledger.id} * 2; y", false)]
     public async Task ATotalFollowsACustomFunctionOrLocalVariable(string? syntax, string? function, string net, bool computed)
     {

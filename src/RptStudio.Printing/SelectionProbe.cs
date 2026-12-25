@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Data;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -34,7 +35,7 @@ internal static class SelectionProbe
     {
         // A fixed subreport that its headers fill prints none of its groups, but can have a chart of them (see PrintFixedSubreports).
         if (report.Groups.Any(g => g.TopN is not null))
-            return data.Rows.Count == 0 || cut != null && !PrintTopN.IsRead(report, cut) ? data : await PrintTopN.AddRanksAsync(report, rdl, data, parms, warnings ?? [], cut);
+            return data.Rows.Count == 0 || cut != null && !PrintTopN.IsRead(report, cut) ? data : await PrintTopN.AddRanksAsync(report, rdl, data, parms, warnings ?? []);
         if (!report.Groups.Any(g => RdlConverter.GroupsByRun(report, g)) || HasRuns(report, data)) return data;
         // Crystal numbers the runs on a formula's value on each record; the engine evaluates
         // the formula, so the probe reads it back for every group on one.
@@ -78,14 +79,16 @@ internal static class SelectionProbe
     // Project the converted report's own filters, group keys and print order onto the input
     // row IDs. A row filtered out by the renderer has no position in the printed report. The values are expressions of the
     // report that give a text for each record.
+    // Each of the totals is an expression that gets the number of its group, and that the engine evaluates once for each group.
     internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms,
         IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false, bool everyGroup = false,
+        IReadOnlyList<(int Level, Func<string, string> Expression)>? totals = null,
         IReadOnlyList<string>? values = null, bool anyTable = false)
     {
         int count = report.Groups.Count;
         values ??= [];
         var (_, found) = await ProbeAsync(rdl, ranked, parms, [], grouped: report, names: names,
-            detailSorts: includeSortsWithoutDetails || anyTable ? report.SortFields : null, everyGroup: everyGroup, more: values, anyTable: anyTable);
+            detailSorts: includeSortsWithoutDetails || anyTable ? report.SortFields : null, everyGroup: everyGroup, more: values, anyTable: anyTable, totals: totals);
         if (found == null || found.Count != count + 1 + names.Count + values.Count)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
         var result = new GroupRow?[ranked.Rows.Count];
@@ -133,7 +136,8 @@ internal static class SelectionProbe
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
         string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups,
         ReportDefinition? grouped = null, IReadOnlyList<FormulaEngine.GroupField>? names = null,
-        IReadOnlyList<SortField>? detailSorts = null, bool everyGroup = false, IReadOnlyList<string>? more = null, bool anyTable = false)
+        IReadOnlyList<SortField>? detailSorts = null, bool everyGroup = false, IReadOnlyList<(int Level, Func<string, string> Expression)>? totals = null,
+        IReadOnlyList<string>? more = null, bool anyTable = false)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -155,23 +159,21 @@ internal static class SelectionProbe
         }
         XElement? probeGroups = null;
         XElement? tableFilters = null;
-        XElement? detailSorting = null;
+        XElement? detailSorting = null, header = null;
         if (grouped != null)
         {
             int count = grouped.Groups.Count;
             var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
             var tableGroups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
             if (tableGroups.Length != count || table == null && detailSorts is not { Count: > 0 } && !anyTable) return (null, null);
-            probeGroups = new XElement(ns + "TableGroups");
+            // The header of a group is evaluated once for each of its instances. Its cells are empty.
+            int cellCount = count + 2 + (names?.Count ?? 0) + (more?.Count ?? 0);
+            XElement? Header(int level, string number) => totals?.Where(t => t.Level == level).ToArray() is { Length: > 0 } own ? new XElement(ns + "Header", new XElement(ns + "TableRows",
+                own.Select((t, i) => Row(ns, Enumerable.Range(0, cellCount).Select(c => Cell(ns, FormattableString.Invariant($"Total{level + 1}_{i}_{c}"), c == 0 ? "=" + t.Expression(number) : "")))))) : null;
+            header = Header(-1, "0");
+            probeGroups = Groups(ns, tableGroups, level => Header(level, PrintGroupNumbers.Expression(tableGroups, level, Table)));
             for (int level = 0; level < tableGroups.Length; level++)
-            {
-                var group = tableGroups[level];
-                var grouping = group.Element(ns + "Grouping")!;
-                probeGroups.Add(new XElement(ns + "TableGroup", new XElement(ns + "Grouping",
-                    grouping.Attribute("Name"), grouping.Element(ns + "GroupExpressions"), grouping.Element(ns + "Filters")),
-                    group.Element(ns + "Sorting")));
-                expressions.Add((level, "=" + PrintGroupNumbers.Expression(tableGroups, level, "Probe")));
-            }
+                expressions.Add((level, "=" + PrintGroupNumbers.Expression(tableGroups, level, Table)));
             expressions.Add((count, "=RowNumber(Nothing)"));
             if (names != null)
                 for (int i = 0; i < names.Count; ++i)
@@ -208,35 +210,16 @@ internal static class SelectionProbe
         probeSet.Element(ns + "Fields")?.Add(new XElement(ns + "Field", new XAttribute("Name", rowIdField),
             new XElement(ns + "DataField", rowIdField), new XElement(ns + "TypeName", "Int32")));
 
-        var cells = expressions.Select(e => e.Expression).Prepend($"=Fields!{rowIdField}.Value")
-            .Select((value, i) => new XElement(ns + "TableCell",
-                new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", $"Probe{i}"),
-                    new XElement(ns + "Value", value)))));
-        var probe = new XDocument(new XElement(ns + "Report",
-            new XElement(ns + "PageHeight", "11in"),
-            new XElement(ns + "PageWidth", "8.5in"),
-            new XElement(ns + "Width", "2in"),
-            source.Root.Element(ns + "DataSources"),
-            new XElement(ns + "DataSets", probeSet),
-            source.Root.Element(ns + "ReportParameters"),
-            new XElement(ns + "Body",
-                new XElement(ns + "Height", "1in"),
-                new XElement(ns + "ReportItems",
-                    new XElement(ns + "Table", new XAttribute("Name", "Probe"),
-                        new XElement(ns + "DataSetName", "DataSet1"),
-                        new XElement(ns + "TableColumns", expressions.Select(_ => 0).Prepend(0)
-                            .Select(_ => new XElement(ns + "TableColumn", new XElement(ns + "Width", "1in")))),
-                        tableFilters, probeGroups,
-                        new XElement(ns + "Details", detailSorting, new XElement(ns + "TableRows", new XElement(ns + "TableRow",
-                            new XElement(ns + "Height", "0.2in"),
-                            new XElement(ns + "TableCells", cells)))))))));
+        var cells = expressions.Select(e => e.Expression).Prepend($"=Fields!{rowIdField}.Value").Select((value, i) => Cell(ns, $"Probe{i}", value));
+        var probe = Report(source.Root, probeSet, expressions.Count + 1, tableFilters, header, probeGroups,
+            new XElement(ns + "Details", detailSorting, new XElement(ns + "TableRows", Row(ns, cells))));
 
         var withIds = data.Copy();
         var idColumn = withIds.Columns.Add(rowIdField, typeof(int));
         for (int i = 0; i < withIds.Rows.Count; i++)
             withIds.Rows[i][idColumn] = i;
 
-        var parsed = await new RDLParser(probe.ToString()) { SkipDatabaseSchemaValidation = true }.Parse();
+        var parsed = await new RDLParser(PrintTimeFunctions.Rewrite(probe.ToString())) { SkipDatabaseSchemaValidation = true }.Parse();
         using (parsed)
         {
             await parsed.DataSets["DataSet1"].SetData(withIds);
@@ -261,6 +244,72 @@ internal static class SelectionProbe
             return (filtered ? ids : null, byLevel);
         }
     }
+
+    /// <summary>The name of the table in a probe.</summary>
+    internal const string Table = "Probe";
+
+    private static XElement Cell(XNamespace ns, string name, string value) => new(ns + "TableCell",
+        new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", name), new XElement(ns + "Value", value))));
+
+    private static XElement Row(XNamespace ns, IEnumerable<XElement> cells) =>
+        new(ns + "TableRow", new XElement(ns + "Height", "0.2in"), new XElement(ns + "TableCells", cells));
+
+    private static XElement Groups(XNamespace ns, XElement[] groups, Func<int, XElement?> header) => new(ns + "TableGroups", groups.Select((group, level) =>
+    {
+        var grouping = group.Element(ns + "Grouping")!;
+        return new XElement(ns + "TableGroup", new XElement(ns + "Grouping", grouping.Attribute("Name"), grouping.Element(ns + "GroupExpressions"), grouping.Element(ns + "Filters")),
+            group.Element(ns + "Sorting"), header(level));
+    }));
+
+    // A report with the data of another one, and one table.
+    private static XDocument Report(XElement source, XElement dataSet, int columns, params object?[] table)
+    {
+        XNamespace ns = source.Name.Namespace;
+        return new(new XElement(ns + "Report",
+            new XElement(ns + "PageHeight", "11in"),
+            new XElement(ns + "PageWidth", "8.5in"),
+            new XElement(ns + "Width", "2in"),
+            source.Element(ns + "DataSources"),
+            new XElement(ns + "DataSets", dataSet),
+            source.Element(ns + "ReportParameters"),
+            new XElement(ns + "Body",
+                new XElement(ns + "Height", "1in"),
+                new XElement(ns + "ReportItems",
+                    new XElement(ns + "Table", new XAttribute("Name", Table),
+                        new XElement(ns + "DataSetName", "DataSet1"),
+                        new XElement(ns + "TableColumns", Enumerable.Range(0, columns)
+                            .Select(_ => new XElement(ns + "TableColumn", new XElement(ns + "Width", "1in")))),
+                        table)))));
+    }
+
+    /// <summary>The type name of each expression in the converted report's groups, or null for one that the engine cannot compile.</summary>
+    internal static async Task<string?[]> TypesAsync(string rdl, IReadOnlyList<string> expressions)
+    {
+        if (expressions.Count == 0) return [];
+        var source = XDocument.Parse(rdl);
+        XNamespace ns = source.Root!.Name.Namespace;
+        var dataSet = source.Root.Element(ns + "DataSets")!.Elements(ns + "DataSet").Single(d => (string?)d.Attribute("Name") == "DataSet1");
+        const string Prefix = "RptStudioTyped";
+        dataSet.Element(ns + "Fields")!.Add(expressions.Select((e, i) => new XElement(ns + "Field", new XAttribute("Name", Prefix + i), new XElement(ns + "Value", "=" + e))));
+        var groups = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1")?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
+        // Each field is read once, or it is left out with the others that nothing reads.
+        var probe = Report(source.Root, dataSet, 1, groups.Length == 0 ? null : Groups(ns, groups, _ => null), new XElement(ns + "Details", new XElement(ns + "TableRows",
+            expressions.Select((_, i) => Row(ns, [Cell(ns, $"Probe{i}", $"=Fields!{Prefix}{i}.Value")])))));
+        using var parsed = await new RDLParser(SubreportCompilation.WithoutUnusedFields(probe.ToString())) { SkipDatabaseSchemaValidation = true }.Parse();
+        var problems = (parsed.ErrorItems ?? Array.Empty<object>()).Cast<object?>().Select(e => e?.ToString() ?? "").ToArray();
+        var fields = (IDictionary)Read(Read(DataSet(parsed.ReportDefinition, "DataSet1")!, "Fields"), "Items");
+        return expressions.Select((e, i) => problems.Any(p => p.Contains("'=" + e + "'", StringComparison.Ordinal)) ? null : (TypeCode)Read(fields[Prefix + i]!, "Type") switch
+        {
+            TypeCode.Decimal => "Decimal", TypeCode.Double => "Double", TypeCode.Int32 => "Int32", TypeCode.String => "String",
+            TypeCode.DateTime => "DateTime", TypeCode.Boolean => "Boolean", _ => "Object"
+        }).ToArray();
+    }
+
+    /// <summary>The engine's definition of a dataset.</summary>
+    internal static object? DataSet(ReportDefn report, string name) => ((IDictionary)Read(Read(report, "DataSetsDefn"), "Items"))[name];
+
+    // The engine keeps its definition of a report to itself.
+    private static object Read(object from, string property) => from.GetType().GetProperty(property, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(from)!;
 
     // The records of the engine's CSV: fields separated by commas, a quoted field's quotes
     // doubled, records ended by a line feed that is not inside quotes.

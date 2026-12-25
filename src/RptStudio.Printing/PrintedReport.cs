@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Data;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using SkiaSharp;
@@ -70,6 +71,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
+        layout = PrintOwnVariables.Localize(parsed.Report, layout);
         var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
         var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
         PrintSummaryGroups.Check(parsed.Report, layout);
@@ -85,10 +87,12 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout, parsed.Report);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report) || PrintGroupOrders.HasNamedGroups(layout) || PrintTopN.RanksByFormula(layout);
         bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
-        var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
+        // The opening of a subreport with a parameter asks which formula values a record gives.
+        var originals = calculate || hasFormatRules || hasReadTime || PrintData.Descendants(parsed.Report).Any(s => s.Report!.Fields.OfType<ParameterField>().Any()) ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         // A database or the saved rows supply every column they have. Only a caller can leave one out.
         string[] missing = refreshed == null ? PrintMissingColumns.Warnings(parsed.Report, layout, overrides, declaredColumns, applySavedSelection).ToArray() : [];
+        missing = [.. missing, .. PrintMissingColumns.WithoutTable(parsed.Report, layout, overrides, applySavedSelection)];
         string guide = PrintData.Describe(parsed.Report);
         // An on-demand subreport is given only this start, and must find the same moment for its rows.
         var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock, started);
@@ -102,7 +106,10 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var answerWarnings = PrintParameters.Settle(parsed.Report, overrides, rangeNames);
-        var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock);
+        PrintParameters.SettleTimes(parsed.Report, layout, overrides);
+        foreach (var sub in PrintData.Descendants(parsed.Report).Select(placement => placement.Report).Distinct())
+            if (sub?.RecordSelectionFormula is { } selection) sub.RecordSelectionFormula = PrintTimeFunctions.WithClock(selection, printClock);
+        IReadOnlyList<string> orderWarnings = [.. PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock), .. PrintTopN.KeepOriginalOrder(parsed.Report, layout, overrides)];
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
         // A formula that was calculated while the records were read is a column by now.
@@ -116,17 +123,20 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
             PrintPlainCaptions.MeasureUniformParagraphRuns(definition, scope.Layout);
+        // A formula that the formula engine evaluated is a column by now.
+        string[] unread = [.. PrintData.Scopes(parsed.Report, layout, overrides).SelectMany(s => BasicFormulas.Warnings(s.Key, s.Value.Layout)).Distinct()];
         var pictureWarnings = PrintStoredPictures.Apply(parsed.Report, layout);
         var designs = PrintData.Scopes(parsed.Report, layout, overrides).Select(s => KeyValuePair.Create(s.Key, s.Value.Layout)).ToArray();
         PrintObjectLooks.Prepare(designs);
-        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading) : null;
+        PrintOpeningErrors.Add(parsed.Report, layout, overrides, printClock, reading, useSavedRows || applySavedSelection, originals, openings);
+        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading, openings) : null;
         foreach (var (site, text) in civilText) (formatPlan ??= new()).Target(site).LiteralText = text;
         foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);
         PrintParameters.MarkPlaced(parsed.Report, layout, overrides.Parameters, ref formatPlan);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         PrintObjectLooks.Mark(designs, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading, openings);
-        return result with { Warnings = [.. unlisted, .. answerWarnings, .. orderWarnings, .. result.Warnings, .. pictureWarnings, .. missing, .. PlacedSpecialFields.Warnings(layout), .. late, .. totalWarnings], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. unlisted, .. answerWarnings, .. orderWarnings, .. result.Warnings, .. pictureWarnings, .. missing, .. PlacedSpecialFields.Warnings(layout), .. unread, .. late, .. totalWarnings], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 

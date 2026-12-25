@@ -9,18 +9,21 @@ using RptStudio.Core;
 namespace RptStudio.Tests;
 
 // A stored report and its data with another letter in the name of each column and formula: "amount" is "ømount".
+// A rule of the caller's gives other names, also to the tables.
 internal sealed class RenamedReport
 {
     private static readonly UTF8Encoding Utf8 = new(false, throwOnInvalidBytes: true);
     private static readonly Regex Summary = new(@"\A(Percentage of )?(Sum|Count|Distinct ?Count|Avg|Average|Max|Maximum|Min|Minimum|StdDev|Variance) of ", RegexOptions.CultureInvariant);
     private readonly Dictionary<string, string> columns = new(StringComparer.OrdinalIgnoreCase), formulas = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> tables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> tables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<string, string>? rule;
 
     internal byte[] File { get; }
     internal int Names => columns.Count + formulas.Count;
 
-    internal RenamedReport(byte[] file)
+    internal RenamedReport(byte[] file, Func<string, string>? rule = null)
     {
+        this.rule = rule;
         Collect(ReportDocument.Open(file).Layout);
         using var output = new MemoryStream();
         output.Write(file);
@@ -33,21 +36,23 @@ internal sealed class RenamedReport
 
     private JsonNode? Data(JsonNode? node) => node switch
     {
-        JsonObject item => new JsonObject(item.Select(p => KeyValuePair.Create(columns.GetValueOrDefault(p.Key) ?? Reference(p.Key), Data(p.Value)))),
+        JsonObject item => new JsonObject(item.Select(p => KeyValuePair.Create(columns.GetValueOrDefault(p.Key) ?? tables.GetValueOrDefault(p.Key) ?? Reference(p.Key), Data(p.Value)))),
         JsonArray list => new JsonArray(list.Select(Data).ToArray()),
         _ => node?.DeepClone()
     };
 
     private void Collect(ReportLayout layout)
     {
-        foreach (string source in layout.DatabaseFields)
+        // The list of fields leaves out the columns that hold pictures.
+        var pictures = layout.Sections.SelectMany(s => s.Objects).Where(o => o.DatabasePictureIndex != null).Select(o => o.Binding).OfType<string>().Where(b => b.Contains('.'));
+        foreach (string source in layout.DatabaseFields.Concat(pictures))
         {
             int dot = source.IndexOf('.');
-            tables.Add(source[..dot]);
-            columns.TryAdd(source[(dot + 1)..], Change(source[(dot + 1)..]));
+            tables.TryAdd(source[..dot], rule?.Invoke(source[..dot]) ?? source[..dot]);
+            columns.TryAdd(source[(dot + 1)..], (rule ?? Change)(source[(dot + 1)..]));
         }
         foreach (string name in layout.Formulas.Keys.Where(n => n is not ("Record_Selection" or "Group_Selection" or "Saved Data Selection") && !n.StartsWith("Group #", StringComparison.Ordinal)))
-            formulas.TryAdd(name, Change(name));
+            formulas.TryAdd(name, (rule ?? Change)(name));
         foreach (var child in layout.Subreports) Collect(child.Layout);
     }
 
@@ -62,16 +67,16 @@ internal sealed class RenamedReport
         if (Summary.Match(text) is { Success: true } summary) return summary.Value + Reference(text[summary.Length..]);
         if (text.StartsWith('@')) return formulas.TryGetValue(text[1..], out var formula) ? "@" + formula : text;
         int dot = text.IndexOf('.');
-        return dot > 0 && tables.Contains(text[..dot]) && columns.TryGetValue(text[(dot + 1)..], out var column) ? text[..(dot + 1)] + column : text;
+        return dot > 0 && tables.TryGetValue(text[..dot], out var table) && columns.TryGetValue(text[(dot + 1)..], out var column) ? table + "." + column : text;
     }
 
     // The texts that name a field: a formula, a name alone, "Table.Column" and the captions of a chart, "Table Column".
     private string Text(string text)
     {
         if (text.Contains('{')) return Regex.Replace(text, @"\{([^{}]+)\}", m => "{" + Reference(m.Groups[1].Value.Trim()) + "}");
-        if (columns.TryGetValue(text, out var name) || formulas.TryGetValue(text, out name)) return name;
-        foreach (string table in tables)
-            if (text.StartsWith(table + " ", StringComparison.OrdinalIgnoreCase) && columns.TryGetValue(text[(table.Length + 1)..], out name)) return text[..(table.Length + 1)] + name;
+        if (columns.TryGetValue(text, out var name) || formulas.TryGetValue(text, out name) || tables.TryGetValue(text, out name)) return name;
+        foreach (var (table, next) in tables)
+            if (text.StartsWith(table + " ", StringComparison.OrdinalIgnoreCase) && columns.TryGetValue(text[(table.Length + 1)..], out name)) return next + " " + name;
         return Reference(text);
     }
 

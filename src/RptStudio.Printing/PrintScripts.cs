@@ -42,9 +42,15 @@ internal static partial class PrintScripts
         field.Syntax = FormulaSyntax.Crystal;
     }
 
+    // One with variables stays in Basic syntax, with each statement on a line of its own.
+    private static ReportFormula BasicSelection(string text) => BasicFormulas.ForConverter(new(text, true), "Boolean", readsBranches: false);
+
     internal static string? RecordSelection(ReportLayout layout)
     {
         string? selection = Written(layout.Selections.Record);
+        // Some files store the selection as a formula field, which can have Basic syntax.
+        if (selection != null && layout.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == selection.Trim()))
+            selection = BasicSelection(selection).Text;
         if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
         var match = NumericComparison().Match(selection);
         if (!match.Success) return selection;
@@ -123,17 +129,28 @@ internal static partial class PrintScripts
     [GeneratedRegex(@"(?<=\d)(?=\.(?![\d\w]))|(?<=\bend)(?=\s+(?:if|select)\b)|(?<=\bformula)(?=\s*=)|(?<=\bcurrent)(?=fieldvalue\b)|(?<=\n)(?=\s*')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EditedText();
 
-    internal static bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) ||
-        FormulaDependencies.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
-        check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
+    internal static bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || NeedsOtherRecords(check) ||
+        check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords");
+
+    // What one record cannot tell: a summary, a place in the print, or a variable that other formulas share.
+    internal static bool NeedsOtherRecords(FormulaEngine.Check check) => check.Variables.Any(v => v.Scope != 2) || FormulaDependencies.UsesRecord(check) ||
+        FormulaDependencies.UsesPage(check) || check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
 
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
     // The formulas of a report that the formula engine evaluates for each record before the print.
+    private const string TypedSelection = "RptStudioRecordSelection";
+
+    /// <summary>Whether the formula engine selects the records of the print. It leaves out some that the report engine takes, such as one without the time that is compared.</summary>
+    internal static bool CalculatesSelection(ReportDefinition report) => report.RecordSelectionFormula is { } selection &&
+        (selection.Contains("{@" + TypedSelection, StringComparison.Ordinal) || selection.Contains("{@" + ReportEngineFormulas.LostSelection, StringComparison.Ordinal));
+
     internal sealed class RecordFormulaNames() : HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         // Those that are here only for a text comparison or a text position.
         internal HashSet<string> Compared { get; } = new(StringComparer.OrdinalIgnoreCase);
+        // Those that the report engine would calculate too, with another value.
+        internal HashSet<string> Added { get; } = new(StringComparer.OrdinalIgnoreCase);
         // The formula engine finds a division by zero in these. The report engine still prints their value.
         internal HashSet<string> Divided { get; } = new(StringComparer.OrdinalIgnoreCase);
         // The names that the helper formula of the record selection got. A formula of the report can have a similar one.
@@ -154,6 +171,7 @@ internal static partial class PrintScripts
             if (!visited.Add(definition)) return;
             PrintChartFields.Apply(definition, scope);
             PrintCrossTabFormats.BindFieldTables(definition, scope);
+            PrintGroupNames.NoteTimeFormulas(definition, scope);
             definition.RecordSelectionFormula = RecordSelection(scope);
             definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = Written(scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text);
@@ -162,10 +180,15 @@ internal static partial class PrintScripts
                     ? savedFilter : $"({ConvertedSelection.Operand(definition.RecordSelectionFormula)}) And ({ConvertedSelection.Operand(savedFilter)})";
             var fields = definition.Fields.OfType<FormulaField>().Where(f => scope.Formulas.ContainsKey(f.Name)).ToArray();
             var scripts = scope.Scripts.Where(s => s.Kind == "Formula field").ToLookup(s => s.Name, StringComparer.OrdinalIgnoreCase);
+            // The formula engine evaluates the ones that the converter gets no expression of.
+            var unreadable = fields.Where(f => BasicFormulas.Unreadable(scope.Formulas[f.Name], scope, f.Name)).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var authored = new List<(FormulaField Field, string Text)>();
             foreach (var field in fields)
             {
                 var formula = scope.Formulas[field.Name];
-                field.Syntax = formula.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
+                var converted = BasicFormulas.ForConverter(new(field.FormulaText, formula.Basic), scope, field.Name);
+                if (converted.Text != field.FormulaText) authored.Add((field, field.FormulaText));
+                (field.FormulaText, field.Syntax) = (converted.Text, converted.Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal);
                 if (!definition.ConvertDatabaseNulls && !formula.DefaultValuesForNulls && scope.Inputs?.Nulls is { } nulls)
                     PreserveNullGuard(field, nulls);
                 if (scripts[field.Name].FirstOrDefault() is { } script)
@@ -176,23 +199,51 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            // Some files store the selection as a formula field, which can have Basic syntax. The report engine reads that itself.
-            string selection = scope.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == definition.RecordSelectionFormula?.Trim())
+            // The report engine reads a selection in Basic syntax itself, where it could not be restated.
+            string selection = scope.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && BasicSelection(s.Text) is { Basic: true } kept &&
+                kept.Text.Trim() == definition.RecordSelectionFormula?.Trim())
                 ? "" : definition.RecordSelectionFormula ?? "";
+            bool HasDateLiteral(FormulaField field) => PrintTimeFunctions.HasDateLiteral(scope.Formulas[field.Name].Text, scope.Formulas[field.Name].Basic);
+            string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.Condition(text) : text;
+            var numbers = new WholeNumbers(scope);
+            string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition &&
+                (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition) || ReportEngineFormulas.Lacks(condition))
+                ? PrintEngineCalls.Write(condition, "Boolean", scope) : null;
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
-            var sources = fields.Select(f => f.FormulaText).Append(selection);
+            // The converter gets the value of a Basic formula in Crystal syntax. Which engine calculates it depends on the author's words.
+            string Source(FormulaField field) => scope.Formulas[field.Name] is { Basic: true } formula ? FormulaCalls.WithoutComments(formula.Text, basic: true) : field.FormulaText;
+            var sources = fields.Select(Source).Append(selection).ToArray();
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
-                sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
+                sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)) || fields.Any(HasDateLiteral) || PrintTimeFunctions.HasDateLiteral(selection, false);
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
-            bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
+            // The formulas that the report engine is not known to calculate as Crystal does.
+            var guards = new PrintNullGuards(definition);
+            var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name]) ||
+                f.Syntax != FormulaSyntax.Basic && guards.NeedsBothForms(ReportEngineFormulas.Write(f.FormulaText, scope.Inputs))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // The report engine keeps a formula that asks for a date. One that reads it gets a call, and the answer of the report engine.
+            bool ReadsADate(ReportFormula formula, HashSet<string> seen) => ReportEngineFormulas.AsksForADate(formula) && ReportEngineFormulas.Compiles(formula) ||
+                FormulaCalls.Fields(formula.Text, formula.Basic).Any(f => f.StartsWith('@') && seen.Add(f) && scope.Formulas.TryGetValue(f[1..], out var read) && ReadsADate(read, seen));
+            bool knownSelection = ReportEngineFormulas.KnowsSelection(selection, numbers);
+            // The formula engine has the types and the nulls of the author's text. It applies the selections that the report engine
+            // would lose as they are written, also where that has a value now.
+            bool applied = string.IsNullOrWhiteSpace(selection) || !ConvertedSelection.Lost(definition, selection, asWritten: false);
+            bool lost = !string.IsNullOrWhiteSpace(selection) && (!applied || LostAsWritten()) && !PrintLateSelections.IsLate(scope, selection);
+            bool LostAsWritten()
+            {
+                var converted = authored.Select(a => (a.Field, a.Field.FormulaText, a.Field.Syntax)).ToArray();
+                foreach (var (field, text) in authored) (field.FormulaText, field.Syntax) = (text, FormulaSyntax.Basic);
+                try { return ConvertedSelection.Lost(definition, selection); }
+                finally { foreach (var (field, text, syntax) in converted) (field.FormulaText, field.Syntax) = (text, syntax); }
+            }
             bool Opened(ReportDefinition part) => part == report || Opens(report, part);
             // Steps with local variables need no other record, and a selection always runs while the records are read.
             bool ForOneRecord(FormulaEngine.Check check) => !NeedsChildParameter(check) && !NeedsPrintContext(check with { Variables = check.Variables.Where(v => v.Scope != 2).ToArray(),
                 Identifiers = check.Identifiers.Where(t => t is not ("whilereadingrecords" or "beforereadingrecords")).ToArray() });
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
-            // WhilePrintingRecords alone changes no value: the formula reads the record that it stands beside. The print has the clock.
+            // WhilePrintingRecords alone changes no value: the formula reads the record that it stands beside. The print has the clock, and a formula
+            // that the report engine does not know, or one with the text of a number, has its call there.
             bool IsForItsRecord(FormulaEngine.Check check) => !UsesReportClock(check) && check.Identifiers.Contains("whileprintingrecords") &&
                 !NeedsPrintContext(check with { Identifiers = check.Identifiers.Where(t => t != "whileprintingrecords").ToArray() });
 
@@ -212,7 +263,7 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            if (checkScripts || checkCurrencyText || checkOperations || lost || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkCurrencyText || checkOperations || lost || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -223,6 +274,10 @@ internal static partial class PrintScripts
                 var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var interpretAfterRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var childParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var printText = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var timed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // The formula engine gets these only because the report engine is not known to calculate them alike.
+                var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
@@ -230,11 +285,17 @@ internal static partial class PrintScripts
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
-                    else if (NeedsPrintContext(checks[i]) && !IsForItsRecord(checks[i])) printOnly.Add(fields[i].Name);
-                    else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
+                    else if (NeedsPrintContext(checks[i]) && (unknown.Contains(fields[i].Name) || checks[i].NumericText || !IsForItsRecord(checks[i]))) printOnly.Add(fields[i].Name);
+                    else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]) || HasDateLiteral(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
+                    else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
+                    // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
+                    // formula engine writes the text of a number in English only. A null still counts more than a comma.
+                    if (checks[i].NumericText && FormulaCulture.Current?.Decimal == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
+                    if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
-                    if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency")) crystalTypes.Add(fields[i].Name);
+                    // The formula engine knows what a date literal is, as it does for the function that makes the same value.
+                    if (NeedsCrystalTypes(checks[i], ConvertsNulls(fields[i]) || HasDateLiteral(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name)) crystalTypes.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
                         if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);
@@ -243,6 +304,10 @@ internal static partial class PrintScripts
                 }
                 // A caller needs every callee's context. Linked parameters are bound for each child invocation.
                 IncludeCallers(interpret);
+                IncludeCallers(added);
+                added.RemoveWhere(name => scope.Formulas.TryGetValue(name, out var formula) && ReadsADate(formula, new(StringComparer.OrdinalIgnoreCase)));
+                added.ExceptWith(interpret);
+                interpret.UnionWith(added);
                 IncludeCallers(crystalTypes);
                 IncludeCallers(divided);
                 IncludeCallers(printOnly);
@@ -271,8 +336,9 @@ internal static partial class PrintScripts
                 foreach (var (name, users) in callers)
                     if (users.Any(user => !interpret.Contains(user))) read.Add(name);
                 interpret.Compared.UnionWith(interpret.Where(name => !crystalTypes.Contains(name)));
-                interpret.ExceptWith(interpret.Compared.Where(name => !read.Contains(name)).ToArray());
+                interpret.ExceptWith(interpret.Where(name => (interpret.Compared.Contains(name) || unreadable.Contains(name)) && !read.Contains(name)).ToArray());
                 interpret.Compared.IntersectWith(interpret);
+                interpret.Added.UnionWith(interpret.Where(added.Contains));
                 divided.IntersectWith(read);
 
                 void IncludeCallers(HashSet<string> names)
@@ -295,27 +361,31 @@ internal static partial class PrintScripts
                         filter = FormulaEngine.CheckFormulas([new(selection)], scope.Inputs?.Types, scope.Functions)[0];
                     }
                     var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
+                    // A null field ends the formula, also in {field} <> "text". The report engine's filter keeps that record.
+                    bool interpreted = NeedsRecordInterpreter(filter) || filter is { Error: null, ExcludedText: true } || references.Any(name => interpret.Contains(name) && !added.Contains(name)) ||
+                        // Only the main report's own filter can be checked beside the report engine. An error in an
+                        // on-demand subreport waits until someone opens it.
+                        definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains));
                     if (lost && Opened(definition) && PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).All(ForOneRecord) ||
                         !NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
-                        // A null field ends the formula, also in {field} <> "text". The report engine's filter keeps that record.
-                        (NeedsRecordInterpreter(filter) || filter is { Error: null, ExcludedText: true } || references.Any(interpret.Contains) ||
-                            // Only the main report's own filter can be checked beside the report engine. An error in an
-                            // on-demand subreport waits until someone opens it.
-                            definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains))))
+                        (interpreted || (!knownSelection || references.Any(added.Contains)) && !ReadsADate(new(selection), new(StringComparer.OrdinalIgnoreCase))))
                     {
                         bool typed = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
-                        string name = typed ? "RptStudioRecordSelection"
+                        string name = typed ? TypedSelection
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
-                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
+                        // The formula engine stops at a null. In one part of an Or that loses no record.
+                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = new PrintNullGuards(definition).Selection(selection, asks: true)!, ResultType = "Boolean" });
                         string helper = "{@" + name + "}";
                         definition.RecordSelectionFormula = link == null ? helper : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + helper;
                         interpret.Add(name);
+                        if (!lost && !interpreted) interpret.Added.Add(name);
                         if (!typed)
                         {
                             interpret.Compared.Add(name);
+                            // Without an answer to a parameter, a lost selection lets every record through.
                             if (lost) interpret.LostSelection = name;
-                            else interpret.ComparedSelection = name;
+                            if (applied || !lost) interpret.ComparedSelection = name;
                         }
                     }
                     else
@@ -327,16 +397,38 @@ internal static partial class PrintScripts
                             definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
                             divided.Add(name);
                         }
-                        definition.RecordSelectionFormula = ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs);
+                        // The report engine tests the link first, so it makes no call for the records of the other parents.
+                        string? call = !knownSelection ? PrintEngineCalls.Write(new(new PrintNullGuards(definition).Selection(selection, asks: true)!), "Boolean", scope, selects: true) : null;
+                        definition.RecordSelectionFormula = call == null ? ReportEngineFormulas.Write(definition.RecordSelectionFormula!, scope.Inputs)
+                            : link == null ? call : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + call;
                     }
                 }
-                foreach (var field in fields.Where(f => !interpret.Contains(f.Name) && !bound.Contains(f.Name)))
-                    field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
-                        : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
+                // The report engine also gets the text of an interpreted formula, where there is no record or none has a value. That is the
+                // author's text, unless the converter lacks a word of it or the formula engine does.
+                foreach (var (field, check) in fields.Zip(checks))
+                    if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) && !timed.Contains(field.Name) &&
+                        (unknown.Contains(field.Name) || printText.Contains(field.Name) || unreadable.Contains(field.Name)) &&
+                        PrintEngineCalls.Write(scope.Formulas[field.Name], field.ResultType, scope, definition.ConvertOtherNulls) is { } call)
+                        (field.FormulaText, field.Syntax) = (PrintEngineCalls.KeepBreaks(call, field.FormulaText), FormulaSyntax.Crystal);
+                    else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2) && !ReportEngineFormulas.Compiles(scope.Formulas[field.Name]))
+                        (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);
+                    else if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) || check.Error != null || ReportEngineFormulas.Lacks(scope.Formulas[field.Name]) ||
+                        ReportEngineFormulas.CalculatesWithDates(scope.Formulas[field.Name], scope.Inputs))
+                    {
+                        bool basic = field.Syntax == FormulaSyntax.Basic;
+                        string text = check.NumericText ? ReportEngineFormulas.RoundedTexts(field.FormulaText, basic) : field.FormulaText;
+                        if (ConvertsNulls(field) && check.Error == null) text = ReportEngineFormulas.WithZeros(text, basic, scope.Inputs);
+                        field.FormulaText = basic ? ReportEngineFormulas.WriteBasic(text, scope.Inputs) : ReportEngineFormulas.Write(text, scope.Inputs);
+                    }
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
+            // Nothing else to decide, but the report engine cannot calculate with dates and times as they are written.
+            else foreach (var field in fields.Where(f => f.Syntax != FormulaSyntax.Basic)) field.FormulaText = ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
             foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
-                obj.SuppressFormula = ReportEngineFormulas.Write(obj.SuppressFormula!, scope.Inputs);
+                obj.SuppressFormula = Called(obj.SuppressFormula!) ?? ReportEngineFormulas.Write(Condition(obj.SuppressFormula!), scope.Inputs);
+            for (int i = 0; i < definition.Sections.Count; i++)
+                if (definition.Sections[i].SuppressFormula is { } condition && (Called(condition) ?? Condition(condition)) is var restated && restated != condition)
+                    PrintConditionalFormats.ReplaceSection(definition, i, definition.Sections[i].Suppress, restated, definition.Sections[i].BackColorFormula);
             foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
                 if (sub.Report != null && scope.Subreports.FirstOrDefault(s => s.Id.Split('/')[^1] ==
                     sub.SubdocumentIndex.ToString(CultureInfo.InvariantCulture)) is { } child) Visit(sub.Report, child.Layout);
@@ -403,18 +495,21 @@ internal static partial class PrintScripts
     [GeneratedRegex("""\{(@[^}]*)\}""", RegexOptions.CultureInvariant)]
     private static partial Regex FormulaReference();
 
+    // A comment in Basic syntax begins with the mark that begins a text in Crystal syntax.
+    internal static bool MayNeedOperations(ReportFormula formula) => MayNeedOperations(formula.Basic ? FormulaCalls.WithoutComments(formula.Text, basic: true) : formula.Text);
+
     internal static bool MayNeedOperations(string source) => OperationToken().Matches(source).Any(m => m.Groups[1].Success);
 
     internal static IEnumerable<int> PercentSigns(string source) =>
         OperationToken().Matches(source).Where(m => m.Groups[1].Value == "%").Select(m => m.Index);
 
     // Skip quoted literals, comments and field references, as for the scripts below.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|like|select|mid|left|right|instr|instrrev|strcmp)\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|([=<>/\\%]|\b(?:in|startswith|mod|like|select|mid|left|right|instr|instrrev|strcmp)\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OperationToken();
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue|timeserial)(?=\s*\())\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue|timeserial)(?=\s*\())\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 
@@ -425,7 +520,7 @@ internal static partial class PrintScripts
     private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, PrintClock clock,
-        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null, IReadOnlySet<string>? headings = null)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null, string subreport = "", IReadOnlySet<string>? headings = null)
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
@@ -459,7 +554,7 @@ internal static partial class PrintScripts
             {
                 if (errors != null && answer.NativeError)
                 {
-                    string diagnostic = Quote($"@{field.Name}: {answer.Error}");
+                    string diagnostic = Quote($"{subreport}@{field.Name}: {answer.Error}");
                     foreach (var site in report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
                         .Where(o => o.FieldName.Equals("@" + field.Name, StringComparison.OrdinalIgnoreCase)))
                         errors[site] = diagnostic;
@@ -470,7 +565,7 @@ internal static partial class PrintScripts
                 ? TemporalLiteral(field, iso, answer.Value.GetString()!)
                 : Literal(field, answer.Value);
             if (literal == null) continue;
-            field.FormulaText = literal;
+            field.FormulaText = PrintEngineCalls.KeepBreaks(literal, field.FormulaText);
             field.Syntax = FormulaSyntax.Crystal;
             if (independentOnly) names.Remove(field.Name);
         }

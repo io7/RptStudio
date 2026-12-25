@@ -19,9 +19,10 @@ internal sealed partial class PrintDivisions : IDisposable
 
     internal bool Active => markers.Count > 0;
 
-    internal void Mark(ReportDefinition report, ReportLayout layout, bool main, Dictionary<string, string>? totalNames, ref PrintConditionalFormats.Plan? formats)
+    internal void Mark(ReportDefinition report, ReportLayout layout, string subreport, Dictionary<string, string>? totalNames, ReadTimeFormulas? reading, ref PrintConditionalFormats.Plan? formats)
     {
-        if (!layout.Formulas.Values.Any(f => PrintScripts.MayNeedOperations(f.Text))) return;
+        if (!layout.Formulas.Values.Any(PrintScripts.MayNeedOperations)) return;
+        bool main = subreport.Length == 0;
         var placed = report.Sections.SelectMany(section => section.Objects.OfType<FieldObject>()
                 .Where(o => o.SummaryFunction == null && o.FieldName.StartsWith('@')).Select(o => (Section: section, Name: o.FieldName[1..], o.Bounds)))
             .Concat(InText(report, layout)).Where(p => layout.Formulas.ContainsKey(p.Name)).ToLookup(p => p.Name, StringComparer.OrdinalIgnoreCase);
@@ -32,8 +33,15 @@ internal sealed partial class PrintDivisions : IDisposable
         var formulas = layout.Formulas.ToDictionary(p => p.Key, p => p.Value with { Text = PrintRunningTotalNames.Rename(p.Value.Text, p.Value.Basic, totalNames),
             DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }, StringComparer.OrdinalIgnoreCase);
         var names = formulas.Keys.ToArray();
-        var checks = names.Zip(FormulaEngine.CheckFormulas(names.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
+        var checks = Check(names).ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
+        // A condition has no place for a Basic comment or a joined line. The restated formula has none of them.
+        var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null } check && (check.ZeroDivisor || check.References.Any(r => r.Name.StartsWith('@'))) &&
+            (check.ZeroDivision is not { } zero || !ReportEngineFormulas.CanRead(ReportEngineFormulas.Write(NestedFormula().Replace(zero, "False"), layout.Inputs)))).ToArray();
+        foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], layout, name, readsBranches: false);
+        foreach (var (name, check) in Check(unread)) checks[name] = check;
+        IEnumerable<(string First, FormulaEngine.Check Second)> Check(string[] some) =>
+            some.Zip(FormulaEngine.CheckFormulas(some.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions),
+                (name, check) => (name, formulas[name].Basic && check.ZeroDivision is { } zero ? check with { ZeroDivision = BasicFormulas.Part(zero) } : check));
         // The print pass has the value of these when it evaluates the formula that reads them.
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -42,10 +50,11 @@ internal sealed partial class PrintDivisions : IDisposable
         foreach (var sites in placed)
         {
             var read = Closure(sites.Key).ToArray();
-            // The formula engine reports the others with their row. It has no value for a subreport's parameter.
-            if (!read.Any(PrintScripts.NeedsPrintContext) && (main || !read.Any(c => c.References.Any(r => r.Name.StartsWith('?')))) || read.Any(c => c.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) ||
+            // The formula engine reports the others with their row. It has no value for a subreport's parameter, or for a formula that
+            // is calculated while the records of this opening are read.
+            if (!read.Any(PrintScripts.NeedsPrintContext) && (main || !read.Any(c => c.References.Any(r => r.Name.StartsWith('?'))) && reading?.WaitsForOpening(layout.Formulas[sites.Key], layout) != true) || read.Any(c => c.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) ||
                 !read.Any(c => c.ZeroDivisor) || PrintsAfterLayout(read, sites.Any(s => s.Section.Type == SectionType.PageFooter)) || Condition(sites.Key) is not { } condition) continue;
-            string marker = Add(sites.Key, "String", $"If {condition} Then \"@{sites.Key.Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
+            string marker = Add(sites.Key, "String", $"If {condition} Then \"{(subreport + "@" + sites.Key).Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
             foreach (var (section, _, bounds) in sites.DistinctBy(s => s.Section))
             {
                 var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };
@@ -91,6 +100,8 @@ internal sealed partial class PrintDivisions : IDisposable
                 found = true;
                 return "{@" + Add(match.Groups[1].Value, "Boolean", nested) + "}";
             });
+            // A null is 0 with default values for nulls.
+            if (formulas[name].DefaultValuesForNulls && !report.ConvertDatabaseNulls) text = ReportEngineFormulas.WithZeros(text, false, layout.Inputs);
             text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
             return conditions[name] = found && ReportEngineFormulas.CanRead(text) ? text : null;
         }

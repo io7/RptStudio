@@ -21,10 +21,11 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintOrderedFormats? Formats,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null)
+        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
+            var warnings = Warnings == null ? null : new List<string>();
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
             // The layout has no prompts after a read pass.
@@ -40,32 +41,47 @@ internal static class PrintGroupSelection
                 // The report engine has no value for a list or a range. The answer of the main report stays.
                 if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
                 {
-                    bool answered = Supplied.GetValueOrDefault(field.Name) != null;
-                    if (!answered) unanswered.Add(field.Name);
+                    bool answered = SubreportAnswers.Takes(prompt, Supplied.GetValueOrDefault(field.Name));
+                    if (!answered)
+                    {
+                        unanswered.Add(field.Name);
+                        native.Remove(field.Name);
+                    }
                     // The read pass takes no value for these. A required list gets an empty one there.
                     bool required = !answered && prompt is { Multiple: true, Range: false, Optional: false };
                     if (!required) kept.Add(field.Name);
                     if (!required || Reading == null) continue;
                 }
                 bound[parameter.Name] = value;
-                native[field.Name] = value;
+                // The formula engine takes one date of the main report as an item of a list. After a read pass the layout has no prompts, and a date stays one.
+                native[field.Name] = SubreportAnswers.Item(Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name), value);
             }
             try
             {
+                if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
+                PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, RecordError, AvailableCells, warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
-                if (RunningTotals != null) prepared = await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                if (RunningTotals != null) prepared = await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, warnings ?? []).ConfigureAwait(false);
                 return Formats == null ? prepared :
-                    await Formats.ApplyAsync(Definition, RunningTotals?.WithColumns(Rdl) ?? Rdl, prepared, bound, native, Clock, Warnings ?? [], printedOnly: true).ConfigureAwait(false);
+                    await Formats.ApplyAsync(Definition, RunningTotals?.WithColumns(Rdl) ?? Rdl, prepared, bound, native, Clock, warnings ?? [], printedOnly: true).ConfigureAwait(false);
             }
-            catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
+            catch (Exception error) when (RecordError != null)
             {
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);
                 return Source.Clone();
+            }
+            finally
+            {
+                if (warnings is { Count: > 0 })
+                {
+                    SubreportMessages.Name(warnings, 0, Subreport);
+                    Warnings!.AddRange(warnings.Except(Warnings));
+                }
             }
 
             void RequireLists(ReportLayout asked)
@@ -81,23 +97,43 @@ internal static class PrintGroupSelection
         }
     }
 
+    // The error of a record can be a warning: the print goes on, and only a selected record gives it.
+    internal const string WarningMark = "\u0001";
+    // The record selection of this record fails, and the report engine decides whether the record is in the subreport. It calculates
+    // with infinity, so it can leave out a record that belongs there. Then the print gives a warning.
+    internal const string LinkMark = "\u0002";
+    internal static bool HasError(DataRow row) => row.HasErrors && !row.RowError.StartsWith(WarningMark, StringComparison.Ordinal);
+
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout,
-        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null)
+        Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null, PrintAllRecords? counts = null)
     {
         if (data.HasErrors)
         {
             var selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, bound);
+            bool reported = false;
             foreach (var row in data.GetErrors())
             {
-                if (selected != null && !selected.Contains(data.Rows.IndexOf(row))) continue;
-                if (recordError == null) throw new ArgumentException(row.RowError);
-                recordError(row.RowError);
+                bool linked = row.RowError.StartsWith(LinkMark, StringComparison.Ordinal), leftOut = selected != null && !selected.Contains(data.Rows.IndexOf(row));
+                if (leftOut && (!linked || reported)) continue;
+                reported |= leftOut;
+                // Without a list of warnings the caller asks only whether the subreport has something to say.
+                if (leftOut && warnings != null || !HasError(row))
+                {
+                    string warning = row.RowError[WarningMark.Length..] + (leftOut ? " The print leaves this record out." : "");
+                    if (warnings?.Contains(warning) == false) warnings.Add(warning);
+                    continue;
+                }
+                string error = row.RowError.TrimStart(LinkMark[0]);
+                if (recordError == null) throw new ArgumentException(error);
+                recordError(error);
                 break;
             }
         }
+        if (counts != null) data = await counts.CountAsync(data, bound);
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout, availableCells);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound, warnings, cut);
+        if (counts != null) ranked = await counts.BindAsync(ranked, bound, warnings);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, ranked, bound);
     }
 
@@ -125,16 +161,17 @@ internal static class PrintGroupSelection
             if (!g.FieldName.StartsWith('@'))
                 groupColumns[i] = (g.TableName.Length == 0 ? null : PrintData.FindColumn(data, g.TableName + "." + g.FieldName)) ?? PrintData.FindColumn(data, g.FieldName);
             if (named == null) continue;
+            // A formula that the selection reads names it by its column.
+            GroupSelection.Name(groupLevelByField, "", g.FieldName, i);
             rankColumns[i] = data.Columns[named.Rank];
             // Two numbers can print the same name.
             if (named.Value != null) groupColumns[i] = data.Columns[named.Value];
         }
-        if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField) is not { } selection) return data;
-
         var functions = layout?.Functions;
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), layout), StringComparer.OrdinalIgnoreCase);
+        if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField, definitions, functions) is not { } selection) return data;
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
         // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
         SelectionProbe.GroupRow?[]? groupNumbers = null, everyGroup = null;
@@ -148,7 +185,8 @@ internal static class PrintGroupSelection
             var ranked = groupInputs == null && report.Groups.Any(g => g.TopN != null) ? data : await SelectionProbe.RankAsync(report, rdl, data, parms);
             // Two groups with one value stay two when the selection leaves out the group between them.
             if (SelectionProbe.HasRuns(report, ranked)) data = ranked;
-            string unranked = PrintTopN.WithoutFilters(report, rdl);
+            // The selection names each group, and N counts those that it keeps.
+            string unranked = PrintTopN.Ungathered(report, PrintTopN.WithoutFilters(report, rdl));
             groupNumbers = await SelectionProbe.GroupRowsAsync(report, unranked, ranked, parms, groupInputs?.Names ?? [], everyGroup: groupInputs == null);
             if (groupInputs != null) selection.TargetLevel = report.Groups.Count - 1;
             // A specified order can leave records without a printed group. The summaries of the groups above and of the report count them.
@@ -159,11 +197,6 @@ internal static class PrintGroupSelection
             selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
 
         int targetLevel = selection.TargetLevel;
-        // If any group column up to targetLevel is missing from the table, we cannot partition safely.
-        for (int i = 0; i <= targetLevel; i++)
-            if (groupNumbers == null && groupColumns[i] == null)
-                return data;
-
         // The key of a record's group at each level: its own value after those of the groups above it.
         var rowKeys = new string[data.Rows.Count][];
         for (int r = 0; r < data.Rows.Count; r++)
@@ -177,7 +210,8 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    object? cell = data.Rows[r][groupColumns[lvl]!] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
+                    // The rows can leave out a column without values.
+                    object? cell = groupColumns[lvl] is { } column && data.Rows[r][column] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
                     string part = GroupSelection.FormatKeyPart(cell, PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
                     // Another value can have the text of a named group's name.
                     if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;

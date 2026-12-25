@@ -84,6 +84,10 @@ internal sealed class PrintFontSize : IDisposable
     internal static double BaselineDrop(ObjectFormat font) =>
         Baseline(Active.Value!.converter, font.InterpretsHtml ? font with { IsTextObject = true } : font) / 20d;
 
+    // The pitch of lines in this font for each point of its em, for a box whose stored pitch is that of another font.
+    internal static double? PitchPerEm(ObjectFormat font) => LinePitch(Active.Value!.converter, font, font.FontSize ?? 10) is { } pitch &&
+        PrintConditionalFormats.FontEmPoints(font.FontName, font.FontSize ?? 10, font.Bold, font.Italic) is > 0 and var em ? pitch * font.LineSpacing / em : null;
+
     internal static (int Left, int Right) LineRoom(ObjectFormat font, int width) => Active.Value!.BreakInset(font, width, width);
 
     // The room that lets the renderer draw the lines Crystal fits in a box that may not grow, and no more.

@@ -2,24 +2,25 @@ using OpenMcdf;
 
 namespace RptStudio.Core;
 
-// The document in an OLE object that the user removes must not stay in the file. Deleting its storage would only free
-// the sectors, and in a damaged file another object can use them too. So the streams are overwritten with zeros, and
-// the storage stays without a reference to it.
-internal static class NativeOleErasure
+// The picture or the document in an object that the user removes must not stay in the file. Deleting its storage would
+// only free the sectors, and in a damaged file another object can use them too. So the streams are overwritten with
+// zeros. The storage of a picture then goes. That of an OLE object stays without a reference to it.
+internal static class NativeEmbeddingErasure
 {
     /// <summary>
-    /// False when the object is no OLE object, has another placement, or is damaged in a way that makes it unsafe to
-    /// overwrite. The placement can still go. The data then stays in the file.
+    /// False when the storage has unknown content, when the object has another placement, or when damage makes it unsafe
+    /// to overwrite. The placement can still go. The data then stays in the file.
     /// </summary>
     internal static bool IsSafe(ReportDefinitionPart part, int slot, Func<Action<RootStorage>, byte[]> writeCopy)
     {
-        if (part.Pictures.GetValueOrDefault(slot)?.IsOle != true || !NativePicture.IsLastReference(part, slot)) return false;
+        if (part.Pictures.GetValueOrDefault(slot) is not { } resource || !resource.IsOle && !resource.IsPictureAlone ||
+            !NativePicture.IsLastReference(part, slot)) return false;
         string[] path = [.. part.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(s => "Subdocument " + s), Name(slot)];
         try
         {
             // Damage can give two objects the same sectors. Try it on a copy, and see that everything else is as before.
             byte[] before = writeCopy(_ => { });
-            byte[] after = writeCopy(root => Overwrite(path[..^1].Aggregate((Storage)root, (storage, name) => storage.OpenStorage(name)), slot));
+            byte[] after = writeCopy(root => Erase(path[..^1].Aggregate((Storage)root, (storage, name) => storage.OpenStorage(name)), part, slot, trial: true));
             return OthersAreEqual(before, after, path);
         }
         catch (Exception ex) when (ex is InvalidDataException or FileFormatException or IOException or ArgumentException or InvalidOperationException)
@@ -30,20 +31,38 @@ internal static class NativeOleErasure
 
     private static string Name(int slot) => FormattableString.Invariant($"Embedding {slot}");
 
-    internal static void Overwrite(Storage parent, int slot)
+    internal static void Erase(Storage parent, ReportDefinitionPart part, int slot, bool trial = false)
+    {
+        // A later change can use the sectors of a deleted storage again. So the trial changes every byte, to find
+        // another object in the same sectors also when they hold only zeros.
+        bool delete = part.Pictures[slot].IsPictureAlone;
+        Overwrite(parent, slot, invert: trial && delete);
+        if (delete) parent.Delete(Name(slot));
+    }
+
+    private static void Overwrite(Storage parent, int slot, bool invert)
     {
         var removed = parent.OpenStorage(Name(slot));
         NativeSubreport.CheckStorage(removed, MaxDepth);
         var pending = new Stack<Storage>([removed]);
-        byte[] zeros = new byte[65536];
+        byte[] block = new byte[65536];
         while (pending.TryPop(out var storage))
         {
             foreach (var entry in storage.EnumerateEntries())
             {
                 if (entry.Type == EntryType.Storage) { pending.Push(storage.OpenStorage(entry.Name)); continue; }
                 using var stream = storage.OpenStream(entry.Name);
-                for (long left = stream.Length; left > 0; left -= zeros.Length)
-                    stream.Write(zeros, 0, (int)Math.Min(left, zeros.Length));
+                for (long left = stream.Length; left > 0; left -= block.Length)
+                {
+                    int count = (int)Math.Min(left, block.Length);
+                    if (invert)
+                    {
+                        stream.ReadExactly(block, 0, count);
+                        stream.Position -= count;
+                        for (int i = 0; i < count; i++) block[i] ^= 0xff;
+                    }
+                    stream.Write(block, 0, count);
+                }
             }
         }
     }

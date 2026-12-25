@@ -120,7 +120,9 @@ public sealed partial class SubreportContinuationPrintTests
     }
 
     // Only a blank child footer becomes a room row. A child report footer with a text prints that text in its own row,
-    // so it takes its 30 pt once: row 2 starts where it does with the blank footer (SAP case InvKeepShort).
+    // so it takes its 30 pt once: row 2 starts where it does with the blank footer (SAP case InvKeepShort). The name of a
+    // line is stored at the top of its 24.5 pt row and the text 5 pt below the top of the footer, in the same font: so it
+    // stands 29.5 pt below the last name, at 447.9 + 29.5 and 223.9 + 29.5.
     [Fact]
     public async Task ChildFooterWithContentTakesItsRoomOnce()
     {
@@ -132,8 +134,8 @@ public sealed partial class SubreportContinuationPrintTests
             [("Name of row", 46.9), ("Page 2 of 2", 64.0), ("C006", 77.0), ("C012", 223.9), ("Page 2 of 2 Parent2", 740.0)],
         ]);
         using var pdf = await Print(report, 2, 12);
-        AssertLine(AllLines(pdf.GetPage(1)), "End of lines", 472.4);
-        AssertLine(AllLines(pdf.GetPage(2)), "End of lines", 248.4);
+        AssertLine(AllLines(pdf.GetPage(1)), "End of lines", 477.4);
+        AssertLine(AllLines(pdf.GetPage(2)), "End of lines", 253.4);
     }
 
     // A child whose table keeps page footer rows at the foot of the page gets no room rows: they would follow those

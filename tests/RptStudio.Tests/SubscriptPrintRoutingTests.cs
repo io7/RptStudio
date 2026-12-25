@@ -216,7 +216,7 @@ public sealed class SubscriptPrintRoutingTests
 
         data["subreports"]!["/1"]![3]!["invoice.customer_id"] = 1;
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data)));
-        Assert.Equal("@SharedAccumulate on row 4: A subscript must be between 1 and the length of the string.", error.Message);
+        Assert.Equal("Subreport InvoiceAccSub: @SharedAccumulate on row 4: A subscript must be between 1 and the length of the string.", error.Message);
     }
 
     [Theory]

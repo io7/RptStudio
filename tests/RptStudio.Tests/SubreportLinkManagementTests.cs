@@ -138,10 +138,11 @@ public sealed partial class ControlTests
         Assert.Contains("parent link", linked.Message);
     }
 
+    // The count in the footer of the child has the records of a group that does not print too.
     [Theory]
-    [InlineData(23, "2,1,2,0")]
-    [InlineData(24, "0,1,0,0")]
-    public async Task AScopedParameterFiltersChildGroupsOverTheirSelectedRows(int threshold, string counts)
+    [InlineData(23, 2)]
+    [InlineData(24, 0)]
+    public async Task AScopedParameterFiltersChildGroupsOverTheirSelectedRows(int threshold, int lines)
     {
         var doc = ReportDocument.Open(CreateLinkedSubreportSample());
         byte[] saved = doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove"));
@@ -153,7 +154,9 @@ public sealed partial class ControlTests
         child.GroupSelectionFormula = $"Sum({{{CustomerTable}.CustomerID}}, {{{CustomerTable}.CustomerCity}}) >= {{?Minimum subtotal}}";
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
         data["subreportParameters"] = new JsonObject { ["ByName"] = new JsonObject { [ChildKey] = "ParentA", ["Minimum subtotal"] = threshold } };
-        Assert.Equal(counts, await ChildPrintCounts(report, data));
+        string text = await ChildPrint(report, data);
+        Assert.Equal("2,1,2,0", Counts(text));
+        Assert.Equal(lines, Regex.Count(text, "LineOne"));
     }
 
     [Fact]
@@ -169,14 +172,17 @@ public sealed partial class ControlTests
         Assert.Equal("2,1,2,0", await ChildPrintCounts(report, data));
     }
 
-    private static async Task<string> ChildPrintCounts(ReportDefinition report, JsonObject data)
+    private static async Task<string> ChildPrintCounts(ReportDefinition report, JsonObject data) => Counts(await ChildPrint(report, data));
+
+    private static string Counts(string text) => string.Join(",", Regex.Matches(text, @"(?m)^[ \t]*(\d+)[ \t]*\r?$").Select(m => m.Groups[1].Value));
+
+    private static async Task<string> ChildPrint(ReportDefinition report, JsonObject data)
     {
         var json = JsonSerializer.SerializeToElement(data);
         var overrides = PrintData.Read(json, report);
         PrintParameters.Apply(report, overrides, new(StringComparer.OrdinalIgnoreCase), json);
         var printed = await ModelPrinter.RenderAsync(report, overrides, new HashSet<string>());
-        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
-        return string.Join(",", Regex.Matches(text, @"(?m)^[ \t]*(\d+)[ \t]*\r?$").Select(m => m.Groups[1].Value));
+        return PrintedReport.ReadPage(printed.Pdf, 1).Text;
     }
 
     [Theory]

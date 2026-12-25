@@ -25,8 +25,10 @@ internal static partial class ConvertedSelection
         "IIf", "IsNothing", "CStr", "CDbl", "CBool", "CDate", "UCase", "LCase", "Trim", "Len", "Abs", "Round", "Year", "Month", "Day"
     };
 
-    /// <summary>Whether the report engine would print other records than those of the selection.</summary>
-    internal static bool Lost(ReportDefinition report, string selection) => LeftOut(report, selection) || Unknown(report, selection, formulas: true) != null;
+    /// <summary>Whether the report engine would print other records than those of the selection. As written: without the whole numbers
+    /// that PrintTimeFunctions puts in for a fraction.</summary>
+    internal static bool Lost(ReportDefinition report, string selection, bool asWritten = true) =>
+        LeftOut(report, selection) || Unknown(report, selection, formulas: true, asWritten) != null;
 
     // The constant True is left out as well, and keeps every record.
     private static bool LeftOut(ReportDefinition report, string selection) =>
@@ -89,7 +91,7 @@ internal static partial class ConvertedSelection
 
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
-    private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool suppression = false)
+    private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool asWritten = false, bool suppression = false)
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
         var expressions = new List<string> { Expression(report, selection) };
@@ -111,11 +113,11 @@ internal static partial class ConvertedSelection
                 !(suppression && m.Groups[1].Value.ToLowerInvariant() is "sum" or "count" or "countdistinct" or "avg" or "max" or "min")))
                 if (name.Groups[2].Success) calls = true;
                 else return $"{name.Groups[1].Value} is not known there.";
-        return calls ? Compile(report, selection, read.Values, suppression) : null;
+        return calls ? Compile(report, selection, read.Values, asWritten, suppression) : null;
     }
 
     // The report engine looks a function up by its name and the types of its arguments, so let it compile the selection.
-    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool suppression)
+    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool asWritten, bool suppression)
     {
         // A suppression can read a running total. A field with a name of its own stands for it here: a report can give a running
         // total the name of a formula, and the engine does not survive a formula that reads itself through another one.
@@ -141,7 +143,7 @@ internal static partial class ConvertedSelection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));
-        return SubreportCompilation.Problem(PrintTimeFunctions.Rewrite(rdl));
+        return SubreportCompilation.Problem(PrintTimeFunctions.Rewrite(rdl, fractions: !asWritten));
     }
 
     [GeneratedRegex(@"(?i)^=\(*\s*(?:Not\s*\(*\s*)?Fields!(\w+)\.Value\s*\)*$")]
