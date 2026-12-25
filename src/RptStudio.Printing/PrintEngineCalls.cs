@@ -151,9 +151,18 @@ internal static partial class PrintEngineCalls
     // engine. The converter makes a number of a text column in a product.
     private static bool HasOtherTypes(string error) => error.StartsWith("type mismatch", StringComparison.Ordinal) || error.StartsWith("bad argument: cdatetime: expects", StringComparison.Ordinal);
 
+    /// <summary>The text that takes the place of a formula, with the line breaks and tabs of that formula in a comment. The converter looks for
+    /// them there: the last line break takes no room, and a tab stops where Crystal's does.</summary>
+    internal static string KeepBreaks(string written, string formula) =>
+        Break().Matches(formula).Select(m => m.Value).Distinct().ToArray() is { Length: > 0 } breaks ? $"{written}\n// {string.Join(' ', breaks)}" : written;
+
+    [GeneratedRegex(@"\bchrw?\s*\(\s*(?:9|10|13)\s*\)|\bvb(?:CrLf|Lf|Cr|NewLine|Tab)\b|\t", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Break();
+
     /// <summary>The author's formula again, where the text is one call. Null for another text.</summary>
     internal static ReportFormula? Authored(string text)
     {
+        text = FormulaCalls.WithoutComments(text, basic: false);
         if (Only(text) is not { Name: Formula } call) return null;
         var values = new Stack<string>();
         string inner = call.Arguments[0];

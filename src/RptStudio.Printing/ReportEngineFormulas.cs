@@ -269,8 +269,8 @@ internal static partial class ReportEngineFormulas
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex WholeCompared();
 
-    // The converter reads no $5 and no list after Like. The report engine cannot add two characters.
-    [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]|\bchrw?\s*\([^()]*\)\s*\+\s*chrw?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The converter reads no $5 and no list after Like.
+    [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Literal();
 
     [GeneratedRegex(@"\b(?:if|select)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

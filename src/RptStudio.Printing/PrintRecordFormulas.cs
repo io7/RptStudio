@@ -310,7 +310,8 @@ internal static class PrintRecordFormulas
                 recordColumn ??= AddColumn("Boolean", true, counted: false);
                 value = $"If IsNull({{{recordColumn}}}) Then {literal} Else {value}";
             }
-            formula.FormulaText = value;
+            // The report engine had these itself.
+            formula.FormulaText = names.Added.Contains(formula.Name) ? PrintEngineCalls.KeepBreaks(value, formula.FormulaText) : value;
             formula.Syntax = FormulaSyntax.Crystal;
             if (field == selectionField && !fallbackFlags.ContainsKey(field))
                 report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{" + field + "}", $"({{{columns[field]}}} = True)", StringComparison.Ordinal);

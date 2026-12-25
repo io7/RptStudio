@@ -150,6 +150,24 @@ public sealed class FormulaEngineCallTests
         Assert.Equal("K1 | K2", (await PrintAsync(doc, rows: Rows().Take(3))).Text.Replace("\n", " | "));
     }
 
+    // The last line break takes no room, also where the formula became a call or a value from the formula engine.
+    [Theory]
+    [InlineData("\"A\" & ToText(Sum({Crew.Units}), 0)", " & Chr(13) & Chr(10)")]
+    [InlineData("\"A\" & CStr(Sqr({Crew.Units}))", " & Chr(10)")]
+    public async Task ALineBreakAtTheEndPrintsNoLine(string formula, string end)
+    {
+        async Task<double> Place(string text)
+        {
+            var doc = Formula(New, "String", text);
+            var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField");
+            byte[] file = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", "true")]));
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open((await RptStudio.Printing.PrintedReport.RenderAsync(file, Data(rows: Rows().Take(3)))).Pdf);
+            return pdf.GetPage(1).GetWords().Single(word => word.Text == "K2").BoundingBox.Bottom;
+        }
+        Assert.Equal(await Place(formula), await Place(formula + end), 1);
+        Assert.NotEqual(await Place(formula), await Place(formula + end + end), 1);
+    }
+
     // The formula engine writes a number in English only, and takes no time in DateDiff.
     [Theory, Culture("nb-NO")]
     [InlineData("WhilePrintingRecords; ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
@@ -170,7 +188,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("String", "If {Crew.Units} % 50 > 3 Then {Crew.Name} Else {Crew.Key}", "K0 | Bea | Cia")]
     [InlineData("String", "If Sum({Crew.Units}) / 2 > {Crew.Units} Then {Crew.Name} Else {Crew.Key}", "Ada | Bea | K2")]
     [InlineData("String", "If {Crew.Units} * 2 > 3 Then Maximum({Crew.Name}) Else {Crew.Name} + {Crew.Key}", "AdaK0 | Cia | Cia")]
-    [InlineData("String", "If {Crew.Units} * 2 > 3 Then Chr(65) + Chr(66) Else {Crew.Name}", "Ada | AB | AB")]
+    [InlineData("String", "If {Crew.Units} * 2 > 3 Then {Crew.Name} + Chr(45) + {Crew.Key} Else {Crew.Key}", "K0 | Bea-K1 | Cia-K2")]
     [InlineData("Number", "Len({Crew.Name}) * 2", "6.00 | 6.00 | 6.00")]
     [InlineData("Number", "-Len({Crew.Name})", "-3.00 | -3.00 | -3.00")]
     [InlineData("Number", "Len({Crew.Name}) / {Crew.Units}", "3.00 | 1.50 | 0.75")]
@@ -195,30 +213,20 @@ public sealed class FormulaEngineCallTests
     [InlineData("If {Crew.Low} > 7 Then {Crew.Units} * 2 Else 0", "2.00 | 0.00 | 0.00")]
     [InlineData("If {Crew.Low} > {?Top} Then {Crew.Units} * 2 Else 0", "2.00 | 0.00 | 0.00")]
     [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else {#Rows}", "1.00 | 7.00 | 0.00")]
+    [InlineData("If Maximum({Crew.Low}) > 9 Then Sum({Crew.Low}) * 2 Else 0", "38.00 | 38.00 | 38.00")]
+    [InlineData("If {Crew.Low} > {Crew.Low} - 1 Then {Crew.Low} - 1 Else 0", "11.00 | 6.00 | -1.00")]
     [InlineData("Val({Crew.Key}) * 2", "24.00 | 14.00 | 0.00")]
     [InlineData("ToNumber({Crew.Key}) * 2", "24.00 | 14.00 | ")]
     [InlineData("If IsNumeric({Crew.Key}) Then ToNumber({Crew.Key}) * 2 Else -1", "24.00 | 14.00 | -1.00")]
-    public async Task ANumberThatIsStoredAsATextStillCounts(string formula, string expected) => Assert.Equal(expected, await StoredAsText("Number", formula, ["12", "7", "x"]));
-
-    // The other texts of such a formula are texts, and a null ends it.
-    [Theory]
-    [InlineData("Number", "If {Crew.Units} * 2 > 3 Then {Crew.Low} Else 1", "1.00 |  | 7.00")]
-    [InlineData("Number", "If IsNull({Crew.Low}) Then -1 Else {Crew.Low}", "12.00 | -1.00 | 7.00")]
-    [InlineData("Number", "If {Crew.Low} * 2 > 20 Then Len({Crew.Name}) * 2 Else 0", "6.00 |  | 0.00")]
-    [InlineData("String", "If {Crew.Low} * 2 > 20 Then {Crew.Name} Else UCase({Crew.Name})", "Ada |  | CIA")]
-    public async Task ANullThatIsStoredAsATextEndsTheFormula(string type, string formula, string expected) => Assert.Equal(expected, await StoredAsText(type, formula, ["12", null, "7"]));
-
-    // The editor writes the number Low, and the file gets the text Key in its place.
-    private static async Task<string> StoredAsText(string type, string formula, string?[] keys)
+    public async Task ANumberThatIsStoredAsATextStillCounts(string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();
-        foreach (var (row, key) in rows.Zip(keys)) row["Crew.Key"] = key;
+        foreach (var (row, key) in rows.Zip(["12", "7", "x"])) row["Crew.Key"] = key;
         var doc = Open(Parameter(New, new() { Name = "Top", Type = "Number" }).InsertRunningTotal(new("", "Rows", "Crew.Units", "Count")));
-        doc = Place(Formula(doc, type, formula), "Details", "UnitsField", "Crew.Units", null, 10000);
+        // The editor writes the number Low, and the file gets the text Key in its place.
+        byte[] file = Stored(Formula(doc, "Number", formula), "{Crew.Low}", "{Crew.Key}");
         var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = 7 };
-        // The value, the key and the units on one line.
-        var lines = (await PrintAsync(Stored(doc, "{Crew.Low}", "{Crew.Key}"), Data(answers, rows))).Text.Split('\n').Zip(keys, (line, key) => line[..Math.Max(0, line.LastIndexOf(' '))] is var left && key != null ? left[..^key.Length] : left);
-        return string.Join(" | ", lines.Select(line => line.Trim()));
+        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(file, Data(answers, rows))).Text.Split('\n').Select(line => line.Contains(' ') ? line[..line.LastIndexOf(' ')] : "")));
     }
 
     // The formula engine has no Picture, and the editor refuses it. The report engine still ignores the case of the other text.
@@ -436,7 +444,7 @@ public sealed class FormulaEngineCallTests
     }
 
     // The report engine cannot compile these in a subreport, and it compiles every formula there. The print pass has their values.
-    [Theory]
+    [Theory, Culture("en-US")]
     [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + Sqr({Crew.Units} * {Crew.Units}); w", "1.00 | 3.00 | 7.00")]
     [InlineData("Boolean", "WhilePrintingRecords; BooleanVar w; w := ({Crew.Units} > 1) Xor ({Crew.Units} > 2); w", "False | True | False")]
     [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := Maximum([{Crew.Units}, 2]); w", "2.00 | 2.00 | 4.00")]

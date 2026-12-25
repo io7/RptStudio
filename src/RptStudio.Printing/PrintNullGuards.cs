@@ -36,7 +36,7 @@ internal sealed partial class PrintNullGuards
     private readonly ReportDefinition report;
     private readonly HashSet<string> columns;
     private readonly Dictionary<string, string> types = new(StringComparer.OrdinalIgnoreCase);
-    private readonly bool texts;
+    private readonly HashSet<string> texts;
     private readonly Dictionary<string, Formula> formulas = new(StringComparer.OrdinalIgnoreCase);
 
     // The formulas whose tests are being written into another one.
@@ -67,11 +67,11 @@ internal sealed partial class PrintNullGuards
     {
         this.report = report;
         columns = report.Fields.OfType<DatabaseField>().Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        texts = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "String").Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var field in report.Fields.OfType<DatabaseField>())
         {
             types.TryAdd(field.TableName + "." + field.ColumnName, field.DataType);
             types.TryAdd(field.ColumnName, field.DataType);
-            texts |= field.DataType == "String";
         }
         foreach (var field in report.Fields.OfType<FormulaField>()) formulas.TryAdd(field.Name.TrimStart('@'), new(field));
     }
@@ -148,11 +148,8 @@ internal sealed partial class PrintNullGuards
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
         bool converts = report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls;
         if (!converts && WithNullTexts(script) is { } asked && Script.Parse(asked) is { } asking) (formula.Text, script) = (asked, asking);
-        if (CountsTexts(formula.Text))
-        {
-            if (WithNumbers(script, formula.Field.ResultType) is { } numbers && Script.Parse(numbers) is { } counting) (formula.Text, script) = (numbers, counting);
-            formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
-        }
+        bool keepsTexts = texts.Count > 0 && !new TextAsNumber(Type).Calculates(script.Root, OfType(formula.Field.ResultType) == TextAsNumber.Kind.Number);
+        if (keepsTexts && CountsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
         if (converts) return formula;
         formula.Script = script;
         formula.Always = Facts(script.Root, null);
@@ -171,7 +168,7 @@ internal sealed partial class PrintNullGuards
         };
         formula.Written = script.Guarded(before, after + ")");
         // The test can bring a minus or a text column from another formula.
-        if (CountsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
+        if (keepsTexts && CountsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
         return formula;
     }
 
@@ -195,7 +192,7 @@ internal sealed partial class PrintNullGuards
 
     // In a formula with a minus, a product or a quotient, the converter reads each text column as a number: "Length({note}) - 1"
     // was 0 for each note, and IsNull({note}) never true. It does so for a column that is a number under another type, and
-    // not in a formula with a quoted text. So such a text goes in here.
+    // not in a formula with a quoted text. So such a text goes in here where the formula calculates with no text column.
     private const string AsText = ", False, \"\uFDD3\"";
 
     /// <summary>What the converter wrote, without the texts that kept it from reading text as numbers.</summary>
@@ -222,19 +219,15 @@ internal sealed partial class PrintNullGuards
         }
     }
 
-    // Whether the converter puts Val around the text columns of a formula.
+    // Whether the converter puts Val around a column of the formula. It finds the text columns by their names without a table.
     private bool CountsTexts(string text)
     {
-        if (!texts || Script.Parse(text) is not { } script || !Names(script.Root).Any(name => name[0] is not ('@' or '?' or '#') && Type(name) == TextAsNumber.Kind.Text)) return false;
-        string written = FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = text });
+        if (Script.Parse(text) is not { } script || !Names(script.Root).Any(name => name[0] is not ('@' or '?' or '#') && Column(name, texts))) return false;
+        string written = RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = text }));
         return written.IndexOfAny(['"', '&']) < 0 && written.IndexOfAny(['-', '*', '/']) >= 0;
 
         static IEnumerable<string> Names(ParseTreeNode node) => Reference(node) is { } name ? [name] : node.ChildNodes.SelectMany(Names);
     }
-
-    // A file can have a text where its column was a number once. Only that column gets Val, so that IsNull still finds its null.
-    private string? WithNumbers(Script script, string? type) => new TextAsNumber(Type).Find(script.Root, OfType(type) == TextAsNumber.Kind.Number) is { Length: > 0 } numbers
-        ? script.With(numbers.Select(node => (node, $"Val({script.Text(node)})"))) : null;
 
     private TextAsNumber.Kind Type(string name) => name[0] switch
     {
