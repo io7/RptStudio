@@ -117,8 +117,7 @@ internal sealed partial class PrintAllRecords
             if (columns.TryGetValue((expression, level, true), out var column)) value.Value = $"{value.Value[..start]}Fields!{column}.Value{value.Value[end..]}";
 
         int inner = 0;
-        // Beside a group selection they have the records that print, as the preview of a cross-tab has.
-        foreach (var region in document.Descendants().Where(e => !selection && e.Name.LocalName is ("Matrix" or "Chart") && e.Attribute("Name") != null &&
+        foreach (var region in document.Descendants().Where(e => e.Name.LocalName is "Matrix" or "Chart" && e.Attribute("Name") != null &&
             !e.Ancestors().Any(a => a.Name.LocalName is "Matrix" or "Chart" or "List")).ToArray())
         {
             var table = region.Ancestors(ns + "Table").FirstOrDefault();

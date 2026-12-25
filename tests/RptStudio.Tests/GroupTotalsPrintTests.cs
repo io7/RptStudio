@@ -145,8 +145,6 @@ public sealed class GroupTotalsPrintTests
         }
     }
 
-    private static IEnumerable<(string Kind, byte[] Report)> Ranked(byte[] report) => Kinds(report).Where(k => k.Kind is "all" or "top");
-
     // A cross-tab on region and id in the report header or footer, or in the band of a region.
     private static byte[] Grid(byte[] report, string section, bool field = false, string column = "ledger.id")
     {
@@ -166,7 +164,7 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Report footer", true)]
     public async Task ACrossTabCountsTheGroupsThatDoNotPrint(string section, bool field)
     {
-        foreach (var (kind, report) in Ranked(Grid(Summaries(), section, field: field)))
+        foreach (var (kind, report) in Kinds(Grid(Summaries(), section, field: field)))
         {
             string text = await Text(report);
             Assert.All(GridRows, row => Assert.Contains(row, kind + " " + text));
@@ -183,7 +181,7 @@ public sealed class GroupTotalsPrintTests
     public async Task ACrossTabLeavesTheOtherSectionsAsTheyWere(string section)
     {
         const string Formula = "{ledger.region} & ' ' & ToText(Sum({ledger.amount}), 0) & ' ' & {ledger.id}";
-        foreach (var (kind, report) in Ranked(Whole(Summaries(), section, Formula)))
+        foreach (var (kind, report) in Kinds(Whole(Summaries(), section, Formula)))
         {
             string text = await Text(report), beside = await Text(Grid(report, "Report footer"));
             foreach (string row in GridRows.Append("1.00 2.00 3.00 4.00 5.00 6.00 Total")) beside = beside.Replace(row, "");
@@ -221,7 +219,7 @@ public sealed class GroupTotalsPrintTests
     [Fact]
     public async Task ACrossTabInAGroupCountsTheGroupsInItThatDoNotPrint()
     {
-        foreach (var (kind, report) in Ranked(Grid(Summaries(), "Report footer")))
+        foreach (var (kind, report) in Kinds(Grid(Summaries(), "Report footer")))
         {
             string text = string.Join(' ', (await InGroup(report)).Lines);
             Assert.Contains("10.00 25.00 40.00 75.00", kind + " " + text);
@@ -249,9 +247,13 @@ public sealed class GroupTotalsPrintTests
     private static byte[] EveryGroup(byte[] report) => Selected(report, "Sum({ledger.amount}, {ledger.region}) > 0");
 
     [Theory]
-    // A chart on a group shows the groups that print, each with all its records.
+    // A chart on a group shows the groups that print, each with all its records. West does not print with the selection.
+    [InlineData("ledger.region", "selection", 1, 2, 3, 4, 5)]
     [InlineData("ledger.region", "top", 1, 2, 3, 4, 5, 6)]
+    [InlineData("ledger.region", "both", 1, 2, 3, 4, 5)]
+    [InlineData("ledger.id", "selection", 2, 3, 4)]
     [InlineData("ledger.id", "top", 3, 4, 6)]
+    [InlineData("ledger.id", "both", 3, 4)]
     public async Task AChartOnAGroupShowsTheGroupsThatPrint(string category, string kind, params int[] ids)
     {
         byte[] report = Chart(Summaries(), category);
@@ -266,6 +268,7 @@ public sealed class GroupTotalsPrintTests
     {
         byte[] report = Chart(ReportDocument.Open(Table()).InsertGroup(new("", "ledger.region", "Ascending", Amount)), "ledger.id", section);
         byte[] all = await Bars(EveryGroup(report));
+        Assert.Equal(all, await Bars(Selected(report, "Sum({ledger.amount}, {ledger.region}) > 60")));
         Assert.Equal(all, await Bars(Rank(report, 1)));
         Assert.NotEqual(all, await Bars(EveryGroup(report), 1, 2, 3));
     }
