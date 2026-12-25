@@ -39,7 +39,7 @@ internal static class PrintBalances
             var fields = definition.Fields.OfType<FormulaField>().Where(f => f.FormulaText.Contains('+') &&
                 (f.FormulaText.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
                  f.FormulaText.Contains("shared", StringComparison.OrdinalIgnoreCase))).ToArray();
-            var checks = FormulaEngine.CheckFormulas(fields.Select(f => new ReportFormula(f.FormulaText, f.Syntax == FormulaSyntax.Basic)).ToArray());
+            var checks = FormulaEngine.CheckFormulas(fields.Select(f => new ReportFormula(ReportEngineTimes.ForFormulaEngine(f.FormulaText, f.Syntax == FormulaSyntax.Basic), f.Syntax == FormulaSyntax.Basic)).ToArray());
             var objects = definition.Sections.SelectMany(s => s.Objects).ToArray();
             for (int i = 0; i < fields.Length; i++)
             {

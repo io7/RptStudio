@@ -52,11 +52,6 @@ internal static partial class ReportEngineFormulas
         }
     }
 
-    /// <summary>The text of a formula for the formula engine. It does not know every function that <see cref="Write"/> can put in one.</summary>
-    internal static string Authored(FormulaField field, ReportLayout? layout) =>
-        layout?.Formulas.GetValueOrDefault(field.Name) is { } own && own.Text != field.FormulaText && own.Basic == (field.Syntax == FormulaSyntax.Basic) &&
-        field.FormulaText == (own.Basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs)) ? own.Text : field.FormulaText;
-
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
     {
@@ -81,11 +76,7 @@ internal static partial class ReportEngineFormulas
     /// <summary>Whether the text adds to a date or a time, or subtracts from one. The report engine cannot do it as written.</summary>
     internal static bool CalculatesTime(string formula, FormulaInputs? inputs)
     {
-        if (inputs == null || !ReportEngineTimes.MayCalculate(formula, inputs) || Parse(formula, out _) is not { Root: { } root } tree || tree.HasErrors()) return false;
-        return Any(root);
-
-        bool Any(ParseTreeNode node) => node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes is [var left, var sign, var right] &&
-            ReportEngineTimes.Calculation(left, sign.FindTokenAndGetText() ?? "", right, inputs) != null || node.ChildNodes.Any(Any);
+        return inputs != null && ReportEngineTimes.MayCalculate(formula, inputs) && Parse(formula, out _) is { Root: { } root } tree && !tree.HasErrors() && ReportEngineTimes.Calculates(root, inputs);
     }
 
     // The converter's grammar has no percent operator. It binds as tightly as a product, so parse it as one.
@@ -110,34 +101,61 @@ internal static partial class ReportEngineFormulas
         return (start, end);
     }
 
-    /// <summary>A condition that a null does not meet. The report engine takes a null as less than any value.</summary>
+    /// <summary>A condition that a null does not meet. The report engine takes a null as less than any value, and Crystal ends the
+    /// formula at the first null that it reads, from left to right.</summary>
     internal static string WithoutNulls(string condition)
     {
         var tree = Parse(condition, out _);
         if (tree.Root == null || tree.HasErrors()) return condition;
-        var reads = new List<string>();
-        bool asks = false;
-        Visit(tree.Root);
-        return asks || reads.Count == 0 ? condition : $"If {string.Join(" Or ", reads.Distinct().Select(read => $"IsNull({read})"))} Then False Else ({condition})";
+        bool guarded = false;
+        string written = When(tree.Root, true);
+        return guarded ? written : condition;
 
-        void Visit(ParseTreeNode node)
+        // The part has this answer, and no null came before it.
+        string When(ParseTreeNode node, bool answer)
         {
+            node = Unwrap(node);
+            var parts = node.ChildNodes;
+            string name = node.Term.Name == CrystalFormulaGrammar.ExprRule && parts.Count > 1 ? parts[^2].FindTokenAndGetText()?.ToLowerInvariant() ?? "" : "";
+            if (parts.Count == 2 && name == "not") return When(parts[1], !answer);
+            if (parts.Count == 3 && name is "and" or "or")
+                return name == "and" == answer ? $"({When(parts[0], answer)} And {When(parts[2], answer)})"
+                    : $"({When(parts[0], answer)} Or ({When(parts[0], !answer)} And {When(parts[2], answer)}))";
+            if (node.Term.Name == CrystalFormulaGrammar.IfExprRule && parts.Count is 2 or 3)
+                return $"(({When(parts[0], true)} And {When(parts[1], answer)}) Or ({When(parts[0], false)} And {(parts.Count == 3 ? When(parts[2], answer) : answer ? "False" : "True")}))";
+            var reads = Reads(node).Distinct().ToArray();
+            guarded |= reads.Length > 0;
+            return $"({string.Concat(reads.Select(read => $"Not IsNull({read}) And "))}{(answer ? "" : "Not ")}({Text(node)}))";
+        }
+
+        string Text(ParseTreeNode node)
+        {
+            var (start, end) = Balanced(condition, node.Span.Location.Position, node.Span.EndPosition);
+            return condition[start..end];
+        }
+
+        // What the part reads of its own record, and the summaries that have no value when every record has a null.
+        IEnumerable<string> Reads(ParseTreeNode node)
+        {
+            if (node.Term.Name == CrystalFormulaGrammar.FieldRefTerm)
+                return node.Token!.Text is var field && !field.StartsWith("{?", StringComparison.Ordinal) && !field.StartsWith("{#", StringComparison.Ordinal) ? [field] : [];
             if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule)
             {
-                string name = node.ChildNodes[0].FindTokenAndGetText()?.ToLowerInvariant() ?? "";
-                // The author has a rule for a null, or the value is that of another record.
-                asks |= name is "isnull" or "hasvalue" or "previous" or "next" or "previousisnull" or "nextisnull";
-                if (name is "minimum" or "maximum" or "sum" or "average")
-                {
-                    reads.Add(condition[node.Span.Location.Position..Balanced(condition, node.Span.Location.Position, node.Span.EndPosition).End]);
-                    return;
-                }
+                string name = node.ChildNodes[0].FindTokenAndGetText() ?? "";
+                if (OtherRecords().IsMatch(name)) return [];
+                if (ValueOfRecords().IsMatch(name) && node.ChildNodes[^1].ChildNodes is [var first, ..] && Unwrap(first).Term.Name == CrystalFormulaGrammar.FieldRefTerm) return [Text(node)];
             }
-            else if (node.Term.Name == CrystalFormulaGrammar.FieldRefTerm && node.Token!.Text is var field && !field.StartsWith("{?", StringComparison.Ordinal) && !field.StartsWith("{#", StringComparison.Ordinal))
-                reads.Add(field);
-            foreach (var child in node.ChildNodes) Visit(child);
+            return node.ChildNodes.SelectMany(Reads);
         }
     }
+
+    // These ask for a null themselves, or read other records. A count is 0 when there is nothing to count.
+    [GeneratedRegex("^(?:isnull|hasvalue|(?:previous|next)(?:isnull)?|(?:distinct)?count|(?:population)?(?:stddev|variance)|median|mode|nth.*|pthpercentile|correlation|covariance|weightedaverage|percentof.*)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OtherRecords();
+
+    [GeneratedRegex("^(?:minimum|maximum|sum|average)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ValueOfRecords();
 
     internal static string Write(string formula, FormulaInputs? inputs)
     {
@@ -179,14 +197,14 @@ internal static partial class ReportEngineFormulas
                     after[end] = after.GetValueOrDefault(end) + "))";
                     return;
                 }
-                else if (ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } written)
+                else if (ReportEngineTimes.Calculation(children[0], op, children[2], inputs) is { } function)
                 {
                     int sign = children[1].Span.Location.Position, start = Balanced(children[0].Span.Location.Position, sign).Start,
                         end = Balanced(children[1].Span.EndPosition, children[2].Span.EndPosition).End;
-                    before[start] = before.GetValueOrDefault(start) + written.Open;
-                    replaced[children[1].Span.Location.Position] = (children[1].Span.Length, written.Between);
+                    before[start] = before.GetValueOrDefault(start) + function + "((";
+                    replaced[sign] = (children[1].Span.Length, "), (");
                     foreach (var child in children) Visit(child);
-                    after[end] = after.GetValueOrDefault(end) + written.Close;
+                    after[end] = after.GetValueOrDefault(end) + "))";
                     return;
                 }
             }
@@ -229,11 +247,11 @@ internal static partial class ReportEngineFormulas
         (int Start, int End) Balanced(int start, int end) => ReportEngineFormulas.Balanced(formula, start, end);
 
         static bool IsLiteral(ParseTreeNode node) => Unwrap(node).Token?.Terminal.Name is CrystalFormulaGrammar.StringDqTerm or CrystalFormulaGrammar.StringSqTerm;
+    }
 
-        static ParseTreeNode Unwrap(ParseTreeNode node)
-        {
-            while (node.Token == null && node.ChildNodes.Count == 1) node = node.ChildNodes[0];
-            return node;
-        }
+    internal static ParseTreeNode Unwrap(ParseTreeNode node)
+    {
+        while (node.Token == null && node.ChildNodes.Count == 1) node = node.ChildNodes[0];
+        return node;
     }
 }

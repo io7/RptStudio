@@ -820,17 +820,17 @@ internal static class PrintConditionalFormats
         }
         // The formula engine decides a suppression that the report engine compares, divides or cuts text for differently.
         // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
-        // Only the formula engine has the list of a parameter with several values.
         var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && (PrintScripts.MayNeedOperations(r.Formula.Text) || clocked.Contains(r.Id))).ToArray();
         var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
             .Where(p => PrintScripts.NeedsTextRule(p.Second) || !p.First.Formula.Basic && PrintScripts.PercentSigns(p.First.Formula.Text).Any() ||
-                ReportEngineFormulas.CalculatesTime(p.First.Formula.Text, layout.Inputs) || clocked.Contains(p.First.Id) || PrintTimeFunctions.HasDateLiteral(p.First.Formula.Text) ||
-                p.Second.References.Any(r => r.Name.StartsWith('?') && layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Multiple == true)).Select(p => p.First.Id).ToHashSet();
+                ReportEngineFormulas.CalculatesTime(p.First.Formula.Text, layout.Inputs) || clocked.Contains(p.First.Id) || PrintTimeFunctions.HasDateLiteral(p.First.Formula.Text)).Select(p => p.First.Id).ToHashSet();
         // Not known while the records are read: the report engine decides it, with the print's clock written in it. A clock in
-        // a formula that it calls cannot be written there, nor the date of the report file.
+        // a formula that it still calculates cannot be written there, nor the date of the report file.
         bool MayWriteClock(ReportFormula formula) => (!mainReport && ReadsParameter(formula) ||
             PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(PrintScripts.NeedsPrintContext)) &&
-            !PrintScripts.UsesReportClock(formula with { Text = PrintTimeFunctions.WithClock(formula.Text, printClock) }, layout);
+            !PrintScripts.UsesReportClock(formula with { Text = PrintTimeFunctions.WithClock(formula.Text, printClock) }, layout with { Formulas = CalculatedByReport() });
+        Dictionary<string, ReportFormula> CalculatedByReport() => report.Fields.OfType<FormulaField>().GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key,
+            g => new ReportFormula(ReportEngineTimes.ForFormulaEngine(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
         string Written(string key, string formula) => PrintTimeFunctions.WithClock(
             ReportEngineFormulas.Write(clocked.Contains(key) ? ReportEngineFormulas.WithoutNulls(formula) : formula, layout.Inputs), printClock);
         bool ReadsParameter(ReportFormula formula) => childReading?.WaitsForOpening(formula, layout) == true ||

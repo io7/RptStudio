@@ -64,7 +64,7 @@ internal sealed class ReadTimeFormulas
     }
 
     private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges, bool perInvocation,
-        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse, PrintClock clock)
+        IReadOnlySet<DataTable> tables, IReadOnlyDictionary<DataRow, JsonElement> sparse)
     {
         this.perInvocation = perInvocation;
         this.tables = tables;
@@ -75,9 +75,9 @@ internal sealed class ReadTimeFormulas
         this.early = early;
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
         string? filter = PrintScripts.RecordSelection(layout);
-        // The print selects the records of a subreport with its own clock too.
-        orderModel = ReadTimeOrder.From(report, filter == null ? null : PrintTimeFunctions.WithClock(ReportEngineFormulas.Write(filter, layout.Inputs), clock), ranges, layout.Functions);
-        if (orderModel?.RecordSelectionFormula is { } written && ConvertedSelection.Lost(orderModel, written))
+        orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
+        // The report engine has the computer's clock, and the formula engine that of the print.
+        if (orderModel?.RecordSelectionFormula is { } written && (ConvertedSelection.Lost(orderModel, written) || PrintScripts.UsesReportClock(new(filter!), layout)))
         {
             selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
             orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
@@ -142,7 +142,7 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals, clock);
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(placements, tables, definition == report);

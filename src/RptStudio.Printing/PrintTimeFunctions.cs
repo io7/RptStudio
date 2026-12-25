@@ -78,6 +78,8 @@ internal static partial class PrintTimeFunctions
     // The days from the first of year 1 to TimeValues.Day.
     private const string OnDay = "DateAdd(\"d\", 693593, ";
 
+    internal static string TimeOf(string value) => $"{OnDay}TimeValue({value}))";
+
     private static bool Dated(StringBuilder output) => output.Length >= OnDay.Length &&
         output.ToString(output.Length - OnDay.Length, OnDay.Length) == OnDay;
 
@@ -85,12 +87,8 @@ internal static partial class PrintTimeFunctions
     {
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1899, 12, 30))",
-        ("time" or "ctime" or "timevalue", 1) => $"{OnDay}TimeValue({arguments[0]}))",
-        // What the formula engine writes in each language. ReportEngineFormulas asks for it.
-        ("datetext", 1) => $"IIf(IsNothing({arguments[0]}), \"\", Format({arguments[0]}, \"M'/'d'/'yyyy\"))",
-        ("timetext" or "datetimetext", 1) => $"IIf(IsNothing({arguments[0]}), \"\", Format({arguments[0]}, \"{(name.Length > 8 ? "M'/'d'/'yyyy " : "")}h':'mm':'ss\") & " +
-            $"IIf(Hour({arguments[0]}) < 12, \"AM\", \"PM\"))",
-        _ => null,
+        ("time" or "ctime" or "timevalue", 1) => TimeOf(arguments[0]),
+        _ => ReportEngineTimes.Expression(name, arguments),
     };
 
     /// <summary>Writes the print's own date and time in a Crystal formula that the report engine evaluates. It has the
@@ -176,7 +174,7 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|(?:date|time|datetime)text)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|Rpt(?:Text|Date)\d\w*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 
     // Skip quoted literals, comments and field references, also one without braces such as Today.Units.

@@ -198,11 +198,12 @@ public sealed class PageSectionVisibilityTests
 
     // The report engine knows the page, and the print writes its own date in the condition.
     [Theory]
-    [InlineData("Page footer")]
-    [InlineData("Page header")]
-    public async Task APageBandIsHiddenByThePrintDateAndThePage(string band)
+    [InlineData("Page footer", "PrintDate > Date(2000,1,1) And PageNumber > 1")]
+    [InlineData("Page header", "PrintDate > Date(2000,1,1) And PageNumber > 1")]
+    [InlineData("Page footer", "PrintDate - 30 > #1/1/2000# And PageNumber > 1")]
+    [InlineData("Page header", "Date(2000,1,1) + 30 < Date(2000,3,1) And PageNumber > 1 // later pages")]
+    public async Task APageBandIsHiddenByThePrintDateAndThePage(string band, string formula)
     {
-        const string formula = "PrintDate > Date(2000,1,1) And PageNumber > 1";
         byte[] report = band == "Page footer" ? InventedReport(pageFooterSuppress: formula) : InventedReport(pageHeaderSuppress: formula);
         var (shown, warnings) = await PrintVisibility(report, Rows(i => i <= 28 ? "Y" : "X"), band == "Page footer" ? "FOOTER_MARK" : "HEADER_MARK");
         Assert.Equal([true, false, false, false], shown);
