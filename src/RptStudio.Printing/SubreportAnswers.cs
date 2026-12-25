@@ -108,13 +108,13 @@ internal static class SubreportAnswers
         return asked.Inputs?.Bind(raw) ?? raw;
     }
 
-    /// <summary>Tells the openings of a subreport apart. A formula of the read pass can also read a value that its parameter cannot take,
-    /// such as the one value of an older link to a range.</summary>
+    /// <summary>Tells the openings of a subreport apart. The formula engine gets a time in whole seconds, and no value that a parameter
+    /// cannot take, such as the one value of an older link to a range. A formula of the read pass can read those, so they count too.</summary>
     internal static string Key(ReportDefinition definition, JsonElement bound, IReadOnlyDictionary<string, object?> answers)
     {
-        var others = definition.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(name => answers.GetValueOrDefault(name) != null && !bound.TryGetProperty("?" + name, out _)).ToDictionary(name => name, name => answers[name]);
-        return bound.GetRawText() + (others.Count == 0 ? "" : JsonSerializer.Serialize(others, WithInfinity));
+        var given = definition.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(name => answers.GetValueOrDefault(name) != null).ToDictionary(name => name, name => answers[name]);
+        return bound.GetRawText() + JsonSerializer.Serialize(given, WithInfinity);
     }
 
     private static readonly JsonSerializerOptions WithInfinity = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
@@ -122,19 +122,18 @@ internal static class SubreportAnswers
     /// <summary>The results of the last openings of a subreport. The print opens it again for each pass, and often with the same answers.</summary>
     internal sealed class Openings<T>
     {
-        private const int Limit = 20_000;
         private readonly Dictionary<(DataTable Rows, string Answers), List<T>> results = [];
-        private long held;
+        private int records, text;
 
         internal bool TryGet(DataTable rows, string answers, [NotNullWhen(true)] out List<T>? result) => results.TryGetValue((rows, answers), out result);
 
         internal void Add(DataTable rows, string answers, List<T> result)
         {
-            // The answers can have a long text.
-            long size = 1 + result.Count + answers.Length / 64;
-            if (held + size > Limit) { results.Clear(); held = 0; }
+            // An answer can be a long text, and an opening without a result takes room too.
+            if (records + result.Count > 20_000 || text + answers.Length > 4_000_000) { results.Clear(); records = text = 0; }
             results[(rows, answers)] = result;
-            held += size;
+            records += result.Count;
+            text += answers.Length + 100;
         }
     }
 
@@ -157,9 +156,11 @@ internal static class SubreportAnswers
         string? selection = PrintScripts.RecordSelection(layout);
         if (string.IsNullOrWhiteSpace(selection)) return _ => true;
         var parameters = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-        // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value.
-        selection = PrintParameters.FoldOptional(selection, parameters, name => answers.GetValueOrDefault(name) != null);
-        var links = PrintSubreportParameters.LinkFields(selection, parameters.Keys).Where(l => l.Field[0] != '@')
+        // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value. HasValue of a link is also true when its field
+        // is empty, so without a value both answers count.
+        IEnumerable<(string Field, string Parameter)> Links(bool empty) =>
+            PrintSubreportParameters.LinkFields(PrintParameters.FoldOptional(selection, parameters, name => empty || answers.GetValueOrDefault(name) != null), parameters.Keys);
+        var links = Links(false).Intersect(Links(true)).Where(l => l.Field[0] != '@')
             .Select(l => (Column: PrintData.FindColumn(table, l.Field), Value: answers.GetValueOrDefault(l.Parameter)))
             .Where(l => l.Column != null && l.Value != null).ToArray();
         return row => links.All(link => row.IsNull(link.Column!) || !Differ(row[link.Column!], link.Value!));
