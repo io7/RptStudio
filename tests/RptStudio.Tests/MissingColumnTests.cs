@@ -374,6 +374,36 @@ public sealed class MissingColumnTests
         Assert.Empty(Warnings(true));
     }
 
+    // The design still declares the fields of a table that its list of tables no longer has. Only the formula reads one.
+    private static byte[] WithoutItsTable()
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)]));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Twice", "Crystal", "Number", "{sales.amount} * 2")));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        return NativeReportFixture.ReplaceText(doc.InsertControl(new("", details, "Field", "F", new(100, 0, 2500, 240)) { Binding = "@Twice", BindingKind = "Formula" }),
+            "sales", "other");
+    }
+
+    [Fact]
+    public async Task AFormulaOfATableThatTheReportNoLongerHasPrintsFromTheRows()
+    {
+        var printed = await PrintedReport.RenderAsync(WithoutItsTable(),
+            JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["other.amount"] = 10 } } }));
+        Assert.Empty(printed.Warnings);
+        Assert.Equal("20.00", Text(printed));
+    }
+
+    [Fact]
+    public async Task AFormulaOfATableThatTheReportNoLongerHasIsNamed()
+    {
+        var printed = await PrintedReport.RenderAsync(WithoutItsTable(),
+            JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["sales.city"] = "Oslo" } } }));
+        Assert.Equal("{@Twice} reads the table other, which is not in the report. It has no value for other.amount.", Assert.Single(printed.Warnings));
+        Assert.Equal("", Text(printed));
+        // Without rows nothing is calculated.
+        Assert.Empty((await PrintedReport.RenderAsync(WithoutItsTable(), JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() }))).Warnings);
+    }
+
     private static JsonObject Invoice() => JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "InvoiceHandoff.json")))!.AsObject();
 
     private static void Remove(JsonNode rows, string column)

@@ -104,6 +104,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             foreach (var placements in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
                 .Where(s => s.Report != null).GroupBy(s => s.SubreportName, StringComparer.Ordinal))
             {
+                // Such a subreport prints in a report of its own when someone opens it. This print has only its caption.
+                if (placements.All(p => p.OnDemand)) continue;
                 var placement = placements.First();
                 var name = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
                 if (!children.TryGetValue(name, out var rdl)) continue;

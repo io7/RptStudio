@@ -177,11 +177,12 @@ internal sealed class PrintFieldNames
     }
 
     /// <summary>Converts a report, or one of its subreports. The fields of the RDL read the report's own columns.</summary>
-    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null) => ReadOwnColumns(part ?? report, Convert(report, convert)!);
+    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null) =>
+        ReadOwnColumns(part ?? report, WithoutTables(report, () => Convert(report, convert)!));
 
     internal static (string Main, Dictionary<string, string> Subreports) ConvertReport(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
     {
-        var (main, children) = Run(report, convert);
+        var (main, children) = WithoutTables(report, () => Run(report, convert));
         main = QuotedText.Restore(main);
         foreach (string name in children.Keys.ToArray()) children[name] = QuotedText.Restore(children[name]);
         if (Definitions(report).Any(d => Chosen.TryGetValue(d, out _)))
@@ -191,6 +192,21 @@ internal sealed class PrintFieldNames
                 if (placements.GetValueOrDefault(name)?.Report is { } child) children[name] = ReadOwnColumns(child, children[name]);
         }
         return (ReadOwnColumns(report, main), children);
+    }
+
+    // The converter writes a query from the tables that the print reads. The print never runs it. Where a formula reads
+    // a table that is no longer in the report, and nothing reads another, the query would have no table and the converter
+    // would stop. This text makes it write the query from the fields.
+    private static T WithoutTables<T>(ReportDefinition report, Func<T> convert)
+    {
+        var sources = Definitions(report).Where(d => d.DataSources.FirstOrDefault() is { SqlQuery: null, Tables.Count: > 0 } source &&
+            !source.Tables.Any(t => d.ReadsTable(t.Alias.Length > 0 ? t.Alias : t.Name))).Select(d => d.DataSources[0]).Distinct().ToArray();
+        try
+        {
+            foreach (var source in sources) SetQuery(source, "SELECT * FROM <TableName>");
+            return convert();
+        }
+        finally { foreach (var source in sources) SetQuery(source, null); }
     }
 
     private static string ReadOwnColumns(ReportDefinition report, string rdl)
@@ -310,6 +326,8 @@ internal sealed class PrintFieldNames
         return of > 0 && Find(source[(of + 4)..].Trim()) is { } summarized ? source[..(of + 4)] + summarized : null;
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_SqlQuery")]
+    private static extern void SetQuery(DataSource source, string? query);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Name")]
     private static extern void SetName(ReportField field, string name);
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_ColumnName")]

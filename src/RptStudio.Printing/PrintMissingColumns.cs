@@ -28,19 +28,44 @@ internal static partial class PrintMissingColumns
 
     internal static IEnumerable<string> Warnings(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, bool declared, bool savedSelection)
     {
+        foreach (var (definition, scope, owner, rows) in Read(report, layout, data))
+        {
+            if (Missing(definition, rows).ToHashSet(Names) is not { Count: > 0 } missing) continue;
+            missing.IntersectWith(new Reader(definition, scope, rows).Fields(declared, savedSelection));
+            if (missing.Count > 0)
+                yield return $"{owner}The rows have no column for {string.Join(", ", missing.Order(Names))}. " +
+                    "Lines, totals or fields can be missing from this print. Add the column, with null where a row has no value.";
+        }
+    }
+
+    /// <summary>The formulas in the print that read a table which is no longer in the report. No source has rows for it.</summary>
+    internal static IEnumerable<string> WithoutTable(ReportDefinition report, ReportLayout layout, RuntimeOverrides data, bool savedSelection)
+    {
+        foreach (var (definition, scope, owner, rows) in Read(report, layout, data))
+        {
+            var tables = definition.DataSources.SelectMany(s => s.Tables).SelectMany(t => new[] { t.Alias, t.Name }).Where(n => n.Length > 0).ToHashSet(Names);
+            if (tables.Count == 0) continue;
+            var gone = Columns(definition).Where(f => !tables.Contains(f.TableName) &&
+                !rows.Columns.Contains(Source(f)) && !rows.Columns.Contains(f.ColumnName)).ToLookup(f => f.TableName, Source, Names);
+            if (gone.Count == 0) continue;
+            var read = new Reader(definition, scope, rows).Fields(all: true, savedSelection);
+            foreach (var formula in scope.Formulas.Where(f => read.Contains("@" + f.Key)).OrderBy(f => f.Key, Names))
+                foreach (var table in gone)
+                    if (table.Where(f => formula.Value.Text.Contains("{" + f + "}", StringComparison.OrdinalIgnoreCase)).Distinct(Names).Order(Names).ToArray() is { Length: > 0 } fields)
+                        yield return $"{owner}{{@{formula.Key}}} reads the table {table.Key}, which is not in the report. It has no value for {string.Join(", ", fields)}.";
+        }
+    }
+
+    // Every design in the print, with its rows. A subreport that is always hidden prints nothing.
+    private static IEnumerable<(ReportDefinition Definition, ReportLayout Layout, string Owner, DataTable Rows)> Read(ReportDefinition report, ReportLayout layout, RuntimeOverrides data)
+    {
         var visited = new HashSet<(ReportDefinition, DataTable)>();
         return Visit(report, layout, "", "", data.Data);
 
-        // One design can have several placements, each with its own rows. A subreport that is always hidden prints nothing.
-        IEnumerable<string> Visit(ReportDefinition definition, ReportLayout scope, string path, string owner, DataTable? rows)
+        // One design can have several placements, each with its own rows.
+        IEnumerable<(ReportDefinition, ReportLayout, string, DataTable)> Visit(ReportDefinition definition, ReportLayout scope, string path, string owner, DataTable? rows)
         {
-            if (rows is { Rows.Count: > 0 } && visited.Add((definition, rows)) && Missing(definition, rows).ToHashSet(Names) is { Count: > 0 } missing)
-            {
-                missing.IntersectWith(new Reader(definition, scope, rows).Fields(declared, savedSelection));
-                if (missing.Count > 0)
-                    yield return $"{owner}The rows have no column for {string.Join(", ", missing.Order(Names))}. " +
-                        "Lines, totals or fields can be missing from this print. Add the column, with null where a row has no value.";
-            }
+            if (rows is { Rows.Count: > 0 } && visited.Add((definition, rows))) yield return (definition, scope, owner, rows);
             foreach (var sub in Printed(definition).OfType<SubreportObject>())
             {
                 // The page has only the link. The preview that it opens gives its own warnings.
@@ -48,9 +73,9 @@ internal static partial class PrintMissingColumns
                 string childPath = PrintData.ChildScope(path, sub);
                 if (sub.Report == null || scope.Subreports.FirstOrDefault(s => s.Id == childPath) is not { } child) continue;
                 string? key = data.SubreportData.Keys.FirstOrDefault(k => PrintData.Matches(sub, childPath, k));
-                foreach (string warning in Visit(sub.Report, child.Layout, childPath,
+                foreach (var inner in Visit(sub.Report, child.Layout, childPath,
                     $"Subreport {(sub.SubreportName.Length > 0 ? sub.SubreportName : sub.ReportName)} ({childPath}): ", key == null ? null : data.SubreportData[key]))
-                    yield return warning;
+                    yield return inner;
             }
         }
     }

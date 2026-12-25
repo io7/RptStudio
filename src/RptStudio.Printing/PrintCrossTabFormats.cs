@@ -245,6 +245,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             var matches = matrices[name].Take(2).ToArray();
             if (matches.Length != 1)
             {
+                // The converter leaves out what never prints.
+                if (matches.Length == 0 && Unprinted(definition.Sections[section.FileIndex], name)) continue;
                 if (grid.HasStoredSummaries) throw new InvalidDataException("Cannot identify the cross-tab in the printed report.");
                 continue;
             }
@@ -257,6 +259,10 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
+
+    private static bool Unprinted(Section section, string name) => section.Objects.OfType<CrossTabObject>()
+        .FirstOrDefault(g => RdlConverter.SubreportRdlName("", g.Name) == name) is { } grid &&
+        (grid.SuppressOverride == true || grid.SuppressOverride == null && PrintMissingColumns.Hidden(section));
 
     // A matrix normally orders the formatted group labels. An explicit
     // typed sort keeps March 3 before March 17 without changing the grouping.
