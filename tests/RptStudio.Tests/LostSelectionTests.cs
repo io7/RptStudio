@@ -424,6 +424,10 @@ public sealed class LostSelectionTests
     [Theory]
     [InlineData("{sales.city} = {?Town} And (Not HasValue({?Least}) Or {sales.amount} >= {?Least})", "100 / ({sales.amount} - 5)", "25 5 30 4")]
     [InlineData("{sales.city} = {?Town}", "If HasValue({?Extra}) Then {?Extra} + 1 Else 99", "25 1 30 1")]
+    // The link to the empty field has a value, so nothing calculates the division.
+    [InlineData("{sales.city} = {?Town} And (If HasValue({?Extra}) Then True Else 100 / ({sales.amount} - 25) > 0)", "1", "25 1 30 1")]
+    // Nothing is left of this selection, and the record of the other parent stays out.
+    [InlineData("HasValue({?Least}) And {sales.city} = {?Town} And {sales.amount} >= {?Least}", "100 / ({sales.amount} - 5)", "")]
     public async Task AParameterWithoutAnAnswerLetsInNoOtherRecord(string selection, string formula, string printed)
     {
         var child = Parameter(Parameter(Parameter(Plain.Value, new() { Name = "Town", Type = "String" }), new() { Name = "Least", Type = "Number", Optional = true }), new() { Name = "Extra", Type = "Number" });
@@ -451,6 +455,49 @@ public sealed class LostSelectionTests
         child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
         var (text, _) = await Print(Inside(child), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
         Assert.Equal("10 1 30 2", text);
+    }
+
+    // The read pass has the records in the order of the data, as for every group in specified order.
+    [Fact]
+    public async Task AnUnansweredParameterKeepsTheOrderOfTheReadPass()
+    {
+        var child = Place(Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number)])), "Details", "Amount", "sales.amount", null, 1000);
+        child = Open(child.InsertGroup(new("", "sales.city", "Ascending", "sales.amount")));
+        child = Open(child.SetGroupOrder(new("", child.Layout.Groups[0].Id, "Specified", GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("B", "Equal", "Oslo"), GroupOrderPrintTests.Group("A", "Equal", "Bergen")))));
+        child = Parameter(child, new() { Name = "Least", Type = "Number", Optional = true });
+        child = Script(Select(child, "Not HasValue({?Least}) Or {sales.amount} >= {?Least}"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        var (text, _) = await Print(Inside(child), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales } });
+        Assert.Contains("10 1 30 3", text);
+        Assert.Contains("200 2", text);
+    }
+
+    // An opening without a town decides nothing for the next one.
+    [Fact]
+    public async Task AnEmptyOlderLinkLeavesTheNextOpeningAlone()
+    {
+        var child = Parameter(Parameter(Plain.Value, new() { Name = "Town", Type = "String", ValueKind = "Range" }), new() { Name = "Least", Type = "Number", Optional = true });
+        child = Script(Select(child, "{sales.city} = {?Town} And (Not HasValue({?Least}) Or {sales.amount} >= {?Least})"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        var doc = ControlTests.LinkAsEarlier(Inside(child, "lead", TableColumnType.Text), "Lines", "Town", "lead.id");
+        var (text, _) = await Print(doc, new { rows = new[] { null, "Oslo" }.Select(c => new Dictionary<string, object?> { ["lead.id"] = c }),
+            subreports = new { Lines = new[] { Row("Bergen", 200), Row("Oslo", 10), Row("Rome", 30) } }, subreportParameters = new { Lines = Answers } });
+        Assert.EndsWith("10 1", text);
+    }
+
+    // Crystal's own name of a link says that the parameter has one, also in an older report without the link itself.
+    [Fact]
+    public async Task ALinkByItsNameIsAnAnswerWhenItsFieldIsEmpty()
+    {
+        const string name = "Pm-lead.extra";
+        var child = Parameter(Plain.Value, new() { Name = name, Type = "Number" });
+        child = Script(child, "Has", "String", "WhileReadingRecords; If HasValue({?" + name + "}) Then \"yes\" Else \"no\"");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Has", new(5000, 0, 2000, 240)) { Binding = "@Has", BindingKind = "Formula" }));
+        var doc = Open(ReportDocument.CreateFromTable("lead", [new("id", TableColumnType.Text), new("extra", TableColumnType.Number)]));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 0, 9000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+        var (text, _) = await Print(doc, new { rows = new[] { new Dictionary<string, object?> { ["lead.id"] = "Oslo", ["lead.extra"] = null } },
+            subreports = new { Lines = new[] { Row("Oslo", 25) } }, subreportParameters = new { Lines = Answers } });
+        Assert.Equal("25 yes", text);
     }
 
     // A selection that was saved with the data comes after the read pass, so its link counts the records as before.

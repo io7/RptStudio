@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -691,6 +693,40 @@ public sealed class SubreportValueTests
         var print = await PrintRows(child, [Row("Oslo", 10)], main: main, answers: new { Word = "Oslo", Limit = 1, Area = "Oslo" }, onDemand: true);
         Assert.Contains("Alpha", Text(print));
         Assert.Equal("Oslo", Text(await Opened(child, [Row("Oslo", 10)], main, new { Word = "Oslo", Limit = 1, Area = "Oslo" })));
+    }
+
+    // One record can have its own answer in the data. The others have the one of the main report.
+    [Fact]
+    public async Task ARecordWithoutItsOwnAnswerHasThatOfTheMainReport()
+    {
+        var child = Format(Place(Table("line"), "Details", "City", "line.city", null, 0), "City", "Suppress", "Not HasValue({?Limit})");
+        var main = Open(Table("main").InsertControl(new("", Section(Table("main"), "Details"), "Subreport", "First", new(0, 0, 11000, 600)) { ReportName = "Lines", Report = child.SaveDesign(new()) }));
+        object[] lines = [new { city = "Oslo" }, new Dictionary<string, object> { ["city"] = "Rome", ["?Limit"] = 1 }];
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["main.city"] = "Alpha", ["main.amount"] = 1, ["main.word"] = "Oslo" } }, parameters = Home,
+            subreports = new { Lines = new { tables = new { line = lines } } }
+        });
+        Assert.Equal("Oslo Rome", Text(await PrintedReport.RenderAsync(main.SaveDesign(new()), data)));
+    }
+
+    // The key of an opening holds every value that a formula can read.
+    [Fact]
+    public void OpeningsWithOtherValuesAreToldApart()
+    {
+        var definition = new ReportDefinition { Fields = [new ParameterField { Name = "A" }, new ParameterField { Name = "B" }] };
+        var bound = JsonSerializer.SerializeToElement(new { });
+        string Key(object a, object b) => SubreportAnswers.Key(definition, bound, new Dictionary<string, object?> { ["A"] = a, ["B"] = b, ["Note"] = "not of this subreport" });
+        Assert.NotEqual(Key("Oslo\nB=x", "Rome"), Key("Oslo", "x\nB=Rome"));
+        Assert.NotEqual(Key(double.PositiveInfinity, 1), Key(double.NegativeInfinity, 1));
+        Assert.DoesNotContain("not of this subreport", Key(1, 2));
+        Assert.False(SubreportAnswers.Takes(null, double.PositiveInfinity));
+        // Long answers do not stay in memory for every opening.
+        var openings = new SubreportAnswers.Openings<int>();
+        var rows = new System.Data.DataTable();
+        foreach (char c in "abc") openings.Add(rows, new string(c, 640_000), []);
+        Assert.False(openings.TryGet(rows, new string('a', 640_000), out _));
+        Assert.True(openings.TryGet(rows, new string('c', 640_000), out _));
     }
 
     // A text is no answer for a number. The report engine stopped there, and the print ended after the first record.

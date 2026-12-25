@@ -27,14 +27,20 @@ internal static partial class PrintOpeningErrors
             if (!ReadTimeFormulas.ReadsPerChildInvocation(root, definition) || !scope.Tables.Any(t => t.Rows.Count > 0)) continue;
             var own = scope.Layout;
             var pass = reading?.GetValueOrDefault(own);
+            // The print has HasValue of a link to a field as true, also when the field is empty.
+            var placements = PrintData.Descendants(root).Where(s => s.Report == definition).ToArray();
+            var linkedToFields = definition.Fields.OfType<ParameterField>().DistinctBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .Where(p => placements.All(s => s.Links.GetValueOrDefault(p.Name) is { } link && !link.StartsWith('?'))).ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+            string Folded(string text) => PrintParameters.FoldOptional(text, linkedToFields, _ => true);
+            if (linkedToFields.Count > 0) own = own with { Formulas = own.Formulas.ToDictionary(f => f.Key, f => f.Value.Basic ? f.Value : f.Value with { Text = Folded(f.Value.Text) }, StringComparer.OrdinalIgnoreCase) };
             string[] selections = [.. new[] { PrintScripts.RecordSelection(own), savedSelection ? own.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text : null }
-                .Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => ConvertedSelection.Operand(text!))];
+                .Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => ConvertedSelection.Operand(Folded(text!)))];
             string? selection = selections.Length == 0 ? null : string.Join(" And ", selections.Select(s => selections.Length == 1 ? s : $"({s})"));
             var formulas = PrintRecordFormulas.ReadForEveryRecord(definition, own).Where(name => own.Formulas.ContainsKey(name[1..]) && pass?.Columns.ContainsKey(name) != true)
                 .Select(name => new FormulaEngine.Rule(name, new("{" + name + "}"))).Where(rule => CanFail(rule.Formula)).ToList();
             // The print checks a selection before it opens the subreport when only the link reads a parameter.
             string? unlinked = selection == null ? null : PrintSubreportParameters.SeparateLink(selection,
-                PrintData.Descendants(root).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys))?.Other ?? selection;
+                placements.SelectMany(s => s.Links.Keys))?.Other ?? selection;
             // A record that one part leaves out is not in the subreport, whatever the other parts are: it can belong to another parent.
             FormulaEngine.Rule[] conditions = unlinked != null && CanFail(new(unlinked))
                 ? [.. PrintSubreportParameters.Conditions(selection!).Select((text, i) => new FormulaEngine.Rule("condition" + i, new(text)))] : [];
@@ -53,15 +59,15 @@ internal static partial class PrintOpeningErrors
             string[] read = Read(rules), readByLinks = Read(onlyLinks);
             var names = tables.ToDictionary(t => t, Names);
             // The print opens the subreport again for each pass, and often with the same answers.
-            var checkedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, string Error)>>();
+            var checkedBefore = new SubreportAnswers.Openings<(int Row, string Error)>();
             PrintRecordFormulas.AddOpening(openings, definition, (source, opened, answers) =>
             {
                 var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
                 var table = opened;
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
-                string key = SubreportAnswers.Key(values, answers);
-                if (!checkedBefore.TryGetValue((origin, key), out var errors))
+                string key = SubreportAnswers.Key(definition, values, answers);
+                if (!checkedBefore.TryGet(origin, key, out var errors))
                 {
                     errors = [];
                     var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers);
@@ -83,8 +89,7 @@ internal static partial class PrintOpeningErrors
                             foreach (var ((index, _), result) in batch.Zip(Evaluate(batch, onlyLinks)))
                                 foreach (var (id, answer) in result) undecided[index].Result[id] = answer;
                     errors.AddRange(undecided.Select(u => (u.Key, (conditions.All(c => Fits(u.Value.Result, c)) ? PrintGroupSelection.LinkMark : "") + u.Value.Error)));
-                    if (checkedBefore.Values.Sum(e => e.Count) + errors.Count > 20_000) checkedBefore.Clear();
-                    checkedBefore[(origin, key)] = errors;
+                    checkedBefore.Add(origin, key, errors);
 
                     Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<(int Row, JsonElement Values)> records, List<FormulaEngine.Rule> of)
                     {

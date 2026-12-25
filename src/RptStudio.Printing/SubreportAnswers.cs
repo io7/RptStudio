@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Converter;
@@ -58,7 +59,7 @@ internal static class SubreportAnswers
     /// a list or a range is no value for a parameter that takes one, and one value is no range.</summary>
     internal static bool Takes(NativeParameterPrompt? prompt, object? value)
     {
-        if (value == null) return false;
+        if (value is null || value is double number && !double.IsFinite(number)) return false;
         var element = JsonSerializer.SerializeToElement(Item(prompt, value));
         if (element.ValueKind == JsonValueKind.Null) return false;
         if (prompt is not ({ Multiple: true } or { Range: true })) return element.ValueKind != JsonValueKind.Array && (element.ValueKind != JsonValueKind.Object ||
@@ -109,8 +110,33 @@ internal static class SubreportAnswers
 
     /// <summary>Tells the openings of a subreport apart. A formula of the read pass can also read a value that its parameter cannot take,
     /// such as the one value of an older link to a range.</summary>
-    internal static string Key(JsonElement bound, IReadOnlyDictionary<string, object?> answers) => bound.GetRawText() + string.Concat(answers
-        .Where(a => a.Value != null && !bound.TryGetProperty("?" + a.Key, out _)).Select(a => $"\n{a.Key}={(a.Value is JsonElement json ? json.GetRawText() : Convert.ToString(a.Value, CultureInfo.InvariantCulture))}"));
+    internal static string Key(ReportDefinition definition, JsonElement bound, IReadOnlyDictionary<string, object?> answers)
+    {
+        var others = definition.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(name => answers.GetValueOrDefault(name) != null && !bound.TryGetProperty("?" + name, out _)).ToDictionary(name => name, name => answers[name]);
+        return bound.GetRawText() + (others.Count == 0 ? "" : JsonSerializer.Serialize(others, WithInfinity));
+    }
+
+    private static readonly JsonSerializerOptions WithInfinity = new() { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
+
+    /// <summary>The results of the last openings of a subreport. The print opens it again for each pass, and often with the same answers.</summary>
+    internal sealed class Openings<T>
+    {
+        private const int Limit = 20_000;
+        private readonly Dictionary<(DataTable Rows, string Answers), List<T>> results = [];
+        private long held;
+
+        internal bool TryGet(DataTable rows, string answers, [NotNullWhen(true)] out List<T>? result) => results.TryGetValue((rows, answers), out result);
+
+        internal void Add(DataTable rows, string answers, List<T> result)
+        {
+            // The answers can have a long text.
+            long size = 1 + result.Count + answers.Length / 64;
+            if (held + size > Limit) { results.Clear(); held = 0; }
+            results[(rows, answers)] = result;
+            held += size;
+        }
+    }
 
     /// <summary>The same values by the name of their parameter, for a caller that adds them to the fields of a record. A parameter that
     /// is there without a value stays: without it, the formula engine asks for the answer of a list.</summary>

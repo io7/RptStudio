@@ -29,7 +29,6 @@ internal sealed class ReadTimeFormulas
     private readonly IReadOnlySet<DataTable> tables;
     private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
-    private readonly Dictionary<string, (ReportDefinition? Model, string? Rdl)> foldedOrders = [];
     // The parameters that a parent report links to a subreport.
     private IReadOnlySet<string> Links { get; init; } = new HashSet<string>();
     // A record selection that the report engine cannot apply.
@@ -82,36 +81,16 @@ internal sealed class ReadTimeFormulas
         Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
         string? filter = PrintScripts.RecordSelection(layout);
         orderModel = ReadTimeOrder.From(report, filter == null ? null : ReportEngineFormulas.Write(filter, layout.Inputs), ranges, layout.Functions);
-        if (orderModel?.RecordSelectionFormula is { } written && ConvertedSelection.Lost(orderModel, written))
+        // The print folds HasValue with the answers of a subreport, and only its own filter knows them.
+        if (orderModel?.RecordSelectionFormula is { } written && (perInvocation && FormulaCalls.Words(filter!, basic: false).Contains("HasValue", StringComparison.OrdinalIgnoreCase) ||
+            ConvertedSelection.Lost(orderModel, written)))
         {
             selection = new("record selection", new(filter!), FormulaEngine.CheckFormulas([new(filter!)], functions: layout.Functions)[0]);
             orderModel = ReadTimeOrder.From(report, null, ranges, layout.Functions);
         }
-        orderRdl = Convert(orderModel);
-    }
-
-    private static string? Convert(ReportDefinition? model)
-    {
-        if (model == null) return null;
-        PrintFieldNames.Choose(model);
-        return PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));
-    }
-
-    // HasValue is false in the print for a parameter that nobody answered, and that can close a part of the record selection.
-    // The conversion gives such a parameter the empty value of its type, so the order model needs the answer before.
-    private (ReportDefinition? Model, string? Rdl) OrderOf(IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges)
-    {
-        if (orderModel?.RecordSelectionFormula == null || PrintScripts.RecordSelection(source) is not { } filter) return (orderModel, orderRdl);
-        var unanswered = definition.Fields.OfType<ParameterField>().Where(p => !ranges.Contains(p.Name) && !Links.Contains(p.Name) && supplied.TryGetValue(p.Name, out var value) && value == null)
-            .DistinctBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-        string folded = unanswered.Count == 0 ? filter : PrintParameters.FoldOptional(filter, unanswered, _ => false);
-        if (folded == filter) return (orderModel, orderRdl);
-        if (!foldedOrders.TryGetValue(folded, out var order))
-        {
-            var model = ReadTimeOrder.From(definition, ReportEngineFormulas.Write(folded, source.Inputs), ranges, source.Functions);
-            foldedOrders[folded] = order = (model, Convert(model));
-        }
-        return order;
+        if (orderModel == null) return;
+        PrintFieldNames.Choose(orderModel);
+        orderRdl = PrintFieldNames.ConvertReport(orderModel, () => new RdlConverter { OmitConnections = true }.Convert(orderModel));
     }
 
     private static bool MayRead(ReportFormula formula) =>
@@ -230,12 +209,10 @@ internal sealed class ReadTimeFormulas
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
             .Select(c => c.ColumnName).ToArray();
         var rows = table.Rows.Cast<DataRow>().ToArray();
-        // The main report has no openings, and its selection has the answers already.
-        var (model, rdl) = printedRdl == null ? (orderModel, orderRdl) : OrderOf(supplied, ranges);
-        if (model != null && rows.Length > 0)
+        if (orderModel != null && rows.Length > 0)
         {
-            var bound = ParameterCoercion.Coerce(model, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
-            var ordered = await SelectionProbe.GroupRowsAsync(model, rdl!, TableJoiner.QualifyColumns(model, table), bound, []);
+            var bound = ParameterCoercion.Coerce(orderModel, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
+            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
             rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
         }
         // The converted subreport selects its own records: the links and prompts of this placement have their values there.
