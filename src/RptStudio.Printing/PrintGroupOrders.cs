@@ -370,7 +370,7 @@ internal static partial class PrintGroupOrders
         if (groups.Length == 0) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
-        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.Ordinal);
+        var texts = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().Select(o => PrintBandPlaces.PrintName(report, o.Name, o.Bounds)).ToHashSet(StringComparer.Ordinal);
         foreach (var (group, index, named) in groups)
         {
             string name = $"Fields!{group.FieldName}.Value", rank = $"Fields!{named!.Rank}.Value", value = $"Fields!{named.Value}.Value";

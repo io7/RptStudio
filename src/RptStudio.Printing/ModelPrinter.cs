@@ -79,7 +79,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         {
             var layout = scopeFor(definition);
             rdl = PrintGroupOrders.Rewrite(definition, rdl);
-            var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
+            var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
             updated = PrintGroupStatistics.Rewrite(updated, formats);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated, warnings);
             updated = PrintTopN.Rewrite(definition, updated);
@@ -94,7 +94,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (!ReferenceEquals(definition, report)) updated = PrintAuthoredChart.Apply(definition, updated, null, layout, null, subreport: true);
             updated = PrintObjectLooks.FillSubreports(definition, updated);
             if (formats != null) updated = formats.ApplyImages(definition, scope, updated);
-            return decorations.Mark(layout, updated);
+            return decorations.Mark(definition, layout, updated);
         }
 
         main = PrintBlankSections.RepeatPageHeader(report, Rewrite(report, main, "Report"));
@@ -107,9 +107,6 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var placement = placements.First();
                 var name = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
                 if (!children.TryGetValue(name, out var rdl)) continue;
-                // All placements with this name share one child definition.
-                if (placements.All(p => p.Bounds.Width == placement.Bounds.Width))
-                    rdl = PrintGroupFooterFields.FitNarrowFooter(placement, rdl);
                 children[name] = Rewrite(placement.Report!, rdl, name);
                 Visit(placement.Report!, name);
             }

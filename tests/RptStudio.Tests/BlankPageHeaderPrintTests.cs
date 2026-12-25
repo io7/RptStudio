@@ -115,6 +115,49 @@ public sealed class BlankPageHeaderPrintTests
         Assert.All(pdf.GetPages(), page => Assert.Empty(page.GetWords()));
     }
 
+    // The first steps in a new report. On its only page the text of the page header stands under the report header.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATextInThePageHeaderOfANewReportPrintsOnce(bool title)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateBlank());
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        if (title) doc = ReportDocument.Open(doc.InsertControl(new("", Section("Report header"), "Text", "Title", new(0, 0, 3000, 240), "Title")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section("Page header"), "Text", "Heading", new(0, 0, 3000, 240), "Heading")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section("Details"), "Text", "Line", new(0, 0, 3000, 240), "Line")));
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { }));
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = Assert.Single(pdf.GetPages()).GetWords().ToDictionary(w => w.Text, w => w.Letters[0].StartBaseLine.Y);
+        Assert.Equal(title ? 3 : 2, words.Count);
+        Assert.Equal(doc.Layout.Sections[Section("Page header")].HeightTwips / 20d, words["Heading"] - words["Line"], 2);
+        if (title) Assert.Equal(doc.Layout.Sections[Section("Report header")].HeightTwips / 20d, words["Title"] - words["Heading"], 2);
+    }
+
+    // Each group of the subreport ends its page and starts the page numbers again.
+    [Fact]
+    public async Task ThePageHeaderPrintsOnEachPageWhenASubreportStartsThePageNumbersAgain()
+    {
+        static int Section(ReportDocument doc, string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        var child = ReportDocument.Open(ReportDocument.CreateFromTable("line", [new("item", TableColumnType.Text)]));
+        child = ReportDocument.Open(child.InsertControl(new("", Section(child, "Details"), "Field", "Item", new(0, 0, 1500, 240)) { Binding = "line.item" }));
+        child = ReportDocument.Open(child.InsertGroup(new("", "line.item", "Ascending")));
+        int footer = Section(child, "Group footer 0");
+        child = ReportDocument.Open(child.InsertControl(new("", footer, "Text", "End", new(0, 0, 1500, 240), "End")));
+        child = ReportDocument.Open(child.SetObjectFormat(new(new("", Section: footer), [new("NewPageAfter", "true"), new("ResetPageNumberAfter", "true")])));
+        var doc = ReportDocument.Open(ReportDocument.CreateBlank());
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section(doc, "Page header"), "Text", "Heading", new(0, 0, 3000, 240), "Heading")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 0, 9000, 300)) { Report = child.SaveDesign(new()), ReportName = "Lines.rpt" }));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Lines").FormatIndex!.Value), [new("CanGrow", "true")])));
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()),
+            JsonSerializer.Deserialize<JsonElement>("""{"rows":[],"subreports":{"Lines":[{"line.item":"Pear"},{"line.item":"Plum"}]}}"""));
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        Assert.All(pdf.GetPages(), page => Assert.Single(page.GetWords(), w => w.Text == "Heading"));
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(1450, false)]

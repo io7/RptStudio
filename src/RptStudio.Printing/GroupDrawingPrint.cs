@@ -398,7 +398,6 @@ internal sealed partial class GroupDrawingPrint
                 : shared ?? EndpointBand(endRows, ns, endHeight, formatted, out wrap, growing: true);
             var growingRow = endBand == null && level.ChildFooter < 0 ? GrowingCells(endRows, ns, endHeight, formatted) : null;
             if (growingRow == null && (endBand == null || (shared == null && (endBand.Element(ns + "ToolTip") != null || endBand.Element(ns + "ZIndex") != null)) ||
-                (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
                 endBand.DescendantsAndSelf().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix")))
                 continue;
             var endRow = growingRow?.Row ?? endBand!.Ancestors(ns + "TableRow").First();
@@ -698,9 +697,8 @@ internal sealed partial class GroupDrawingPrint
     }
 
     // The item that marks a single-row footer or detail: its positioned band or an empty cell that
-    // no conditional format addresses (RowMark). The converter lays a footer out as cells when
-    // its objects fill grid columns or it has none; a narrow single-column subreport prints a
-    // one-cell footer as a text box that spans the row. Where the row has no such cell, and no
+    // no conditional format addresses (RowMark). A footer with objects is a positioned band
+    // (PrintBandPlaces); one without an object and a detail are rows of cells. Where the row has no such cell, and no
     // cell can grow or holds a subreport or table, wrap is set and the text box of the first
     // cell that holds one, filling the cell, is returned: the band that wraps it marks the
     // footer (WrapInBand). SP40 draws the drawings to a footer in which every cell prints (the
@@ -725,8 +723,8 @@ internal sealed partial class GroupDrawingPrint
         return item;
     }
 
-    // A group footer printed as a row of two or more cells. Main extends drawings only to a
-    // footer printed as one band or as one cell.
+    // A group footer without an object, printed as a row of two or more empty cells. Main extends
+    // drawings only to a footer printed as one band or as one cell.
     private static bool FooterOfCells(XElement? band, XNamespace ns) =>
         PositionedBand(band, ns) is null
         && Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"))?.Element(ns + "TableCells")?.Elements(ns + "TableCell").Skip(1).Any() == true;

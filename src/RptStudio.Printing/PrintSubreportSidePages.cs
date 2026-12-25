@@ -21,7 +21,8 @@ internal sealed partial class PrintSubreportEdges
         // Preserve the old layout for reports with interactive child links.
         bool hasOnDemand = report.Sections.Any(s => s.Objects.Any(o => o is SubreportObject { OnDemand: true }));
         long sheet = paper.WidthTwips;
-        foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(report, layout))
+        // Each conversion adds objects to the bands and takes them away again, so the walk has a list of its own.
+        foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(report, layout).ToArray())
         {
             var name = RdlConverter.SubreportRdlName("Report_", placement.SubreportName);
             if (placement.Bounds.Width <= 0 || placement.Links.Count != 0 || !children.ContainsKey(name)) continue;

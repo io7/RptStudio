@@ -177,10 +177,15 @@ internal sealed class PrintFieldNames
     }
 
     /// <summary>Converts a report, or one of its subreports. The fields of the RDL read the report's own columns.</summary>
-    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null) => ReadOwnColumns(part ?? report, Convert(report, convert)!);
+    internal static string ConvertReport(ReportDefinition report, Func<string> convert, ReportDefinition? part = null)
+    {
+        using var places = new PrintBandPlaces(report);
+        return ReadOwnColumns(part ?? report, Convert(report, convert)!);
+    }
 
     internal static (string Main, Dictionary<string, string> Subreports) ConvertReport(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
     {
+        using var places = new PrintBandPlaces(report);
         var (main, children) = Run(report, convert);
         main = QuotedText.Restore(main);
         foreach (string name in children.Keys.ToArray()) children[name] = QuotedText.Restore(children[name]);
