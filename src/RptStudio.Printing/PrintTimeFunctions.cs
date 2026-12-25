@@ -106,6 +106,9 @@ internal static partial class PrintTimeFunctions
         };
     });
 
+    /// <summary>Whether the formula reads the time of the print. The report engine has no function for it, and a condition with it never holds there.</summary>
+    internal static bool ReadsTimeOfDay(string formula, bool basic) => TimeOfDay().IsMatch(formula) && TimeOfDay().IsMatch(FormulaCalls.Blanked(formula, basic));
+
     internal static bool HasDateLiteral(string formula, bool basic) => formula.Contains('#') && DateLiteral().IsMatch(FormulaCalls.Blanked(formula, basic));
 
     /// <summary>Writes each date literal, such as #1/2/2026 10:30 AM#, as the function that makes the same value. The report
@@ -205,6 +208,9 @@ internal static partial class PrintTimeFunctions
     // A field can stand without its braces: Today.Units, @Today.
     [GeneratedRegex(@"(?<![.@#])\b(current(?:datetime|date|time)|print(?:date|time)|today)\b(?!\s*\.)(?:\s*\(\s*\))?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Clock();
+
+    [GeneratedRegex(@"(?<![.@#])\b(?:current|print)time\b(?!\s*\.)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TimeOfDay();
 
     [GeneratedRegex(@"#[^#\r\n]+#", RegexOptions.CultureInvariant)]
     private static partial Regex DateLiteral();

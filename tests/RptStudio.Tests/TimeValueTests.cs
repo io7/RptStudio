@@ -90,6 +90,7 @@ public sealed class TimeValueTests
         { "{@At} In Time(8, 0, 0) To {?Hour}", "K2 K3" },
         { "{@At} In [Time(8, 0, 0), {?Hour}]", "K2 K3" },
         { "{@At} > PrintTime", "K0 K4" },
+        { "CurrentTime >= {@At}", "K1 K2 K3" },
         { "{@At} > Time(DateTime(2026, 7, 1, 12, 0, 0))", "K0 K4" },
         { "{@At} > TimeValue(\"12:00:00\")", "K0 K4" },
         { "{@At} - Time(12, 0, 0) > 0", "K0 K4" },
@@ -472,7 +473,7 @@ public sealed class TimeValueTests
     // The read pass and the print both leave out the record without a time: nothing counts it, and nothing divides by its hour.
     [Theory]
     [InlineData("{customer.since_date} < Time(17, 0, 0) - 3600")]
-    [InlineData("{customer.since_date} + 3600 < Time(17, 0, 0)")]
+    [InlineData("{customer.since_date} + 60 < Time(17, 0, 0)")]
     [InlineData("{customer.since_date} < #4:00 PM#")]
     public async Task AReadTimeFormulaSkipsARecordWithoutATime(string selection)
     {
