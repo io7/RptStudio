@@ -225,8 +225,9 @@ public sealed class CrossTabGroupSelectionTests
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var (field, level) in new[] { (outer, 0), (inner, 1) })
             GroupSelection.Name(levels, field[0] == '@' ? "" : "sales", field.Replace("sales.", ""), level);
-        Assert.Equal(0, GroupSelection.Read($"Sum({{sales.amount}}, {{{outer}}}) > 1", levels)!.TargetLevel);
-        Assert.Equal(1, GroupSelection.Read($"Sum({{sales.amount}}, {{{inner}}}) > 1", levels)!.TargetLevel);
+        foreach (var (field, level) in new[] { (outer, 0), (inner, 1) })
+            foreach (string rule in new[] { $"Sum({{sales.amount}}, {{{field}}}) > 1", $"{{{field}}} = \"Oslo\"" })
+                Assert.Equal(level, GroupSelection.Read(rule, levels, new Dictionary<string, ReportFormula>(), null)!.TargetLevel);
     }
 
     // Crystal's top N chooses the groups that the page shows. The printed cross-tab keeps the records of the others.

@@ -131,12 +131,11 @@ internal static class PrintGroupSelection
             // Two numbers can print the same name.
             if (named.Value != null) groupColumns[i] = data.Columns[named.Value];
         }
-        if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField) is not { } selection) return data;
-
         var functions = layout?.Functions;
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
+        if (GroupSelection.Read(report.GroupSelectionFormula, groupLevelByField, definitions, functions) is not { } selection) return data;
         // The groups of each record in the printed order: for a formula that reads their numbers or names, and for a
         // group on a formula, which has no column of its own here. A value of a group in original order can have two groups.
         SelectionProbe.GroupRow?[]? groupNumbers = null, everyGroup = null;

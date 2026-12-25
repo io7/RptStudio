@@ -16,9 +16,10 @@ internal sealed class GroupSelection
     // One preview or print can hold this many values.
     internal const int MaxCells = 2_000_000;
 
-    private static readonly Regex AggregateCall = new(
-        @"\b(Sum|Count|DistinctCount|Average|Avg|Minimum|Min|Maximum|Max)\s*\(\s*\{([^{}]+)\}(?:\s*,\s*\{([^{}]+)\})?\s*\)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // A text or a comment that names a summary is none, and the name of a field can have a quote.
+    private const string Summary = @"\b(Sum|Count|DistinctCount|Average|Avg|Minimum|Min|Maximum|Max)\s*\(\s*\{([^{}]+)\}(?:\s*,\s*\{([^{}]+)\})?\s*\)";
+    private static readonly Regex AggregateCall = new(@"\{[^{}]*\}|//[^\r\n]*|""(?:""""|[^""])*""|'(?:''|[^'])*'|" + Summary, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BasicAggregateCall = new(@"\{[^{}]*\}|'[^\r\n]*|\bRem\b[^\r\n]*|""(?:""""|[^""])*""|" + Summary, RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private sealed record AggregateSpec(string Key, string Function, string ValueField, int GroupLevel);
 
@@ -29,8 +30,10 @@ internal sealed class GroupSelection
 
     private readonly string formula;
     private readonly List<AggregateSpec> aggregates = [];
+    // The formulas that the selection reads, with their summaries replaced too.
+    private readonly Dictionary<string, ReportFormula> definitions;
 
-    /// <summary>The groups at this level are kept or left out: the innermost that the formula names, unless the caller chooses.</summary>
+    /// <summary>The groups at this level are kept or left out: the innermost that the formula names, in a summary or as a field, unless the caller chooses.</summary>
     internal int TargetLevel { get; set; }
 
     internal bool HasSummaries => aggregates.Count > 0;
@@ -41,23 +44,39 @@ internal sealed class GroupSelection
     /// <summary>The formula with its summaries replaced by inputs that the rule supplies.</summary>
     internal ReportFormula Predicate { get; }
 
-    private GroupSelection(string formula, Dictionary<string, int> levels)
+    private GroupSelection(string formula, Dictionary<string, int> levels, IReadOnlyDictionary<string, ReportFormula> definitions, IReadOnlyDictionary<string, ReportFormula>? functions)
     {
         this.formula = formula;
-        Predicate = new(AggregateCall.Replace(formula, match =>
+        this.definitions = definitions.ToDictionary(StringComparer.OrdinalIgnoreCase);
+        Predicate = WithInputs(new(formula), levels);
+        var pending = new Queue<ReportFormula>([Predicate]);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (pending.TryDequeue(out var part))
+            foreach (var reference in FormulaEngine.CheckFormulas([part], functions: functions)[0].References.Where(r => r.Summary == null))
+                // Another table can have a column with the name of the group's.
+                if (levels.TryGetValue(reference.Name, out int level)) TargetLevel = Math.Max(TargetLevel, level);
+                else if (reference.Name.StartsWith('@') && visited.Add(reference.Name) && definitions.TryGetValue(reference.Name[1..], out var read))
+                    pending.Enqueue(this.definitions[reference.Name[1..]] = WithInputs(read, levels));
+    }
+
+    // Each summary is a value that the rule supplies.
+    private ReportFormula WithInputs(ReportFormula source, Dictionary<string, int> levels) => source with
+    {
+        Text = (source.Basic ? BasicAggregateCall : AggregateCall).Replace(source.Text, match =>
         {
+            if (!match.Groups[1].Success) return match.Value;
             string? group = match.Groups[3].Success ? match.Groups[3].Value.Trim() : null;
             int level = group == null ? WholeReport : TryResolveGroupLevel(group, levels, out int resolved) ? resolved : 0;
             TargetLevel = Math.Max(TargetLevel, level);
             string key = "__rptstudio_gagg_" + aggregates.Count.ToString(CultureInfo.InvariantCulture);
             aggregates.Add(new(key, match.Groups[1].Value, match.Groups[2].Value.Trim(), level));
             return "{" + key + "}";
-        }));
-    }
+        })
+    };
 
     /// <summary>Null for a formula that keeps every group.</summary>
-    internal static GroupSelection? Read(string? formula, Dictionary<string, int> levels) =>
-        formula?.Trim() is { Length: > 0 } text && !text.Equals("true", StringComparison.OrdinalIgnoreCase) ? new(text, levels) : null;
+    internal static GroupSelection? Read(string? formula, Dictionary<string, int> levels, IReadOnlyDictionary<string, ReportFormula> definitions, IReadOnlyDictionary<string, ReportFormula>? functions) =>
+        formula?.Trim() is { Length: > 0 } text && !text.Equals("true", StringComparison.OrdinalIgnoreCase) ? new(text, levels, definitions, functions) : null;
 
     /// <summary>Adds the names by which a formula can mean the group at a level. The field of a group on a formula starts with "@".</summary>
     internal static void Name(Dictionary<string, int> levels, string table, string field, int level)
@@ -163,7 +182,7 @@ internal sealed class GroupSelection
         // Prompt answers repeat in every bound row. Stream both passes so a large prompt
         // or wide dataset never requires materializing a copy for every group at once.
         IEnumerable<(int Row, Dictionary<string, FormulaEngine.Answer> Answers)> Evaluate(
-            IEnumerable<int> indices, Func<int, JsonElement> read, List<FormulaEngine.Rule> rules, bool groups = false)
+            IEnumerable<int> indices, Func<int, JsonElement> read, List<FormulaEngine.Rule> rules, IReadOnlyDictionary<string, ReportFormula> definitions, bool groups = false)
         {
             int limit = 64;
             using var source = indices.GetEnumerator();
@@ -225,7 +244,7 @@ internal sealed class GroupSelection
         foreach (var level in inputs.GroupBy(i => aggregates.Where(a => a.ValueField.Equals(i.Id, StringComparison.OrdinalIgnoreCase)).Min(a => a.GroupLevel)))
         {
             var records = targetPartitions.Values.Select(rows => Members(level.Key, rows[0])).Distinct().SelectMany(rows => rows);
-            foreach (var (index, answers) in Evaluate(records, index => BindRow(ReadRow(index)), level.ToList()))
+            foreach (var (index, answers) in Evaluate(records, index => BindRow(ReadRow(index)), level.ToList(), definitions))
                 foreach (var (name, answer) in answers)
                 {
                     if (answer.Error != null)
@@ -244,7 +263,7 @@ internal sealed class GroupSelection
         // A predicate can read fields and named formulas independently of its summaries.
         omitted.Clear();
         if (layout?.Inputs?.Nulls != null)
-            foreach (var check in Dependencies(Predicate, definitions, functions)) CollectOmitted(check);
+            foreach (var check in Dependencies(Predicate, this.definitions, functions)) CollectOmitted(check);
         var totals = new Dictionary<(string Key, string Group), object?>();
         JsonElement PredicateRow(int firstRowIndex)
         {
@@ -274,7 +293,7 @@ internal sealed class GroupSelection
         var rules = new List<FormulaEngine.Rule> { new("keep", Predicate) };
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         var representatives = targetPartitions.Values.Select(rows => rows[0]);
-        foreach (var (index, answers) in Evaluate(representatives, PredicateRow, rules, input.Groups != null))
+        foreach (var (index, answers) in Evaluate(representatives, PredicateRow, rules, this.definitions, input.Groups != null))
         {
             if (!answers.TryGetValue("keep", out var answer))
                 throw new InvalidDataException("The formula engine returned no group selection result.");
@@ -464,10 +483,12 @@ internal sealed class GroupSelection
                 numbers.Add(d);
         }
         if (numbers.Count == 0) return fn == "sum" ? 0d : null;
+        var sum = new ExactSum();
+        numbers.ForEach(sum.Add);
         return fn switch
         {
-            "sum" => numbers.Sum(),
-            "average" or "avg" => numbers.Average(),
+            "sum" => sum.Total,
+            "average" or "avg" => sum.Average(numbers.Count),
             "minimum" or "min" => numbers.Min(),
             "maximum" or "max" => numbers.Max(),
             _ => null
