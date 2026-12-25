@@ -126,7 +126,7 @@ internal static class PrintGroupNames
         value = $"IIf(IsNothing({expression}), \"\", {value})";
         // The last key of a group with named ones is the value of a record that keeps its own group.
         if (named != null) return $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, {value}, {name})";
-        if (definition.TopN is { DiscardOthers: false } top)
+        if (definition.TopN is { DiscardOthers: false } top && PrintTopN.Chooses(definition))
         {
             string rank = "Fields!" + RdlConverter.TopNRankField(definition.Level) + ".Value";
             value = $"IIf({rank} > {top.Count}, \"{top.OthersName.Replace("\"", "\"\"")}\", {value})";

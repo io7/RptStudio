@@ -26,6 +26,12 @@ internal static partial class PrintTopN
 
     private static readonly Measure Unknown = new(byte.MaxValue, 0, "", "");
 
+    // The N of a group whose groups all print, in the order of a summary.
+    private const int All = int.MaxValue;
+
+    /// <summary>Whether a top or bottom N chooses some of the groups. A sort by a summary only gives their order.</summary>
+    internal static bool Chooses(GroupDefinition group) => group.TopN is { Count: < All };
+
     private static readonly ConditionalWeakTable<GroupTopN, Measure> Measures = new();
 
     private static string Qualified(string table, string field) => table.Length == 0 ? field : table + "." + field;
@@ -54,7 +60,8 @@ internal static partial class PrintTopN
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, new()))
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
-                if (scope.Layout.Groups[i].Ranking is not { } stored) continue;
+                if (scope.Layout.Groups[i].Ranking is not { } ranking) continue;
+                var stored = ranking.Count > 0 ? ranking : ranking with { Count = All, Discard = false };
                 if (stored.Summary is not { } summary)
                 {
                     // The parser can give this group the sort of another one.
@@ -76,6 +83,23 @@ internal static partial class PrintTopN
 
         static string Source(NativeSummaryDefinition.Reference reference) => reference.Pool == 1 ? "@" + reference.Name.TrimStart('@') : reference.Name;
     }
+
+    /// <summary>Leaves out the sort by a summary in a report that prints a group in original order, and says so. The ranks need the
+    /// groups of each value together.</summary>
+    internal static IEnumerable<string> KeepOriginalOrder(ReportDefinition report, ReportLayout layout, RuntimeOverrides data)
+    {
+        foreach (var (definition, _) in PrintData.Scopes(report, layout, data))
+        {
+            if (definition.Groups.Any(Chooses) || definition.Groups.All(g => g.SortOrder != GroupSortOrder.OriginalOrder)) continue;
+            foreach (var (group, level) in definition.Groups.Select((g, i) => (g, i)).Where(g => g.g.TopN != null))
+            {
+                group.TopN = null;
+                yield return $"{Name(group, level)} prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order.";
+            }
+        }
+    }
+
+    private static string Name(GroupDefinition group, int level) => $"Group {level + 1} ({{{Field(group)}}})";
 
     /// <summary>Adds a record formula for each formula that a ranking summary reads. One that has no value for a record before
     /// the report prints gets none, and its group then says so.</summary>
@@ -133,7 +157,7 @@ internal static partial class PrintTopN
         for (int level = 0; level < report.Groups.Count; level++)
         {
             var group = report.Groups[level];
-            string name = Name(level);
+            string name = Name(group, level);
             if (group.TopN is not { } top)
             {
                 if (group.SortOrder == GroupSortOrder.OriginalOrder)
@@ -143,7 +167,8 @@ internal static partial class PrintTopN
             string which = $"{(top.Bottom ? "bottom" : "top")} {top.Count.ToString(CultureInfo.InvariantCulture)}";
             if (Values(report, data, top) is not { } value)
             {
-                warnings.Add($"{name} prints all its groups, not only the {which}: RptStudio cannot calculate the summary that ranks them.");
+                warnings.Add(Chooses(group) ? $"{name} prints all its groups, not only the {which}: RptStudio cannot calculate the summary that ranks them."
+                    : $"{name} prints in its own order: RptStudio cannot calculate the summary that sorts it.");
                 continue;
             }
             var column = ranked.Columns.Add(RdlConverter.TopNRankField(group.Level), typeof(int));
@@ -169,8 +194,6 @@ internal static partial class PrintTopN
                 warnings.Add($"{name} prints each group after the {which} by itself: RptStudio cannot gather them as \"{top.OthersName}\".");
         }
         return ranked;
-
-        string Name(int level) => $"Group {level + 1} ({{{Field(report.Groups[level])}}})";
     }
 
     /// <summary>Whether something in the RDL has the filter of a ranked group.</summary>

@@ -184,7 +184,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 CanAddSummary = canPlace, Level = group.Level, SharesLabel = labels[group.Level].Shared,
                 PrintedInterval = interval == null && group.Condition != GroupCondition.EachValue ? group.Condition.ToString() : null,
                 Interval = interval, CanEditInterval = canEditInterval, Intervals = canEditInterval ? intervals : null,
-                Ranking = c is { Rank: { Count: > 0 } rank } ? GroupRanking.Read(rank.Count, rank.Discard, rank.OthersName, group.Level, summarySorts, summaries) : null,
+                Ranking = c is { Rank: { Count: >= 0 } rank } ? GroupRanking.Read(rank.Count, rank.Discard, rank.OthersName, group.Level, summarySorts, summaries) : null,
                 OrderDetails = details, CanSetOrder = record != null, NamedGroupOperators = record == null ? null : Kind(part, record.Field) switch
                 {
                     null => null,

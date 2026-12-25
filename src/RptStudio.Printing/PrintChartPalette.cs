@@ -121,7 +121,7 @@ internal static class PrintChartPalette
         ChartObject chart, string category, string amount)
     {
         XNamespace ns = plot.Name.Namespace;
-        if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Any(g => g.TopN != null) ||
+        if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Any(PrintTopN.Chooses) ||
             plot.Descendants(ns + "Filters").Any() || !WholeReport(plot) || DataSet(plot) is not { } set ||
             // The dataset's only filter is the record selection.
             set.Element(ns + "Filters") != null && selected == null ||
@@ -134,7 +134,7 @@ internal static class PrintChartPalette
         // Named groups have an order of their own, both in a chart on the group and in one on the group's field.
         string PrintName(string field) => PrintFieldNames.Own(report, field) ?? RdlConverter.SubreportRdlName("", field.StartsWith('@') ? field[1..] : field[(field.IndexOf('.') + 1)..]);
         if (report.Groups.Any(g => PrintGroupOrders.For(g) is { } named && (g == group || PrintName(named.Field) == category))) return false;
-        if (group != null && (group.SortOrderFormula != null ||
+        if (group != null && (group.SortOrderFormula != null || group.TopN != null ||
             group.SortOrder is not (GroupSortOrder.Ascending or GroupSortOrder.Descending))) return false;
 
         if (key.DataType == typeof(DateTime) ? condition is not (GroupCondition.Daily or GroupCondition.Monthly)

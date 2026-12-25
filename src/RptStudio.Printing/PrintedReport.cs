@@ -102,7 +102,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         // native range and array values when it calculates record and print-time formulas.
         var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var answerWarnings = PrintParameters.Settle(parsed.Report, overrides, rangeNames);
-        var orderWarnings = PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock);
+        IReadOnlyList<string> orderWarnings = [.. PrintGroupOrders.ApplyFormulas(parsed.Report, layout, overrides, printClock), .. PrintTopN.KeepOriginalOrder(parsed.Report, layout, overrides)];
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
         // A formula that was calculated while the records were read is a column by now.
