@@ -30,9 +30,9 @@ public sealed class TimeValueTests
     }
 
     // The same records with the time in a Time column of the data.
-    private static ReportDocument Clocks()
+    private static ReportDocument Clocks(string file = "TemporalTimes.rpt")
     {
-        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalTimes.rpt")));
+        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, file)));
         foreach (string old in doc.Layout.Sections.SelectMany(s => s.Objects).Select(o => o.Name).ToArray())
             doc = Open(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == old).Id));
         doc = Script(Parameter(doc, new() { Name = "Hour", Type = "Time" }), "Key", "String", "\"K\" + ToText({customer.customer_id}, 0)");
@@ -462,6 +462,29 @@ public sealed class TimeValueTests
         Assert.DoesNotContain("K3", text);
     }
 
+    // One minute after 23:59:59 is a time of the same day, 0:00:59.
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; Shared NumberVar late; late := late + (If {@At} + 60 > Time(12, 0, 0) Then 1 Else 0); \"late \" & ToText(late, 0)", "late 1 K0 late 1 K1 late 2 K2 late 2 K3 late 2 K4")]
+    [InlineData("Crystal", "WhilePrintingRecords; Shared NumberVar late; late := late + (If {@At} > #12:00 PM# Then 1 Else 0); \"late \" & ToText(late, 0)", "late 1 K0 late 1 K1 late 1 K2 late 1 K3 late 2 K4")]
+    [InlineData("Basic", "WhilePrintingRecords\nShared late As Number\nlate = late + IIf({@At} > #12:00 PM#, 1, 0)\nFormula = \"late \" & ToText(late, 0)", "late 1 K0 late 1 K1 late 1 K2 late 1 K3 late 2 K4")]
+    public async Task ARunningTotalCountsTheLateTimes(string syntax, string formula, string printed)
+    {
+        var doc = Open(Shifts().SetScript(new("", "Late", syntax, "String", formula)));
+        Assert.Equal(printed, (await Print(Place(doc, "Details", "LateField", "@Late", "Formula", 0), Input(ShiftRows()))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
+    }
+
+    // A variable of this name is a text here, and Time(1) its first character.
+    [Fact]
+    public async Task AGroupSelectionReadsAPartOfATextNamedTime()
+    {
+        var doc = Script(Clocks(), "ReadLabel", "String", "WhileReadingRecords; \"AM\"");
+        doc = Open(doc.SetScript(new("", "Score", "Basic", "Number", "Dim Time As String\nTime = {@ReadLabel}\nFormula = Len(Time(1)) + {customer.customer_id}")));
+        doc = Place(Open(doc.InsertGroup(new("", "customer.customer_id", "Ascending", null))), "Details", "ReadField", "@ReadLabel", "Formula", 0);
+        var (text, _) = await Print(Select(doc, "Sum({@Score}, {customer.customer_id}) = 3", "Group selection"), Input(ClockRows()));
+        Assert.Contains("AM K2", text);
+        Assert.DoesNotContain("K1", text);
+    }
+
     // The brackets are in a text over two lines, and nothing prints the formula.
     [Fact]
     public async Task ATextWithBracketsOverTwoLinesDoesNotStopThePrint()
@@ -470,16 +493,28 @@ public sealed class TimeValueTests
         Assert.Equal("K0 K1 K2 K3 K4", await Keys(doc, Input(ShiftRows())));
     }
 
-    // The read pass and the print both leave out the record without a time: nothing counts it, and nothing divides by its hour.
+    // The read pass and the print both leave out the record without a time: nothing counts it, and nothing divides by its number.
     [Theory]
-    [InlineData("{customer.since_date} < Time(17, 0, 0) - 3600")]
-    [InlineData("{customer.since_date} + 60 < Time(17, 0, 0)")]
-    [InlineData("{customer.since_date} < #4:00 PM#")]
-    public async Task AReadTimeFormulaSkipsARecordWithoutATime(string selection)
+    [InlineData("{customer.since_date} < Time(17, 0, 0) - 3600", "1 of 100 K1 2 of 50 K2")]
+    [InlineData("{customer.since_date} < CurrentTime - 60", "1 of 100 K1")]
+    public async Task AReadTimeFormulaSkipsARecordWithoutATime(string selection, string printed)
     {
         var doc = Script(Select(Clocks(), selection), "Number", "String", "WhileReadingRecords; NumberVar n; n := n + 1; ToText(n, 0) + \" of \" + ToText(100 / {customer.customer_id}, 0)");
         var rows = new[] { null, "08:00:00", "12:00:00", "23:00:00" }.Select((time, i) => new Dictionary<string, object?> { ["customer.customer_id"] = i, ["customer.since_date"] = time });
-        Assert.Equal("1 of 100 K1 2 of 50 K2", (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
+        Assert.Equal(printed, (await Print(Place(doc, "Details", "NumberField", "@Number", "Formula", 0), Input(rows))).Text.Trim().Replace("\n", " ", StringComparison.Ordinal));
+    }
+
+    // The report engine selects by the seconds between two values. The days of each one alone are no exact numbers.
+    [Theory]
+    [InlineData("({customer.since_date} - {?Start}) * 24 = 1", "K0")]
+    [InlineData("{customer.since_date} - {?Start} > 0.05", "K1")]
+    [InlineData("{?Start} + 1 / 24 = {customer.since_date}", "K0")]
+    [InlineData("{customer.since_date} - {?Day} > 1", "K1")]
+    public async Task ASelectionTakesTheRecordsOfAnExactDuration(string selection, string selected)
+    {
+        var doc = Parameter(Parameter(Clocks("TemporalStamps.rpt"), new() { Name = "Start", Type = "DateTime" }), new() { Name = "Day", Type = "Date" });
+        var rows = new[] { "2026-01-02T09:00:00", "2026-01-03T12:00:00", "2026-01-02T08:30:00" }.Select((at, i) => new Dictionary<string, object> { ["customer.customer_id"] = i, ["customer.since_date"] = at });
+        Assert.Equal(selected, await Keys(Select(doc, selection), Input(rows, new { Hour = "12:00:00", Start = "2026-01-02T08:00:00", Day = "2026-01-02" })));
     }
 
     // Each branch is a call inside the one before it.

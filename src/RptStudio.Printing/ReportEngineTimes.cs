@@ -80,11 +80,14 @@ internal static partial class ReportEngineTimes
 
     /// <summary>The formula with the author's signs and texts again in place of these functions. The formula engine calculates with dates and times itself.</summary>
     internal static string ForFormulaEngine(string formula, bool basic) => !basic && !formula.Contains("RptStudio", StringComparison.OrdinalIgnoreCase) ? formula :
-        // Basic has other names for the functions that a date literal is written as.
-        FormulaCalls.Replace(formula, basic, call => basic && call.Name is "Date" or "Time" or "DateTime" ? "C" + call.Text
+        FormulaCalls.Replace(formula, basic, call => basic && IsLiteral(call) ? "C" + call.Text
             : Written().Match(call.Name) is not { Success: true } match || call.Arguments.Length != (match.Groups[1].Success ? 1 : 2) ? null
             : match.Groups[1].Success ? $"({ForFormulaEngine(call.Arguments[0], basic)})"
             : $"({ForFormulaEngine(call.Arguments[0], basic)} {(match.Groups[3].Value.Equals("Plus", StringComparison.OrdinalIgnoreCase) ? "+" : "-")} {ForFormulaEngine(call.Arguments[1], basic)})");
+
+    // Basic has other names for the functions that a date literal is written as. Time(1) can be a part of a text named Time.
+    private static bool IsLiteral(FormulaCalls.Call call) => (call.Name, call.Arguments.Length) is ("Date" or "Time", 3) or ("DateTime", 6) &&
+        call.Arguments.All(argument => argument.Length > 0 && argument.All(char.IsAsciiDigit));
 
     // The kind of a value as ReportScripts.ResultKind has it, and 0 when the text does not show it.
     private static int Kind(ParseTreeNode node, FormulaInputs inputs)
