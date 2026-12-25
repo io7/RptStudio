@@ -337,6 +337,50 @@ internal static class PrintParameters
             RewriteChild(report, sub, IsAnswered, field => IsAnswered(field.Name));
     }
 
+    /// <summary>Where the text of a part of a formula starts and ends.</summary>
+    internal static (int Start, int End) Bounds(string current, ParseTreeNode node)
+    {
+        int start = node.Span.Location.Position;
+        int end = start + node.Span.Length;
+        // Irony excludes outer punctuation. A parenthesized left or right
+        // operand can leave its opening or closing delimiter outside the span.
+        int depth = 0, missingOpen = 0;
+        char quote = '\0';
+        void Step(char ch, ref int index)
+        {
+            if (quote != '\0')
+            {
+                if (ch == quote)
+                {
+                    if (index + 1 < current.Length && current[index + 1] == quote) index++;
+                    else quote = '\0';
+                }
+                return;
+            }
+            if (ch is '"' or '\'') quote = ch;
+            else if (ch == '(') depth++;
+            else if (ch == ')')
+            {
+                if (depth > 0) depth--;
+                else missingOpen++;
+            }
+        }
+        for (int i = start; i < end; i++) Step(current[i], ref i);
+        while (missingOpen > 0 && start > 0)
+        {
+            if (current[start - 1] == '(') missingOpen--;
+            else if (!char.IsWhiteSpace(current[start - 1])) break;
+            start--;
+        }
+        while (depth > 0 && end < current.Length)
+        {
+            int i = end;
+            Step(current[i], ref i);
+            end = i + 1;
+        }
+        return (start, end);
+    }
+
     internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered)
     {
         if (!formula.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) return formula;
@@ -356,7 +400,7 @@ internal static class PrintParameters
 
         string Slice(ParseTreeNode node)
         {
-            var (start, end) = Bounds(node);
+            var (start, end) = Bounds(current, node);
             return current[start..end];
         }
         bool? BoolLiteral(ParseTreeNode n)
@@ -381,51 +425,9 @@ internal static class PrintParameters
                 n = n.ChildNodes[0];
             return n;
         }
-        (int Start, int End) Bounds(ParseTreeNode node)
-        {
-            int start = node.Span.Location.Position;
-            int end = start + node.Span.Length;
-            // Irony excludes outer punctuation. A parenthesized left or right
-            // operand can leave its opening or closing delimiter outside the span.
-            int depth = 0, missingOpen = 0;
-            char quote = '\0';
-            void Step(char ch, ref int index)
-            {
-                if (quote != '\0')
-                {
-                    if (ch == quote)
-                    {
-                        if (index + 1 < current.Length && current[index + 1] == quote) index++;
-                        else quote = '\0';
-                    }
-                    return;
-                }
-                if (ch is '"' or '\'') quote = ch;
-                else if (ch == '(') depth++;
-                else if (ch == ')')
-                {
-                    if (depth > 0) depth--;
-                    else missingOpen++;
-                }
-            }
-            for (int i = start; i < end; i++) Step(current[i], ref i);
-            while (missingOpen > 0 && start > 0)
-            {
-                if (current[start - 1] == '(') missingOpen--;
-                else if (!char.IsWhiteSpace(current[start - 1])) break;
-                start--;
-            }
-            while (depth > 0 && end < current.Length)
-            {
-                int i = end;
-                Step(current[i], ref i);
-                end = i + 1;
-            }
-            return (start, end);
-        }
         void AddEdit(ParseTreeNode node, string replacement)
         {
-            var (start, end) = Bounds(node);
+            var (start, end) = Bounds(current, node);
             edits.Add((start, end - start, replacement));
         }
         void Visit(ParseTreeNode node)

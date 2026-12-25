@@ -84,15 +84,19 @@ internal static class PrintSubreportParameters
                 Visit(inner.ChildNodes[0]);
                 Visit(inner.ChildNodes[2]);
             }
-            else parts.Add(selection.Substring(node.Span.Location.Position, node.Span.Length));
+            else
+            {
+                var (start, end) = PrintParameters.Bounds(selection, node);
+                parts.Add(selection[start..end]);
+            }
         }
     }
 
-    /// <summary>The columns that a record selection compares with a parameter in this way.</summary>
+    /// <summary>The columns and formulas that a record selection compares with a parameter in this way.</summary>
     internal static IEnumerable<(string Field, string Parameter)> LinkFields(string selection, IEnumerable<string> parameters) =>
-        Links(selection, parameters).Select(l => l.Left.Text.StartsWith("{?", StringComparison.Ordinal) ? (l.Right.Text[1..^1], l.Left.Text[2..^1]) : (l.Left.Text[1..^1], l.Right.Text[2..^1]));
+        Links(selection, parameters, formulas: true).Select(l => l.Left.Text.StartsWith("{?", StringComparison.Ordinal) ? (l.Right.Text[1..^1], l.Left.Text[2..^1]) : (l.Left.Text[1..^1], l.Right.Text[2..^1]));
 
-    private static List<(Token Left, Token Right)> Links(string selection, IEnumerable<string> parameters)
+    private static List<(Token Left, Token Right)> Links(string selection, IEnumerable<string> parameters, bool formulas = false)
     {
         var links = new List<(Token Left, Token Right)>();
         var bound = parameters.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -120,7 +124,7 @@ internal static class PrintSubreportParameters
             if (left?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm || right?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm) return;
             var parameter = left.Text.StartsWith("{?") ? left : right;
             var field = parameter == left ? right : left;
-            if (!parameter.Text.StartsWith("{?") || !bound.Contains(parameter.Text[2..^1]) || field.Text[1] is '?' or '#' or '@') return;
+            if (!parameter.Text.StartsWith("{?") || !bound.Contains(parameter.Text[2..^1]) || field.Text[1] is '?' or '#' || field.Text[1] == '@' && !formulas) return;
             links.Add((left, right));
         }
     }

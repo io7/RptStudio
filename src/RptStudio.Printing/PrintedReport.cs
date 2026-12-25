@@ -119,7 +119,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var pictureWarnings = PrintStoredPictures.Apply(parsed.Report, layout);
         var designs = PrintData.Scopes(parsed.Report, layout, overrides).Select(s => KeyValuePair.Create(s.Key, s.Value.Layout)).ToArray();
         PrintObjectLooks.Prepare(designs);
-        PrintOpeningErrors.Add(parsed.Report, layout, overrides, originals, printClock, reading, useSavedRows || applySavedSelection, openings);
+        PrintOpeningErrors.Add(parsed.Report, layout, overrides, printClock, reading, useSavedRows || applySavedSelection, openings);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading, openings) : null;
         foreach (var (site, text) in civilText) (formatPlan ??= new()).Target(site).LiteralText = text;
         foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);

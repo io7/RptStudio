@@ -39,7 +39,8 @@ internal static class SubreportAnswers
             value = element.ValueKind switch { JsonValueKind.Number => element.GetDecimal(), JsonValueKind.True => true, JsonValueKind.False => false, _ => element.GetString() };
         if (value == null && !string.IsNullOrEmpty(parameter.DefaultValue)) value = parameter.DefaultValue;
         if (value is not IConvertible) return null;
-        return ParameterCoercion.Coerce(new ReportDefinition { Fields = [parameter] }, new Dictionary<string, object?> { [parameter.Name] = value }).Values?[RdlConverter.ParameterRdlName(parameter)];
+        var (typed, warnings) = ParameterCoercion.Coerce(new ReportDefinition { Fields = [parameter] }, new Dictionary<string, object?> { [parameter.Name] = value });
+        return warnings.Count == 0 ? typed?[RdlConverter.ParameterRdlName(parameter)] : null;
     }
 
     /// <summary>Whether a parameter can take this value. The main report's parameter with the same name can be of another kind:
@@ -47,12 +48,34 @@ internal static class SubreportAnswers
     internal static bool Takes(NativeParameterPrompt? prompt, object? value)
     {
         if (value == null) return false;
-        var element = JsonSerializer.SerializeToElement(value);
+        var element = JsonSerializer.SerializeToElement(Item(prompt, value));
         if (element.ValueKind == JsonValueKind.Null) return false;
-        JsonElement[] items = element.ValueKind == JsonValueKind.Array ? [.. element.EnumerateArray()] : [element];
-        if (items.Length == 0 || element.ValueKind == JsonValueKind.Array && prompt is not { Multiple: true } && (prompt is not { Range: true } || items.Length > 1)) return false;
-        // The formula engine has a date and an amount in currency as an object with one name.
-        return items.All(item => item.ValueKind != JsonValueKind.Object || item.TryGetProperty("date", out _) || item.TryGetProperty("currency", out _) ? prompt is not { Range: true, Discrete: false } : prompt is { Range: true });
+        if (prompt is not ({ Multiple: true } or { Range: true })) return element.ValueKind != JsonValueKind.Array && (element.ValueKind != JsonValueKind.Object ||
+            element.TryGetProperty("date", out _) || element.TryGetProperty("currency", out _));
+        try
+        {
+            // The types can differ too.
+            _ = prompt.Range ? prompt.BindRanges(element) : prompt.BindArray(element, alreadyBound: true);
+            return true;
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    // One date of the main report as an item of a list, or as a range of one day.
+    private static object? Item(NativeParameterPrompt? prompt, object? value)
+    {
+        if (value is not DateTime civil || prompt is not ({ Multiple: true } or { Range: true })) return value;
+        return civil.ToString(prompt.NativeType switch { 9 => "yyyy-MM-dd", 10 => "HH:mm:ss", _ => "yyyy-MM-dd HH:mm:ss" }, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>The value that the caption of an on-demand subreport carries as text. Nothing, when a list or a range cannot take it.</summary>
+    internal static bool Carried(NativeParameterPrompt? prompt, string? text, out object? value)
+    {
+        value = text;
+        if (text == null || prompt is not ({ Multiple: true } or { Range: true })) return true;
+        if (prompt.NativeType is 6 or 7 && ParameterAnswer.Number(text) is { } number) value = number;
+        else if (prompt.NativeType is 9 or 10 or 15 && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var civil)) value = Item(prompt, civil);
+        return Takes(prompt, value);
     }
 
     /// <summary>The values in the form that the formula engine takes, with the names that a formula has for them. The layout is the one
@@ -62,9 +85,10 @@ internal static class SubreportAnswers
         var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in definition.Fields.OfType<ParameterField>())
         {
-            object? value = answers.GetValueOrDefault(parameter.Name);
-            if (!Takes(asked.Inputs?.Prompts.GetValueOrDefault(parameter.Name), value)) continue;
-            if (value is DateTime civil && asked.Inputs?.Prompts.ContainsKey(parameter.Name) != true)
+            var prompt = asked.Inputs?.Prompts.GetValueOrDefault(parameter.Name);
+            object? value = Item(prompt, answers.GetValueOrDefault(parameter.Name));
+            if (!Takes(prompt, value)) continue;
+            if (value is DateTime civil && prompt == null)
                 value = new { date = civil.ToString(parameter.DateOnly ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) };
             values["?" + parameter.Name] = value;
         }
@@ -82,21 +106,27 @@ internal static class SubreportAnswers
         return typed;
     }
 
-    /// <summary>Whether a record can be in a subreport that its record selection links to the main report. Only a link of a column
-    /// to a parameter counts, and only values that no comparison takes as equal leave a record out. The link is read from the
-    /// stored selection, because the print writes a comparison of texts in another way.</summary>
-    internal static Func<DataRow, bool> MayBeLinked(ReportDefinition definition, ReportLayout layout, DataTable table, IReadOnlyDictionary<string, object?> answers)
+    /// <summary>Whether a record, by its number, can be in a subreport that its record selection links to the main report. Only a link of a
+    /// column or a formula to a parameter counts, and only values that no comparison takes as equal leave a record out. The link is read
+    /// from the stored selection, because the print writes a comparison of texts in another way.</summary>
+    internal static Func<int, bool> MayBeLinked(ReportDefinition definition, ReportLayout layout, DataTable table, IReadOnlyDictionary<string, object?> answers, Func<string, object?[]?> formula)
     {
         string? selection = PrintScripts.RecordSelection(layout);
         if (string.IsNullOrWhiteSpace(selection)) return _ => true;
         var parameters = definition.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         // "Not HasValue({?Key}) Or {column} = {?Key}" is a link once the parameter has a value.
         selection = PrintParameters.FoldOptional(selection, parameters, name => answers.GetValueOrDefault(name) != null);
-        var links = PrintSubreportParameters.LinkFields(selection, parameters.Keys)
-            .Select(l => (Column: PrintData.FindColumn(table, l.Field), Value: answers.GetValueOrDefault(l.Parameter)))
-            .Where(l => l.Column != null && l.Value != null).ToArray();
-        if (links.Length == 0) return _ => true;
-        return row => links.All(link => row.IsNull(link.Column!) || !Differ(row[link.Column!], link.Value!));
+        var links = new List<(Func<int, object?> Key, object Value)>();
+        foreach (var (field, parameter) in PrintSubreportParameters.LinkFields(selection, parameters.Keys))
+        {
+            if (answers.GetValueOrDefault(parameter) is not { } value) continue;
+            if (field.StartsWith('@'))
+            {
+                if (formula(field) is { } keys) links.Add((row => keys[row], value));
+            }
+            else if (PrintData.FindColumn(table, field) is { } column) links.Add((row => table.Rows[row][column], value));
+        }
+        return row => links.All(link => link.Key(row) is null or DBNull || !Differ(link.Key(row)!, link.Value));
 
         static bool Differ(object left, object right) => (left, right) switch
         {
@@ -109,6 +139,36 @@ internal static class SubreportAnswers
             _ => false
         };
         static bool Apart(double left, double right, double part) => Math.Abs(left - right) > part * Math.Max(1, Math.Abs(right));
+    }
+
+    /// <summary>The value of a formula that a link compares, for each record. It is the same in every opening, so it is calculated once.</summary>
+    internal sealed class LinkFormulas(ReportLayout layout, ReadTimeFormulas? reading, PrintClock clock)
+    {
+        private readonly Dictionary<(DataTable Rows, string Name), object?[]?> known = [];
+
+        internal object?[]? Values(DataTable rows, string name, Func<int, JsonElement> values)
+        {
+            if (known.TryGetValue((rows, name), out var keys)) return keys;
+            if (layout.Formulas.TryGetValue(name[1..], out var formula) && PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check =>
+                PrintConditionalFormats.HasRecordInputs(check) && !check.Variables.Any() && !check.References.Any(r => r.Name.StartsWith('?') || reading?.IsColumn(r.Name) == true)))
+            {
+                keys = new object?[rows.Rows.Count];
+                foreach (var batch in Batches(Enumerable.Range(0, keys.Length), values))
+                {
+                    var answers = FormulaEngine.EvaluateRows([.. batch.Select(r => r.Values)], layout.Formulas, [new("key", new("{" + name + "}"))], clock, false,
+                        layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    foreach (var ((row, _), answer) in batch.Zip(answers))
+                        keys[row] = answer["key"] is not { Error: null, Value: var value } ? null : value.ValueKind switch
+                        {
+                            JsonValueKind.String => value.GetString(),
+                            JsonValueKind.Number => value.GetDouble(),
+                            _ => null
+                        };
+                }
+            }
+            known[(rows, name)] = keys;
+            return keys;
+        }
     }
 
     /// <summary>The records in requests of at most 64 records and about 1 MiB of text. The formula engine takes 4 MiB.</summary>

@@ -1026,15 +1026,22 @@ internal static class PrintConditionalFormats
             return name;
         }
 
-        // The data can leave out a column that has no value in any record.
+        // A record of the data can leave out a column that has no value there.
         HashSet<string>? present = null;
         bool HasColumns(FormulaEngine.Check[] reached)
         {
-            present ??= tables.SelectMany(Supplied).Concat(reading == null ? [] : reading.Columns.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (present == null)
+            {
+                foreach (var table in tables)
+                foreach (var names in originals == null ? [sourceColumns[table]] : table.Rows.Cast<DataRow>().Select(row => Supplied(table, row)))
+                    if (present == null) present = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    else present.IntersectWith(names);
+                present ??= [];
+                if (reading != null) present.UnionWith(reading.Columns.Values);
+            }
             return reached.SelectMany(c => c.References).All(r => r.Name[0] is '?' or '@' || present.Contains(r.Name) || present.Contains(r.Name[(r.Name.LastIndexOf('.') + 1)..]));
 
-            IEnumerable<string> Supplied(DataTable table) => originals == null ? sourceColumns[table]
-                : table.Rows.Cast<DataRow>().SelectMany(row => originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sourceColumns[table]);
+            IEnumerable<string> Supplied(DataTable table, DataRow row) => originals!.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : sourceColumns[table];
         }
 
         // A rule of a subreport can read a parameter, or a value that is calculated while the records are read. Both are known when the
@@ -1051,7 +1058,7 @@ internal static class PrintConditionalFormats
                 // The report engine has the parameter's value for these. It has no error for them, and it compares text in its own way.
                 if (rendererSuppression.Contains(rule.Id) && !fails && !writtenSuppression.Contains(rule.Id)) continue;
                 // One value of a uniform rule holds for the whole print, so it must be known before. Without a column that the rule reads, the
-                // formula engine has no value for it, and the report engine's own value for a new page stays.
+                // formula engine has no value for it, and the report engine keeps its own rule for a new page.
                 if (ruleSites[rule.Id].Rule is var site && (IsUniform(site) || site.Property is "NewPageBefore" or "NewPageAfter" && !HasColumns(reached)))
                 {
                     if (reached.All(check => check.References.All(r => r.Name.StartsWith('?') ? parameters.ContainsKey(r.Name[1..]) : reading?.IsColumn(r.Name) != true))) continue;
@@ -1165,7 +1172,7 @@ internal static class PrintConditionalFormats
         foreach (var section in failing.Select(key => ruleSites[key].Section).Distinct())
         {
             var carrier = plan.ErrorCarrier(section);
-            // A band without objects prints only its color, and an object of ours would change its height.
+            // A band without objects prints only its color, and an object of ours would change that.
             if (section.Objects.Count == 0) continue;
             string column = AddColumn("String", DBNull.Value);
             lateErrors.Add(section, column);
@@ -1200,6 +1207,7 @@ internal static class PrintConditionalFormats
                 row[column] = $"{subreport}{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
         }
         var decorated = new List<Action<DataRow>>();
+        var linkFormulas = new SubreportAnswers.LinkFormulas(layout, reading, printClock);
         var openedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, Dictionary<string, FormulaEngine.Answer> Results)>>();
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
@@ -1335,9 +1343,9 @@ internal static class PrintConditionalFormats
             var own = SubreportAnswers.Bind(report, asked, answers);
             if (!openedBefore.TryGetValue((origin, own.GetRawText()), out var values))
             {
-                var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers);
+                var linked = SubreportAnswers.MayBeLinked(report, layout, table, answers, name => linkFormulas.Values(origin, name, i => Inputs(table.Rows[i], origin.Rows[i], names, default)));
                 values = [];
-                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])), i => Inputs(table.Rows[i], origin.Rows[i], names, own)))
+                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(linked), i => Inputs(table.Rows[i], origin.Rows[i], names, own)))
                     values.AddRange(batch.Select(r => r.Row).Zip(Evaluate(late, [.. batch.Select(r => r.Values)])));
                 if (openedBefore.Values.Sum(v => v.Count) + values.Count > 20_000) openedBefore.Clear();
                 openedBefore[(origin, own.GetRawText())] = values;
@@ -1349,7 +1357,14 @@ internal static class PrintConditionalFormats
                 {
                     var (section, name, rule) = ruleSites[key];
                     string message = $"{name} {rule.Label} on row {index + 1} ({rule.Formula}): {answer.Error}";
-                    if (!lateErrors.TryGetValue(section, out var column)) { if (!row.HasErrors && section.SuppressFormula == null) row.RowError = message; }
+                    if (!lateErrors.TryGetValue(section, out var column))
+                    {
+                        // An empty band. Only a Details band prints for each record, and only without a condition that hides it.
+                        bool prints = section is { Type: SectionType.Details, Suppress: false, SuppressFormula: null };
+                        if (prints && !PrintGroupSelection.HasError(row)) row.RowError = message;
+                        else if (!prints && !row.HasErrors && (!section.Suppress || section.SuppressFormula != null))
+                            row.RowError = PrintGroupSelection.WarningMark + $"{name} {rule.Label} keeps its stored value for some records ({rule.Formula}): {answer.Error}";
+                    }
                     else if (row.IsNull(column)) row[column] = subreport + message;
                 }
                 Write(row, results);

@@ -14,7 +14,7 @@ namespace RptStudio.Printing;
 /// </summary>
 internal static class PrintOpeningErrors
 {
-    internal static void Add(ReportDefinition root, ReportLayout layout, RuntimeOverrides data, IReadOnlyDictionary<DataRow, JsonElement>? originals, PrintClock clock,
+    internal static void Add(ReportDefinition root, ReportLayout layout, RuntimeOverrides data, PrintClock clock,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, bool savedSelection, Dictionary<ReportDefinition, PrintRecordFormulas.Opening> openings)
     {
         foreach (var (definition, scope) in PrintData.Scopes(root, layout, data))
@@ -37,16 +37,23 @@ internal static class PrintOpeningErrors
             if (rules.Count == 0) continue;
             var asked = pass?.Source ?? own;
             var tables = scope.Tables;
-            // The names that the data gave, before the print adds columns of its own.
+            // The columns that the formulas read, before the print adds columns of its own. A long text that none of them reads stays out.
+            var read = rules.SelectMany(rule => PrintGroupSelection.Dependencies(rule.Formula, own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => Short(r.Name))
+                .Concat(PrintSubreportParameters.LinkFields(selection ?? "", definition.Fields.OfType<ParameterField>().Select(p => p.Name)).Where(l => own.Formulas.ContainsKey(l.Field.TrimStart('@')))
+                    .SelectMany(l => PrintGroupSelection.Dependencies(own.Formulas[l.Field.TrimStart('@')], own.Formulas, own.Functions)).SelectMany(c => c.References).Select(r => Short(r.Name)))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var names = tables.ToDictionary(t => t, Names);
+            var keys = new SubreportAnswers.LinkFormulas(own, pass, clock);
             PrintRecordFormulas.AddOpening(openings, definition, (source, opened, answers) =>
             {
                 var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
                 var table = opened;
                 var supplied = names.GetValueOrDefault(origin) ?? Names(source);
                 var values = SubreportAnswers.Bind(definition, asked, answers);
-                var linked = SubreportAnswers.MayBeLinked(definition, own, table, answers);
-                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])), i => Inputs(table.Rows[i], origin.Rows[i], supplied, values)))
+                // A failure is written into a copy of the records.
+                JsonElement Record(int i) => Inputs(opened.Rows[i], supplied, values);
+                var linked = SubreportAnswers.MayBeLinked(definition, own, opened, answers, name => keys.Values(origin, name, Record));
+                foreach (var batch in SubreportAnswers.Batches(Enumerable.Range(0, opened.Rows.Count).Where(linked), Record))
                 {
                     var results = FormulaEngine.EvaluateRows(batch.Select(r => r.Values).ToArray(), own.Formulas, rules, clock, false, own.Parameters.Select(p => p.Name).ToArray(), own.Functions,
                         selections: own.Selections, inputs: own.Inputs);
@@ -68,20 +75,22 @@ internal static class PrintOpeningErrors
             bool CanFail(ReportFormula formula)
             {
                 var checks = PrintGroupSelection.Dependencies(formula, own.Formulas, own.Functions).ToArray();
-                return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?'))) && checks.Any(c => c.ZeroDivisor || c.ComputedPosition) && checks.All(PrintConditionalFormats.HasRecordInputs);
+                return checks.Any(c => c.References.Any(r => r.Name.StartsWith('?') || pass?.IsColumn(r.Name) == true)) && checks.Any(c => c.ZeroDivisor || c.ComputedPosition) &&
+                    checks.All(PrintConditionalFormats.HasRecordInputs);
             }
 
-            JsonElement Inputs(DataRow row, DataRow given, IEnumerable<string> supplied, JsonElement answers)
+            // A column that a record leaves out has no value there, as in the report engine.
+            JsonElement Inputs(DataRow row, IEnumerable<string> supplied, JsonElement answers)
             {
-                var fields = originals != null && originals.TryGetValue(given, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : supplied;
                 var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-                foreach (string name in fields.Union(pass == null ? [] : pass.Columns.Values, StringComparer.OrdinalIgnoreCase))
+                foreach (string name in supplied.Union(pass == null ? [] : pass.Columns.Values, StringComparer.OrdinalIgnoreCase).Where(name => read.Contains(Short(name))))
                     if (row.Table.Columns[name] is { } column && column.DataType != typeof(byte[])) values[name] = row.IsNull(column) ? null : row[column];
                 var raw = JsonSerializer.SerializeToElement(values);
                 return own.Inputs?.Bind(raw, answers) ?? raw;
             }
         }
 
+        static string Short(string name) => name[(name.LastIndexOf('.') + 1)..];
         static string[] Names(DataTable table) => [.. table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName)];
     }
 }

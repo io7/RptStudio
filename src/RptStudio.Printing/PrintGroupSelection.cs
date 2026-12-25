@@ -95,6 +95,10 @@ internal static class PrintGroupSelection
         }
     }
 
+    // The error of a record can be a warning: the print goes on, and only a selected record gives it.
+    internal const string WarningMark = "\u0001";
+    internal static bool HasError(DataRow row) => row.HasErrors && !row.RowError.StartsWith(WarningMark, StringComparison.Ordinal);
+
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
         Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null)
@@ -105,6 +109,12 @@ internal static class PrintGroupSelection
             foreach (var row in data.GetErrors())
             {
                 if (selected != null && !selected.Contains(data.Rows.IndexOf(row))) continue;
+                if (!HasError(row))
+                {
+                    string warning = row.RowError[WarningMark.Length..];
+                    if (warnings?.Contains(warning) == false) warnings.Add(warning);
+                    continue;
+                }
                 if (recordError == null) throw new ArgumentException(row.RowError);
                 recordError(row.RowError);
                 break;
