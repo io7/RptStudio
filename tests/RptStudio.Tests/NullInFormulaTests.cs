@@ -86,6 +86,20 @@ public sealed class NullInFormulaTests
     public async Task AFormulaWithoutAValueStopsItsCaller(string formula, string expected) =>
         Assert.Equal(expected, await Values(Formula(Cost(New), "Number", formula)));
 
+    // IIf reads the name in its last value. Whether IsNull ran before that is not to be seen in the text.
+    [Theory]
+    [InlineData("Basic", "If {Crew.Low} > 0 Then\n formula = IIf({Crew.Units} < 5 And (IsNull({Crew.Name})), \"small\", \"[\" & {Crew.Name} & \"]\")\nElse\n formula = \"other\"\nEnd If")]
+    [InlineData("Crystal", "If {Crew.Low} > 0 Then IIf({Crew.Units} < 5 And (IsNull({Crew.Name})), \"small\", \"[\" & {Crew.Name} & \"]\") Else \"other\"")]
+    public async Task ASelectionFindsTheFormulaThatANullEnds(string syntax, string formula)
+    {
+        var rows = new (string? Name, double Units, double Low)[] { ("Ada", 1, 1), (null, 10, 1), ("Moss", 10, 1), (null, 1, 1), (null, 1, 0) }
+            .Select((r, i) => new Dictionary<string, object?> { ["Crew.Name"] = r.Name, ["Crew.Key"] = "K" + i, ["Crew.Units"] = r.Units, ["Crew.Low"] = r.Low }).ToArray();
+        var doc = Formula(New, "String", formula, syntax);
+        Assert.Equal("[Ada] |  | [Moss] | small | other", await Values(doc, rows));
+        Assert.Equal("", await Values(Select(doc, "IsNull({@Answer})"), rows));
+        Assert.Equal("[Ada] | [Moss] | small | other", await Values(Select(doc, "Not IsNull({@Answer})"), rows));
+    }
+
     private static ReportDocument Cost(ReportDocument doc) => Open(doc.SetScript(new("", "Cost", "Crystal", "Number", "If {Crew.Key} <> \"\" Then -{Crew.Units} Else 0")));
 
     [Theory]
