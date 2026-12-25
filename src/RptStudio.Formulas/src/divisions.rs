@@ -38,13 +38,14 @@ impl Source<'_> {
         let text = self
             .text
             .get(self.offsets.original(node.span.start)..self.offsets.original(node.span.end))
-            .filter(|text| !self.basic || !text.contains(['\'', '\n']))?;
+            .filter(|text| !self.basic || !text.contains('\n'))?;
         let (mut before, mut open) = (0, 0);
         for token in tokenize(text, super::dialect(self.basic)) {
             match token.kind {
                 TokenKind::Op(op::LPAREN) => open += 1,
                 TokenKind::Op(op::RPAREN) if open > 0 => open -= 1,
                 TokenKind::Op(op::RPAREN) => before += 1,
+                TokenKind::Comment if self.basic => return None,
                 TokenKind::Ident if self.basic && super::is_result(&token.text) => return None,
                 _ => {}
             }

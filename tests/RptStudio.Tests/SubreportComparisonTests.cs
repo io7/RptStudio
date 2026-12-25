@@ -296,6 +296,18 @@ public sealed class SubreportComparisonTests
         });
     }
 
+    // An end without a value has no limit, and a null in a list ends the formula. The report engine's words for them say something else.
+    [Theory]
+    [InlineData("If {sales.city} = \"Oslo\" And {sales.amount} In UpTo {?Cap} Then 1 Else 2", "Minimum({@Part}, {sales.city}) = 1")]
+    [InlineData("If {sales.city} <> \"Oslo\" Or {sales.amount} In [0 To_ 15, 15 To_ {sales.cap}] Then 1 Else 2", "Count({@Part}, {sales.city}) = 0")]
+    public async Task AGroupSelectionReadsARangeAsTheAuthorWroteIt(string text, string selection)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("sales", [new("city", TableColumnType.Text), new("amount", TableColumnType.Number), new("cap", TableColumnType.Number)]));
+        doc = Open(Parameter(doc, new() { Name = "Cap", Type = "Number", Optional = true }).SetScript(new("", "Part", "Crystal", "Number", text)));
+        doc = Place(Open(doc.InsertGroup(new("", "sales.city", "Ascending", "sales.amount"))), "Details", "Amount", "sales.amount", null, 0);
+        Assert.Equal("Oslo 10.00 10.00", await Print(Select(doc, selection, "Group selection"), new { }, Towns));
+    }
+
     // Without a record the report engine still reads each formula, and one that it does not know stops the print.
     [Theory]
     [InlineData("If {sales.city} StartsWith \"B\" Then 1 Else 2")]
@@ -316,6 +328,7 @@ public sealed class SubreportComparisonTests
     [InlineData("If {sales.amount} In 10 _To_ Sum({sales.amount}) Then 1 Else 2", "2.00", "1.00", "1.00")]
     // A text can go over two lines and have a bracket.
     [InlineData("If {sales.city} StartsWith 'B' Then Sum({sales.amount}) Else Len('a (\n%b')", "6.00", "250.00", "6.00")]
+    [InlineData("If Len('a\nb') = 3 And {sales.city} StartsWith 'B' Then Sum({sales.amount}) Else 0", "0.00", "250.00", "0.00")]
     [InlineData("Select {sales.city}\n Case \"A\" To \"C\": Sum({sales.amount})\n Default: 1", "1.00", "250.00", "250.00")]
     public async Task AComparisonBesideATotalHasTheSameRule(string text, string oslo, string bergen, string aardal)
     {

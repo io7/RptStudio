@@ -691,7 +691,16 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
             }
-            if formula.basic {
+            // A custom function has a type once its body stands in its place, and it can have the name of a function of Crystal.
+            let custom = |token: &rpt_formula::Token| {
+                token.kind == TokenKind::Ident
+                    && row.functions.contains_key(&token.text.to_lowercase())
+            };
+            if formula.basic
+                && !tokenize(&formula.text, syntax(formula))
+                    .iter()
+                    .any(custom)
+            {
                 start_result(&mut ast, &lookup, false);
             }
             let mut ast = functions::compile(
@@ -704,7 +713,6 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 &lookup,
                 row.culture.is_some(),
             )?;
-            // A custom function has a type once its body stands in its place.
             if formula.basic {
                 start_result(&mut ast, &lookup, true);
             }
@@ -1484,11 +1492,15 @@ mod array_tests {
         assert_eq!(record(text)["value"], json!(0.0));
         let request = json!({
             "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
-            "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}},
-            "rules": [{"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}}],
+            "functions": {"isbig": {"text": "Function (NumberVar n) n > 20", "basic": false}, "space": {"text": "Function (NumberVar n) n * 2", "basic": false}},
+            "rules": [
+                {"id": "case", "formula": {"text": "If 1 > 2 Then formula = IsBig(5)", "basic": true}},
+                {"id": "own", "formula": {"text": "If 1 > 2 Then formula = Space(5)", "basic": true}},
+            ],
         });
         let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
         assert_eq!(answer["results"][0]["case"]["value"], json!(false));
+        assert_eq!(answer["results"][0]["own"]["value"], json!(0.0));
         let text = "If 1 > 2 Then\n formula = 1\nElseIf 2 > 1 Then\n formula = 2\nEnd If";
         assert_eq!(record(text)["value"], json!(2.0));
     }
@@ -2402,6 +2414,10 @@ mod operation_tests {
             // The report engine has no value for the word Formula.
             ("Formula = {t.a}\nFormula = 1 / Formula", true, Json::Null),
             ("Formula = {t.a}\nIf Formula > 5 Then Formula = 1 / {t.a}", true, Json::Null),
+            // The name of a field and a text can have the mark of a comment.
+            ("Formula = 1 / Sum({t.a})\nFormula = {t.it's}", true, json!("(Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0)")),
+            ("If {t.b} <> \"it's\" Then Formula = 1 / {t.a}", true, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}} <> \"it's\") And {}))", zero("{t.a}")))),
+            ("If {t.b} = 1 Then ' it's one\n Formula = 1 / {t.a}\nEnd If", true, json!(format!("(Not IsNull({{t.b}}) And (({{t.b}} = 1) And {}))", zero("{t.a}")))),
             // A null that an earlier statement reads ends the formula too.
             ("Formula = {t.b}\nFormula = 1 / Sum({t.a})", true, json!("(Not IsNull({t.b}) And (Not IsNull(Sum({t.a})) And (Sum({t.a})) = 0))")),
         ] {

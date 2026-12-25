@@ -296,12 +296,12 @@ internal static class BasicFormulas
         // first, unless the formula asks whether it is null.
         var read = new List<string>();
         var last = new List<string>();
-        string value = Value(steps, null, inBranch: false) ?? "";
+        string value = Value(steps, null, inBranch: false)?.Text ?? "";
         if (value.Length == 0) return "";
         string first = string.Concat(read.Except(last, StringComparer.OrdinalIgnoreCase).Select(field => field + "; "));
         return times + (first.Length == 0 ? value : "(" + first + value + ")");
 
-        string? Value(List<Statement> block, string? value, bool inBranch)
+        Worth? Value(List<Statement> block, Worth? value, bool inBranch)
         {
             foreach (var step in block)
             {
@@ -311,35 +311,38 @@ internal static class BasicFormulas
                     case EvaluationTime time when !inBranch: times.Append(Write(time.Text)).Append("; "); break;
                     case Result result:
                         Read(result.Value, inBranch);
-                        value = InCrystal(result.Value, value ?? unset);
+                        value = new(InCrystal(result.Value, value?.Text ?? unset), IsWhole(result.Value, value?.Whole != false));
                         break;
-                    case Choice choice when type == "String" && value != null && Added(choice, inBranch) is { } text:
-                        value = $"({value}) & {text}";
+                    case Choice choice when type is "String" or "Number" && value != null && Added(choice, inBranch) is { } more:
+                        value = new($"({value.Text}) {(type == "String" ? "&" : "+")} {more}", false);
                         break;
                     case Choice choice:
                         Read(choice.Test, inBranch);
-                        string test = InCrystal(choice.Test, value ?? unset);
+                        string test = InCrystal(choice.Test, value?.Text ?? unset);
                         value = (Value(choice.Then, value, inBranch: true), Value(choice.Else, value, inBranch: true)) switch
                         {
                             (null, null) => null,
-                            (null, { } other) => $"If Not ({test}) Then {Branch(other)}{otherwise}",
-                            ({ } then, null) => $"If {test} Then {Branch(then)}{otherwise}",
-                            ({ } then, { } other) => $"If {test} Then {Branch(then)} Else {other}"
+                            (null, { } other) => new($"If Not ({test}) Then {Branch(other.Text)}{otherwise}", other.Whole),
+                            ({ } then, null) => new($"If {test} Then {Branch(then.Text)}{otherwise}", then.Whole),
+                            // The converter knows a whole number that stands alone.
+                            ({ Whole: true } then, { Whole: false } other) when type == "Number" && !then.Text.All(char.IsAsciiDigit) =>
+                                new($"If {test} Then CDbl({Branch(then.Text)}) Else {other.Text}", false),
+                            ({ } then, { } other) => new($"If {test} Then {Branch(then.Text)} Else {other.Text}", then.Whole && other.Whole)
                         };
                         break;
                     default: throw new Unread();
                 }
-                if (value?.Length > LongestExpression) throw new Unread();
+                if (value?.Text.Length > LongestExpression) throw new Unread();
             }
             return value;
         }
 
-        // What a choice adds to the text so far, or null where it does something else with it. Each If that repeats the value
-        // doubles the text, and an address has many of them. The report engine gives an If the type of its first value, so each
-        // part is a text.
+        // What a choice adds to the value so far, or null where it does something else with it. Each If that repeats the value
+        // doubles the text, and an address or a score has many of them. The report engine gives an If the type of its first value,
+        // so each part is a text, or a number that has room for a fraction.
         string? Added(Choice choice, bool inBranch)
         {
-            return Adds([choice], "&") || Adds([choice], "+") ? Part([choice], inBranch) : null;
+            return type == "String" && Adds([choice], "&") || Adds([choice], "+") ? Part([choice], inBranch) : null;
 
             string Part(List<Statement> block, bool inBranch)
             {
@@ -347,13 +350,22 @@ internal static class BasicFormulas
                 {
                     case [Result { Value: [_, _, .. var more] }]:
                         Read(more, inBranch);
-                        return "\"\" & " + InCrystal(more, null);
+                        string part = InCrystal(more, null);
+                        return type == "String" ? "\"\" & " + part : IsWhole(more, formula: false) ? $"CDbl({part})" : part;
                     case [Choice next]:
                         Read(next.Test, inBranch);
                         return $"(If {InCrystal(next.Test, null)} Then {Part(next.Then, true)} Else {Part(next.Else, true)})";
-                    default: return "\"\"";
+                    default: return type == "String" ? "\"\"" : "0.0";
                 }
             }
+
+            bool Adds(List<Statement> block, string sign) => block switch
+            {
+                [] => true,
+                [Result { Value: [var first, var operation, _, ..] value }] => first.Is("Formula") && operation.Text == sign && !value.Skip(1).Any(t => t.Is("Formula")) && Binds(value.Skip(2), sign, type),
+                [Choice next] => !next.Test.Any(t => t.Is("Formula")) && Adds(next.Then, sign) && Adds(next.Else, sign),
+                _ => false
+            };
         }
 
         void Read(List<Token> tokens, bool inBranch)
@@ -370,22 +382,41 @@ internal static class BasicFormulas
         static bool IsIf(string value) => value.StartsWith("If ", StringComparison.Ordinal);
     }
 
-    // Whether each branch is empty or "Formula = Formula & more", where nothing in the rest binds less than the sign.
-    private static bool Adds(List<Statement> block, string sign) => block switch
+    // A value so far, and whether the report engine calculates it as a whole number. It gives an If the type of its first value,
+    // and there it rounds the other one.
+    private sealed record Worth(string Text, bool Whole);
+
+    private static bool IsWhole(List<Token> value, bool formula)
     {
-        [] => true,
-        [Result { Value: [var first, var operation, _, ..] value }] => first.Is("Formula") && operation.Text == sign && !value.Skip(1).Any(t => t.Is("Formula")) && Binds(value.Skip(2), sign),
-        [Choice choice] => !choice.Test.Any(t => t.Is("Formula")) && Adds(choice.Then, sign) && Adds(choice.Else, sign),
-        _ => false
+        for (int i = 0; i < value.Count; i++)
+        {
+            string text = value[i].Text;
+            if (WholeCalls.Contains(text) && i + 1 < value.Count && value[i + 1].Text == "(")
+            {
+                int depth = 0;
+                do depth += value[++i].Text switch { "(" => 1, ")" => -1, _ => 0 };
+                while (depth > 0 && i + 1 < value.Count);
+            }
+            else if (!(text.All(char.IsAsciiDigit) || text is "+" or "-" or "*" or "(" or ")" || WholeCalls.Contains(text) || formula && value[i].Is("Formula"))) return false;
+        }
+        return true;
+    }
+
+    private static readonly HashSet<string> WholeCalls = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Count", "DistinctCount", "RecordNumber", "GroupNumber", "PageNumber", "TotalPageCount", "Len", "Length", "InStr", "InStrRev", "Asc", "AscW",
+        "Year", "Month", "Day", "Hour", "Minute", "Second", "DateDiff"
     };
 
-    private static bool Binds(IEnumerable<Token> tokens, string sign)
+    // Whether nothing in the rest binds less than the sign. A number is one term, because another order of a sum can end in
+    // another number.
+    private static bool Binds(IEnumerable<Token> tokens, string sign, string? type)
     {
         int depth = 0;
         foreach (var token in tokens)
             if (token.Text == "(") depth++;
             else if (token.Text == ")") depth--;
-            else if (depth == 0 && (token.Text is "=" or "<" or ">" || token.Text == "&" && sign == "+" || Loose.Contains(token.Text))) return false;
+            else if (depth == 0 && (token.Text is "=" or "<" or ">" || token.Text == "&" && sign == "+" || type == "Number" && token.Text is "+" or "-" || Loose.Contains(token.Text))) return false;
         return true;
     }
 

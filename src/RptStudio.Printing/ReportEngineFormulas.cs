@@ -59,13 +59,28 @@ internal static partial class ReportEngineFormulas
         {
             if (call.Name is not (PrintText.Key or PrintText.Start or PrintText.Range)) return null;
             var parts = call.Arguments.Select(part => ForFormulaEngine(part.Trim(), basic)).ToArray();
-            return call.Name switch
+            return (call.Name, parts.Length) switch
             {
-                PrintText.Key => $"({parts[0]})",
-                PrintText.Start => $"(({parts[0]}) StartsWith ({parts[1]}))",
-                _ => $"(({parts[0]}) In ({parts[1]}) {(parts[3] == "True" ? "To" : "_To")}{(parts[4] == "True" ? "" : "_")} ({parts[2]}))"
+                (PrintText.Key, 2) => $"({parts[0]})",
+                (PrintText.Start, 3) => $"(({parts[0]}) StartsWith ({parts[1]}))",
+                (PrintText.Range, 6) => $"(({parts[0]}) In ({parts[1]}) {(parts[3] == "True" ? "To" : "_To")}{(parts[4] == "True" ? "" : "_")} ({parts[2]}))",
+                _ => null
             };
         });
+
+    /// <summary>The formula of a field for the formula engine: the author's own where only <see cref="Write"/> has changed it. A range
+    /// without one of its ends and a list of ranges have no way back.</summary>
+    internal static ReportFormula ForFormulaEngine(FormulaField field, ReportLayout? layout)
+    {
+        bool basic = field.Syntax == FormulaSyntax.Basic;
+        var formula = new ReportFormula(ForFormulaEngine(field.FormulaText, basic), basic);
+        if (layout?.Formulas.GetValueOrDefault(field.Name) is { } own)
+        {
+            own = BasicFormulas.ForConverter(own, layout.Scripts.FirstOrDefault(s => s.Kind == "Formula field" && s.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase))?.ResultType);
+            if (own.Basic == basic && field.FormulaText == (basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs))) formula = new(own.Text, basic);
+        }
+        return formula with { DefaultValuesForNulls = field.DefaultValuesForNulls };
+    }
 
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)

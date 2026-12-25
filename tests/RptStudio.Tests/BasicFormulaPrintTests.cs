@@ -118,13 +118,20 @@ public sealed class BasicFormulaPrintTests
     [InlineData("String", "formula = {sales.city}\nIf Sum({sales.amount}) > 20 Then formula = formula & (Count({sales.amount}) + 0.25)", "Oslo3.25", "Bergen3.25", "Rome3.25")]
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + \"!\" + {sales.city}", "Oslo", "Bergen!Bergen", "Rome!Rome")]
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 1\nElse\n formula = formula + {sales.amount} / 4\nEnd If", "12.50", "201.00", "40.00")]
+    // The report engine gives an If the type of its first value, and a whole number has no place for a fraction.
+    [InlineData("Number", "formula = 0\nIf {sales.amount} > 100 Then\n formula = formula + 10\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "0.00", "10.00", "7.50")]
+    [InlineData("Number", "formula = 10\nIf {sales.amount} > 20 Then formula = formula + 2 Else formula = formula + {sales.amount} / 4", "12.50", "12.00", "12.00")]
+    [InlineData("Number", "formula = Count({sales.amount})\nIf {sales.amount} > 20 Then formula = formula * 2 Else formula = formula / 2", "1.50", "6.00", "6.00")]
+    [InlineData("Number", "If {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = Len({sales.city}) Else formula = 3\nElse\n formula = 0.5\nEnd If", "0.50", "6.00", "3.00")]
+    [InlineData("Number", "formula = 2\nIf {sales.amount} > 20 Then formula = formula + 0.5 - 1.25 Else formula = formula + Count({sales.amount})", "5.00", "1.25", "1.25")]
+    [InlineData("Number", "formula = 2\nIf {sales.amount} > 100 Then\n formula = formula + Count({sales.amount})\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "2.00", "5.00", "9.50")]
     public async Task AStepAddsToTheValue(string type, string text, string oslo, string bergen, string rome)
     {
         var doc = Shown(type, text);
         foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}", await Print(report));
     }
 
-    // An address of many parts, and a text that grows at its start. Each If that repeats the value so far doubles the expression.
+    // An address of many parts, a score, and a text that grows at its start. Each If that repeats the value so far doubles the expression.
     [Fact]
     public async Task ManyStepsThatAddToTheValueStillPrint()
     {
@@ -134,6 +141,8 @@ public sealed class BasicFormulaPrintTests
         foreach (var doc in new[] { after, Inside(after) }) Assert.Equal("Oslo Oslo Bergen Bergen1234567890123456 Rome Rome123", await Print(doc));
         foreach (var doc in new[] { before, Inside(before) }) Assert.Equal("Oslo Oslo Bergen 6543210987654321Bergen Rome 321Rome", await Print(doc));
         Assert.Equal("", await Print(before, []));
+        var score = Shown("Number", "formula = Sum({sales.amount})\n" + Steps("formula = formula + # * 2 Else formula = formula + 1"));
+        foreach (var doc in new[] { score, Inside(score) }) Assert.Equal("Oslo 266.00 Bergen 382.00 Rome 275.00", await Print(doc));
         // One that also reads a total has no value there, and a warning names it.
         var lost = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
         Assert.Equal("Oslo Bergen Rome", await Print(lost, warning: "@F: print preview cannot read this formula in Basic syntax. Its field is empty."));

@@ -21,7 +21,7 @@ internal sealed partial class PrintDivisions : IDisposable
 
     internal void Mark(ReportDefinition report, ReportLayout layout, bool main, Dictionary<string, string>? totalNames, ref PrintConditionalFormats.Plan? formats)
     {
-        if (!layout.Formulas.Values.Any(f => PrintScripts.MayNeedOperations(f.Text))) return;
+        if (!layout.Formulas.Values.Any(PrintScripts.MayNeedOperations)) return;
         var placed = report.Sections.SelectMany(section => section.Objects.OfType<FieldObject>()
                 .Where(o => o.SummaryFunction == null && o.FieldName.StartsWith('@')).Select(o => (Section: section, Name: o.FieldName[1..], o.Bounds)))
             .Concat(InText(report, layout)).Where(p => layout.Formulas.ContainsKey(p.Name)).ToLookup(p => p.Name, StringComparer.OrdinalIgnoreCase);
