@@ -148,7 +148,9 @@ internal sealed partial class PrintNullGuards
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
         bool converts = report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls;
         if (!converts && WithNullTexts(script) is { } asked && Script.Parse(asked) is { } asking) (formula.Text, script) = (asked, asking);
-        bool keepsTexts = texts.Count > 0 && !new TextAsNumber(Type).Calculates(script.Root, OfType(formula.Field.ResultType) == TextAsNumber.Kind.Number);
+        // Val reads "12.5" where the computer's language does not, and the formula engine does not get a formula that asks for a date.
+        bool keepsTexts = texts.Count > 0 && !new TextAsNumber(Type).Calculates(script.Root, OfType(formula.Field.ResultType) == TextAsNumber.Kind.Number) &&
+            !(ReportEngineFormulas.AsksForADate(new(formula.Text)) && NeedsBothForms(formula.Text));
         if (keepsTexts && CountsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
         if (converts) return formula;
         formula.Script = script;

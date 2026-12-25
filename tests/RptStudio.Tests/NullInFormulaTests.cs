@@ -326,6 +326,15 @@ public sealed class NullInFormulaTests
     [InlineData("IIf({Crew.Name} = \"\", \"No name: \", \"Name: \") & ToText(Sum({Crew.Low}), 2)", "Name: 8.00 | No name: 8.00 | Name: 8.00")]
     public async Task ANullInAValueThatIsNotReturnedDoesNotCount(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
 
+    // A null of another formula is no empty text, beside a total too. Name is null for K1.
+    [Theory, Culture("en-US")]
+    [InlineData("ToText(IIf({@Other} = \"\", Sum({Crew.Low}), 0), 2)", "0.00 |  | 0.00")]
+    [InlineData("ToText(IIf(\"\" <> {@Other}, 0, Sum({Crew.Low})), 2)", "0.00 |  | 0.00")]
+    [InlineData("If {@Other} = \"\" Or {@Other}[1] = \"A\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "8.00 |  | -")]
+    [InlineData("ToText(IIf({Crew.Name} = \"\", Sum({Crew.Low}), 0), 2)", "0.00 | 8.00 | 0.00")]
+    public async Task ANullOfAnotherFormulaIsNoEmptyText(string formula, string expected) => Assert.Equal(expected,
+        await Values(Formula(Open(New.SetScript(new("", "Other", "Crystal", "String", "Trim({Crew.Name})"))), "String", formula)));
+
     // An If without an Else inside an expression has the default of its type too.
     [Theory]
     [InlineData("1 + (If {Crew.Low} = 4 Then 2)", "3.00 | 3.00 | ")]

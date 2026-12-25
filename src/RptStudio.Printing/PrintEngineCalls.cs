@@ -93,6 +93,9 @@ internal static partial class PrintEngineCalls
 
         int result = Result(check, type);
         if (result == 0) return null;
+        // A null column is an empty text in {field} = "". A null of another formula ends this one there.
+        if (text.Contains("\"\"", StringComparison.Ordinal) || text.Contains("''", StringComparison.Ordinal))
+            text = FormulaCalls.Replace(text, formula.Basic, _ => null, field => read[Index(field)] is { Kind: 7, Column: false } value && !value.Text.StartsWith("{?", StringComparison.Ordinal) ? $"({field} & \"\")" : null);
         var functions = check.Calls.Any(layout.Functions.ContainsKey) ? layout.Functions.ToDictionary(f => f.Key, f => f.Value) : null;
         var source = new Source(text, formula.Basic, result, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
             inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
@@ -190,7 +193,7 @@ internal static partial class PrintEngineCalls
         }
         var source = Decode(inner);
         string[] read = [.. values];
-        return new(FormulaCalls.Replace(source.Text, source.Basic, _ => null, field => read[int.Parse(field[3..^1], CultureInfo.InvariantCulture)]), source.Basic) { ResultKind = source.Kind };
+        return new(FormulaCalls.Replace(Joined().Replace(source.Text, "$1"), source.Basic, _ => null, field => read[Index(field)]), source.Basic) { ResultKind = source.Kind };
 
         // The call that is the whole text.
         static FormulaCalls.Call? Only(string text)
@@ -204,6 +207,12 @@ internal static partial class PrintEngineCalls
             return found;
         }
     }
+
+    [GeneratedRegex(@"\((\{v\.\d+\}) & """"\)", RegexOptions.CultureInvariant)]
+    private static partial Regex Joined();
+
+    // The place of {v.0} among what the call reads.
+    private static int Index(string field) => int.Parse(field[3..^1], CultureInfo.InvariantCulture);
 
     private static Source Decode(string key)
     {

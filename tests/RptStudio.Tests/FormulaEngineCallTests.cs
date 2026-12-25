@@ -183,6 +183,8 @@ public sealed class FormulaEngineCallTests
     [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * Count({Crew.Units}) Else -1", "37.50 | 37.50 | -1.00")]
     [InlineData("If IsNumeric({Crew.Name}) Then Round(ToNumber({Crew.Name}), 1) Else 0", "12.50 | 12.50 | 0.00")]
     [InlineData("// \"A\"\nToNumber({Crew.Name}) % 50", "25.00 | 25.00 | ")]
+    // The report engine keeps a formula with IsDate, with Val around the text as on main.
+    [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * 2 Else If IsDate({Crew.Name}) Then 0 Else -1", "25.00 | 24.00 | 0.00")]
     public async Task ATextWithDecimalsIsANumberInBothForms(string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();
