@@ -34,7 +34,7 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
     /// <param name="Edge">A group header reads only the first record of its group, which has another group before it, and a footer only the last one.</param>
     /// <param name="Neighbor">The value of the record before or after, which a formula of the print pass reads.</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, (int Level, int Step)? Edge, bool Neighbor, Closure Reads);
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, (int Level, int Step)? Edge, bool Neighbor, Closure Reads, bool StandsIn);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -82,11 +82,15 @@ internal sealed partial class PrintOrderedFormats
     /// <summary>The formula with a reference to the helper of each total.</summary>
     internal ReportFormula Written(ReportFormula formula) => PrintedTotals.FromHelpers(layout, formula);
 
+    // A name that no report has. The message of the formula engine has it where a stand-in has no input.
+    private const string NoRecord = "RptStudioNoRecord";
+    private static readonly JsonElement False = JsonSerializer.SerializeToElement(false);
+
     // The neighbors that a condition of the report engine reads, each with the name of a formula that stands for it.
     private readonly Dictionary<FormulaEngine.AdjacentField, string> standIns = [];
 
-    // A condition of a section, a line or a box has no value where there is no record before or after, also in Not or beside an empty text. The formula
-    // engine ends a formula at a null of another formula, but not at a missing neighbor.
+    // A condition of a section, a line or a box is not true where it reads a record that is not there, also in Not or beside an empty text. The formula
+    // engine ends a formula at a null of another formula, but not at a missing neighbor. Without a record the stand-in has no input, and stops the formula.
     private ReportFormula EndedByNeighbors(ReportFormula formula, FormulaEngine.AdjacentField[] neighbors) => formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call =>
     {
         if (call.Name.ToLowerInvariant() is not ("previous" or "previousvalue" or "next" or "nextvalue") || call.Arguments.Length != 1 || FormulaCalls.Field(call.Arguments[0]) is not { } field) return null;
@@ -94,9 +98,10 @@ internal sealed partial class PrintOrderedFormats
         if (read == null) return null;
         if (!standIns.TryGetValue(read, out var name))
         {
-            standIns.Add(read, name = "RptStudioNeighbor" + standIns.Count);
-            var own = new ReportFormula(call.Text, formula.Basic);
-            formulas.Add(name, own with { ResultKind = FormulaEngine.CheckFormulas([new("{" + field + "}")], layout.Inputs?.Types, layout.Functions)[0].ResultKind is not 0 and var kind ? kind
+            name = "RptStudioNeighbor" + standIns.Count;
+            while (formulas.ContainsKey(name)) name += "_";
+            standIns.Add(read, name);
+            formulas.Add(name, new ReportFormula("{@" + NoRecord + "}") { ResultKind = FormulaEngine.CheckFormulas([new("{" + field + "}")], layout.Inputs?.Types, layout.Functions)[0].ResultKind is not 0 and var kind ? kind
                 : field[0] == '@' ? formulas.GetValueOrDefault(field[1..])?.ResultKind ?? 0 : 0 });
         }
         return "{@" + name + "}";
@@ -185,8 +190,8 @@ internal sealed partial class PrintOrderedFormats
     {
         var reads = Close(rule.Formula, rule.Current);
         var formula = Written(rule.Formula);
-        if (ofReportEngine && reads.Neighbors.Length > 0) formula = EndedByNeighbors(formula, reads.Neighbors);
-        targets.Add(new(rule with { Formula = formula, Current = Current(rule.Current) }, level, place, title, problem, native, edge, neighbor, reads));
+        var written = ofReportEngine && reads.Neighbors.Length > 0 ? EndedByNeighbors(formula, reads.Neighbors) : formula;
+        targets.Add(new(rule with { Formula = written, Current = Current(rule.Current) }, level, place, title, problem, native, edge, neighbor, reads, written != formula));
     }
 
     // The fields of the rules and of the formulas that they name.
@@ -195,6 +200,7 @@ internal sealed partial class PrintOrderedFormats
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visited = new HashSet<ReportFormula>();
         var pending = new Stack<ReportFormula>(targets.SelectMany(t => t.Rule.Current is { Length: > 0 } current && t.Rule.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase) ? [t.Rule.Formula, new("{" + current + "}")] : new[] { t.Rule.Formula }));
+        foreach (var neighbor in targets.Where(t => t.StandsIn).SelectMany(t => t.Reads.Neighbors)) pending.Push(new("{" + neighbor.Name + "}"));
         while (pending.TryPop(out var formula))
         {
             if (!visited.Add(formula)) continue;
@@ -254,7 +260,8 @@ internal sealed partial class PrintOrderedFormats
             .Where(field => field.Name.Contains('.') ? field.Own.Contains(field.Name) : field.Own.Count > 0 && !shared.Contains(field.Name)).Select(field => (field.Name, Column:
             !field.Name.Contains('.') ? columns.FirstOrDefault(c => field.Own.Contains(c.ColumnName)) : PlacedFieldBindings.PhysicalField(report, field.Name) is { } physical
                 ? columns.FirstOrDefault(c => c.ColumnName.Equals(physical.TableName + "." + physical.ColumnName, StringComparison.OrdinalIgnoreCase)) : null)).ToArray();
-        var answered = SubreportAnswers.Bind(report, asked, parameters);
+        var given = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
+        var answered = OwnAnswers ? asked.Inputs?.Bind(given) ?? given : SubreportAnswers.Bind(report, asked, parameters);
         var types = layout.Inputs?.Types;
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
         // What stops the value of a total or of a neighbor on a record. That input stays away, so only a formula that comes to it fails.
@@ -283,6 +290,8 @@ internal sealed partial class PrintOrderedFormats
                     foreach (var target in place)
                     {
                         var answer = answers[target.Rule.Id];
+                        if (target.StandsIn && (answer.Error?.Contains(NoRecord, StringComparison.Ordinal) == true && Missing(target.Reads, pos) == null || answer.Error == null && answer.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
+                            answers[target.Rule.Id] = answer = new(False, null);
                         string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
                         if (problem != null && (target.Edge is not { } edge || Group(pos, edge.Level) != Group(pos + edge.Step, edge.Level))) Warn(target, problem);
                     }
@@ -341,7 +350,7 @@ internal sealed partial class PrintOrderedFormats
                     var value = other >= 0 && other < inputs.Length ? inputs[other].GetValueOrDefault(name) is var own && Null(own) ? converted : own : null;
                     if (missing.TryGetValue(At(name, other), out var stopped)) missing[At(Input(neighbor), i)] = stopped;
                     else inputs[i][Input(neighbor)] = nullCheck ? Null(value) : value;
-                    if (standIns.TryGetValue(neighbor, out var standIn) && stopped == null) inputs[i]["@" + standIn] = value;
+                    if (standIns.TryGetValue(neighbor, out var standIn) && stopped == null && other >= 0 && other < inputs.Length) inputs[i]["@" + standIn] = value;
                 }
                 resolved.Add(neighbor);
             }

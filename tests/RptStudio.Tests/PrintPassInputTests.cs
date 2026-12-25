@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using RptStudio.Core;
+using RptStudio.Printing;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
 
@@ -174,6 +175,28 @@ public sealed class PrintPassInputTests
             Assert.Equal(section ? expected : ofObject, string.Join(" ", answers.Select(a => a.Length == 0 ? "-" : a)));
             Assert.Empty(warnings);
         }
+    }
+
+    // A default value for nulls is one for a field. No record after the last one has no field, and gives no number to compare.
+    [Theory]
+    [InlineData("SectionSuppress", "{t.id} <> Next({t.id})", true, false, "c")]
+    [InlineData("SectionSuppress", "{t.id} <> Next({t.id})", false, true, "c")]
+    [InlineData("SectionSuppress", "{t.id} <> Next({t.id})", false, false, "c")]
+    [InlineData("SectionSuppress", "Not ({t.id} = Previous({t.id}))", true, false, "a")]
+    [InlineData("SectionSuppress", "Not ({t.id} = Previous({t.id}))", false, true, "a")]
+    [InlineData("NewPageAfter", "Previous({t.id}) = 999", false, false, "a b c")]
+    [InlineData("NewPageAfter", "Previous({t.id}) = 999", true, false, "a b c")]
+    public async Task ASectionBesideNoRecordHasNoNumber(string property, string condition, bool defaults, bool converts, string firstPage)
+    {
+        var doc = New(new("id", TableColumnType.Number), new("name", TableColumnType.Text));
+        doc = Open(doc.SetScript(new("", "RptStudioNeighbor0", "Crystal", "String", "\"<\" & {t.name} & \">\"")));
+        doc = Place(doc, "Details", "NameField", "@RptStudioNeighbor0", "Formula", 0);
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new(property, property == "NewPageAfter" ? "true" : "false", Formula: condition, Syntax: "Crystal") { DefaultValuesForNulls = defaults }])));
+        var design = doc.SaveDesign(new());
+        var print = await PrintedReport.RenderAsync(converts ? GroupOrderPrintTests.ConvertNulls(design) : design,
+            JsonSerializer.SerializeToElement(new { rows = new[] { "a", "b", "c" }.Select((name, i) => new Dictionary<string, object> { ["t.id"] = i + 5, ["t.name"] = name }) }));
+        Assert.Equal(firstPage, string.Join(" ", Regex.Matches(PrintedReport.ReadPage(print.Pdf, 1).Text, "<([^>]*)>").Select(m => m.Groups[1].Value)));
+        Assert.Empty(print.Warnings);
     }
 
     // The rows can give a number as a text. The report has the type of the column.
