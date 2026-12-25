@@ -69,6 +69,22 @@ public sealed class FormulaEngineCallTests
     [InlineData("ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
     public async Task ATextIsTheSameInEveryKindOfFormula(string formula, string expected) => await Everywhere("String", formula, expected);
 
+    // The report engine rounds what it compares with a whole number: 2 = 2.4 is true there. Units is 1, 2 and 4, and a Key has two letters.
+    [Theory]
+    [InlineData("2 < {Crew.Units} + 0.4", "False | True | True")]
+    [InlineData("-Length({Crew.Key}) > -2.4", "True | True | True")]
+    [InlineData("(Length({Crew.Key}) + 1) = 3.4", "False | False | False")]
+    [InlineData("Length({Crew.Key}) In [2.4, 3.5]", "False | False | False")]
+    [InlineData("2 In 2.4 To 9", "False | False | False")]
+    [InlineData("3 < {Crew.Units} * 10000000000", "True | True | True")]
+    public async Task AWholeNumberIsComparedWithADecimal(string formula, string expected) => await Everywhere("Boolean", formula, expected);
+
+    [Theory]
+    [InlineData("Boolean", "Count({Crew.Key}) < 3.4", "True | True | True")]
+    [InlineData("Boolean", "PageNumber < 1.4", "True | True | True")]
+    [InlineData("Number", "Select Length({Crew.Key}) Case 2.4: 1 Default: 2", "2.00 | 2.00 | 2.00")]
+    public async Task ACountIsComparedWithADecimal(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+
     // A formula with a variable has no other formula that reads the variable here, so the plain place holds for it too.
     private static async Task Everywhere(string type, string formula, string expected)
     {
@@ -89,6 +105,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("Maximum([2, {Crew.Units}]) = 4", "K2")]
     [InlineData("{Crew.Units} In UpFrom 2", "K1 K2")]
     [InlineData("CCur({Crew.Units}) >= $2", "K1 K2")]
+    [InlineData("2 < {Crew.Units} + 0.4", "K1 K2")]
     public async Task AConditionThatOnlyTheFormulaEngineKnowsHoldsInASelectionAndASuppression(string condition, string expected)
     {
         var rows = Rows().Take(3).ToArray();

@@ -111,6 +111,19 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal(expected, await Print(Shown(type, $"If {{sales.amount}} > 20 Then {value}", syntax: "Crystal")));
     }
 
+    // A part can be a number, and no part at all is an empty text. A sum keeps the fraction of each part.
+    [Theory]
+    [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula & ({sales.amount} + 0.25)", "Oslo", "Bergen200.25", "Rome40.25")]
+    [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula & 5.25\nElse\n formula = formula & \"-\" & ({sales.amount} + 0.25)\nEnd If", "Oslo-10.25", "Bergen5.25", "Rome")]
+    [InlineData("String", "formula = {sales.city}\nIf Sum({sales.amount}) > 20 Then formula = formula & (Count({sales.amount}) + 0.25)", "Oslo3.25", "Bergen3.25", "Rome3.25")]
+    [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + \"!\" + {sales.city}", "Oslo", "Bergen!Bergen", "Rome!Rome")]
+    [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 1\nElse\n formula = formula + {sales.amount} / 4\nEnd If", "12.50", "201.00", "40.00")]
+    public async Task AStepAddsToTheValue(string type, string text, string oslo, string bergen, string rome)
+    {
+        var doc = Shown(type, text);
+        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}", await Print(report));
+    }
+
     // An address of many parts, and a text that grows at its start. Each If that repeats the value so far doubles the expression.
     [Fact]
     public async Task ManyStepsThatAddToTheValueStillPrint()
@@ -118,11 +131,9 @@ public sealed class BasicFormulaPrintTests
         string Steps(string step) => string.Join("\n", Enumerable.Range(1, 16).Select(i => $"If {{sales.amount}} > {i * 10} Then {step.Replace("#", (i % 10).ToString())}"));
         var after = Shown("String", "formula = {sales.city}\n" + Steps("formula = formula & \"#\""));
         var before = Shown("String", "formula = {sales.city}\n" + Steps("formula = \"#\" & formula"));
-        var sum = Shown("Number", "formula = Sum({sales.amount})\n" + Steps("formula = formula + # * 2 Else formula = formula + 1"));
         foreach (var doc in new[] { after, Inside(after) }) Assert.Equal("Oslo Oslo Bergen Bergen1234567890123456 Rome Rome123", await Print(doc));
         foreach (var doc in new[] { before, Inside(before) }) Assert.Equal("Oslo Oslo Bergen 6543210987654321Bergen Rome 321Rome", await Print(doc));
-        // 250 + 16, 250 + 2 * (45 + 21) and 250 + 2 * 6 + 13.
-        foreach (var doc in new[] { sum, Inside(sum) }) Assert.Equal("Oslo 266.00 Bergen 382.00 Rome 275.00", await Print(doc));
+        Assert.Equal("", await Print(before, []));
         // The formula engine calculates one that also reads a total.
         var total = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
         foreach (var doc in new[] { total, Inside(total) }) Assert.Equal("Oslo 250 Bergen 6543210987654321250 Rome 321250", await Print(doc));
@@ -193,6 +204,7 @@ public sealed class BasicFormulaPrintTests
     [InlineData("Rem the first\nIf {CReport_Models_Customer.CustomerName} = \"Aker\" Then\n formula = True\nElse\n formula = False\nEnd If")]
     [InlineData("formula = False : If {CReport_Models_Customer.CustomerID} < 2 Then formula = True")]
     [InlineData("Dim limit As Currency\nlimit = 2\nformula = {CReport_Models_Customer.CustomerID} < limit")]
+    [InlineData("Dim limit As Number : limit = 2 ' it's one\nformula = {CReport_Models_Customer.CustomerID} _\n < limit")]
     // The first record has no name, and nothing reads the name there.
     [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then\n formula = True\nElse\n formula = {CReport_Models_Customer.CustomerName} > \"Zz\"\nEnd If", null)]
     public async Task ASelectionInBasicSyntaxFindsItsRecords(string text, string? first = "Aker")

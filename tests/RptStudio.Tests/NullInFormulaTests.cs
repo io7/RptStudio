@@ -82,6 +82,72 @@ public sealed class NullInFormulaTests
         Assert.Equal(expected + " K0", text.Split('\n').First(line => line.EndsWith("K0", StringComparison.Ordinal)));
     }
 
+    // The empty text of an If without an Else is a value. The name in the second record is null, and that is none.
+    [Theory]
+    [InlineData("If {Crew.Key} = \"K0\" Then {Crew.Name}", "Count({@Part})", "3.00 | 3.00 | 3.00")]
+    [InlineData("If {Crew.Key} <> \"K2\" Then {Crew.Name}", "Count({@Part})", "2.00 | 2.00 | 2.00")]
+    [InlineData("If {Crew.Key} = \"K0\" Then {Crew.Name}", "DistinctCount({@Part})", "2.00 | 2.00 | 2.00")]
+    [InlineData("If {Crew.Key} <> \"K2\" Then {Crew.Name}", "If IsNull({@Part}) Then 1 Else 2", "2.00 | 1.00 | 2.00")]
+    public async Task ATotalCountsTheEmptyTextOfAnIfWithoutAnElse(string part, string formula, string expected) =>
+        Assert.Equal(expected, await Values(Formula(Open(New.SetScript(new("", "Part", "Crystal", "String", part))), "Number", formula)));
+
+    // The record without a value stands in a group without a name, before the others.
+    [Theory]
+    [InlineData("If {Crew.Key} <> \"\" Then -{Crew.Units} Else 0")]
+    [InlineData("If ({Crew.Key} <> \"\") Xor ({Crew.Key} = \"K9\") Then -{Crew.Units} Else 0")]
+    public async Task AGroupOnAFormulaWithoutAValueStandsFirst(string formula)
+    {
+        var doc = Open(Open(New.SetScript(new("", "Cost", "Crystal", "Number", "{Crew.Units} * 1"))).InsertGroup(new("", "@Cost", "Ascending", null)));
+        doc = Open(doc.SetScript(new("", "Cost", "Crystal", "Number", formula) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Cost").Ordinal }));
+        foreach (string text in new[] { (await PrintAsync(doc, rows: Some)).Text, await Inside(doc) })
+        {
+            Assert.Equal(["K1", "K0", "K2"], text.Split('\n').Where(line => line.StartsWith('K')));
+            Assert.DoesNotContain("79", text);
+        }
+    }
+
+    // The parameter has the answer 5. A subreport gets it from its place, while the report engine prints.
+    [Theory]
+    [InlineData("If {Crew.Key} <> \"\" And {Crew.Units} > {?Limit} Then 1 Else 2", "1.00 |  | 2.00")]
+    [InlineData("If {Crew.Key} = \"\" Or {Crew.Units} > {?Limit} Then 1 Else 2", "1.00 |  | 2.00")]
+    [InlineData("If {?Limit} > 0 Then -{Crew.Units} Else 0", "-10.00 |  | 3.00")]
+    [InlineData("If ({Crew.Key} = \"\") Xor ({Crew.Units} > {?Limit}) Then 1 Else 2", "1.00 |  | 2.00")]
+    [InlineData("Sqr({Crew.Units} * {Crew.Units}) + {?Limit}", "15.00 |  | 8.00")]
+    [InlineData("If Count({Crew.Key}) < {?Limit} Then -{Crew.Units} Else 0", "-10.00 |  | 3.00")]
+    [InlineData("If IsNull({Crew.Units}) Then {?Limit} Else {Crew.Units}", "10.00 | 5.00 | -3.00")]
+    public async Task AFormulaWithAParameterStopsAtTheNull(string formula, string expected)
+    {
+        var doc = Formula(Parameter(New, new() { Name = "Limit", Type = "Number" }), "Number", formula);
+        foreach (string text in new[] { (await PrintAsync(doc, Limited, Some)).Text, await Inside(doc, new { Limit = 5 }) })
+            Assert.Equal(expected, string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+    }
+
+    // In the subreport the report engine has a call in place of @Root. The group selection reads the formula itself.
+    [Theory]
+    [InlineData("Crystal", "If {?Limit} > 0 Then Sqr({Crew.Units} * {Crew.Units}) Else 0")]
+    [InlineData("Basic", "If {?Limit} > 0 Then\n formula = Sqr({Crew.Units} * {Crew.Units})\nElse\n formula = 0\nEnd If")]
+    public async Task AGroupSelectionReadsAFormulaThatIsCalled(string syntax, string formula)
+    {
+        var doc = Open(Parameter(New, new() { Name = "Limit", Type = "Number" }).SetScript(new("", "Root", syntax, "Number", formula)));
+        doc = Select(Open(doc.InsertGroup(new("", "Crew.Key", "Ascending", null))), "{@Root} > 5", "Group selection");
+        foreach (string text in new[] { (await PrintAsync(doc, Limited, Some)).Text, await Inside(doc, new { Limit = 5 }) })
+            Assert.Equal(["K0"], text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Distinct());
+    }
+
+    private static readonly object Limited = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Limit = 5 };
+
+    private static async Task<string> Inside(ReportDocument child, object? answers = null)
+    {
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
+        var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) });
+        return (await PrintAsync(file, JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } },
+            subreports = new Dictionary<string, object?> { ["Lines"] = Some },
+            subreportParameters = new Dictionary<string, object?> { ["Lines"] = answers ?? new { } }
+        }))).Text;
+    }
+
     // Each condition selects the same records in the record selection, in the saved data selection and in a subreport.
     [Theory]
     [InlineData("{Crew.Units} <= 0", "K2")]
@@ -111,14 +177,7 @@ public sealed class NullInFormulaTests
         var saved = await PrintedReport.RenderAsync(Select(New, condition, "Saved data selection").SaveDesign(new()), Data(rows: Some), applySavedSelection: true);
         Assert.Equal(expected, string.Join(' ', PrintedReport.ReadPage(saved.Pdf, 1).Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
 
-        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
-        var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = selected.SaveDesign(new()) });
-        var child = await PrintAsync(file, JsonSerializer.SerializeToElement(new
-        {
-            rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } },
-            subreports = new Dictionary<string, object?> { ["Lines"] = Some }
-        }));
-        Assert.Equal(expected.Split(' '), child.Text.Split('\n'));
+        Assert.Equal(expected.Split(' '), (await Inside(selected)).Split('\n'));
     }
 
     [Theory]

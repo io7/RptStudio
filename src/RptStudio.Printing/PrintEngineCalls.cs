@@ -125,6 +125,42 @@ internal static class PrintEngineCalls
         string? OnWord(string word) => Words.TryGetValue(word, out int kind) ? Add(word, kind) : null;
     }
 
+    /// <summary>The author's formula again, where the text is one call. Null for another text.</summary>
+    internal static ReportFormula? Authored(string text)
+    {
+        const string first = "(If True Then ";
+        if (Only(text) is not { Name: Formula } call) return null;
+        var values = new Stack<string>();
+        string inner = call.Arguments[0];
+        while (Only(inner) is { } input)
+        {
+            string value = input.Arguments[1].Trim();
+            values.Push(value.StartsWith(first, StringComparison.Ordinal) ? value[first.Length..^1] : value);
+            inner = input.Arguments[0];
+        }
+        var source = Decode(inner);
+        string[] read = [.. values];
+        return new(FormulaCalls.Replace(source.Text, source.Basic, _ => null, field => read[int.Parse(field[3..^1], CultureInfo.InvariantCulture)]), source.Basic) { ResultKind = source.Kind };
+
+        // The call that is the whole text.
+        static FormulaCalls.Call? Only(string text)
+        {
+            FormulaCalls.Call? found = null;
+            FormulaCalls.Replace(text, false, call =>
+            {
+                if (call.Text.Length == text.Trim().Length) found = call;
+                return "";
+            });
+            return found;
+        }
+    }
+
+    private static Source Decode(string key)
+    {
+        key = key.Trim().Trim('"');
+        return JsonSerializer.Deserialize<Source>(Convert.FromBase64String(key.Replace('-', '+').Replace('_', '/').PadRight((key.Length + 3) / 4 * 4, '=')))!;
+    }
+
     private const char Mark = ' ';
 
     /// <summary>The key of a formula and the values so far, with one more.</summary>
@@ -150,8 +186,7 @@ internal static class PrintEngineCalls
             using var alone = Begin();
             return Calculate(values);
         }
-        var (source, calculated) = print.Formulas.GetOrAdd(key, _ => (JsonSerializer.Deserialize<Source>(
-            Convert.FromBase64String(key.Replace('-', '+').Replace('_', '/').PadRight((key.Length + 3) / 4 * 4, '=')))!, new()));
+        var (source, calculated) = print.Formulas.GetOrAdd(key, _ => (Decode(key), new()));
         // A report asks for one value more than once on a record, and for some on every record.
         var known = (CultureInfo.CurrentCulture.Name, given);
         if (!calculated.TryGetValue(known, out var value))

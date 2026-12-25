@@ -52,16 +52,30 @@ internal static partial class ReportEngineFormulas
         }
     }
 
-    /// <summary>A formula for the formula engine. It does not know every function that <see cref="Write"/> can put in one, nor its own call.</summary>
-    internal static ReportFormula Authored(FormulaField field, ReportLayout? layout)
-    {
-        bool basic = field.Syntax == FormulaSyntax.Basic;
-        var written = new ReportFormula(field.FormulaText, basic) { DefaultValuesForNulls = field.DefaultValuesForNulls };
-        if (layout?.Formulas.GetValueOrDefault(field.Name) is not { } own) return written;
-        own = BasicFormulas.ForConverter(own, layout.Scripts.FirstOrDefault(s => s.Kind == "Formula field" && s.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase))?.ResultType);
-        return PrintEngineCalls.Has(field.FormulaText) || own.Basic == basic && field.FormulaText == (basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs))
-            ? written with { Text = own.Text, Basic = own.Basic } : written;
-    }
+    /// <summary>The formula with Crystal's own words again in place of the functions that <see cref="Write"/> puts in. The formula engine
+    /// does not know them.</summary>
+    internal static string ForFormulaEngine(string formula, bool basic) => !formula.Contains("RptStudio", StringComparison.Ordinal) ? formula :
+        FormulaCalls.Replace(formula, basic, call =>
+        {
+            if (PrintEngineCalls.Authored(call.Text) is { } own)
+            {
+                own = BasicFormulas.ForConverter(own, own.ResultKind switch { 1 => "Number", 2 => "Currency", 3 => "Boolean", 7 => "String", _ => null });
+                return own.Basic ? null : call.Text.Length == formula.Trim().Length ? own.Text : $"({own.Text})";
+            }
+            if (call.Name is not (PrintText.Key or PrintText.Start or PrintText.Range)) return null;
+            var parts = call.Arguments.Select(part => ForFormulaEngine(part.Trim(), basic)).ToArray();
+            return call.Name switch
+            {
+                PrintText.Key => $"({parts[0]})",
+                PrintText.Start => $"(({parts[0]}) StartsWith ({parts[1]}))",
+                _ => $"(({parts[0]}) In ({parts[1]}) {(parts[3] == "True" ? "To" : "_To")}{(parts[4] == "True" ? "" : "_")} ({parts[2]}))"
+            };
+        });
+
+    /// <summary>The formula of a field for the formula engine.</summary>
+    internal static ReportFormula ForFormulaEngine(FormulaField field) =>
+        (PrintEngineCalls.Authored(field.FormulaText) ?? new(ForFormulaEngine(field.FormulaText, field.Syntax == FormulaSyntax.Basic), field.Syntax == FormulaSyntax.Basic))
+            with { DefaultValuesForNulls = field.DefaultValuesForNulls, ResultKind = 0 };
 
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
@@ -132,10 +146,16 @@ internal static partial class ReportEngineFormulas
         "Month", "MonthName", "Second", "Time", "TimeSerial", "TimeValue", "WeekDay", "WeekdayName", "Year",
         "Choose", "IIf", "Switch", "HasValue", "IsDate", "IsDateTime", "IsNull", "IsNumeric", "IsTime", "NumericText",
         "EvaluateAfter", "GroupName", "Next", "NextIsNull", "NextValue", "Previous", "PreviousIsNull", "PreviousValue",
-        // Words that can stand before a bracket.
-        "And", "Array", "Case", "Default", "Else", "ElseIf", "Formula", "If", "In", "Like", "Mod", "Not", "Or", "Select", "StartsWith", "Then", "To", "To_", "UpFrom", "UpFrom_", "UpTo",
-        "UpTo_", "_To", "_To_"
+        "Array"
     };
+    // Words that can stand before a bracket.
+    private static readonly HashSet<string> Joining = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "And", "Case", "Default", "Else", "ElseIf", "Formula", "If", "In", "Like", "Mod", "Not", "Or", "Select", "StartsWith", "Then", "To", "To_", "UpFrom", "UpFrom_", "UpTo", "UpTo_", "_To", "_To_"
+    };
+    // The report engine has a whole number for these, and a decimal for the rest.
+    private static readonly HashSet<string> Whole = new(StringComparer.OrdinalIgnoreCase)
+        { "Asc", "AscW", "CInt", "CLng", "Choose", "Count", "IIf", "InStr", "InStrRev", "Len", "Length", "Switch", "PageNumber", "TotalPageCount" };
     private static readonly HashSet<string> Summaries = new(StringComparer.OrdinalIgnoreCase)
     {
         "Average", "Count", "DistinctCount", "Maximum", "Median", "Minimum", "Mode", "NthLargest", "NthMostFrequent", "NthSmallest", "PercentOfAverage", "PercentOfCount", "PercentOfDistinctCount",
@@ -155,7 +175,7 @@ internal static partial class ReportEngineFormulas
         FormulaCalls.Replace(formula.Text, formula.Basic, call =>
         {
             known &= Summaries.Contains(call.Name) ? FormulaCalls.Field(call.Arguments[0]) is { } field && !field.StartsWith('?')
-                : Alike.Contains(call.Name) && call.Name.ToLowerInvariant() switch
+                : Joining.Contains(call.Name) || Alike.Contains(call.Name) && call.Name.ToLowerInvariant() switch
                 {
                     "weekdayname" => call.Arguments.Length < 3,
                     // The report engine has the days between two dates for their weeks.
@@ -169,10 +189,32 @@ internal static partial class ReportEngineFormulas
             return null;
         });
         if (!known) return false;
+        if (RoundsComparison(formula.Text, formula.Basic)) return false;
         string words = FormulaCalls.Words(formula.Text, formula.Basic);
         // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
         return !Literal().IsMatch(words) && (formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text));
     }
+
+    // With a whole number on the left, the report engine rounds the other side: 2 = 2.4 is true there, and 2 < 10000000000 fails.
+    private static bool RoundsComparison(string text, bool basic)
+    {
+        bool rounds = false;
+        string numbers = FormulaCalls.Replace(text, basic, call =>
+        {
+            if (Joining.Contains(call.Name)) return null;
+            rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic));
+            return Whole.Contains(call.Name) ? "0" : "{}";
+        }, word: word => Whole.Contains(word) ? "0" : null);
+        return rounds || WholeCompared().IsMatch(FormulaCalls.Words(numbers, basic));
+    }
+
+    private const string WholeNumber = @"-?\s*\d{1,9}(?![\d.])";
+
+    // A whole number, alone or calculated from others, before a comparison with anything but whole numbers.
+    [GeneratedRegex(@"(?:^|[^\w\s.}\])+\-*/%^&]|\b(?:if|then|else|elseif|and|or|not|xor|eqv|imp|case|select|formula)\b)[\s(]*" + WholeNumber + @"(?:\s*[-+*\\]\s*" + WholeNumber + @")*[\s)]*" +
+        @"(?:(?><>|<=|>=|[<>=]|\bin\b)(?![\s\[(]*" + WholeNumber + @"(?:\s*(?:,|\bto\b|[-+*])\s*" + WholeNumber + @")*(?>[\s\])]*)(?![-+*/\\%^.,\d{\[(]|\b(?:mod|to)\b))|\bcase\b.*\d\.\d)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex WholeCompared();
 
     // The converter reads no $5 and no list after Like.
     [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -182,16 +224,16 @@ internal static partial class ReportEngineFormulas
     private static partial Regex OpenChoice();
 
     // Skip quoted literals, comments and field references.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LackingWord();
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\bin\s*(\()""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|\bin\s*(\()""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OpenedRange();
 
     [GeneratedRegex("""\G\s*(_?to_?)\b""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RangeWord();
 
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|[()\[\],]""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'])*'|\{[^}]*\}|[()\[\],]""", RegexOptions.CultureInvariant)]
     private static partial Regex Bracket();
 
     // Functions with a text for an answer.

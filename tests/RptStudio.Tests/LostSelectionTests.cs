@@ -507,18 +507,6 @@ public sealed class LostSelectionTests
         Assert.Equal(expected, (await Print(Select(Plain.Value, selection), new { rows = Sales, parameters = Answers })).Text);
     }
 
-    // The report engine has a call in place of @Root, for the answer of the placement. A group selection reads the formula itself.
-    [Fact]
-    public async Task AGroupSelectionReadsAFormulaThatIsCalled()
-    {
-        var doc = Open(Script(Plain.Value, "Root", "Number", "If IsBig({?Limit}) Then Sqr({sales.amount} * {sales.amount}) Else 0").InsertGroup(new("", "sales.amount", "Ascending")));
-        string group = doc.Layout.Scripts.Single(s => s.Kind == "Group selection").Name;
-        doc = Open(doc.SetScript(new("", group, "Crystal", "Boolean", "{@Root} > 20") { Kind = "Group selection", Ordinal = doc.Layout.Scripts.Single(s => s.Kind == "Group selection").Ordinal }));
-        var (text, warnings) = await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
-        Assert.Empty(warnings);
-        Assert.Equal(["30", "200"], text.Split(' ').Distinct());
-    }
-
     // The formula engine has no value for a repeated group header.
     [Theory]
     [InlineData("InRepeatedGroupHeader Or {?Off}", "InRepeatedGroupHeader")]

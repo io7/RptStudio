@@ -61,12 +61,11 @@ internal static partial class PrintTimeFunctions
             int before = start - 1;
             while (before >= 0 && char.IsWhiteSpace(text[before])) before--;
             bool member = before >= 0 && text[before] is '.' or '!';
-            // Look into the arguments of these alone. The scan reads those of another call next, and twice at each level would
+            // Rewrite the arguments of these calls alone. The scan reads those of another one next, and twice at each level would
             // double the work with each nested IIf.
-            if (!member && Replaced.Contains(name) && Call(text, i) is { } call &&
-                Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()) is { } replacement)
+            if (!member && Call(text, i) is { } call && Replacement(name, call.Arguments) != null)
             {
-                output.Append(replacement);
+                output.Append(Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()));
                 i = call.End;
                 continue;
             }
@@ -74,9 +73,6 @@ internal static partial class PrintTimeFunctions
         }
         return output.ToString();
     }
-
-    private static readonly HashSet<string> Replaced = new(StringComparer.OrdinalIgnoreCase)
-        { "Time", "CTime", "TimeSerial", "StrCmp", "Sgn", PrintText.Key, PrintText.Start, PrintText.Range, PrintEngineCalls.Formula, PrintEngineCalls.Input, PrintEngineCalls.Later };
 
     private static string? Replacement(string name, string[] arguments) => (name.ToLowerInvariant(), arguments.Length) switch
     {
@@ -132,6 +128,6 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|strcmp|sgn|rptstudio(?:textkey|textstart|range|formula|input))\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|strcmp|sgn|rptstudio\w+)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 }

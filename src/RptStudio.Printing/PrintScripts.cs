@@ -42,12 +42,15 @@ internal static partial class PrintScripts
         field.Syntax = FormulaSyntax.Crystal;
     }
 
+    // One with variables stays in Basic syntax, with each statement on a line of its own.
+    private static ReportFormula BasicSelection(string text) => BasicFormulas.ForConverter(new(text, true), "Boolean");
+
     internal static string? RecordSelection(ReportLayout layout)
     {
         string? selection = Written(layout.Selections.Record);
         // Some files store the selection as a formula field, which can have Basic syntax.
         if (selection != null && layout.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == selection.Trim()))
-            selection = BasicFormulas.Condition(selection);
+            selection = BasicSelection(selection).Text;
         if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
         var match = NumericComparison().Match(selection);
         if (!match.Success) return selection;
@@ -180,7 +183,8 @@ internal static partial class PrintScripts
                 }
             }
             // The report engine reads a selection in Basic syntax itself, where it could not be restated.
-            string selection = scope.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && s.Text.Trim() == definition.RecordSelectionFormula?.Trim())
+            string selection = scope.Scripts.Any(s => s is { Kind: "Formula field", Syntax: "Basic" } && BasicSelection(s.Text) is { Basic: true } kept &&
+                kept.Text.Trim() == definition.RecordSelectionFormula?.Trim())
                 ? "" : definition.RecordSelectionFormula ?? "";
             string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.Condition(text) : text;
             string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition && !ReportEngineFormulas.Knows(condition)
@@ -289,7 +293,7 @@ internal static partial class PrintScripts
                 foreach (var (name, users) in callers)
                     if (users.Any(user => !interpret.Contains(user))) read.Add(name);
                 interpret.Compared.UnionWith(interpret.Where(name => !crystalTypes.Contains(name)));
-                interpret.ExceptWith(interpret.Compared.Where(name => !read.Contains(name)).ToArray());
+                interpret.ExceptWith(interpret.Where(name => (interpret.Compared.Contains(name) || unreadable.Contains(name)) && !read.Contains(name)).ToArray());
                 interpret.Compared.IntersectWith(interpret);
                 divided.IntersectWith(read);
 

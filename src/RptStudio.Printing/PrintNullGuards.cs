@@ -424,11 +424,11 @@ internal sealed partial class PrintNullGuards
 
         /// <summary>
         /// The formula with the value that an If without an Else, or a Select without a Default, has where no test holds. The
-        /// converter knows it from the first value, but not from one in brackets.
+        /// converter knows it from the first value, but not from one in brackets. It has none for a text, and a total counts the empty one.
         /// </summary>
         internal string WithDefaults(string? resultType)
         {
-            string? value = resultType switch { "Boolean" => "False", "Float64" or "Currency" => "0", _ => null };
+            string? value = resultType switch { "Boolean" => "False", "Float64" or "Currency" => "0", "String" => "\"\"", _ => null };
             if (value == null) return text;
             var missing = new SortedDictionary<int, string>();
             Add(Value);
