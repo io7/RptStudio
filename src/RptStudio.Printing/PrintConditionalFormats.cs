@@ -75,7 +75,7 @@ internal static class PrintConditionalFormats
         // The converter puts the field's name in for CurrentFieldValue. A field with a print name of its own needs that one.
         string? own = source != null && obj is FieldObject { SummaryFunction: null } field && PrintFieldNames.Own(report, field.FieldName) != null
             ? CurrentFieldValue.Replace(source, _ => "{" + field.FieldName + "}") : source;
-        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, own);
+        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, report == null ? own : PrintSummaryGroups.Bind(report, own, false, every: true));
         try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)) is { } written ? QuotedText.Restore(written) : null; }
         finally { obj.SuppressFormula = source; }
     }
@@ -347,18 +347,34 @@ internal static class PrintConditionalFormats
         private string? SuppressRule(string token, string scope, XElement? box) => StyleTokens[token].SuppressedExpression is not { } rule ? null :
             boundSuppress.GetValueOrDefault((scope, (string?)box?.Attribute("Name") ?? "", token), rule);
 
-        internal string HoldSuppress(ReportDefinition report, string rdl)
+        /// <summary>The rules of a report without records. Those of the others are bound to their totals later.</summary>
+        internal void PlaceSuppress(string main, IReadOnlyDictionary<string, string> children)
+        {
+            foreach (var (scope, rdl) in children.Prepend(new("Report", main))) ReleaseSuppress(HoldSuppress(rdl), scope);
+        }
+
+        internal string HoldSuppress(string rdl)
         {
             if (!StyleTokens.Any(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal))) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
-            // The rule names the group of each total but that of the whole report. Outside the groups, that total is the one that prints there.
-            bool filtered = report.Groups.Any(g => g.TopN is { DiscardOthers: true });
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
                 if (StyleTokens.TryGetValue(color.Value, out var target) && target.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any())
-                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", color.Value), "=" +
-                        (filtered || color.Ancestors().Any(e => e.Name == ns + "TableGroup" || e.Name == ns + "Details") ? PrintTopN.OverAllRecords(rule, "DataSet1") : rule)));
+                {
+                    int level = color.Ancestors(ns + "Details").Any() ? int.MaxValue : color.Ancestors(ns + "TableGroup").FirstOrDefault()?.ElementsBeforeSelf(ns + "TableGroup").Count() + 1 ?? 0;
+                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", color.Value), "=" + Placed(rule, level)));
+                }
             return doc.ToString(SaveOptions.DisableFormatting);
+        }
+
+        // The rule names the group of each total but that of the whole report. The engine has no group inside the one that the cell is in.
+        private static string Placed(string rule, int level)
+        {
+            foreach (var (_, end, second, group) in PrintTopN.Calls(rule).Reverse())
+                if (group == null) rule = rule.Insert(end - 1, ", \"DataSet1\"");
+                else if (PrintSummaryGroups.GroupName().IsMatch(group) && int.Parse(group[5..], CultureInfo.InvariantCulture) > level)
+                    rule = $"{rule[..second]} \"{(level == 0 ? "DataSet1" : FormattableString.Invariant($"Group{level}"))}\"){rule[end..]}";
+            return rule;
         }
 
         internal string ReleaseSuppress(string rdl, string scope)

@@ -147,6 +147,20 @@ public class GroupSortPrintTests
             "Group 1 ({ledger.region}) prints in the order of its summary: RptStudio cannot print the original order in a report with named groups."));
     }
 
+    // The named groups need the link of the subreport, so the inner group prints by its values. The outer one has each value once.
+    [Fact]
+    public async Task ASortStaysBesideNamedGroupsThatNeedALink()
+    {
+        byte[] child = ReportDocument.Open(Report(false)).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        child = ReportDocument.Open(Script(child, "Band", "{ledger.amount}")).InsertGroup(new("", "@Band", "Ascending", Amount));
+        child = GroupOrderPrintTests.SetOrder(child, "Formula", new() { Formula = "crOriginalOrder" });
+        child = GroupOrderPrintTests.SetOrder(child, "Specified", GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("Big", "Equal", "2"), GroupOrderPrintTests.Group("Small", "Equal", "1")), 1);
+        child = Script(child, "Band", "If {ledger.amount} > {?Key} / 2 Then 2 Else 1");
+        Assert.Equal("b a", await Order(Linked(Sort(Select(child, "Record selection", "{ledger.amount} < {?Key}"))), LinkedRows([10], [("a", 1, 1m), ("b", 2, 7m), ("a", 3, 2m)]),
+            "Group 2 ({@Band}) prints in ascending order: its named groups need a value that the main report gives the subreport.",
+            "Group 1 ({ledger.region}) prints in the order of its summary: RptStudio cannot print the original order in a report with named groups."));
+    }
+
     // The totals of a, b and c rise, so the lowest first is the order of the names. The print engine draws the chart of a subreport.
     [Fact]
     public async Task AChartOnTheGroupShowsItsGroupsInTheOrderOfTheSort()

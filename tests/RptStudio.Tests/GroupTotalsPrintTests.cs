@@ -115,19 +115,22 @@ public sealed class GroupTotalsPrintTests
             : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
     }
 
-    // The balance of a region starts with its highest amount: 40 in North, 50 in South and 7 in West. The print engine calculates it,
-    // and a warning says that the preview of the variable cannot.
+    // RptStudio cannot calculate a balance that starts with a total: a warning says so, and the field is empty. The rest prints as always.
     [Fact]
-    public async Task ABalanceCanStartWithATotal()
+    public async Task ABalanceThatStartsWithATotalDoesNotStopThePrint()
     {
         byte[] report = Whole(Summaries("Sum"), "Group header 0", "WhilePrintingRecords; Global NumberVar bal; bal := Maximum({ledger.amount}, {ledger.region}); ''", "Start");
         report = Whole(report, "Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "Balance");
-        const string North = "North 2 25.00 65 3 40.00 105 75.00";
-        Assert.Equal("North 1 10.00 50 2 25.00 75 3 40.00 115 75.00 South 4 50.00 100 5 3.00 103 53.00 West 6 7.00 14 7.00 135.00", await Print(report));
-        Assert.Equal($"{North} South 4 50.00 100 53.00 135.00", await Print(Selected(report)));
-        Assert.Equal($"{North} The rest 4 50.00 100 60.00 135.00", await Print(Rank(Selected(report), 1, others: "The rest")));
+        const string North = "North 2 25.00 3 40.00 75.00";
+        Assert.Equal($"{North} South 4 50.00 53.00 135.00", await Print(Selected(report)));
+        Assert.Equal($"{North} The rest 4 50.00 60.00 135.00", await Print(Rank(Selected(report), 1, others: "The rest")));
 
-        static async Task<string> Print(byte[] file) => string.Join(' ', PrintedReport.ReadPage((await PrintedReport.RenderAsync(file, Rows(Ledger))).Pdf, 1).Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        static async Task<string> Print(byte[] file)
+        {
+            var print = await PrintedReport.RenderAsync(file, Rows(Ledger));
+            Assert.Contains(print.Warnings, w => w.StartsWith("Print variables: @Start", StringComparison.Ordinal));
+            return string.Join(' ', PrintedReport.ReadPage(print.Pdf, 1).Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
     }
 
     // The share of a region in the report, and of an id in its region.
@@ -186,12 +189,14 @@ public sealed class GroupTotalsPrintTests
 
     // The number of decimals has a formula of its own, so the print reads the rule that hides the field in another way.
     [Theory]
-    [InlineData("Sum({ledger.amount}) < 120", " 135.0")]
-    [InlineData("Sum({ledger.amount}) > 120", "")]
-    public async Task ARuleThatHidesATotalReadsTheWholeTotal(string rule, string total)
+    [InlineData("Report footer", "Sum({ledger.amount}) < 120", " 135.0")]
+    [InlineData("Report footer", "Sum({ledger.amount}) > 120", "")]
+    [InlineData("Page footer", "Sum({ledger.amount}) < 120", " 135.0")]
+    [InlineData("Page footer", "Sum({ledger.amount}) > 120", "")]
+    public async Task ARuleThatHidesATotalReadsTheWholeTotal(string section, string rule, string total)
     {
-        var doc = ReportDocument.Open(Whole(Summaries(), "Report footer", "Sum({ledger.amount})"));
-        var field = doc.Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
+        var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == section).Objects.Last();
         byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
         Assert.Equal("North 2 25.00 3 40.00 South 4 50.00" + total, await Text(Selected(report)));
         Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
@@ -207,6 +212,19 @@ public sealed class GroupTotalsPrintTests
         var field = doc.Layout.Sections.Single(s => s.Name == "Group footer 0").Objects.Single();
         byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
         Assert.Equal("North 2 25.00 3 40.00 South 4 50.00" + south, await Text(Selected(report)));
+        Assert.Equal("North 1 10.00 2 25.00 3 40.00 South 4 50.00 5 3.00" + south + " West 6 7.00" + (south == "" ? "" : " 7.0"), await Text(report));
+        Assert.Empty((await PrintedReport.RenderAsync(report, Rows([]))).Warnings);
+    }
+
+    // The rule of a field in the footer of an id reads the region around it: 75 in North, 53 in South and 7 in West.
+    [Fact]
+    public async Task ARuleThatHidesATotalReadsTheGroupAroundIts()
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), "Group footer 1", "Sum({ledger.amount}, {ledger.id})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Group footer 1").Objects.Last();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) > 60"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal("North 1 10.00 2 25.00 3 40.00 South 4 50.00 50.0 5 3.00 3.0 West 6 7.00 7.0", await Text(report));
+        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00 50.0", await Text(Selected(report)));
     }
 
     // One child in two places. No group prints in either, and the totals below the key are 45 and 85.

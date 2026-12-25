@@ -215,8 +215,10 @@ internal static partial class PrintGroupOrders
                     return helper;
                 }
             }
-            // The converter numbers the groups in the order of the records only where every group breaks on its value.
-            if (!pending.Any(p => p.Report == definition && p.Problem == null)) continue;
+            // The converter numbers the groups in the order of the records only where every group breaks on its value, and a sort by a
+            // summary needs each value together.
+            if (!pending.Any(p => p.Report == definition && p.Problem == null) &&
+                (definition.Groups.All(g => g.TopN == null) || definition.Groups.Any(PrintTopN.Chooses) || !pending.Any(p => p.Report == definition))) continue;
             for (int i = 0; i < definition.Groups.Count; i++)
                 if (definition.Groups[i] is { SortOrder: GroupSortOrder.OriginalOrder } group)
                     pending.Add(new(definition, scope.Layout, scope.Tables, i, group, "", "", null, 0, false, false,
