@@ -339,6 +339,32 @@ internal static class PrintConditionalFormats
             return false;
         }
 
+        // A rule that hides a cell can read a total. It stands in the cell while the totals of the report are bound (PrintAllRecords).
+        private const string HiddenWhen = "RptStudioHiddenWhen";
+
+        internal string HoldSuppress(string rdl)
+        {
+            if (!StyleTokens.Any(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal))) return rdl;
+            var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+            XNamespace ns = doc.Root!.Name.Namespace;
+            foreach (var color in doc.Descendants(ns + "Color").ToArray())
+                if (StyleTokens.TryGetValue(color.Value, out var target) && target.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any())
+                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Target", color.Value), "=" + rule));
+            return doc.ToString(SaveOptions.DisableFormatting);
+        }
+
+        internal string ReleaseSuppress(string rdl)
+        {
+            if (!rdl.Contains(HiddenWhen, StringComparison.Ordinal)) return rdl;
+            var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+            foreach (var held in doc.Descendants(doc.Root!.Name.Namespace + HiddenWhen).ToArray())
+            {
+                StyleTokens[held.Attribute("Target")!.Value].SuppressedExpression = held.Value[1..];
+                held.Remove();
+            }
+            return doc.ToString(SaveOptions.DisableFormatting);
+        }
+
         internal void RewriteRdl(ref string mainRdl, Dictionary<string, string>? subreportRdls)
         {
             if (StyleTokens.Count == 0) return;

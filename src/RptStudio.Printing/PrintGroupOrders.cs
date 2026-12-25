@@ -56,7 +56,7 @@ internal static partial class PrintGroupOrders
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, order ?? stored);
                 // The converter keeps the order of the records when every group is on each value, and of one table.
                 if (order != GroupSortOrder.OriginalOrder || RdlConverter.GroupsByRun(definition, definition.Groups[i]) &&
-                    definition.Groups.All(g => g is { Condition: GroupCondition.EachValue, TopN: null })) continue;
+                    definition.Groups.All(g => g.Condition == GroupCondition.EachValue && !PrintTopN.Chooses(g))) continue;
                 definition.Groups[i] = Copy(group, group.TableName, group.FieldName, GroupSortOrder.Ascending);
                 warnings.Add($"Group {i + 1} ({{{Qualified(group)}}}) prints in ascending order: its order formula returns crOriginalOrder, which RptStudio cannot print for this group.");
             }

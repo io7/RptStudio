@@ -115,8 +115,11 @@ internal static class PrintGroupNames
         var (definition, level) = matching[0];
         var named = PrintGroupOrders.For(definition);
         string name = Caption(null, definition);
-        if (named is { Own: null }) return PrintTopN.Named(definition, PrintTopN.Text(name));
-        var expression = groups[level].Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
+        var grouping = groups[level].Element(ns + "Grouping");
+        // A group selection names the groups before a top N gathers some.
+        string Named(string own) => grouping != null && PrintTopN.IsGathered(definition, grouping) ? PrintTopN.Named(definition, own) : own;
+        if (named is { Own: null }) return Named(PrintTopN.Text(name));
+        var expression = grouping?.Element(ns + "GroupExpressions")?
             .Elements(ns + "GroupExpression").LastOrDefault()?.Value.TrimStart('=');
         if (string.IsNullOrEmpty(expression)) throw new NotSupportedException($"Cannot read the group key for {{{field.Name}}}.");
         string date = TimeOnly(report, definition) ? "" : "yyyy-MM-dd ";
@@ -133,6 +136,6 @@ internal static class PrintGroupNames
         value = $"IIf(IsNothing({expression}), \"\", {value})";
         // The last key of a group with named ones is the value of a record that keeps its own group.
         if (named != null) value = $"IIf(Fields!{named.Rank}.Value > {named.Count.ToString(CultureInfo.InvariantCulture)}, {value}, {name})";
-        return PrintTopN.Named(definition, value);
+        return Named(value);
     }
 }

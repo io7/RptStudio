@@ -119,7 +119,22 @@ public class GroupOthersPrintTests
         Assert.Equal(expected, await Text(report, Rows([("A", 1, 100m), ("B", 2, 5m), ("C", 2, 6m), ("C", 3, 1m)])));
     }
 
+    // The selection leaves the id 2 of B (9) out, and keeps that of C (6). One group has both in the others, and its rank and its
+    // total count both.
     [Theory]
+    [InlineData(null, "2 15.00 3 5.00 4 12.00")]
+    [InlineData(0, "2 15.00 4 12.00 3 5.00")]
+    [InlineData(1, "2 15.00")]
+    public async Task AGroupInsideTheOthersRanksByTheTotalThatItPrints(int? inner, string ids)
+    {
+        byte[] report = Top(Select(Cities("Sum"), "Group selection", "Sum({ledger.amount}, {ledger.id}) <> 9"), 1);
+        if (inner is { } count) report = Rank(report, count, level: 1);
+        Assert.Equal($"A 1 100.00 100.00 The rest {ids} 32.00 132.00", await Text(report, Rows([("A", 1, 100m), ("B", 2, 9m), ("B", 3, 5m), ("C", 2, 6m), ("C", 4, 12m)])));
+    }
+
+    [Theory]
+    [InlineData("GroupName({ledger.region}) <> 'West'", "Center 70.00 The rest 120.00")]
+    [InlineData("GroupName({ledger.region}) = 'West'", "West 30.00")]
     [InlineData("Sum({ledger.amount}, {ledger.region}) < 70", "East 40.00 The rest 40.00")]
     [InlineData("GroupNumber <> 1", "North 70.00 The rest 80.00")]
     [InlineData("{ledger.region} <> 'West'", "Center 70.00 The rest 120.00")]

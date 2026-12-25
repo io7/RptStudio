@@ -13,9 +13,9 @@ internal sealed class ExactSum
 
     internal void Add(double value)
     {
-        // The conversion keeps 15 digits. Closer to zero than this, a decimal has no room for them.
+        // The conversion keeps 15 digits. Closer to zero than this, a decimal has no room for them, and the sum of many larger ones has none.
         if (value == 0) return;
-        if (Math.Abs(value) is >= 1e-13 and < 1e15 && (decimal)value is var amount && (double)amount == value) amounts += amount;
+        if (Math.Abs(value) is >= 1e-13 and < 1e22 && (decimal)value is var amount && (double)amount == value) amounts += amount;
         else others += value;
     }
 

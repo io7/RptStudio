@@ -80,10 +80,25 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Group footer 1", "RecordNumber & '/' & Count({ledger.amount})", "North 2 25.00 2/7 3 40.00 3/7 South 4 50.00 4/7")]
     // The variable adds the totals of the groups that print.
     [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "North 2 25.00 3 40.00 75 South 4 50.00 128")]
+    [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); If bal = 0 Then '-' Else ToText(bal, 0)", "North 2 25.00 3 40.00 75 South 4 50.00 128")]
     [InlineData("Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "North 2 25.00 25 3 40.00 65 South 4 50.00 115")]
     [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "North 2 20 25 25.00 3 65 40.00 South 4 115 50.00")]
     public async Task ATotalInAFormulaCountsTheGroupsThatDoNotPrint(string section, string formula, string expected) =>
         Assert.Equal(expected, await Text(Selected(Whole(Summaries(), section, formula))));
+
+    // The report has its total when no group prints. Without records it is what it is without a group selection.
+    [Theory]
+    [InlineData("Sum", "135.00")]
+    [InlineData("Count", "7.00")]
+    public async Task ATotalPrintsWithoutAGroup(string function, string total)
+    {
+        byte[] report = Summaries(function), none = Selected(report, "Sum({ledger.amount}, {ledger.region}) > 1000");
+        Assert.Equal(total, await Text(none));
+        Assert.Equal(await Text(report, Rows([])), await Text(none, Rows([])));
+        // The first instance has the id 3 with 40, and the second has no id with that much.
+        byte[] child = Select(ReportDocument.Open(Selected(Summaries("Sum"), "Sum({ledger.amount}, {ledger.id}) >= 40")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" })), "Record selection", "{ledger.amount} < {?Key}");
+        Assert.Equal("North 3 40.00 75.00 85.00 45.00 North 3 40.00 75.00 85.00", await Text(Linked(child), LinkedRows([45, 30, 45], Ledger)));
+    }
 
     // A variable that the details add to has only the records that print.
     [Theory]
@@ -150,6 +165,27 @@ public sealed class GroupTotalsPrintTests
             string text = await Text(file);
             Assert.Equal((kind, shown), (kind, text[(text.IndexOf("53.00", StringComparison.Ordinal) + 6)..].Split(' ')[section == "Report footer" ? ^1 : 0] == "Note"));
         }
+    }
+
+    // The number of decimals has a formula of its own, so the print reads the rule that hides the field in another way.
+    [Theory]
+    [InlineData("Sum({ledger.amount}) < 120", " 135.0")]
+    [InlineData("Sum({ledger.amount}) > 120", "")]
+    public async Task ARuleThatHidesATotalReadsTheWholeTotal(string rule, string total)
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), "Report footer", "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00" + total, await Text(Selected(report)));
+    }
+
+    // The dataset with every record has this name in the print.
+    [Fact]
+    public async Task ATextCanHaveTheNameOfADataset()
+    {
+        var doc = ReportDocument.Open(Summaries());
+        byte[] child = doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer"), "Text", "Note", new(0, 0, 4000, 240), "RptStudioAllRecords"));
+        Assert.EndsWith("RptStudioAllRecords", await Text(Linked(ReportDocument.Open(child).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }))), LinkedRows([1], Ledger)));
     }
 
     // A cross-tab on region and id in the report header or footer, or in the band of a region.

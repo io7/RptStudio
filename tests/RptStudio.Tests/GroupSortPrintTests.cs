@@ -100,10 +100,14 @@ public class GroupSortPrintTests
     public async Task AGroupInOriginalOrderKeepsItAndTheSortSaysSo()
     {
         byte[] report = ReportDocument.Open(Report(false)).InsertGroup(new("", "ledger.id", "Ascending", Amount));
-        byte[] original = GroupOrderPrintTests.Direct(report, 1, 2);
-        var rows = Rows([("a", 2, 1m), ("a", 1, 5m), ("b", 4, 7m), ("b", 3, 2m)]);
-        Assert.Equal(await Lines(original, rows), await Lines(Sort(original), rows,
-            "Group 1 ({ledger.region}) prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order."));
+        var rows = Rows([("a", 2, 1m), ("a", 1, 5m), ("a", 2, 3m), ("b", 4, 7m), ("b", 3, 2m)]);
+        foreach (byte[] original in new[] { GroupOrderPrintTests.Direct(report, 1, 2), GroupOrderPrintTests.SetOrder(report, "Formula", new() { Formula = "crOriginalOrder" }, 1) })
+        {
+            string[] lines = await Lines(original, rows);
+            Assert.Equal(2, lines.Count(l => l == "2"));
+            Assert.Equal(lines, await Lines(Sort(original), rows,
+                "Group 1 ({ledger.region}) prints in its own order: RptStudio cannot sort it by a summary in a report with a group in original order."));
+        }
     }
 
     // The totals of a, b and c rise, so the lowest first is the order of the names. The print engine draws the chart of a subreport.

@@ -42,6 +42,12 @@ internal static partial class PrintTopN
         return $"IIf(IsNothing({rank}), 0, {rank}) <= {group.TopN!.Count.ToString(CultureInfo.InvariantCulture)}";
     }
 
+    private static string Past(GroupDefinition group) => $"=IIf({Own(group)}, 0, 1)";
+
+    /// <summary>Whether a group of the converted report has those past N as one.</summary>
+    internal static bool IsGathered(GroupDefinition group, XElement grouping) => Gathers(group) &&
+        grouping.Element(grouping.Name.Namespace + "GroupExpressions")?.Elements().FirstOrDefault()?.Value == Past(group);
+
     /// <summary>The name of a group, or that of the one group past N.</summary>
     internal static string Named(GroupDefinition group, string name) => Gathers(group) ? $"IIf({Own(group)}, {name}, \"{group.TopN!.OthersName.Replace("\"", "\"\"")}\")" : name;
 
@@ -342,7 +348,7 @@ internal static partial class PrintTopN
                     sort.Value = sort.Value == rank ? Last(group, rank) : "=" + Key(group, sort.Value.TrimStart('='));
                 var keys = grouping.Element(ns + "GroupExpressions")!;
                 foreach (var key in keys.Elements(ns + "GroupExpression")) key.Value = "=" + Key(group, key.Value.TrimStart('='));
-                keys.AddFirst(new XElement(ns + "GroupExpression", $"=IIf({Own(group)}, 0, 1)"));
+                keys.AddFirst(new XElement(ns + "GroupExpression", Past(group)));
                 if (charted.Contains(grouping))
                     foreach (var label in grouping.Parent!.Elements(ns + "Label")) label.Value = "=" + Named(group, Text(label.Value.TrimStart('=')));
                 else
@@ -357,7 +363,7 @@ internal static partial class PrintTopN
                     box.Element(ns + "Value")!.Value = "=" + Named(group, $"Format({name}, {(format[0] == '=' ? format[1..] : $"\"{format.Replace("\"", "\"\"")}\"")})");
         }
         if (report.SortFields.Count == 0 && MainTable(document)?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").LastOrDefault()?.Element(ns + "Sorting") is { } inner)
-            inner.Add(groups.Select(g => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", $"=Fields!{RdlConverter.TopNRankField(g.Group.Level)}.Value"))));
+            inner.Add(Enumerable.Reverse(groups).Select(g => new XElement(ns + "SortBy", new XElement(ns + "SortExpression", $"=Fields!{RdlConverter.TopNRankField(g.Group.Level)}.Value"))));
         return document.ToString(SaveOptions.DisableFormatting);
 
         XElement[] Sorts(XElement grouping) => grouping.Parent!.Elements(ns + "Sorting").Elements(ns + "SortBy").Elements(ns + "SortExpression").ToArray();

@@ -232,7 +232,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         PrintAllRecords? counts = null;
-        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, mainRdl, mainRdl);
+        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(mainRdl) ?? mainRdl, mainRdl, "Report");
+        mainRdl = formats?.ReleaseSuppress(mainRdl) ?? mainRdl;
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
         var childTotalStems = new Dictionary<string, PrintRunningTotals>(StringComparer.Ordinal);
@@ -249,7 +250,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 string childRdl = subreportRdls[stem];
                 if (wholeRdls.TryGetValue(stem, out var whole))
                     (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
-                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, subreportRdls[stem], childRdl);
+                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, formats?.HoldSuppress(subreportRdls[stem]) ?? subreportRdls[stem], childRdl, stem);
+                subreportRdls[stem] = formats?.ReleaseSuppress(subreportRdls[stem]) ?? subreportRdls[stem];
                 if (cut == null) childRdl = subreportRdls[stem];
                 else cut = subreportRdls[stem];
                 var supplied = placement.ParameterValueOverrides;
@@ -364,7 +366,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (counts?.HasRegions == true) main = PrintConditionalFormats.ScopeOutsideDataRegions(PrintAllRecords.Finish(main));
             var engineReport = await compilation.ParseAsync(main, tempDir, (printSubreports ?? subreportRdls).Keys);
             pagination.Continuation.Attach(engineReport);
-            if (rows != null) await PrintAllRecords.SetDataAsync(engineReport, rows);
+            if (rows != null) await PrintAllRecords.SetDataAsync(engineReport, rows, "Report");
 
             // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
             // about to fetch its data, with the report switched to that subreport's definition, so
@@ -389,7 +391,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     {
                         if (linkedSelections.TryGetValue(stem, out var selection))
                             table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
-                        PrintAllRecords.SetDataAsync(e.Report, table).GetAwaiter().GetResult();
+                        PrintAllRecords.SetDataAsync(e.Report, table, stem).GetAwaiter().GetResult();
                     }
                 };
             }

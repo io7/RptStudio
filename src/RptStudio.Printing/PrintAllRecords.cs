@@ -35,7 +35,7 @@ internal sealed partial class PrintAllRecords
 
     // The records of one print or one subreport instance: the number of each record's group at each level, or null for a record that
     // the record selection leaves out, and the value of each total for each of those groups.
-    private sealed record Counted(PrintAllRecords Plan, DataTable Records, SelectionProbe.GroupRow?[] Groups, Dictionary<(int Total, int Group), object?> Values)
+    internal sealed record Counted(PrintAllRecords Plan, DataTable Records, SelectionProbe.GroupRow?[] Groups, Dictionary<(int Total, int Group), object?> Values)
     {
         // Every record with the ranks of its groups.
         internal DataTable? Ranked { get; set; }
@@ -81,16 +81,18 @@ internal sealed partial class PrintAllRecords
     /// <summary>Finds what counts more records than those that print, and binds it to the values that <see cref="BindAsync"/> gives. Null when nothing does.</summary>
     /// <param name="rdl">The converted report.</param>
     /// <param name="source">The converted report that the records are prepared with. A fixed subreport prints only a part of it.</param>
-    internal static async Task<(string Rdl, PrintAllRecords? Plan)> PlanAsync(ReportDefinition report, ReportLayout? layout, string rdl, string source)
+    /// <param name="scope">The name of the report in this print.</param>
+    internal static async Task<(string Rdl, PrintAllRecords? Plan)> PlanAsync(ReportDefinition report, ReportLayout? layout, string rdl, string source, string scope)
     {
         int last = report.Groups.Count - 1, ranked = last;
         bool selection = last >= 0 && !string.IsNullOrWhiteSpace(report.GroupSelectionFormula);
         while (ranked >= 0 && report.Groups[ranked].TopN is not { DiscardOthers: true }) ranked--;
         if (!selection && ranked < 0) return (rdl, null);
-        // Whether the print can leave out records of a group at this level. The innermost group is left out as a whole.
-        bool Partial(int level) => level < (selection ? last : ranked);
+        // Whether the print can leave out records of a group at this level. The innermost group is left out as a whole, unless it has
+        // the records of several groups that a top N around it gathers.
+        bool Partial(int level) => level < (selection ? last : ranked) || selection && report.Groups.Take(level).Any(PrintTopN.Gathers);
 
-        var plan = new PrintAllRecords(report, layout, source) { ranks = selection && report.Groups.Take(last).Any(g => g.TopN != null) };
+        var plan = new PrintAllRecords(report, layout, source) { ranks = selection && report.Groups.Where((g, level) => g.TopN != null && Partial(level)).Any() };
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         if (document.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == DataSet)?.Element(ns + "Fields") is not { } fields) return (rdl, null);
@@ -116,9 +118,18 @@ internal sealed partial class PrintAllRecords
         foreach (var (text, calls) in texts)
             foreach (var call in calls.OrderByDescending(c => c.Start))
                 if (columns.TryGetValue((call.Expression, call.Level, false), out var column))
-                    text.Value = text.Value[..call.Start] + $"First(Fields!{column}.Value, \"{(call.Level < 0 ? DataSet : FormattableString.Invariant($"Group{call.Level + 1}"))}\")" + text.Value[call.End..];
+                {
+                    string first = $"First(Fields!{column}.Value, \"{(call.Level < 0 ? DataSet : FormattableString.Invariant($"Group{call.Level + 1}"))}\")";
+                    // No record can bring the total of the report when none prints. The engine calculates it when there was none before either.
+                    if (call.Level < 0)
+                    {
+                        string total = FormattableString.Invariant($"\"{scope}\", {plan.totals.FindIndex(t => t.Column == column)}");
+                        first = $"Choose(IIf(IsNothing({first}), {RdlType}.{nameof(Source)}({total}), 1), {first}, {RdlType}.{nameof(Whole)}({total}), {text.Value[call.Start..call.End]})";
+                    }
+                    text.Value = text.Value[..call.Start] + first + text.Value[call.End..];
+                }
 
-        foreach (var (value, start, end, expression, level) in carried)
+        foreach (var (value, start, end, expression, level) in carried.OrderByDescending(c => c.Start))
             if (columns.TryGetValue((expression, level, true), out var column)) value.Value = $"{value.Value[..start]}Fields!{column}.Value{value.Value[end..]}";
 
         int inner = 0;
@@ -237,11 +248,15 @@ internal sealed partial class PrintAllRecords
             var group = report.Groups[level];
             string name = PrintFieldNames.Own(report, "@" + formula.Name) ?? RdlConverter.SubreportRdlName("", formula.Name);
             if (fields.Elements(ns + "Field").FirstOrDefault(f => name.Equals((string?)f.Attribute("Name"), StringComparison.OrdinalIgnoreCase))?.Element(ns + "Value") is not { } value ||
-                PrintTopN.Calls(value.Value, Running).ToArray() is not [var call] || call.Second < 0 || !value.Value[call.Second..call.End].StartsWith(" Sum,", StringComparison.Ordinal) ||
+                PrintTopN.Calls(value.Value, Running).ToArray() is not { Length: > 0 } calls || calls.Any(call => call.Second < 0 || !value.Value[call.Second..call.End].StartsWith(" Sum,", StringComparison.Ordinal)) ||
                 !PrintGroupOrders.TotalledGroups(new(formula.FormulaText, formula.Syntax == FormulaSyntax.Basic))
                     .Any(field => field.Equals(PrintGroupOrders.Qualified(group), StringComparison.OrdinalIgnoreCase) || field.Equals(PrintGroupOrders.For(group)?.Field, StringComparison.OrdinalIgnoreCase))) continue;
-            int start = call.Start + "RunningValue(".Length, end = call.Second - 1;
-            yield return (value, start, end, FormattableString.Invariant($"Sum({value.Value[start..end]}, \"Group{level + 1}\")"), level);
+            // The formula can read the variable more than once.
+            foreach (var call in calls)
+            {
+                int start = call.Start + "RunningValue(".Length, end = call.Second - 1;
+                yield return (value, start, end, FormattableString.Invariant($"Sum({value.Value[start..end]}, \"Group{level + 1}\")"), level);
+            }
         }
     }
 
@@ -354,14 +369,22 @@ internal sealed partial class PrintAllRecords
         return "";
     }
 
-    /// <summary>The groups that the cross-tabs and charts of one print are in.</summary>
+    /// <summary>The groups that the cross-tabs and charts of one print are in, and the totals of each report whose records all left.</summary>
     internal sealed class Bands : IDisposable
     {
         internal static readonly AsyncLocal<Dictionary<string, int>?> Current = new();
+        internal static readonly AsyncLocal<Dictionary<string, Counted>?> Emptied = new();
         private readonly Dictionary<string, int>? previous = Current.Value;
-        internal Bands() => Current.Value = new(StringComparer.Ordinal);
-        public void Dispose() => Current.Value = previous;
+        private readonly Dictionary<string, Counted>? emptied = Emptied.Value;
+        internal Bands() => (Current.Value, Emptied.Value) = (new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+        public void Dispose() => (Current.Value, Emptied.Value) = (previous, emptied);
     }
+
+    /// <summary>Where a total of the report comes from when no record prints: 2 for the records before the group selection, and 3 for the print engine.</summary>
+    public static int Source(string scope, int total) => Bands.Emptied.Value?.ContainsKey(scope) == true ? 2 : 3;
+
+    /// <summary>A total of the report over the records before the group selection.</summary>
+    public static object? Whole(string scope, int total) => Bands.Emptied.Value?.GetValueOrDefault(scope)?.Values.GetValueOrDefault((total, 0));
 
     /// <summary>The print engine calls this with the record that a cross-tab or a chart stands at. It never hides one.</summary>
     public static bool Enter(string region, object? group)
@@ -380,8 +403,9 @@ internal sealed partial class PrintAllRecords
         if (!rdl.Contains(Everything, StringComparison.Ordinal)) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
-        XElement Fields(string name) => document.Descendants(ns + "DataSet").Single(d => (string?)d.Attribute("Name") == name).Element(ns + "Fields")!;
-        Fields(Everything).ReplaceWith(new XElement(Fields(DataSet)));
+        XElement? Fields(string name) => document.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == name)?.Element(ns + "Fields");
+        if (Fields(Everything) is not { } all) return rdl;
+        all.ReplaceWith(new XElement(Fields(DataSet)!));
         return document.ToString(SaveOptions.DisableFormatting);
     }
 
@@ -392,8 +416,11 @@ internal sealed partial class PrintAllRecords
     internal static DataTable Records(XElement chart, DataTable rows) => ReadsAll(chart) && rows.ExtendedProperties[Key] is Counted counted ? counted.Records : rows;
 
     /// <summary>Gives the report the records that print, and its other dataset every record.</summary>
-    internal static async Task SetDataAsync(Report report, DataTable rows)
+    internal static async Task SetDataAsync(Report report, DataTable rows, string scope)
     {
+        // The next instance of a subreport can have other records.
+        Bands.Emptied.Value?.Remove(scope);
+        if (rows.Rows.Count == 0 && rows.ExtendedProperties[Key] is Counted emptied) Bands.Emptied.Value?.Add(scope, emptied);
         if (rows.ExtendedProperties[Key] is not Counted { Plan: { HasRegions: true } plan } counted)
         {
             await report.DataSets[DataSet].SetData(rows).ConfigureAwait(false);

@@ -127,6 +127,8 @@ internal static class PrintGroupSelection
             if (!g.FieldName.StartsWith('@'))
                 groupColumns[i] = (g.TableName.Length == 0 ? null : PrintData.FindColumn(data, g.TableName + "." + g.FieldName)) ?? PrintData.FindColumn(data, g.FieldName);
             if (named == null) continue;
+            // A formula that the selection reads names it by its column.
+            GroupSelection.Name(groupLevelByField, "", g.FieldName, i);
             rankColumns[i] = data.Columns[named.Rank];
             // Two numbers can print the same name.
             if (named.Value != null) groupColumns[i] = data.Columns[named.Value];
@@ -161,11 +163,6 @@ internal static class PrintGroupSelection
             selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
 
         int targetLevel = selection.TargetLevel;
-        // If any group column up to targetLevel is missing from the table, we cannot partition safely.
-        for (int i = 0; i <= targetLevel; i++)
-            if (groupNumbers == null && groupColumns[i] == null)
-                return data;
-
         // The key of a record's group at each level: its own value after those of the groups above it.
         var rowKeys = new string[data.Rows.Count][];
         for (int r = 0; r < data.Rows.Count; r++)
@@ -179,7 +176,8 @@ internal static class PrintGroupSelection
                     prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
-                    object? cell = data.Rows[r][groupColumns[lvl]!] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
+                    // The rows can leave out a column without values.
+                    object? cell = groupColumns[lvl] is { } column && data.Rows[r][column] is var stored and not DBNull ? stored : GroupSelection.Empty(PrintGroupOrders.Qualified(report.Groups[lvl]), layout?.Inputs?.Nulls);
                     string part = GroupSelection.FormatKeyPart(cell, PrintGroupOrders.For(report.Groups[lvl])?.Condition ?? report.Groups[lvl].Condition);
                     // Another value can have the text of a named group's name.
                     if (rankColumns[lvl] is { } rank) part = data.Rows[r][rank] + "\u001e" + part;
