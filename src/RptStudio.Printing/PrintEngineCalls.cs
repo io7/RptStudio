@@ -17,13 +17,13 @@ namespace RptStudio.Printing;
 // report engine is not known to calculate alike (ReportEngineFormulas.Knows).
 internal static class PrintEngineCalls
 {
-    internal const string Formula = "RptStudioFormula", Input = "RptStudioInput";
+    internal const string Formula = "RptStudioFormula", Input = "RptStudioInput", Later = "RptStudioLater";
     private const string RdlType = "RptStudio.Printing.PrintEngineCalls";
     static PrintEngineCalls() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintEngineCalls));
 
     // A formula with {v.0}, {v.1} and so on in place of what it reads. Kinds has the type of each, and Columns those that are
     // database fields. The text goes along in the call, so that no table of formulas has to outlive the print.
-    internal sealed record Source(string Text, bool Basic, string? Type, int[] Kinds, int[] Columns, bool DefaultValues, bool ConvertColumns, bool ConvertResult, bool IgnoreCase,
+    internal sealed record Source(string Text, bool Basic, int Kind, int[] Kinds, int[] Columns, bool DefaultValues, bool ConvertColumns, bool ConvertResult, bool IgnoreCase,
         Dictionary<string, ReportFormula>? Functions, string? Shown);
 
     // The summaries and the neighbors of the record, which the report engine calculates. The rest have the type of their field.
@@ -33,15 +33,40 @@ internal static class PrintEngineCalls
     private static readonly Dictionary<string, int> Words = new(StringComparer.OrdinalIgnoreCase)
         { ["PageNumber"] = 1, ["TotalPageCount"] = 1, ["RecordNumber"] = 1, ["OnFirstRecord"] = 3, ["OnLastRecord"] = 3 };
 
-    internal static bool Has(string? text) => text?.Contains(Formula + "(", StringComparison.Ordinal) == true;
+    internal static bool Has(string? text) => text != null && (text.Contains(Formula + "(", StringComparison.Ordinal) || text.Contains(Later + "(", StringComparison.Ordinal));
 
     /// <summary>The call as the report engine finds it, or null for another function.</summary>
     internal static string? Call(string name, string[] arguments) => (name.ToLowerInvariant(), arguments.Length) switch
     {
-        ("rptstudioformula", 1) => $"{RdlType}.{nameof(Calculate)}({arguments[0]})",
+        ("rptstudioformula", 2) => Typed($"{RdlType}.{nameof(Calculate)}({arguments[0]})", arguments[1].Trim()),
+        ("rptstudiolater", 3) => Typed($"{RdlType}.{nameof(Missing)}({arguments[0]}, {arguments[1]})", arguments[2].Trim()),
         ("rptstudioinput", 2) => $"{RdlType}.{nameof(Add)}({arguments[0]}, {arguments[1]})",
         _ => null
     };
+
+    // The value can be null, so the method returns an object. The report engine compares an object with nothing and gives no
+    // message. IIf has the type of its first value, and a condition that is no constant stays in the expression.
+    private static string Typed(string call, string kind)
+    {
+        string example = kind switch { "1" => "CDbl(0)", "2" => "CDec(0)", "3" => "False", "7" => "\"\"", _ => "DateSerial(1900, 1, 1)" };
+        return $"IIf({RdlType}.{nameof(Never)}(), {example}, {call})";
+    }
+
+    /// <summary>False, which the report engine cannot know before the print.</summary>
+    public static bool Never() => false;
+
+    /// <summary>
+    /// What the report engine gets for a formula with a variable in a subreport, where it cannot compile the formula itself. The
+    /// print pass writes the value over it. The field is there because a report without records prints none of its formulas.
+    /// </summary>
+    internal static string Wait(string name, ReportFormula formula, FormulaEngine.Check check, string? type) =>
+        $"{Later}(\"{name.Replace("\"", "\"\"")}\", {(FormulaCalls.Fields(formula.Text, formula.Basic).FirstOrDefault(f => f is [not ('@' or '?' or '#'), ..]) is { } field ? $"(If True Then {{{field}}})" : "0")}, {Result(check, type)})";
+
+    public static object? Missing(object? name, object? value) => $"@{name}: print preview has no value for this formula here.";
+
+    // The type of the field, or else what the formula gives: a kind of FormulaEngine.
+    private static int Result(FormulaEngine.Check check, string? type) =>
+        type switch { "Float64" => 1, "Currency" => 2, "Boolean" => 3, "String" => 7, "DateTime" when check.ResultKind == 0 => 6, _ => check.ResultKind };
 
     /// <summary>The formula as a call, in the converter's syntax, or null for one that needs more than its values.</summary>
     internal static string? Write(ReportFormula formula, string? type, ReportLayout layout, bool convertResult = false)
@@ -58,15 +83,18 @@ internal static class PrintEngineCalls
             check.Identifiers.Any(id => FormulaDependencies.IsRecordIdentifier(id) || id is "whilereadingrecords" or "beforereadingrecords" or "currentfieldvalue" or "defaultattribute") ||
             FormulaDependencies.UsesPage(check) || FormulaDependencies.UsesSelectionText(check) || PrintScripts.UsesReportClock(new(text, formula.Basic), layout)) return null;
 
+        int result = Result(check, type);
+        if (result == 0) return null;
         var functions = check.Calls.Any(layout.Functions.ContainsKey) ? layout.Functions.ToDictionary(f => f.Key, f => f.Value) : null;
-        var source = new Source(text, formula.Basic, type, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
-            inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, type == "Boolean" ? formula.Text : null);
+        var source = new Source(text, formula.Basic, result, kinds, [.. Enumerable.Range(0, read.Count).Where(i => read[i].Column)], formula.DefaultValuesForNulls,
+            inputs.Nulls?.ConvertDatabase == true, convertResult, inputs.IgnoreTextCase, functions, result == 3 ? formula.Text : null);
         // The report engine says itself what it does not know, where the formula engine does not know it either.
         if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
             (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal))) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         // The converter ends a formula at a null that is always read. A branch is not, and here the formula engine decides.
-        return $"{Formula}({read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(value.Text[0] == '{' && value.Text[1] != '?' ? $"(If True Then {value.Text})" : value.Text)})")})";
+        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(value.Text[0] == '{' && value.Text[1] != '?' ? $"(If True Then {value.Text})" : value.Text)})");
+        return $"{Formula}({arguments}, {result})";
 
         string Add(string source, int kind, bool column = false)
         {
@@ -204,15 +232,15 @@ internal static class PrintEngineCalls
         }
         var answer = print.Evaluate(source, row);
         // The field shows what is wrong, as it shows a function that the report engine does not know.
-        if (answer.Error != null) return source.Type == "Boolean" ? new Failed($"A condition has no value: {answer.Error.TrimEnd('.')}. The condition is: {source.Shown}") : answer.Error;
+        if (answer.Error != null) return source.Kind == 3 ? new Failed($"A condition has no value: {answer.Error.TrimEnd('.')}. The condition is: {source.Shown}") : answer.Error;
         return answer.Value.ValueKind switch
         {
-            JsonValueKind.Number => source.Type == "Currency" ? answer.Value.GetDecimal() : answer.Value.GetDouble(),
+            JsonValueKind.Number => source.Kind == 2 ? answer.Value.GetDecimal() : answer.Value.GetDouble(),
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             JsonValueKind.String when answer.Iso != null => DateTime.Parse(answer.Iso, CultureInfo.InvariantCulture),
             JsonValueKind.String => answer.Value.GetString(),
-            _ => !source.ConvertResult ? null : source.Type switch { "Currency" => 0m, "Float64" => 0d, "Boolean" => false, "String" => "", _ => null }
+            _ => !source.ConvertResult ? null : source.Kind switch { 1 => 0d, 2 => 0m, 3 => false, 7 => "", _ => null }
         };
 
         // The report engine can have the value of a parameter as text.

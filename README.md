@@ -225,7 +225,7 @@ To hide a repeated field value, right-click the field and choose **Format Object
 
 In the same dialog, **Common → Tool tip text** sets the text a reader sees when they hover over the field in row preview. On **Hyperlink**, choose a link type and set the target. Both properties accept a formula. Website and email links also appear in exported PDFs.
 
-Choose **Null treatment** for a formula field in Formula Workshop or for a property formula in Format Editor or Section Expert. Each formula stores its own choice. With **Exceptions for Nulls**, use `IsNull({customer.credit_limit})` to detect a missing amount. With **Default Values for Nulls**, the same amount reads as zero. When the report converts database nulls globally, every formula receives the converted value.
+Choose **Null treatment** for a formula field in Formula Workshop or for a property formula in Format Editor or Section Expert. Each formula stores its own choice. With **Exceptions for Nulls**, a formula stops at the first null field that it reads and has no value. Test the field first to detect a missing amount: `IsNull({customer.credit_limit}) Or {customer.credit_limit} < 100`. In a record selection, a null in one part of an `Or` loses no record that another part takes. With **Default Values for Nulls**, the same amount reads as zero. When the report converts database nulls globally, every formula receives the converted value.
 
 Currency formulas retain their type when you multiply an amount by a quantity. In either syntax, `ToText(CCur(-37.5) * 2, 2)` displays `($75.00)`. Use `CDbl` when assigning a Currency result to a Number variable.
 

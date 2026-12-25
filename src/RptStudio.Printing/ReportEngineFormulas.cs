@@ -52,6 +52,17 @@ internal static partial class ReportEngineFormulas
         }
     }
 
+    /// <summary>A formula for the formula engine. It does not know every function that <see cref="Write"/> can put in one, nor its own call.</summary>
+    internal static ReportFormula Authored(FormulaField field, ReportLayout? layout)
+    {
+        bool basic = field.Syntax == FormulaSyntax.Basic;
+        var written = new ReportFormula(field.FormulaText, basic) { DefaultValuesForNulls = field.DefaultValuesForNulls };
+        if (layout?.Formulas.GetValueOrDefault(field.Name) is not { } own) return written;
+        own = BasicFormulas.ForConverter(own, layout.Scripts.FirstOrDefault(s => s.Kind == "Formula field" && s.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase))?.ResultType);
+        return PrintEngineCalls.Has(field.FormulaText) || own.Basic == basic && field.FormulaText == (basic ? WriteBasic(own.Text, layout.Inputs) : Write(own.Text, layout.Inputs))
+            ? written with { Text = own.Text, Basic = own.Basic } : written;
+    }
+
     // A Basic formula is a list of statements around expressions that both syntaxes write alike.
     internal static string WriteBasic(string formula, FormulaInputs? inputs)
     {
@@ -157,12 +168,18 @@ internal static partial class ReportEngineFormulas
             known &= !Steps.Contains(word);
             return null;
         });
-        return known && !Literal().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
+        if (!known) return false;
+        string words = FormulaCalls.Words(formula.Text, formula.Basic);
+        // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
+        return !Literal().IsMatch(words) && (formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text));
     }
 
     // The converter reads no $5 and no list after Like.
     [GeneratedRegex(@"\$|\b(?:like|startswith)\s*[\[(]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Literal();
+
+    [GeneratedRegex(@"\b(?:if|select)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OpenChoice();
 
     // Skip quoted literals, comments and field references.
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(%|\b(?:startswith|_to_?|to_|upto_?|upfrom_?)\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

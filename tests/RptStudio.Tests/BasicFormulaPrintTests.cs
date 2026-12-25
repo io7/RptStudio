@@ -111,6 +111,42 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal(expected, await Print(Shown(type, $"If {{sales.amount}} > 20 Then {value}", syntax: "Crystal")));
     }
 
+    // An address of many parts, and a text that grows at its start. Each If that repeats the value so far doubles the expression.
+    [Fact]
+    public async Task ManyStepsThatAddToTheValueStillPrint()
+    {
+        string Steps(string step) => string.Join("\n", Enumerable.Range(1, 16).Select(i => $"If {{sales.amount}} > {i * 10} Then {step.Replace("#", (i % 10).ToString())}"));
+        var after = Shown("String", "formula = {sales.city}\n" + Steps("formula = formula & \"#\""));
+        var before = Shown("String", "formula = {sales.city}\n" + Steps("formula = \"#\" & formula"));
+        var sum = Shown("Number", "formula = Sum({sales.amount})\n" + Steps("formula = formula + # * 2 Else formula = formula + 1"));
+        foreach (var doc in new[] { after, Inside(after) }) Assert.Equal("Oslo Oslo Bergen Bergen1234567890123456 Rome Rome123", await Print(doc));
+        foreach (var doc in new[] { before, Inside(before) }) Assert.Equal("Oslo Oslo Bergen 6543210987654321Bergen Rome 321Rome", await Print(doc));
+        // 250 + 16, 250 + 2 * (45 + 21) and 250 + 2 * 6 + 13.
+        foreach (var doc in new[] { sum, Inside(sum) }) Assert.Equal("Oslo 266.00 Bergen 382.00 Rome 275.00", await Print(doc));
+        // The formula engine calculates one that also reads a total.
+        var total = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
+        foreach (var doc in new[] { total, Inside(total) }) Assert.Equal("Oslo 250 Bergen 6543210987654321250 Rome 321250", await Print(doc));
+        // It has no selection formula beside a total. A warning names the formula.
+        var lost = Shown("String", "formula = CStr(Sum({sales.amount}), 0) & RecordSelection\n" + Steps("formula = \"#\" & formula"));
+        Assert.Equal("Oslo Bergen Rome", await Print(lost, warning: "@F: print preview cannot read this formula in Basic syntax. Its field is empty."));
+    }
+
+    // The type of the script decides, because the text of the other formula does not show it here.
+    [Theory]
+    [InlineData("Number", "{sales.amount} + 1", "0.00", "201.00", "41.00")]
+    [InlineData("Boolean", "{sales.amount} > 100", "False", "True", "False")]
+    [InlineData("String", "{sales.city}", "", "Bergen", "Rome")]
+    public async Task AnotherFormulaInAnIfWithoutAnElseLeavesTheDefault(string type, string other, string oslo, string bergen, string rome)
+    {
+        var doc = Write(Plain.Value, "G", type, "formula = " + other);
+        foreach (string time in new[] { "", "WhilePrintingRecords\n" })
+        {
+            var report = Shown(type, time + "If {sales.amount} > 20 Then formula = {@G}", doc: doc);
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}".Replace("  ", " "), await Print(report));
+            Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome {rome}".Replace("  ", " "), await Print(Inside(report)));
+        }
+    }
+
     [Theory]
     [InlineData("If IsNull({sales.note}) Then\n formula = \"none\"\nElse\n formula = {sales.note}\nEnd If", "x", "none", "it's")]
     [InlineData("WhilePrintingRecords\nIf IsNull({sales.note}) Then formula = \"none\" Else formula = {sales.note}", "x", "none", "it's")]
@@ -126,6 +162,7 @@ public sealed class BasicFormulaPrintTests
     [InlineData("If {sales.city} > \"A\" Then formula = -{sales.amount} Else formula = Sum({sales.amount})", "-10.00", "-200.00")]
     [InlineData("WhilePrintingRecords\nIf IsNull({sales.note}) Then\n formula = 1\nElse\n formula = {sales.amount} + 1\nEnd If", "11.00", "1.00")]
     [InlineData("WhilePrintingRecords\nformula = 1\nIf {sales.city} > \"A\" Then formula = {sales.amount} + 1", "11.00", "201.00")]
+    [InlineData("WhilePrintingRecords\nIf {sales.city} > \"A\" Then formula = IIf({sales.city} > \"B\" And {sales.city} < \"S\", {sales.amount} + 1, 0) Else formula = 0", "11.00", "201.00")]
     public async Task ANullAmountInABranchPrintsNoNumber(string text, string oslo, string bergen) =>
         Assert.Equal($"Oslo {oslo} Bergen {bergen} Rome", await Print(Shown("Number", text), [("Oslo", 10, "x"), ("Bergen", 200, null), ("Rome", null, "y")]));
 
@@ -155,12 +192,15 @@ public sealed class BasicFormulaPrintTests
     [InlineData("formula = {CReport_Models_Customer.CustomerName} = _\n \"Aker\" ' it's the first")]
     [InlineData("Rem the first\nIf {CReport_Models_Customer.CustomerName} = \"Aker\" Then\n formula = True\nElse\n formula = False\nEnd If")]
     [InlineData("formula = False : If {CReport_Models_Customer.CustomerID} < 2 Then formula = True")]
-    public async Task ASelectionInBasicSyntaxFindsItsRecords(string text)
+    [InlineData("Dim limit As Currency\nlimit = 2\nformula = {CReport_Models_Customer.CustomerID} < limit")]
+    // The first record has no name, and nothing reads the name there.
+    [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then\n formula = True\nElse\n formula = {CReport_Models_Customer.CustomerName} > \"Zz\"\nEnd If", null)]
+    public async Task ASelectionInBasicSyntaxFindsItsRecords(string text, string? first = "Aker")
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));
         var stored = doc.Layout.Scripts.Single(s => s is { Name: "Record Selection", Kind: "Formula field" });
         var file = doc.SetScript(new("", stored.Name, "Basic", "Boolean", text) { Kind = stored.Kind, Ordinal = stored.Ordinal });
-        var rows = JsonSerializer.SerializeToElement(new[] { "Aker", "Beech" }.Select((name, i) => new { CustomerID = i + 1, CustomerName = name, CustomerCity = "City" + i }));
+        var rows = JsonSerializer.SerializeToElement(new[] { first, "Beech" }.Select((name, i) => new { CustomerID = i + 1, CustomerName = name, CustomerCity = "City" + i }));
         var edits = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":null,"upper":"Aster & Wheel"}}""");
         string page = PrintedReport.ReadPage((await PrintedReport.RenderAsync(file, rows, edits)).Pdf, 1).Text;
         Assert.Contains("City0", page, StringComparison.Ordinal);
@@ -181,6 +221,20 @@ public sealed class BasicFormulaPrintTests
         var doc = Write(Plain.Value, "Total", "Number", "formula = Sum({sales.amount}) ' all");
         doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", Formula: text, Syntax: "Basic")])));
         Assert.Equal(shown, await Print(doc));
+    }
+
+    // The formula engine evaluates these for each record. The report engine takes a null as below 20 and reads no loop.
+    [Theory]
+    [InlineData("Dim limit As Number\nlimit = 20\nformula = {sales.amount} < limit", "Bergen Rome")]
+    [InlineData("WhilePrintingRecords\nformula = {sales.amount} < 20", "Bergen Rome")]
+    [InlineData("Dim i As Number\nformula = False\nFor i = 1 To 3\n If {sales.amount} = i * 100 Then formula = True\nNext i", "Oslo Rome")]
+    [InlineData("WhilePrintingRecords\nformula = CDate(2026, 1, 1) + {sales.amount} > #3/1/2026#", "Oslo Rome")]
+    public async Task ASectionConditionOfOneRecordKeepsItsRows(string text, string shown)
+    {
+        var doc = Open(Plain.Value.SetObjectFormat(new(new("", Section: Section(Plain.Value, "Details")), [new("SectionSuppress", Formula: text, Syntax: "Basic")])));
+        (string, int?, string?)[] sales = [("Oslo", 10, null), ("Bergen", 200, null), ("Rome", null, null)];
+        Assert.Equal(shown, await Print(doc, sales));
+        Assert.Equal(shown, await Print(Inside(doc), sales));
     }
 
     [Theory]

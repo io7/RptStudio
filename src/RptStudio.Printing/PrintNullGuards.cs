@@ -79,6 +79,37 @@ internal sealed partial class PrintNullGuards
         return NeighborCall().IsMatch(text) ? script.Guarded($"Switch(Not ({reached}), ", ", True, False)") : script.Guarded($"Not ({reached}) And (", ")");
     }
 
+    /// <summary>
+    /// A selection that takes no record because of a null. In Crystal's own evaluation, a null also ends the parts of an Or
+    /// after it. A database that gets the condition has true for "null &gt; 5 Or true". A report does not tell which one it
+    /// was, so each part of And and Or stands alone here, and a null in one loses no record that another part takes.
+    /// </summary>
+    internal string? Selection(string? text)
+    {
+        if (report.ConvertDatabaseNulls || string.IsNullOrWhiteSpace(text) || PrintEngineCalls.Has(text) || !text.Contains('{') || BasicResult().IsMatch(text) || Script.Parse(text) is not { } script ||
+            Operator(Unwrap(script.Root)) is not ("and" or "or" or "not") || Reaches(script, script.Root, []) == null) return Condition(text);
+        string taken = Taken(script.Root, false, []);
+        return taken[0] == '(' ? taken[1..^1] : taken;
+
+        // The part is true, or false where it stands after Not, and reads no null for it.
+        string Taken(ParseTreeNode node, bool negated, HashSet<string> known)
+        {
+            node = Unwrap(node);
+            string? sign = Operator(node);
+            if (sign == "not") return Taken(node.ChildNodes[1], !negated, known);
+            if (sign is "and" or "or")
+            {
+                bool all = sign == "and" != negated;
+                ParseTreeNode left = node.ChildNodes[0], right = node.ChildNodes[2];
+                // After Or, the first part can also have no value. Then it tells nothing about its fields.
+                HashSet<string> after = all || Reaches(script, left, known) == null ? [.. known, .. Facts(left, sign == "and")] : known;
+                return $"({Taken(left, negated, known)} {(all ? "And" : "Or")} {Taken(right, negated, after)})";
+            }
+            string part = negated ? $"Not ({script.Text(node)})" : $"({script.Text(node)})";
+            return Reaches(script, node, known) is { } reached ? $"(Not ({reached}) And {part})" : part;
+        }
+    }
+
     [GeneratedRegex(@"\b(?:Next|Previous)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NeighborCall();
 
@@ -92,8 +123,7 @@ internal sealed partial class PrintNullGuards
         if (formula.Nullable || formula.Field.Syntax == FormulaSyntax.Basic || BasicResult().IsMatch(formula.Text) || Script.Parse(formula.Text) is not { } script) return formula;
         string complete = script.WithDefaults(formula.Field.ResultType);
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
-        string text = KeepsTexts(formula, script) ? AsText : "";
-        if (text.Length > 0) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + text + ")");
+        if (KeepsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
         if (report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls) return formula;
         formula.Script = script;
         formula.Always = Facts(script.Root, null);
@@ -103,13 +133,16 @@ internal sealed partial class PrintNullGuards
         // The converter tests a formula in there only for the columns that it always reads, and they are in there too.
         if (Reaches(script, script.Root, [.. formula.Tested.Where(name => name[0] != '@')]) is not { } reached) return formula;
         formula.Nullable = true;
-        formula.Written = script.Guarded($"Switch(Not ({reached}), ", (!report.ConvertOtherNulls ? ", False, Null" : formula.Field.ResultType switch
+        string before = $"Switch(Not ({reached}), ", after = !report.ConvertOtherNulls ? ", False, Null" : formula.Field.ResultType switch
         {
             "String" => ", True, \"\"",
             "Boolean" => ", True, False",
             "DateTime" or "Date" or "Time" => ", False, Null",
             _ => ", True, 0"
-        }) + text + ")");
+        };
+        formula.Written = script.Guarded(before, after + ")");
+        // The test can bring a minus or a text column from another formula.
+        if (KeepsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
         return formula;
     }
 
@@ -121,10 +154,31 @@ internal sealed partial class PrintNullGuards
     /// <summary>What the converter wrote, without the texts that kept it from reading text as numbers.</summary>
     internal static string Restore(string written) => written.Contains('\uFDD3') ? written.Replace(AsText, "", StringComparison.Ordinal) : written;
 
-    private bool KeepsTexts(Formula formula, Script script)
+    /// <summary>Whether a formula has an If without an Else in a larger expression. Its value there is the default of the type,
+    /// and the report engine has none. The value of the formula itself gets its default from the converter or from <see cref="Read"/>.</summary>
+    internal static bool LeavesOpen(string text)
     {
-        if (texts.Count == 0 || !Names(script.Root).Any(IsText) || Calculates(script.Root)) return false;
-        string written = FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = formula.Text });
+        return Script.Parse(text) is { } script && Open(script.Root, true);
+
+        static bool Open(ParseTreeNode node, bool value)
+        {
+            node = Unwrap(node);
+            var children = node.ChildNodes;
+            return node.Term.Name switch
+            {
+                CrystalFormulaGrammar.StmtListRule => children.Any(child => Open(child, value)),
+                CrystalFormulaGrammar.IfExprRule => !value && children.Count == 2 || Open(children[0], false) || children.Skip(1).Any(child => Open(child, value)),
+                CrystalFormulaGrammar.SelectExprRule => !value && children.Count == 2 && children[1].ChildNodes.All(c => c.ChildNodes.Count > 1) || Open(children[0], false) ||
+                    children[1].ChildNodes.Any(c => c.ChildNodes.SkipLast(1).Any(test => Open(test, false)) || Open(c.ChildNodes[^1], value)) || children.Count > 2 && Open(children[2], value),
+                _ => children.Any(child => Open(child, false))
+            };
+        }
+    }
+
+    private bool KeepsTexts(string text)
+    {
+        if (texts.Count == 0 || Script.Parse(text) is not { } script || !Names(script.Root).Any(IsText) || Calculates(script.Root)) return false;
+        string written = FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = text });
         return written.IndexOfAny(['"', '&']) < 0 && written.IndexOfAny(['-', '*', '/']) >= 0;
 
         bool IsText(string name) => name[0] is not ('@' or '?' or '#' or '%') && Column(name, texts);

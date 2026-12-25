@@ -249,7 +249,7 @@ internal sealed class PrintFieldNames
             if (field is DatabaseField column) Set(column.ColumnName, name, v => SetColumn(column, v));
             else Set(field.Name, name, v => SetName(field, v));
 
-        Test(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v);
+        Text(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v, guarded: nulls.Selection(report.RecordSelectionFormula));
         Text(report.GroupSelectionFormula, v => report.GroupSelectionFormula = v);
         foreach (var group in report.Groups) Text(group.SortOrderFormula, v => SetOrder(group, v));
         foreach (var sort in report.SortFields) Sort(sort.TableName, sort.FieldName, v => sort.FieldName = v);

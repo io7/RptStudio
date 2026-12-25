@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RptStudio.Core;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
@@ -121,6 +122,62 @@ public sealed class FormulaEngineCallTests
     [InlineData("WhilePrintingRecords\nGlobal x As Number\nx = x + {Crew.Units}\nFormula = x", "1.00 | 3.00 | 7.00")]
     [InlineData("WhilePrintingRecords\nGlobal a(2) As Number\na(1) = a(1) + {Crew.Units}\nFormula = a(1) + a(2)", "1.00 | 3.00 | 7.00")]
     public async Task ABasicVariableDoesTheSame(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "Number", formula, "Basic")));
+
+    // The report engine compares what the call gives. Its value has a type there, also where it is null. Units is null in the third record.
+    [Theory]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If {@Asked} > 1.5 Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If {@Asked} = 1 Then 1 Else 2", "1.00 | 2.00 | ")]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If {@Asked} In 1.5 To 2.5 Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "If IsNull({@Asked}) Then 5 Else {@Asked} * 2", "2.00 | 4.00 | 5.00")]
+    [InlineData("Currency", "CCur(Sqr({Crew.Units} * {Crew.Units}))", "If {@Asked} > 1.5 Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "If {@Asked} Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "If {@Asked} = True Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "If Not {@Asked} Then 1 Else 2", "1.00 | 2.00 | ")]
+    [InlineData("Date", "DateSerial(2026, {Crew.Units}, 1)", "If {@Asked} > Date(2026, 1, 15) Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("Date", "DateSerial(2026, {Crew.Units}, 1)", "If {@Asked} = Date(2026, 2, 1) Then 1 Else 2", "2.00 | 1.00 | ")]
+    [InlineData("String", "Join(Split(\"a,b\", \",\"), ToText({Crew.Units}, 0))", "If {@Asked} = \"a2b\" Then 1 Else 2", "2.00 | 1.00 | ")]
+    public async Task AFormulaComparesTheValueOfACall(string type, string asked, string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        rows[2]["Crew.Units"] = null;
+        var doc = Formula(Open(New.SetScript(new("", "Asked", "Crystal", type, $"If Count({{Crew.Key}}) = 3 Then ({asked})"))), "Number", formula);
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+    }
+
+    // A section reads the value of a call in its condition.
+    [Theory]
+    [InlineData("Number", "Sqr({Crew.Units} * {Crew.Units})", "{@Asked} > 1.5", "K0")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "{@Asked}", "K0")]
+    [InlineData("Boolean", "({Crew.Units} > 1) Xor False", "Not {@Asked}", "K1 K2")]
+    public async Task ASuppressionReadsTheValueOfACall(string type, string asked, string condition, string expected)
+    {
+        var doc = Open(New.SetScript(new("", "Asked", "Crystal", type, $"If Count({{Crew.Key}}) = 3 Then ({asked})")));
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected.Split(' '), text.Split('\n'));
+    }
+
+    // The report engine cannot compile these in a subreport, and it compiles every formula there. The print pass has their values.
+    [Theory]
+    [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + Sqr({Crew.Units} * {Crew.Units}); w", "1.00 | 3.00 | 7.00")]
+    [InlineData("Boolean", "WhilePrintingRecords; BooleanVar w; w := ({Crew.Units} > 1) Xor ({Crew.Units} > 2); w", "False | True | False")]
+    [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := Maximum([{Crew.Units}, 2]); w", "2.00 | 2.00 | 4.00")]
+    public async Task AVariableInASubreportNeedsNoFunctionOfTheReportEngine(string type, string formula, string expected)
+    {
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Id", TableColumnType.Number)]));
+        async Task<(string Text, IReadOnlyList<string> Warnings)> Inside(object[] rows)
+        {
+            var file = main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 600)) { ReportName = "Lines.rpt", Report = Formula(New, type, formula).SaveDesign(new()) });
+            return await PrintAsync(file, JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object?> { ["Main.Id"] = 7 } }, subreports = new Dictionary<string, object?> { ["Lines"] = rows } }));
+        }
+        var (text, warnings) = await Inside([.. Rows().Take(3)]);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, string.Join(" | ", text.Split('\n').Select(line => line[..line.LastIndexOf('K')].Trim())));
+        Assert.DoesNotContain("print preview", (await Inside([])).Text);
+    }
 
     [Fact]
     public async Task AVariableOfTwoFormulasIsSharedBetweenThem()

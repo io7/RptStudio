@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -338,6 +339,17 @@ public sealed class LostSelectionTests
         Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
     }
 
+    // A column can have the word in its name. The selection is then no other one than before.
+    [Fact]
+    public async Task ANameIsNoCallOfHasValue()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("sales", [new("HasValueFlag", TableColumnType.Number), new("amount", TableColumnType.Number)]));
+        doc = Script(Select(Place(doc, "Details", "Amount", "sales.amount", null, 0), "{sales.HasValueFlag} > 0 Or {sales.amount} = 1"), "Count", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n");
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
+        var rows = new[] { new Dictionary<string, object?> { ["sales.HasValueFlag"] = null, ["sales.amount"] = 1 }, new Dictionary<string, object?> { ["sales.HasValueFlag"] = 1, ["sales.amount"] = 2 } };
+        Assert.Equal("1 1 2 2", Regex.Replace((await Print(doc, new { rows })).Text, @"\.00\b", ""));
+    }
+
     // The print of a subreport leaves out what HasValue turns off, also when the main report has a parameter with that name.
     [Theory]
     [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} > 20")]
@@ -493,6 +505,18 @@ public sealed class LostSelectionTests
         Assert.Empty(warnings);
         Assert.Equal(expected, inside);
         Assert.Equal(expected, (await Print(Select(Plain.Value, selection), new { rows = Sales, parameters = Answers })).Text);
+    }
+
+    // The report engine has a call in place of @Root, for the answer of the placement. A group selection reads the formula itself.
+    [Fact]
+    public async Task AGroupSelectionReadsAFormulaThatIsCalled()
+    {
+        var doc = Open(Script(Plain.Value, "Root", "Number", "If IsBig({?Limit}) Then Sqr({sales.amount} * {sales.amount}) Else 0").InsertGroup(new("", "sales.amount", "Ascending")));
+        string group = doc.Layout.Scripts.Single(s => s.Kind == "Group selection").Name;
+        doc = Open(doc.SetScript(new("", group, "Crystal", "Boolean", "{@Root} > 20") { Kind = "Group selection", Ordinal = doc.Layout.Scripts.Single(s => s.Kind == "Group selection").Ordinal }));
+        var (text, warnings) = await Print(Inside(doc), new { rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } });
+        Assert.Empty(warnings);
+        Assert.Equal(["30", "200"], text.Split(' ').Distinct());
     }
 
     // The formula engine has no value for a repeated group header.

@@ -93,8 +93,16 @@ public sealed class NullInFormulaTests
     [InlineData("-{Crew.Units} > -5", "K2")]
     [InlineData("If {Crew.Key} = \"K0\" Then {Crew.Low} = 4 Else {Crew.Units} < 5", "K0 K2")]
     [InlineData("IsNull({Crew.Units}) Or {Crew.Units} > 5", "K0 K1")]
-    [InlineData("{Crew.Units} > 5 Or IsNull({Crew.Units})", "K0")]
-    [InlineData("{Crew.Low} = 4 Or {Crew.Units} < 5", "K0 K1")]
+    // Crystal's own evaluation ends at the null. A database takes these records, and the report does not tell which one it was.
+    [InlineData("{Crew.Units} > 5 Or IsNull({Crew.Units})", "K0 K1")]
+    [InlineData("{Crew.Units} < 5 Or {Crew.Key} = \"K1\"", "K1 K2")]
+    [InlineData("({Crew.Units} > 5 Or {Crew.Key} = \"K1\") And {Crew.Low} = 4", "K0 K1")]
+    [InlineData("Not ({Crew.Units} > 5 And {Crew.Low} = 3)", "K0 K1 K2")]
+    [InlineData("Not ({Crew.Units} > 5 Or {Crew.Key} = \"K0\")", "K2")]
+    [InlineData("{Crew.Low} = 4 Or {Crew.Units} < 5", "K0 K1 K2")]
+    // The formula engine applies this one.
+    [InlineData("{Crew.Units} > Day(DateSerial(2026, 1, 5)) Or IsNull({Crew.Units})", "K0 K1")]
+    [InlineData("Not ({Crew.Units} > Day(DateSerial(2026, 1, 5)))", "K2")]
     public async Task ASelectionTakesNoRecordWhoseNullItReads(string condition, string expected)
     {
         var selected = Select(New, condition);
@@ -132,6 +140,55 @@ public sealed class NullInFormulaTests
     [InlineData("Number", "If IsNumeric({Crew.Key}) Then ToNumber({Crew.Key}) Else -1", "-1.00 | -1.00 | -1.00")]
     [InlineData("String", "If {Crew.Low} * 2 > 5 Then {Crew.Key} Else {Crew.Name}", "K0 | K1 | ")]
     public async Task ATextBesideACalculationStaysAText(string type, string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, type, formula)));
+
+    // The test for the null comes from the inner formula, and brings its minus along. The text in the outer one stays a text.
+    [Fact]
+    public async Task ATestFromAnotherFormulaLeavesTheTextsAlone()
+    {
+        var doc = Open(New.SetScript(new("", "Inner", "Crystal", "Number", "If {Crew.Units} In -3 To 2 Then 7 Else {Crew.Units}")));
+        Assert.Equal("10.00 | 1.00 | 7.00", await Values(Formula(doc, "Number", "If IsNull({Crew.Units}) Then 1 Else If IsNull({Crew.Name}) Then 2 Else {@Inner}")));
+        Assert.Equal("5.00 | 2.00 | 5.00", await Values(Formula(doc, "Number", "If IsNull({Crew.Name}) Then 2 Else If {@Inner} > 0 Then 5 Else 6")));
+    }
+
+    // An If without an Else inside an expression has the default of its type too.
+    [Theory]
+    [InlineData("1 + (If {Crew.Low} = 4 Then 2)", "3.00 | 3.00 | ")]
+    [InlineData("1 + (If {Crew.Key} = \"K0\" Then 2)", "3.00 | 1.00 | 1.00")]
+    [InlineData("Abs(If {Crew.Key} = \"K0\" Then 2)", "2.00 | 0.00 | 0.00")]
+    [InlineData("If Count({Crew.Key}) = 3 Then 1 + (If {Crew.Key} = \"K0\" Then 2)", "3.00 | 1.00 | 1.00")]
+    public async Task AnIfWithoutAnElseInAnExpressionHasItToo(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "Number", formula)));
+
+    // Default values for nulls hold beside a total and WhilePrintingRecords, as in a plain formula.
+    [Theory]
+    [InlineData("{0}")]
+    [InlineData("WhilePrintingRecords; {0}")]
+    [InlineData("If Count({{Crew.Key}}) = 3 Then ({0})")]
+    public async Task DefaultValuesForNullsHoldInEveryKindOfFormula(string place)
+    {
+        async Task<string> Print(string formula)
+        {
+            var doc = Formula(New, "Number", string.Format(place, formula));
+            var script = doc.Layout.Scripts.Single(s => s.Name == "Answer");
+            return await Values(Open(doc.SetScript(new("", "Answer", "Crystal", "Number", script.Text) { Ordinal = script.Ordinal, DefaultValuesForNulls = true })));
+        }
+        Assert.Equal("11.00 | 1.00 | -2.00", await Print("{Crew.Units} + 1"));
+        Assert.Equal("40.00 | 0.00 | 0.00", await Print("{Crew.Units} * {Crew.Low}"));
+    }
+
+    // The formula reads one of the read pass and stays outside it.
+    [Theory]
+    [InlineData("1 + (If {@Read} > 5 Then 2)", "3.00 |  | 1.00")]
+    [InlineData("Maximum([{@Read}, 2])", "10.00 |  | 2.00")]
+    [InlineData("If ({@Read} > 5) Xor ({Crew.Low} = 4) Then 1 Else 2", "2.00 |  | ")]
+    public async Task ACallerOfAFormulaOfTheReadPassIsCalculatedAlike(string formula, string expected) =>
+        Assert.Equal(expected, await Values(Formula(Open(New.SetScript(new("", "Read", "Crystal", "Number", "WhileReadingRecords; {Crew.Units}"))), "Number", formula)));
+
+    // The read pass takes the records of the selection.
+    [Theory]
+    [InlineData("({Crew.Units} > 5) Xor ({Crew.Units} < 0)", "10.00 | -3.00")]
+    [InlineData("Sgn({Crew.Units}) = 1", "10.00")]
+    public async Task TheReadPassAppliesASelectionThatOnlyTheFormulaEngineKnows(string selection, string expected) =>
+        Assert.Equal(expected, await Values(Select(Formula(New, "Number", "WhileReadingRecords; {Crew.Units}"), selection)));
 
     [Theory]
     [InlineData("Number", "If {Crew.Units} > 5 Then (If {Crew.Units} > 50 Then 3 Else 2)", "2.00 |  | 0.00")]

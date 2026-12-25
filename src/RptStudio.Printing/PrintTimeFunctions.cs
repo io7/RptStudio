@@ -61,7 +61,9 @@ internal static partial class PrintTimeFunctions
             int before = start - 1;
             while (before >= 0 && char.IsWhiteSpace(text[before])) before--;
             bool member = before >= 0 && text[before] is '.' or '!';
-            if (!member && Call(text, i) is { } call &&
+            // Look into the arguments of these alone. The scan reads those of another call next, and twice at each level would
+            // double the work with each nested IIf.
+            if (!member && Replaced.Contains(name) && Call(text, i) is { } call &&
                 Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()) is { } replacement)
             {
                 output.Append(replacement);
@@ -72,6 +74,9 @@ internal static partial class PrintTimeFunctions
         }
         return output.ToString();
     }
+
+    private static readonly HashSet<string> Replaced = new(StringComparer.OrdinalIgnoreCase)
+        { "Time", "CTime", "TimeSerial", "StrCmp", "Sgn", PrintText.Key, PrintText.Start, PrintText.Range, PrintEngineCalls.Formula, PrintEngineCalls.Input, PrintEngineCalls.Later };
 
     private static string? Replacement(string name, string[] arguments) => (name.ToLowerInvariant(), arguments.Length) switch
     {
