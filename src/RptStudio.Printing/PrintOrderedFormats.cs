@@ -32,8 +32,9 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Title">The object or section, the property and the formula, for a message.</param>
     /// <param name="Problem">What is wrong with an answer, or null.</param>
     /// <param name="Native">The report engine decides this rule on a row that this pass has cleared.</param>
-    /// <param name="Step">Which record the rule's readers take: this one (0), the one before them (-1) or the one after them (1).</param>
-    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, int Step, Closure Reads);
+    /// <param name="Step">Which record the rule's readers take: their own (0), the one before them (-1) or the one after them (1).</param>
+    /// <param name="Reader">The record of the section that reads the answer.</param>
+    private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, int Step, Place Reader, Closure Reads);
 
     private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
@@ -55,6 +56,9 @@ internal sealed partial class PrintOrderedFormats
     private HashSet<string>? reads;
 
     internal bool Active => targets.Count > 0;
+
+    /// <summary>An answer of the record itself to a parameter counts before the one for the whole report. A subreport has its answers from the main report.</summary>
+    internal bool OwnAnswers { get; init; }
 
     internal PrintOrderedFormats(ReportLayout layout, ReportLayout? asked = null)
     {
@@ -128,9 +132,9 @@ internal sealed partial class PrintOrderedFormats
     [GeneratedRegex(@"^\s*WhilePrintingRecords\s*;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WhilePrinting();
 
-    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native = false, int step = 0)
+    internal void Add(FormulaEngine.Rule rule, int level, Place place, string title, Func<FormulaEngine.Answer, string?> problem, bool native = false, int step = 0, Place? reader = null)
     {
-        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, step, Close(rule.Formula, rule.Current)));
+        targets.Add(new(rule with { Formula = Written(rule.Formula), Current = Current(rule.Current) }, level, place, title, problem, native, step, reader ?? place, Close(rule.Formula, rule.Current)));
     }
 
     // The columns of the rules and of the formulas that they name, by their last name.
@@ -221,8 +225,9 @@ internal sealed partial class PrintOrderedFormats
                     {
                         var answer = answers[target.Rule.Id];
                         string? problem = answer.Error != null ? Missing(target.Reads, pos) ?? answer.Error : target.Problem(answer);
+                        int reader = pos - target.Step;
                         // No record reads the last one with Previous, or the first one with Next.
-                        if (problem != null && pos - target.Step >= 0 && pos - target.Step < order.Length) Warn(target, problem);
+                        if (problem != null && reader >= 0 && reader < order.Length && target.Reader switch { Place.First => reader == 0, Place.Last => reader == order.Length - 1, _ => true }) Warn(target, problem);
                     }
                     if (place.Key == Place.Record) Write(result.Rows[places?[order[pos]] ?? order[pos]], answers);
                     // The report engine takes the first row of the data for these, which can be another record.
@@ -323,15 +328,14 @@ internal sealed partial class PrintOrderedFormats
         Dictionary<string, object?> ReadRow(DataRow row)
         {
             var fields = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var column in columns)
+            foreach (var column in columns.Where(c => c.ColumnName[0] != '?' || OwnAnswers && !row.IsNull(c)))
             {
                 var value = row[column];
                 // Only a picture's presence can be used by a format formula.
                 fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
             }
             var raw = JsonSerializer.SerializeToElement(fields);
-            // An answer of the record itself counts before the one for the whole report.
-            return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject().Where(p => !p.Name.StartsWith('?') || p.Value.ValueKind != JsonValueKind.Null))
+            return answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);
         }
     }

@@ -368,7 +368,7 @@ internal sealed partial class PrintVariables
                     blocked.Add(other);
                     if (JoinsAlone(other)) warnings.Add("Print variables: " + LeftOut(other, $"It needs {Name(blocked[i])}."));
                     // A stored setting of an object is no formula of the report.
-                    else if (other.Condition is not { Title: "" }) alone.Add(Name(other));
+                    else if (other.Condition == null || other.EmbeddedValue) alone.Add(Name(other));
                 }
             if (alone.Count > 0) warnings.Add($"Print variables: These formulas can print another value, because they need one of the formulas above: {string.Join(", ", alone.Distinct())}.");
             participants.ExceptWith(blocked);

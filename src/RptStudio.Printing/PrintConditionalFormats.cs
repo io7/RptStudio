@@ -129,6 +129,8 @@ internal static class PrintConditionalFormats
             internal bool RecordErrorSuppressed { get; set; }
             internal bool Suppressed { get; set; }
             internal string? SuppressedExpression { get; set; }
+            // The report engine's own condition, in the place of the column.
+            internal string? SuppressWhen { get; init; }
             internal bool StaticDropShadow { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
@@ -468,7 +470,7 @@ internal static class PrintConditionalFormats
                         if (key == "Suppress")
                         {
                             if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
-                                SuppressTextbox(item, expr[1..]);
+                                SuppressTextbox(item, target.SuppressWhen ?? expr[1..]);
                         }
                         else if (key is "CanGrow" or "KeepTogether" && style.Parent is { Name.LocalName: "Textbox" } flow)
                         {
@@ -720,7 +722,7 @@ internal static class PrintConditionalFormats
         var displayFields = new Dictionary<ReportObject, PrintDisplayTarget>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var vertical = new Dictionary<ReportObject, string?>();
-        var ordered = new PrintOrderedFormats(layout, reading?.Source);
+        var ordered = new PrintOrderedFormats(layout, reading?.Source) { OwnAnswers = mainReport };
         // The rules that the ordered pass decides.
         var orderedRules = new HashSet<string>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -988,7 +990,9 @@ internal static class PrintConditionalFormats
 
                 string? Part(string name, int step, bool nulls)
                 {
-                    var (level, place) = At(site, step != 0);
+                    // A neighbor has its value on every record, also when only a footer reads it.
+                    var (level, _) = At(site, step != 0);
+                    var place = At(site).Place;
                     if (parts.TryGetValue((name.ToUpperInvariant(), level, place, nulls, step), out var known)) return known;
                     if (!name.StartsWith('@') || PrintedTotals.Is(layout, name) || !layout.Formulas.TryGetValue(name[1..], out var called)) return null;
                     var needs = ordered.Of(called, null);
@@ -1167,7 +1171,7 @@ internal static class PrintConditionalFormats
         {
             var (level, place) = At(site, step != 0);
             plan.Ordered[report] = ordered;
-            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), step);
+            ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), step, At(site).Place);
         }
 
         // The answer of a suppression, with the report engine's own one where there is none.
@@ -1424,7 +1428,7 @@ internal static class PrintConditionalFormats
                         fields[name] = cell;
                     }
                     foreach (var (paramName, paramValue) in parameters)
-                        if (paramValue != null && fields.GetValueOrDefault("?" + paramName) == null) fields["?" + paramName] = paramValue;
+                        if (paramValue != null && (!mainReport || fields.GetValueOrDefault("?" + paramName) == null)) fields["?" + paramName] = paramValue;
                     var raw = JsonSerializer.SerializeToElement(fields);
                     return layout.Inputs?.Bind(raw) ?? raw;
                 }).ToArray();
@@ -1532,7 +1536,7 @@ internal static class PrintConditionalFormats
             if (staticDropShadow) obj.Format = obj.Format with { DropShadow = false };
             string token = plan.NextToken();
             plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
-                { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
+                { SuppressWhen = group.Select(c => c.Key).FirstOrDefault(lost.Contains) is { } left ? Converted(native[left])!.TrimStart('=') : null, GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
             obj.Format = obj.Format with { ForeColor = token };
         }
         MarkStaticDetailsShadows();

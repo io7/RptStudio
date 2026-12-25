@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
@@ -521,6 +523,20 @@ public sealed class FormatFormulaTests
         Assert.Contains("6.00", PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 
+    // The counter stands in a text here, and the text cannot count without the formula that leaves.
+    [Fact]
+    public async Task AFormulaInATextThatLeavesIsNamed()
+    {
+        var doc = Open(Grouped.Value.SetScript(new("", "Count", "Crystal", "Number", "WhilePrintingRecords; NumberVar c; c := c + 1; c")));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Text", "Row", new(1500, 0, 1900, 240), "Row")));
+        var font = new ReportFont("Arial", 8, false, false, false, false);
+        doc = Open(TextContentTests.Set(doc, "Row", new TextContentParagraph([new("Row ", font) { Color = "#000000" }, new("", font) { FieldKind = "Formula", Field = "@Count", Color = "#000000" }])));
+        doc = Place(doc, "Details", "Mark", "ledger.region", null, 4000);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Mark").FormatIndex!.Value;
+        var print = await Print(Format(Open(doc.SetObjectFormat(new(new("", at), [new("CanGrow", "true")]))), "Mark", "FontColor", "WhilePrintingRecords; NumberVar c; c := c + 1; If c > 2 Then crRed Else crBlack"));
+        Assert.Collection(print.Warnings, w => Assert.StartsWith("Print variables: Mark.FontColor (", w), w => Assert.EndsWith("they need one of the formulas above: @Count.", w));
+    }
+
     // The declaration gives the array its size, so the formula that reads the array cannot stay without it.
     [Fact]
     public async Task AFormulaThatReadsAnArrayLeavesWithItsSize()
@@ -587,20 +603,31 @@ public sealed class FormatFormulaTests
 
     // The report engine reads the name of a group as the field, also when the report has no such group.
     [Theory]
-    [InlineData("", "3 4 5 6")]
-    [InlineData(" Or Average({ledger.amount}) > 100", "3 4 5 6")]
-    public async Task ASuppressionWithTheNameOfAnotherGroupIsLeftToTheReportEngine(string more, string pages)
+    [InlineData("", "3 4 5 6", false)]
+    [InlineData(" Or Average({ledger.amount}) > 100", "3 4 5 6", false)]
+    [InlineData(" Or Average({ledger.amount}) > 100", "3 4 5 6", true)]
+    public async Task ASuppressionWithTheNameOfAnotherGroupIsLeftToTheReportEngine(string more, string pages, bool onObject)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text), new("amount", TableColumnType.Number)]));
         // The other formula has its answer on every record.
         doc = Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "FontColor", "If {ledger.amount} > Average({ledger.amount}) Then crRed Else crBlack");
-        doc = FormatSection(doc, "Details", "SectionSuppress", "GroupName({ledger.region}) = \"South\"" + more);
+        string rule = "GroupName({ledger.region}) = \"South\"" + more;
+        doc = onObject ? Format(doc, "Id", "Suppress", rule) : FormatSection(doc, "Details", "SectionSuppress", rule);
         foreach (bool nulls in new[] { false, true })
         {
             var print = await Print(nulls ? Open(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()))) : doc);
             Assert.Equal(pages, string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
             Assert.Empty(print.Warnings);
         }
+    }
+
+    // Without a total the print pass has this one, and says that it cannot follow it.
+    [Fact]
+    public async Task ASuppressionOfAnObjectWithTheNameOfAnotherGroupIsNamed()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("region", TableColumnType.Text)]));
+        var print = await Print(Format(Place(doc, "Details", "Id", "ledger.id", null, 1500), "Id", "Suppress", "GroupName({ledger.region}) = \"South\""));
+        Assert.StartsWith("Print variables: Id.Suppress (GroupName({ledger.region}) = \"South\"): ", Assert.Single(print.Warnings));
     }
 
     // A condition that reads the printed order itself and names a formula too.
@@ -684,18 +711,21 @@ public sealed class FormatFormulaTests
         doc = Open(Parameter(doc, new() { Name = "On", Type = "Boolean" }).SetScript(new("", "Price", "Crystal", "Currency", "If {?On} Then CCur({ledger.amount}) Else CCur(0)")));
         var rows = Ledger.Select((row, i) => i == 0 ? new Dictionary<string, object>(row) { ["?On"] = true } : row).ToArray();
         var print = await PrintedReport.RenderAsync(Marked(doc, "Details", condition).SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, parameters = new { On = false } }));
-        Same(marked, print.Pdf);
+        // Without a total the print pass writes the number format, with the answer of the report.
+        if (condition.Contains('(') || condition.Contains("Page", StringComparison.Ordinal)) Same(marked, print.Pdf);
+        else Assert.Equal(marked, Marks(print.Pdf)["FontColor"]);
         Assert.Empty(print.Warnings);
     }
 
     // The record that divides by zero has no record after it, or before it.
     [Theory]
-    [InlineData("Previous", "2", 5, 2, 0)]
-    [InlineData("Next", "1", 0, 5, 2)]
-    public async Task ANeighborThatNoRecordReadsGivesNoWarning(string function, string marked, params int[] amounts)
+    [InlineData("Details", "Previous", "2", 5, 2, 0)]
+    [InlineData("Details", "Next", "1", 0, 5, 2)]
+    [InlineData("Report footer", "Previous", "3", 0, 5, 2)]
+    public async Task ANeighborThatNoRecordReadsGivesNoWarning(string section, string function, string marked, params int[] amounts)
     {
         var doc = Open(ReportDocument.CreateFromTable("ledger", [new("id", TableColumnType.Number), new("amount", TableColumnType.Number)]));
-        doc = Marked(Open(doc.SetScript(new("", "Unit", "Crystal", "Number", "10 / {ledger.amount}"))), "Details", $"PageNumber > 0 And {function}({{@Unit}}) = 2");
+        doc = Marked(Open(doc.SetScript(new("", "Unit", "Crystal", "Number", "10 / {ledger.amount}"))), section, $"PageNumber > 0 And {function}({{@Unit}}) = 2");
         var rows = amounts.Select((amount, i) => new Dictionary<string, object> { ["ledger.id"] = i + 1, ["ledger.amount"] = amount }).ToArray();
         var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
         Same(marked, print.Pdf);
@@ -811,6 +841,19 @@ public sealed class FormatFormulaTests
         doc = Open(doc.InsertControl(new("", Section(doc, "Report header"), "Text", "Heading", new(0, 0, 1900, 240)) { Text = "Heading" }));
         doc = Select(Format(doc, "Heading", "Suppress", condition), "{ledger.id} > 100");
         Assert.DoesNotContain("Heading", PrintedReport.ReadPage((await Print(doc)).Pdf, 1).Text);
+    }
+
+    // A report can give a running total the name of a formula. The editor makes no such report.
+    [Theory]
+    [InlineData("{@Balance} = 0 And CurrentDate > Date(2000, 1, 1)")]
+    [InlineData("Count({t.id}) = 0 Or Year({#Last}) < 2020")]
+    public void TheReportEngineKnowsAConditionWithARunningTotal(string condition)
+    {
+        var report = new ReportDefinition();
+        report.Fields.AddRange([new DatabaseField { Name = "t.id", TableName = "t", ColumnName = "id", DataType = "Float64" }, new DatabaseField { Name = "t.day", TableName = "t", ColumnName = "day", DataType = "DateTime" },
+            new RunningTotalField { Name = "Balance", DataType = "Float64", SummarizedFieldName = "t.id" }, new RunningTotalField { Name = "Last", DataType = "DateTime", SummarizedFieldName = "t.day", Function = AggregateFunction.Maximum },
+            new FormulaField { Name = "Moves", FormulaText = "Truncate({#Balance})" }, new FormulaField { Name = "Balance", FormulaText = "{@Moves} + {t.id}" }]);
+        Assert.True(ConvertedSelection.Knows(report, condition));
     }
 
     // The name of a group on a formula, beside the same formula of the record before.

@@ -92,12 +92,9 @@ internal static partial class ConvertedSelection
     private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool suppression = false)
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
-        var totals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var expressions = new List<string> { Expression(report, selection) };
         var pending = new Queue<(string Text, bool Basic)>([(selection, false)]);
         while (pending.TryDequeue(out var next))
-        {
-            totals.UnionWith(FormulaCalls.Fields(next.Text, next.Basic).Where(f => f.StartsWith('#')).Select(f => f[1..]));
             // The parser keeps an SQL expression as a formula named "%Code".
             foreach (string name in FormulaCalls.Fields(next.Text, next.Basic).Where(f => f is ['@' or '%', ..]).Select(f => f.TrimStart('@')))
                 if (!read.ContainsKey(name) && report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(name, StringComparison.OrdinalIgnoreCase)) is { } formula)
@@ -108,20 +105,30 @@ internal static partial class ConvertedSelection
                     if (formulas && expression == Untranslated && formula.FormulaText.Trim() is not ("" or "\"\"" or "''")) return $"RptStudio cannot read @{name} there.";
                     expressions.Add(expression);
                 }
-        }
         bool calls = false;
         foreach (string expression in expressions)
             foreach (Match name in Name().Matches(expression).Where(m => m.Groups[1].Success && !Known.Contains(m.Groups[1].Value) &&
                 !(suppression && m.Groups[1].Value.ToLowerInvariant() is "sum" or "count" or "countdistinct" or "avg" or "max" or "min")))
                 if (name.Groups[2].Success) calls = true;
                 else return $"{name.Groups[1].Value} is not known there.";
-        // A running total is a number here. Its own field reads others, and the report can give it the name of the formula that it adds up.
-        return calls ? Compile(report, selection, [.. read.Values, .. totals.Where(t => suppression && !read.ContainsKey(t)).Select(t => new FormulaField { Name = t, FormulaText = "0" })], suppression) : null;
+        return calls ? Compile(report, selection, read.Values, suppression) : null;
     }
 
     // The report engine looks a function up by its name and the types of its arguments, so let it compile the selection.
     private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool suppression)
     {
+        // A suppression can read a running total. A field with a name of its own stands for it here: a report can give a running
+        // total the name of a formula, and the engine does not survive a formula that reads itself through another one.
+        var totals = new Dictionary<string, DatabaseField>(StringComparer.OrdinalIgnoreCase);
+        if (suppression)
+        {
+            foreach (var total in report.Fields.OfType<RunningTotalField>())
+                totals.TryAdd("{#" + total.Name.TrimStart('#') + "}", new() { Name = "RptStudioTotal" + totals.Count, ColumnName = "RptStudioTotal" + totals.Count, DataType = total.DataType });
+            selection = WithTotals(selection, false);
+            formulas = formulas.Select(f => WithTotals(f.FormulaText, f.Syntax == FormulaSyntax.Basic) is var text && text == f.FormulaText ? f
+                : new FormulaField { Name = f.Name, Kind = f.Kind, Syntax = f.Syntax, ResultType = f.ResultType, DateOnly = f.DateOnly, DefaultValuesForNulls = f.DefaultValuesForNulls, FormulaText = text }).ToArray();
+        }
+        string WithTotals(string text, bool basic) => FormulaCalls.Replace(text, basic, _ => null, field => totals.TryGetValue(field, out var total) ? "{" + total.Name + "}" : null);
         var detail = new Section { Type = SectionType.Details, HeightTwips = 240 };
         if (report.Fields.OfType<DatabaseField>().FirstOrDefault() is { } field)
             detail.Objects.Add(new FieldObject { Name = "Selected", FieldName = field.TableName.Length == 0 ? field.ColumnName : field.TableName + "." + field.ColumnName, Bounds = new(0, 0, 1200, 240) });
@@ -130,7 +137,7 @@ internal static partial class ConvertedSelection
         {
             Page = report.Page, DataSources = report.DataSources, Language = report.Language, ConvertDatabaseNulls = report.ConvertDatabaseNulls,
             ConvertOtherNulls = report.ConvertOtherNulls, CaseInsensitiveStrings = report.CaseInsensitiveStrings,
-            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. formulas], Sections = [detail], RecordSelectionFormula = suppression ? null : selection
+            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. totals.Values, .. formulas], Sections = [detail], RecordSelectionFormula = suppression ? null : selection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));
