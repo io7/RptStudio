@@ -191,6 +191,7 @@ public sealed class GroupTotalsPrintTests
     [Theory]
     [InlineData("Report footer", "Sum({ledger.amount}) < 120", " 135.0")]
     [InlineData("Report footer", "Sum({ledger.amount}) > 120", "")]
+    [InlineData("Report footer", "Sum({ledger.amount}, {ledger.region}) > 60", " 135.0")] // The last region has less.
     [InlineData("Page footer", "Sum({ledger.amount}) < 120", " 135.0")]
     [InlineData("Page footer", "Sum({ledger.amount}) > 120", "")]
     public async Task ARuleThatHidesATotalReadsTheWholeTotal(string section, string rule, string total)
@@ -200,6 +201,16 @@ public sealed class GroupTotalsPrintTests
         byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
         Assert.Equal("North 2 25.00 3 40.00 South 4 50.00" + total, await Text(Selected(report)));
         Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
+    }
+
+    // The print engine takes no group in a page footer.
+    [Fact]
+    public async Task ARuleInAPageFooterThatNamesAGroupDoesNotStopThePrint()
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), "Page footer", "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Page footer").Objects.Last();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) > 1000"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal("North 2 25.00 3 40.00 South 4 50.00 135.0", await Text(Selected(report)));
     }
 
     // The total of a group is 75 in North and 53 in South, and the report has 135.

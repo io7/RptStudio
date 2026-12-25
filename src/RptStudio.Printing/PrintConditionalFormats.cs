@@ -69,13 +69,14 @@ internal static class PrintConditionalFormats
 
     internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
-    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report)
+    /// <param name="page">The object is in a page header or footer. The engine takes no group there.</param>
+    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report, bool page = false)
     {
         string? source = obj.SuppressFormula;
         // The converter puts the field's name in for CurrentFieldValue. A field with a print name of its own needs that one.
         string? own = source != null && obj is FieldObject { SummaryFunction: null } field && PrintFieldNames.Own(report, field.FieldName) != null
             ? CurrentFieldValue.Replace(source, _ => "{" + field.FieldName + "}") : source;
-        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, report == null ? own : PrintSummaryGroups.Bind(report, own, false, every: true));
+        if (own != null) obj.SuppressFormula = PrintFieldNames.Text(report, report == null ? own : PrintSummaryGroups.Bind(report, own, false, every: !page));
         try { return RdlCulture.Convert(() => ObjectSuppress(obj, report)) is { } written ? QuotedText.Restore(written) : null; }
         finally { obj.SuppressFormula = source; }
     }
@@ -347,34 +348,16 @@ internal static class PrintConditionalFormats
         private string? SuppressRule(string token, string scope, XElement? box) => StyleTokens[token].SuppressedExpression is not { } rule ? null :
             boundSuppress.GetValueOrDefault((scope, (string?)box?.Attribute("Name") ?? "", token), rule);
 
-        /// <summary>The rules of a report without records. Those of the others are bound to their totals later.</summary>
-        internal void PlaceSuppress(string main, IReadOnlyDictionary<string, string> children)
-        {
-            foreach (var (scope, rdl) in children.Prepend(new("Report", main))) ReleaseSuppress(HoldSuppress(rdl), scope);
-        }
-
         internal string HoldSuppress(string rdl)
         {
             if (!StyleTokens.Any(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal))) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
+            // The rule names the group of each total but that of the whole report.
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
                 if (StyleTokens.TryGetValue(color.Value, out var target) && target.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any())
-                {
-                    int level = color.Ancestors(ns + "Details").Any() ? int.MaxValue : color.Ancestors(ns + "TableGroup").FirstOrDefault()?.ElementsBeforeSelf(ns + "TableGroup").Count() + 1 ?? 0;
-                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", color.Value), "=" + Placed(rule, level)));
-                }
+                    color.Ancestors(ns + "Textbox").FirstOrDefault()?.Add(new XElement(ns + HiddenWhen, new XAttribute("Token", color.Value), "=" + PrintTopN.OverAllRecords(rule, "DataSet1")));
             return doc.ToString(SaveOptions.DisableFormatting);
-        }
-
-        // The rule names the group of each total but that of the whole report. The engine has no group inside the one that the cell is in.
-        private static string Placed(string rule, int level)
-        {
-            foreach (var (_, end, second, group) in PrintTopN.Calls(rule).Reverse())
-                if (group == null) rule = rule.Insert(end - 1, ", \"DataSet1\"");
-                else if (PrintSummaryGroups.GroupName().IsMatch(group) && int.Parse(group[5..], CultureInfo.InvariantCulture) > level)
-                    rule = $"{rule[..second]} \"{(level == 0 ? "DataSet1" : FormattableString.Invariant($"Group{level}"))}\"){rule[end..]}";
-            return rule;
         }
 
         internal string ReleaseSuppress(string rdl, string scope)

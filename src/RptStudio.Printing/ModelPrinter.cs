@@ -232,7 +232,6 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         PrintAllRecords? counts = null;
-        formats?.PlaceSuppress(mainRdl, subreportRdls);
         if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(mainRdl) ?? mainRdl, mainRdl, "Report");
         mainRdl = formats?.ReleaseSuppress(mainRdl, "Report") ?? mainRdl;
 
