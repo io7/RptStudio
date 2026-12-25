@@ -24,13 +24,17 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     private readonly PrintCrossTabFormats? previous = Active.Value;
     private readonly PrintClock clock;
     private readonly IReadOnlyDictionary<string, object?> parameters;
+    // The parameter values of the subreport that is printing, and the start of its messages.
+    private readonly Dictionary<ReportLayout, (JsonElement Answers, string Subreport)> opened = [];
     private readonly List<DataRow> rows = [];
     private readonly Dictionary<ReportLayout, string> rowFields = [];
+    private readonly HashSet<ReportLayout> asking = [];
     private readonly Dictionary<ReportLayout, Dictionary<(int Level, bool Last), string>> boundaryFields = [];
     private readonly List<Conditional> conditions = [];
     private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
     private long remaining;
     private string? fatalError;
+    internal HashSet<string> Warnings { get; } = [];
 
     internal void ThrowIfError() { if (fatalError != null) throw new ArgumentException(fatalError); }
 
@@ -164,6 +168,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             .Select(s => (Band: report.Sections[s.FileIndex], Rules: SectionRules(s, active, layout).Distinct().ToArray()))
             .Where(s => s.Rules.Length > 0).ToArray();
         if (bands.Length == 0) return;
+        if (bands.SelectMany(b => b.Rules).Any(rule => PrintGroupSelection.Dependencies(rule, layout.Formulas, layout.Functions).Any(c => c.References.Any(r => r.Name.StartsWith('?')))))
+            active.asking.Add(layout);
         // Rules that only inspect CurrentFieldValue or parameters need no sorted record probe.
         var boundaries = bands.Where(s => (report.Groups.Count > 0 || report.SortFields.Count > 0) &&
                 FormulaEngine.CheckFormulas(s.Rules, functions: layout.Functions).Any(check =>
@@ -171,20 +177,25 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             .Select(s => Boundary(s.Band)).OfType<(int Level, bool Last)>().Distinct().ToArray();
         active.remaining -= tables.Sum(t => (long)t.Rows.Count) * (1 + boundaries.Length);
         if (active.remaining < 0) throw new ArgumentException("Choose fewer preview rows or cross-tab formatting rules.");
-        string AddField(string stem)
+        // The places of one stored subreport share its layout, and so the names of these columns.
+        string AddField(string stem, string? shared)
         {
-            string field = stem;
-            for (int suffix = 2; report.Fields.Any(f => f.Name.Equals(field, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(field)); suffix++)
+            string field = shared ?? stem;
+            for (int suffix = 2; shared == null && (report.Fields.Any(f => f.Name.Equals(field, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(field))); suffix++)
                 field = stem + suffix.ToString(CultureInfo.InvariantCulture);
             report.Fields.Add(new DatabaseField { Name = field, ColumnName = field, DataType = "Int32" });
-            foreach (var table in tables) table.Columns.Add(field, typeof(int));
+            foreach (var table in tables.Where(t => !t.Columns.Contains(field))) table.Columns.Add(field, typeof(int));
             return field;
         }
-        string name = AddField("RptStudioMatrixRow");
+        var filled = active.rowFields.TryGetValue(layout, out string? first) ? tables.Where(t => t.Columns.Contains(first)).ToHashSet() : [];
+        string name = AddField("RptStudioMatrixRow", first);
         active.rowFields[layout] = name;
         if (boundaries.Length > 0)
-            active.boundaryFields[layout] = boundaries.ToDictionary(key => key, key => AddField("RptStudioMatrixBand"));
-        foreach (var table in tables)
+        {
+            var known = active.boundaryFields.GetValueOrDefault(layout);
+            active.boundaryFields[layout] = boundaries.ToDictionary(key => key, key => AddField("RptStudioMatrixBand", known?.GetValueOrDefault(key)));
+        }
+        foreach (var table in tables.Except(filled))
         {
             foreach (DataRow row in table.Rows)
             {
@@ -202,6 +213,19 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     };
 
     internal static bool NeedsOrder(ReportLayout? layout) => layout != null && Active.Value?.boundaryFields.ContainsKey(layout) == true;
+
+    /// <summary>Whether a format of a cell reads a parameter. A subreport has a value of its own for it.</summary>
+    internal static bool ReadsParameter(ReportLayout? layout) => layout != null && Active.Value?.asking.Contains(layout) == true;
+
+    /// <summary>The cells of a subreport print before it opens again, so they take these values.</summary>
+    internal static void Open(ReportDefinition report, ReportLayout? layout, ReportLayout? asked, IReadOnlyDictionary<string, object?> answers, string subreport)
+    {
+        if (layout == null || Active.Value is not { } active || !active.rowFields.ContainsKey(layout) && !active.conditions.Any(c => ReferenceEquals(c.Layout, layout))) return;
+        var values = SubreportAnswers.Bind(report, asked ?? layout, answers);
+        if (active.opened.TryGetValue(layout, out var last) && last.Answers.GetRawText() == values.GetRawText()) return;
+        active.opened[layout] = (values, subreport);
+        foreach (var condition in active.conditions.Where(c => ReferenceEquals(c.Layout, layout))) condition.Evaluated.Clear();
+    }
 
     // The probe uses the converted report's record selection, group sorting and detail sorting.
     // A linked child can see a different first or last record for each parent invocation.
@@ -561,13 +585,15 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             foreach (DataColumn col in record.Table.Columns)
                 if (col.DataType != typeof(byte[])) input[col.ColumnName] = record.IsNull(col) ? null : record[col];
         }
-        foreach (var (name, value) in active.parameters) input["?" + name] = value;
+        var layout = condition.Layout;
+        bool inSubreport = active.opened.TryGetValue(layout, out var own);
+        if (!inSubreport)
+            foreach (var (name, value) in active.parameters) input["?" + name] = value;
         input["RptStudioMatrixValue"] = summary is DBNull ? null : summary;
         var data = JsonSerializer.SerializeToElement(input);
-        var layout = condition.Layout;
         var results = condition.Rules.Count == 0
             ? new Dictionary<string, FormulaEngine.Answer>()
-            : FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
+            : FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data, own.Answers) ?? data], layout.Formulas, condition.Rules,
                 active.clock, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         var font = condition.Literal;
         object? display = condition.Decimal is { RoundPlaces: int places } && TryGetDecimal(summary, out decimal rounded)
@@ -577,16 +603,19 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         bool invalidNumber = false;
         foreach (var (key, result) in results)
         {
+            // The report engine works out the total's formats for a cell too, so the failure can be of a cell that does not print.
+            if (inSubreport && result.NativeError)
+                active.Warnings.Add($"{own.Subreport}a cross-tab cell keeps its stored {key}, because the formula \"{condition.Rules.First(r => r.Id == key).Formula.Text}\" fails: {result.Error}");
             if (FormatProperties.IsTemporalFormatProperty(key))
             {
-                if (result.Error != null) { active.fatalError ??= result.Error; continue; }
+                if (result.Error != null) { active.fatalError ??= own.Subreport + result.Error; continue; }
                 if (result.Default) continue;
                 try
                 {
                     if (FormatResult.Value(key, result) is { } decoded)
                         temporalOverrides.ApplyDecoded(key, decoded);
                 }
-                catch (ArgumentException ex) { active.fatalError ??= ex.Message; }
+                catch (ArgumentException ex) { active.fatalError ??= own.Subreport + ex.Message; }
                 continue;
             }
             if (FormatProperties.IsNumericFormatProperty(key))

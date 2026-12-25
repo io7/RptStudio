@@ -59,17 +59,27 @@ internal static class PrintSubreportParameters
     // the rest of a record selection, on either side of a top-level conjunction.
     internal static (string Link, string Other)? SeparateLink(string selection, IEnumerable<string> parameters)
     {
-        var bound = parameters.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (bound.Count == 0) return null;
-        var tree = CrystalExpressions.Parse(selection);
-        if (tree.Root == null || tree.HasErrors()) return null;
-        var links = new List<(Token Left, Token Right)>();
-        Visit(tree.Root);
+        var links = Links(selection, parameters);
         if (links.Count == 0) return null;
         var other = new StringBuilder(selection);
         foreach (var token in links.SelectMany(l => new[] { l.Left, l.Right }).OrderByDescending(t => t.Location.Position))
             other.Remove(token.Location.Position, token.Length).Insert(token.Location.Position, "0");
         return (string.Join(" And ", links.Select(l => $"({l.Left.Text} = {l.Right.Text})")), other.ToString());
+    }
+
+    /// <summary>The columns that a record selection compares with a parameter in this way.</summary>
+    internal static IEnumerable<(string Field, string Parameter)> LinkFields(string selection, IEnumerable<string> parameters) =>
+        Links(selection, parameters).Select(l => l.Left.Text.StartsWith("{?", StringComparison.Ordinal) ? (l.Right.Text[1..^1], l.Left.Text[2..^1]) : (l.Left.Text[1..^1], l.Right.Text[2..^1]));
+
+    private static List<(Token Left, Token Right)> Links(string selection, IEnumerable<string> parameters)
+    {
+        var links = new List<(Token Left, Token Right)>();
+        var bound = parameters.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (bound.Count == 0) return links;
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return links;
+        Visit(tree.Root);
+        return links;
 
         void Visit(ParseTreeNode node)
         {

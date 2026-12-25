@@ -258,7 +258,7 @@ public sealed class TopNPrintTests
         byte[] child = ReportDocument.Open(Nested("Group header 0", "Sum({ledger.amount}, {ledger.region}) * 2")).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
         byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, level: 1)));
         // North has 20 and 50.
-        await Lines(report, LinkedRows([100, 45]), OuterTotal);
+        await Lines(report, LinkedRows([100, 45]), "Subreport Sub.rpt: " + OuterTotal);
         await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 45]));
     }
 

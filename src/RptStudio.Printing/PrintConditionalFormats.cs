@@ -224,11 +224,21 @@ internal static class PrintConditionalFormats
             Target(obj).RecordErrorValue = true;
         }
 
-        internal void MarkRecordErrorExpression(FieldObject obj, string expression)
+        /// <summary>An object of a band that prints when the band does, or null.</summary>
+        internal ReportObject? ErrorCarrier(Section section) => section.Objects
+            .Where(o => (o is FieldObject || o is TextObject text && !string.IsNullOrWhiteSpace(text.Text)) && o.SuppressOverride != true)
+            .OrderBy(o => o is FieldObject { FieldName: var source } && PrintSpecialFields.IsName(source)).FirstOrDefault();
+
+        // The object gets its mark after all its formats have theirs.
+        private readonly List<(ReportObject Carrier, string Column)> carriedErrors = [];
+        internal void CarryError(ReportObject carrier, string column) => carriedErrors.Add((carrier, column));
+
+        internal void MarkRecordErrorExpression(ReportObject obj, string expression)
         {
             recordErrorPrefix ??= "RptStudioFormulaError" + Guid.NewGuid().ToString("N");
             var target = Target(obj);
-            target.RecordErrorExpression = expression;
+            target.RecordErrorExpression = target.RecordErrorExpression is { Length: > 0 } other && other != expression
+                ? $"IIf(IsNothing({other}), {(expression.Length == 0 ? "Nothing" : expression)}, {other})" : expression;
             target.RecordErrorSuppressed = obj.SuppressOverride == true;
             if (target.RecordErrorSuppressed) obj.SuppressOverride = null;
         }
@@ -295,6 +305,7 @@ internal static class PrintConditionalFormats
 
         internal void MarkPrintConditions()
         {
+            foreach (var (carrier, column) in carriedErrors) MarkRecordErrorExpression(carrier, $"Fields!{column}.Value");
             foreach (var (obj, keep) in NeighborKeeps) Target(obj).NeighborKeep = keep;
             foreach (var (obj, column) in suppressedColumns) Target(obj).SuppressedExpression = $"Fields!{column}.Value";
             foreach (var (obj, link) in Links)
@@ -643,7 +654,8 @@ internal static class PrintConditionalFormats
         report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Any(sub => sub.Report != null && HasStaticDetailsDropShadow(sub.Report));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement>? originals, PrintClock printClock, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
+        IReadOnlyDictionary<DataRow, JsonElement>? originals, PrintClock printClock, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null,
+        Dictionary<ReportDefinition, PrintRecordFormulas.Opening>? openings = null)
     {
         if (!HasRules(layout, report)) return null;
         var plan = new Plan();
@@ -652,7 +664,13 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
         {
             string prefix = SubreportMessages.Prefix(report, definition);
-            SubreportMessages.Run(prefix, () => Bind(definition, scope.Layout, lines, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, prefix, reading?.GetValueOrDefault(scope.Layout)));
+            var pass = reading?.GetValueOrDefault(scope.Layout);
+            // A subreport has values of its own for its parameters. Those that differ from one opening to the next come when it opens.
+            var answers = definition == report ? data.Parameters : SubreportAnswers.Known(report, definition, pass?.Source ?? scope.Layout, data.Parameters);
+            int warned = plan.Warnings.Count;
+            SubreportMessages.Run(prefix, () => Bind(definition, scope.Layout, lines, scope.Tables, answers, originals, printClock, plan, Reserve, prefix, pass,
+                openings != null && ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? open => PrintRecordFormulas.AddOpening(openings, definition, open) : null));
+            SubreportMessages.Name(plan.Warnings, warned, prefix);
         }
         plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.HasImageConditions || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Looks.HasFormulas || plan.Warnings.Count > 0 ? plan : null;
@@ -664,12 +682,22 @@ internal static class PrintConditionalFormats
         }
     }
 
+    // One value of these holds for the whole print.
+    private static bool IsUniform(FormatRule rule) => rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay";
+
+    // Whether a rule needs only the values of its own record. The others wait for the printed order, a total or a page.
+    internal static bool HasRecordInputs(FormulaEngine.Check check) => check.Error == null && !FormulaDependencies.UsesRecord(check) && !FormulaDependencies.UsesPage(check) &&
+        !check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
+
     private static void Bind(ReportDefinition report, ReportLayout layout, PrintTextLines lines, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        PrintClock printClock, Plan plan, Action<long> reserve, string subreport, ReadTimeFormulas? reading)
+        PrintClock printClock, Plan plan, Action<long> reserve, string subreport, ReadTimeFormulas? reading, Action<PrintRecordFormulas.Opening>? opening)
     {
         bool mainReport = subreport.Length == 0;
         var childReading = mainReport ? null : reading;
+        var asked = reading?.Source ?? layout;
+        // The formula engine gets the values of a subreport in the form that its own prompts give them.
+        JsonElement ownAnswers = mainReport ? default : SubreportAnswers.Bind(report, asked, parameters);
         PrintFormulaCalls? formulaCalls = null;
         PrintFormulaCalls Calls() => formulaCalls ??= new(layout, PrintFormulaCalls.PlacedSources(report), reading?.Columns);
         FormulaEngine.Check IncludingCalls(FormulaEngine.Check check) => Calls().ForFormatting(check);
@@ -688,6 +716,7 @@ internal static class PrintConditionalFormats
         var rendererSuppression = new HashSet<string>();
         var staticDetailsShadows = new List<ReportObject>();
         var staticRules = new HashSet<string>();
+        var waiting = new HashSet<string>();
         var counterSuppressions = new HashSet<string>();
 
         // An embedded named formula is a print placement in its own right, even with no font rules.
@@ -896,8 +925,8 @@ internal static class PrintConditionalFormats
         if (rules.Count == 0) { MarkStaticDetailsShadows(); return; }
         Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions)
         {
-            var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
-            var values = layout.Inputs?.Bind(raw) ?? raw;
+            var raw = mainReport ? JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value)) : ownAnswers;
+            var values = mainReport ? layout.Inputs?.Bind(raw) ?? raw : raw;
             return FormulaEngine.EvaluateRows([values], layout.Formulas, conditions, printClock, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         }
@@ -987,6 +1016,45 @@ internal static class PrintConditionalFormats
             return name;
         }
 
+        // A rule of a subreport can read a parameter, or a value that is calculated while the records are read. Both are known when the
+        // subreport opens, and can differ from one opening to the next. Its columns get their values then.
+        var late = new List<FormulaEngine.Rule>();
+        var failing = new HashSet<string>();
+        if (opening != null)
+        {
+            var candidates = rules.Where(rule => !groupInputs.ContainsKey(rule.Id)).Select(rule => (Rule: rule, Reached: Reached(rule)))
+                .Where(c => c.Reached.Any(check => check.References.Any(r => r.Name.StartsWith('?') || reading?.IsColumn(r.Name) == true))).ToArray();
+            foreach (var (rule, reached) in candidates.Where(c => c.Reached.All(HasRecordInputs)))
+            {
+                bool fails = reached.Any(c => c.ZeroDivisor || c.ComputedPosition || c.ArrayOperation || c.Calls.Count > 0);
+                // The report engine has the parameter's value for these. It has no error for them, and it compares text in its own way.
+                if (rendererSuppression.Contains(rule.Id) && !fails && !writtenSuppression.Contains(rule.Id)) continue;
+                if (IsUniform(ruleSites[rule.Id].Rule))
+                {
+                    // One value holds for the whole print, so it must be known before.
+                    if (reached.All(check => check.References.All(r => r.Name.StartsWith('?') ? parameters.ContainsKey(r.Name[1..]) : reading?.IsColumn(r.Name) != true))) continue;
+                    waiting.Add(rule.Id);
+                    continue;
+                }
+                late.Add(rule);
+                if (fails) failing.Add(rule.Id);
+            }
+            // All rules of a part of a text are in one column.
+            var ids = late.Select(r => r.Id).ToHashSet();
+            var shared = elementTargets.Where(e => e.Keys.Keys.Any(ids.Contains)).SelectMany(e => e.Keys.Keys).ToHashSet();
+            late.AddRange(rules.Where(r => shared.Contains(r.Id) && !ids.Contains(r.Id)));
+            ids.UnionWith(shared);
+            rules.RemoveAll(r => ids.Contains(r.Id) || waiting.Contains(r.Id));
+        }
+
+        // The formulas that a rule needs, also through the value of its own field.
+        FormulaEngine.Check[] Reached(FormulaEngine.Rule rule)
+        {
+            var own = PrintGroupSelection.Dependencies(rule.Formula, layout.Formulas, layout.Functions).ToArray();
+            return rule.Current is { Length: > 1 } field && own.Any(c => c.Identifiers.Contains("currentfieldvalue"))
+                ? [.. own, .. PrintGroupSelection.Dependencies(new("{" + field + "}"), layout.Formulas, layout.Functions)] : own;
+        }
+
         // The renderer measures a numeric point size for any placement that can grow on any row.
         var conditionalGrowth = objectTargets.Where(t => t.Rule.Property == "CanGrow").Select(t => t.Obj).ToHashSet();
         bool MeasuresFont(ReportObject obj) => obj.Format.CanGrow || conditionalGrowth.Contains(obj);
@@ -1062,13 +1130,30 @@ internal static class PrintConditionalFormats
         }
         rules.RemoveAll(rule => groupInputs.ContainsKey(rule.Id));
 
+        // The report engine keeps the value of a suppression that the formula engine cannot give.
+        var given = late.Where(r => rendererSuppression.Contains(r.Id)).ToDictionary(r => r.Id, _ => AddColumn("Boolean", false));
+        // An error counts where the band of the rule prints. An object that prints there carries it, so the layout stays as it is.
+        var lateErrors = new Dictionary<Section, string>();
+        foreach (var section in failing.Select(key => ruleSites[key].Section).Distinct())
+        {
+            var carrier = plan.ErrorCarrier(section);
+            if (carrier == null && section.Type == SectionType.Details) continue;
+            string column = AddColumn("String", DBNull.Value);
+            lateErrors.Add(section, column);
+            if (carrier != null) plan.CarryError(carrier, column);
+            else
+            {
+                var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(0, 0, 1, 1), SuppressOverride = true };
+                section.Objects.Add(marker);
+                plan.MarkRecordError(marker, column);
+            }
+        }
+
         var errorColumns = new Dictionary<Section, string>();
         void NoteError(DataRow row, int number, string key, FormulaEngine.Answer answer)
         {
             if (!answer.NativeError || answer.Error == null) return;
             var (section, name, rule) = ruleSites[key];
-            // The parameters here are the main report's. A subreport has its own values for each placement.
-            if (!mainReport && ReadsParameter(rule.Expression)) return;
             if (rule.Property == "SectionSuppress") rendererSuppression.Remove(key);
             if (!errorColumns.TryGetValue(section, out var column))
             {
@@ -1083,13 +1168,15 @@ internal static class PrintConditionalFormats
             if (row.IsNull(column))
                 row[column] = $"{subreport}{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
         }
+        var decorated = new List<Action<DataRow>>();
+        var openedBefore = new Dictionary<(DataTable Rows, string Answers), List<(int Row, Dictionary<string, FormulaEngine.Answer> Results)>>();
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         var unresolvedSectionHooks = new HashSet<string>(StringComparer.Ordinal);
         // Writes what the rules of one record gave into the columns of its row.
         void Write(DataRow row, Dictionary<string, FormulaEngine.Answer> answers)
         {
-            foreach (var element in elementTargets) row[element.Column!] = element.OpenSpan(answers);
+            foreach (var element in elementTargets.Where(e => e.Keys.Keys.Any(answers.ContainsKey))) row[element.Column!] = element.OpenSpan(answers);
             foreach (var (obj, rule, key, primary, secondary) in objectColumns)
             {
                 if (!answers.TryGetValue(key, out var answer)) continue;
@@ -1131,15 +1218,16 @@ internal static class PrintConditionalFormats
             }
             foreach (var (_, section, rule, key, col) in sectionColumns)
             {
-                if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
+                if (!answers.TryGetValue(key, out var answer)) continue;
+                if (answer.Error != null)
                 {
                     if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
                     else if (rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay" &&
-                        answer?.NativeError != true)
+                        !answer.NativeError)
                         unresolvedSectionHooks.Add(key);
                     else if (rule.Property == "SectionSuppress" &&
                         section.Type is SectionType.PageHeader or SectionType.PageFooter &&
-                        !rendererSuppression.Contains(key) && answer?.NativeError != true)
+                        !rendererSuppression.Contains(key) && !answer.NativeError)
                         unresolvedSectionHooks.Add(key);
                     continue;
                 }
@@ -1166,27 +1254,7 @@ internal static class PrintConditionalFormats
             int offset = 0;
             foreach (var batch in rows.Chunk(64))
             {
-                var inputs = batch.Select(row =>
-                {
-                    var supplied = originals != null && originals.TryGetValue(row, out var sparse)
-                        ? sparse.EnumerateObject().Select(f => f.Name) : names;
-                    var fields = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var name in supplied)
-                    {
-                        if (!table.Columns.Contains(name)) continue;
-                        var column = table.Columns[name]!;
-                        if (column.DataType == typeof(byte[]) || pictureFields.Contains(name)) continue;
-                        object? cell = row.IsNull(column) ? null : row[column];
-                        if (cell is byte[]) continue;
-                        fields[name] = cell;
-                    }
-                    foreach (var (paramName, paramValue) in parameters)
-                        if (paramValue != null) fields["?" + paramName] = paramValue;
-                    var raw = JsonSerializer.SerializeToElement(fields);
-                    return layout.Inputs?.Bind(raw) ?? raw;
-                }).ToArray();
-
-                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, printClock, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                var evaluated = Evaluate(rules, batch.Select(row => Inputs(row, row, names, ownAnswers)).ToArray());
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];
@@ -1197,6 +1265,68 @@ internal static class PrintConditionalFormats
                 }
                 offset += batch.Length;
             }
+        }
+        resolved.UnionWith(late.Select(r => r.Id));
+        unresolvedSectionHooks.UnionWith(waiting);
+        if (late.Count > 0) opening!(Open);
+
+        Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<FormulaEngine.Rule> conditions, JsonElement[] inputs) => FormulaEngine.EvaluateRows(inputs,
+            layout.Formulas, conditions, printClock, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+
+        // The values of a row, with the names that the data gave. The answers of a subreport come in the form for the formula engine.
+        JsonElement Inputs(DataRow row, DataRow origin, IEnumerable<string> names, JsonElement answers)
+        {
+            var supplied = originals != null && originals.TryGetValue(origin, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : names;
+            var fields = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in mainReport || reading == null ? supplied : supplied.Union(reading.Columns.Values, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!row.Table.Columns.Contains(name)) continue;
+                var column = row.Table.Columns[name]!;
+                if (column.DataType == typeof(byte[]) || pictureFields.Contains(name)) continue;
+                object? cell = row.IsNull(column) ? null : row[column];
+                if (cell is byte[]) continue;
+                fields[name] = cell;
+            }
+            if (mainReport)
+                foreach (var (paramName, paramValue) in parameters)
+                    if (paramValue != null) fields["?" + paramName] = paramValue;
+            var raw = JsonSerializer.SerializeToElement(fields);
+            return layout.Inputs?.Bind(raw, answers) ?? raw;
+        }
+
+        // Fills the columns of the rules that waited, for one opening of the subreport. The print opens it again for each pass.
+        DataTable Open(DataTable source, DataTable opened, IReadOnlyDictionary<string, object?> answers)
+        {
+            var table = ReferenceEquals(source, opened) ? source.Copy() : opened;
+            // The records can be a copy with more column names.
+            var origin = tables.Contains(source) || tables.Count > 1 ? source : tables.Single();
+            var names = sourceColumns.GetValueOrDefault(origin) ?? source.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName).ToArray();
+            var own = SubreportAnswers.Bind(report, asked, answers);
+            if (!openedBefore.TryGetValue((origin, own.GetRawText()), out var values))
+            {
+                var linked = SubreportAnswers.MayBeLinked(report, table, answers);
+                values = [];
+                foreach (var batch in Enumerable.Range(0, table.Rows.Count).Where(i => linked(table.Rows[i])).Chunk(64))
+                    values.AddRange(batch.Zip(Evaluate(late, batch.Select(i => Inputs(table.Rows[i], origin.Rows[i], names, own)).ToArray())));
+                if (openedBefore.Values.Sum(v => v.Count) + values.Count > 20_000) openedBefore.Clear();
+                openedBefore[(origin, own.GetRawText())] = values;
+            }
+            foreach (var (index, results) in values)
+            {
+                var row = table.Rows[index];
+                foreach (var (key, answer) in results.Where(r => r.Value.NativeError))
+                {
+                    var (section, name, rule) = ruleSites[key];
+                    string message = $"{name} {rule.Label} on row {index + 1} ({rule.Formula}): {answer.Error}";
+                    if (!lateErrors.TryGetValue(section, out var column)) { if (!row.HasErrors) row.RowError = message; }
+                    else if (row.IsNull(column)) row[column] = subreport + message;
+                }
+                Write(row, results);
+                foreach (var (key, column) in given)
+                    if (results.GetValueOrDefault(key) is { Error: null } or { NativeError: true }) row[column] = true;
+                foreach (var decoration in decorated) decoration(row);
+            }
+            return table;
         }
 
         rendererSuppression.ExceptWith(comparedSuppression);
@@ -1253,12 +1383,15 @@ internal static class PrintConditionalFormats
                 string? underline = decorations.FirstOrDefault(c => c.Rule.Property == "Underline").Primary;
                 string? strike = decorations.FirstOrDefault(c => c.Rule.Property == "Strikeout").Primary;
                 string combined = AddColumn("String", obj.Format.Underline ? "Underline" : "None");
+                bool always = obj.Format.Underline;
+                void Decorate(DataRow row)
+                {
+                    bool underlined = underline == null ? always : Equals(row[underline], "Underline");
+                    row[combined] = strike != null && Equals(row[strike], "LineThrough") ? "LineThrough" : underlined ? "Underline" : "None";
+                }
                 foreach (var table in tables)
-                    foreach (DataRow row in table.Rows)
-                    {
-                        bool underlined = underline == null ? obj.Format.Underline : Equals(row[underline], "Underline");
-                        row[combined] = strike != null && Equals(row[strike], "LineThrough") ? "LineThrough" : underlined ? "Underline" : "None";
-                    }
+                    foreach (DataRow row in table.Rows) Decorate(row);
+                decorated.Add(Decorate);
                 columns["TextDecoration"] = combined;
             }
             if (obj is ImageObject)
@@ -1308,7 +1441,7 @@ internal static class PrintConditionalFormats
             }
             return first;
         }
-        foreach (var group in sectionColumns.Where(item => !rendererSuppression.Contains(item.Key) || writtenSuppression.Contains(item.Key)).GroupBy(x => x.FileIndex))
+        foreach (var group in sectionColumns.Where(item => !rendererSuppression.Contains(item.Key) || writtenSuppression.Contains(item.Key) || given.ContainsKey(item.Key)).GroupBy(x => x.FileIndex))
         {
             int idx = group.Key;
             var oldSection = report.Sections[idx];
@@ -1319,7 +1452,11 @@ internal static class PrintConditionalFormats
             foreach (var item in group)
             {
                 string field = "{" + item.Column + "}";
-                if (rendererSuppression.Contains(item.Key)) suppressFormula = suppressFormula == null ? null : ReportEngineFormulas.Write(suppressFormula, layout.Inputs);
+                if (rendererSuppression.Contains(item.Key))
+                {
+                    suppressFormula = suppressFormula == null ? null : ReportEngineFormulas.Write(suppressFormula, layout.Inputs);
+                    if (suppressFormula != null && given.TryGetValue(item.Key, out var known)) suppressFormula = $"If {{{known}}} Then {field} Else\n{suppressFormula}";
+                }
                 else if (item.Rule.Property == "SectionBackColor") backFormula = field;
                 else if (item.Rule.Property == "SectionSuppress")
                 {

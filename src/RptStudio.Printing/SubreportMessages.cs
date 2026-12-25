@@ -29,6 +29,12 @@ internal static class SubreportMessages
 
     internal static string Add(string prefix, string message) => message.StartsWith(Start, StringComparison.Ordinal) ? message : prefix + message;
 
+    /// <summary>Puts the name in the warnings that a step has added to the list.</summary>
+    internal static void Name(List<string> warnings, int from, string prefix)
+    {
+        for (int i = from; i < warnings.Count; i++) warnings[i] = Add(prefix, warnings[i]);
+    }
+
     /// <summary>Runs a step for one report. Its error keeps the type and the marks that callers look for.</summary>
     internal static void Run(string prefix, Action step)
     {

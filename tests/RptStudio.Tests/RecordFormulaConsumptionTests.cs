@@ -168,7 +168,7 @@ public sealed class RecordFormulaConsumptionTests
 
         data["subreports"]!["/1"]![3]!["invoice.customer_id"] = 1;
         var issue = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data)));
-        Assert.Equal($"Record selection on row 4: {SubscriptError}", issue.Message);
+        Assert.Equal($"Subreport InvoiceAccSub: Record selection on row 4: {SubscriptError}", issue.Message);
     }
 
     [Fact]
@@ -177,7 +177,7 @@ public sealed class RecordFormulaConsumptionTests
         var report = RecordSelection(ReportDocument.Open(Sample("SharedInvoices.rpt")), "/1", Selection);
         using var data = JsonDocument.Parse(Sample("SharedInvoices.json"));
         var issue = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, data.RootElement));
-        Assert.Equal($"Record selection on row 4: {SubscriptError}", issue.Message);
+        Assert.Equal($"Subreport InvoiceAccSub: Record selection on row 4: {SubscriptError}", issue.Message);
     }
 
     [Theory]

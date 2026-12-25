@@ -336,7 +336,7 @@ public sealed class LostSelectionTests
         Assert.Equal("200 1", (await Print(doc, new { rows = Sales, parameters = Answers })).Text);
     }
 
-    // The print of a subreport leaves out what HasValue turns off, also when the main report has a parameter with that name.
+    // The print of a subreport leaves out what HasValue turns off. The answer of a main report with a parameter of that name turns it on.
     [Theory]
     [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} > 20")]
     [InlineData("If HasValue({?Least}) Then Sgn({sales.amount} - {?Least}) = 1 Else {sales.amount} % 100 > 20 Or {sales.amount} = 200")]
@@ -346,8 +346,9 @@ public sealed class LostSelectionTests
         doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Field", "Count", new(5000, 0, 2000, 240)) { Binding = "@Count", BindingKind = "Formula" }));
         var rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } };
         Assert.Equal("200 1 30 2", (await Print(Inside(doc), new { rows, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+        doc = Select(doc, selection.Replace("Sgn({sales.amount} - {?Least}) = 1", "{sales.amount} > {?Least}", StringComparison.Ordinal));
         var main = Parameter(Inside(doc), new() { Name = "Least", Type = "Number" });
-        Assert.Equal("200 1 30 2", (await Print(main, new { rows, parameters = new { Least = 100 }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
+        Assert.Equal("200 1", (await Print(main, new { rows, parameters = new { Least = 100 }, subreports = new { Lines = Sales }, subreportParameters = new { Lines = Answers } })).Text);
     }
 
     // A link without a value selects no record, so its report footer counts none.

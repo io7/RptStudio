@@ -284,18 +284,23 @@ internal static class PrintParameters
         IReadOnlySet<string> rangeNames)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-        bool ParentAnswered(string name) =>
-            rangeNames.Contains(name) || (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
+        // A list or a range of the main report is no value for a parameter that takes one value.
+        bool ParentAnswered(string name, bool single) =>
+            rangeNames.Contains(name) ? !single : (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
             (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
-            RewriteChild(sub, ParentAnswered);
+            RewriteChild(report, sub, ParentAnswered);
     }
 
-    private static void RewriteChild(SubreportObject sub, Func<string, bool> parentAnswered)
+    private static void RewriteChild(ReportDefinition parent, SubreportObject sub, Func<string, bool, bool> parentAnswered)
     {
         var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        // A parameter without a link has the answer of the same one in the report that holds the subreport.
+        foreach (var field in sub.Report!.Fields.OfType<ParameterField>())
+            if (string.IsNullOrEmpty(field.DefaultValue) && parent.Fields.OfType<ParameterField>().Any(p => p.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase)))
+                linked[field.Name] = parentAnswered(field.Name, !field.AllowMultipleValues);
         foreach (var (child, source) in sub.Links)
-            linked[child.TrimStart('?')] = !source.StartsWith('?') || parentAnswered(source[1..]);
+            linked[child.TrimStart('?')] = !source.StartsWith('?') || parentAnswered(source[1..], false);
         foreach (var (child, value) in sub.ParameterValueOverrides)
             linked[child.TrimStart('?')] = value != null;
         RewriteOptionalParameters(sub.Report!, new RuntimeOverrides(), new Dictionary<string, List<ParameterInterval>>(), linked, recurseSubreports: true);
@@ -330,7 +335,7 @@ internal static class PrintParameters
             obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
         if (!recurseSubreports) return;
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
-            RewriteChild(sub, IsAnswered);
+            RewriteChild(report, sub, (name, _) => IsAnswered(name));
     }
 
     internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered)

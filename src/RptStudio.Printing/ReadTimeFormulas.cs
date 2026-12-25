@@ -44,6 +44,9 @@ internal sealed class ReadTimeFormulas
     internal bool WaitsForOpening(ReportFormula formula, ReportLayout layout) => perInvocation &&
         PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(check => check.References.Any(r => types.ContainsKey(r.Name)));
 
+    // Whether a name is a column of the read pass.
+    internal bool IsColumn(string name) => types.ContainsKey(name);
+
     internal bool ReadsStoredValue(FormulaEngine.Check check, string? current) =>
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
         current != null && Columns.ContainsKey(current) && check.Identifiers.Contains("currentfieldvalue");

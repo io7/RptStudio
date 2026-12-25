@@ -21,10 +21,11 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null)
+        PrintRecordFormulas.Opening? Opening = null, string Subreport = "")
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
+            var warnings = Warnings == null ? null : new List<string>();
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
             // The layout has no prompts after a read pass.
@@ -55,16 +56,25 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut).ConfigureAwait(false);
+                PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, warnings, Cut).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :
-                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, warnings ?? []).ConfigureAwait(false);
             }
             catch (Exception error) when (RecordError != null)
             {
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);
                 return Source.Clone();
+            }
+            finally
+            {
+                if (warnings is { Count: > 0 })
+                {
+                    SubreportMessages.Name(warnings, 0, Subreport);
+                    Warnings!.AddRange(warnings.Except(Warnings));
+                }
             }
 
             void RequireLists(ReportLayout asked)

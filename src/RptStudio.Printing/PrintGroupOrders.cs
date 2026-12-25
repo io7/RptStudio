@@ -47,7 +47,7 @@ internal static partial class PrintGroupOrders
             for (int i = 0; i < definition.Groups.Count && i < scope.Layout.Groups.Count; i++)
             {
                 if (definition.Groups[i] is not { TopN: null } group || scope.Layout.Groups[i].OrderDetails is not { Formula: { } text } details) continue;
-                if (placements == null) Place(report, new(data.Parameters.ToDictionary(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), placements = []);
+                placements ??= Placements(report, data.Parameters);
                 var (order, problem) = Evaluate(new(text, details.Syntax == "Basic"), definition, placements[definition], scope.Layout, clock);
                 var stored = group.SortOrder == GroupSortOrder.Specified ? GroupSortOrder.Ascending : group.SortOrder;
                 if (problem != null)
@@ -64,17 +64,27 @@ internal static partial class PrintGroupOrders
     }
 
     // The parameter values of one placement of a report, and the parameters whose value changes from record to record.
-    private sealed record Placement(Dictionary<string, object?> Values, HashSet<string> Linked);
+    internal sealed record Placement(Dictionary<string, object?> Values, HashSet<string> Linked);
+
+    internal static Dictionary<ReportDefinition, List<Placement>> Placements(ReportDefinition report, IReadOnlyDictionary<string, object?> answers)
+    {
+        var all = new Dictionary<ReportDefinition, List<Placement>>();
+        Place(report, new(new(answers, StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase)), all);
+        return all;
+    }
 
     // A subreport takes a value of its own, and otherwise that of the same parameter in the report that holds it.
     private static void Place(ReportDefinition report, Placement placement, Dictionary<ReportDefinition, List<Placement>> all)
     {
         if (!all.TryGetValue(report, out var known)) all.Add(report, known = []);
         known.Add(placement);
+        // A subreport takes over only the parameters of the report that holds it.
+        var declared = report.Fields.OfType<ParameterField>().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var inherited = placement.Values.Where(v => declared.Contains(v.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase);
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
         {
             if (sub.Report == null) continue;
-            var child = new Placement(new(placement.Values, StringComparer.OrdinalIgnoreCase), new(placement.Linked, StringComparer.OrdinalIgnoreCase));
+            var child = new Placement(new(inherited, StringComparer.OrdinalIgnoreCase), new(placement.Linked.Where(declared.Contains), StringComparer.OrdinalIgnoreCase));
             foreach (var (link, source) in sub.Links)
             {
                 string name = link.TrimStart('?');

@@ -23,6 +23,10 @@ internal static class PrintRecordFormulas
     /// when the subreport opens: the first table has the supplied records, the second has the same ones for this place.</summary>
     internal delegate DataTable Opening(DataTable source, DataTable opened, IReadOnlyDictionary<string, object?> answers);
 
+    /// <summary>Each step sees the values of the steps before it.</summary>
+    internal static void AddOpening(Dictionary<ReportDefinition, Opening> openings, ReportDefinition definition, Opening next) =>
+        openings[definition] = openings.GetValueOrDefault(definition) is { } first ? (source, opened, answers) => next(source, first(source, opened, answers), answers) : next;
+
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
         IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, PrintScripts.RecordFormulaNames>? scripts = null, Dictionary<FieldObject, string>? civilText = null,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null, Dictionary<ReportDefinition, Opening>? openings = null)
@@ -36,7 +40,7 @@ internal static class PrintRecordFormulas
             SubreportMessages.Run(prefix, () => Bind(definition, ReadTimeFormulas.ForRecords(report, definition, scope.Layout, reading), scope.Tables, originals, printClock, Reserve,
                 scripts?.GetValueOrDefault(definition) ?? new(), data.Parameters, errors, civilText, definition == report || PrintScripts.Opens(report, definition), reading?.GetValueOrDefault(scope.Layout),
                 ReadTimeFormulas.ReadsPerChildInvocation(report, definition) ? reading?.GetValueOrDefault(scope.Layout)?.Columns : null, Unanswered(definition),
-                openings == null ? null : open => openings.Add(definition, open), prefix));
+                openings == null ? null : open => AddOpening(openings, definition, open), prefix));
         }
         return errors;
 
@@ -337,6 +341,18 @@ internal static class PrintRecordFormulas
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
             return name;
         }
+    }
+
+    /// <summary>The formulas that every selected record needs before a band prints: group and sort fields, and what a summary adds up.</summary>
+    internal static IEnumerable<string> ReadForEveryRecord(ReportDefinition report, ReportLayout layout)
+    {
+        var objects = report.Sections.SelectMany(s => s.Objects).ToArray();
+        var placed = objects.OfType<FieldObject>().ToArray();
+        var direct = report.Groups.Select(g => g.FieldName).Concat(report.SortFields.Select(s => s.FieldName))
+            .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []))
+            .Concat(placed.Where(site => site.SummaryFunction != null).Select(site => site.FieldName)).Where(f => f.StartsWith('@')).ToArray();
+        return direct.Concat(SummaryInputs(layout, placed.Select(site => site.FieldName).Concat(PrintDivisions.InText(report, layout).Select(p => "@" + p.Name)).Concat(direct)))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
     }
 
     private static HashSet<string> SummaryInputs(ReportLayout layout, IEnumerable<string> placed)

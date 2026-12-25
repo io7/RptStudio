@@ -49,7 +49,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if ((childError ?? plan.Variables?.DivisionError) is { } error) throw new ArgumentException(error);
             matrixFormats.ThrowIfError();
             byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
-            return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
+            return new(bytes, warnings.Concat(matrixFormats.Warnings).Concat(missingData).Distinct().ToList()) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.
@@ -265,19 +265,22 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var opening = openings?.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
-                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) || PrintCrossTabFormats.ReadsParameter(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
-                        totals, warnings, cut, opening);
+                        totals, warnings, cut, opening, prefix);
                     continue;
                 }
+                PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);
+                int warned = warnings.Count;
                 subreportData[stem] = await SubreportMessages.RunAsync(prefix, async () =>
                 {
                     var prepared = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
                         availableCells: availableCells, warnings: warnings, cut: cut);
                     return totals == null ? prepared : await totals.FillAsync(child, subreportRdls[stem], prepared, staticValues, childValues, printClock, warnings);
                 });
+                SubreportMessages.Name(warnings, warned, prefix);
             }
         }
 
