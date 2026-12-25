@@ -119,16 +119,15 @@ public sealed class PageFooterRecordTests
         Assert.Equal(new[] { first, second }.OfType<string>().Select((number, i) => $"{i + 1} SEQLEFT {number} SEQMIDDLE {number} SEQEND"),
             await SavedText(formula, plain, field: false, pages, band));
 
-    // A style that a formula gives is in the records, which such a page footer does not have.
+    // A style that a formula gives is in the records, which such a page footer does not have. It takes that of the last record on its page.
     [Theory]
-    [InlineData("If 1 = 1 Then crRed Else crBlue", false)]
-    [InlineData("If 1 = 1 Then crRed Else crBlue", false, true)]
-    [InlineData("If {customer.customer_id} = 1 Then crRed Else crBlue", true)]
-    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, bool warns, bool converts = false)
+    [InlineData("If 1 = 1 Then crRed Else crBlue", "red 2.00")]
+    [InlineData("If 1 = 1 Then crRed Else crBlue", "red 2.00", true)]
+    [InlineData("If {customer.customer_id} = 1 Then crRed Else crBlue", "red ")]
+    public async Task ATextObjectWithoutAFieldBesideItTakesTheColourOfItsPart(string colour, string second, bool converts = false)
     {
-        const string Warning = "SizeProbe {@SelectedSequence}: a page header or footer without a field has no record, so the format is that of the first record.";
         string[] lines = await SavedText("PageNumber", false, field: false, 2, colour: colour, converts: converts);
-        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND", .. warns ? new[] { Warning } : [], "red 1.00", "red 2.00"], lines);
+        Assert.Equal(["1 SEQLEFT 1.00 SEQMIDDLE 1.00 SEQEND", "2 SEQLEFT 2.00 SEQMIDDLE 2.00 SEQEND", "red 1.00", second], lines);
     }
 
     // The text that SP40 saved, in a page band, with one record on each page. No page is a report without records.

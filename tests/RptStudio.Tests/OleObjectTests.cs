@@ -101,6 +101,129 @@ public sealed class OleObjectTests
         Assert.Equal(doc.Layout.Pictures, moved.Layout.Pictures);
     }
 
+    // The scale is the size in thousandths of the extent of the presentation that is shown. Crystal stores these six:
+    // the size, the extent in 0.01 mm and the scale. It cuts some off where it rounds others (1262.65 to 1262).
+    [Theory]
+    [InlineData(1841, 1200, 2990, 1826, 1086, 1159)]
+    [InlineData(5250, 1500, 9260, 2646, 1000, 1000)]
+    [InlineData(1425, 1920, 2540, 2143, 990, 1580)]
+    [InlineData(1440, 1320, 1893, 1844, 1342, 1262)]
+    [InlineData(2880, 1440, 2540, 1270, 2000, 2000)]
+    [InlineData(300, 65000, 9000, 9000, 59, 12740)]
+    public void AResizeBackToTheFirstSizeRestoresTheStoredScale(int width, int height, int extentWidth, int extentHeight, int scaleWidth, int scaleHeight)
+    {
+        // The object shows its second presentation, the icon.
+        byte[] original = Create(("Object", s =>
+        {
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40)), width: 6085, height: 7938));
+            Add(s, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4, width: extentWidth, height: extentHeight));
+        }));
+        original = NativeReportFixture.ReplaceContents(Resize(original, width, height), "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            var records = TslvReader.ReadAll(payload);
+            var scale = records.Single(r => r.Tag == 9);
+            foreach (var (at, value) in new[] { (8, scaleWidth), (12, scaleHeight) })
+                BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(scale.StreamOffset + 8 + at), value ^ 0x09090909);
+            return ContentsCodec.Encode(payload, contents);
+        });
+        foreach (var (w, h) in new[] { (1000, 1000), (width * 2, height), (7, 9999), (width - 1, height + 1), (1234, 345) })
+        {
+            byte[] resized = Resize(original, w, h);
+            Assert.NotEqual(Contents(original), Contents(resized));
+            // One after the other, each with its own save.
+            Assert.Equal(Contents(original), Contents(Resize(Resize(resized, 3000, 111), width, height)));
+        }
+
+    }
+
+    private static byte[] Resize(byte[] file, int width, int height)
+    {
+        var doc = ReportDocument.Open(file);
+        var changes = new DesignChanges();
+        changes.Bounds[Find(doc, "Object").Id] = Find(doc, "Object").Bounds with { Width = width, Height = height };
+        return doc.SaveDesign(changes);
+    }
+
+    private static string Contents(byte[] file) => Convert.ToHexString(NativeReportFixture.Payload(file));
+
+    // At an eighth of an inch the scale of either presentation is within one unit, 124 and 125.
+    [Fact]
+    public void AReturnFromASmallSizeFollowsTheNearestPresentation()
+    {
+        byte[] original = Resize(Create(("Object", s =>
+        {
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40)), width: 2558, height: 1270));
+            Add(s, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4, width: 2540, height: 1270));
+        })), 2880, 1440);
+        original = NativeReportFixture.ReplaceContents(original, "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            var scale = TslvReader.ReadAll(payload).Single(r => r.Tag == 9);
+            foreach (int at in new[] { 8, 12 }) BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(scale.StreamOffset + 8 + at), 2000 ^ 0x09090909);
+            return ContentsCodec.Encode(payload, contents);
+        });
+        Assert.Equal(Contents(original), Contents(Resize(Resize(original, 180, 1440), 2880, 1440)));
+    }
+
+    // Crystal cut these scales off: 1441 of 1440 twips is 1001. At a small size the same difference would fit another presentation
+    // of nearly the same size, and the scales are rounded. One unit is the rounding, and not another presentation.
+    [Theory]
+    [InlineData(new[] { 2540, 2540, 2558, 2542 }, 1441, 1441, 1000, 160, 111, 1001, 1001, 1001)]
+    [InlineData(new[] { 2558, 2542, 2540, 2540 }, 1441, 1441, 1000, 160, 111, 1001, 1001, 1001)]
+    [InlineData(new[] { 2558, 2542, 2540, 2540 }, 1441, 1441, 1000, 2000, 1388, 1000, 1000, 1000)]
+    [InlineData(new[] { 2558, 2540, 2540, 2540 }, 1440, 1441, 1000, 72, 50, 1000, 1000, 1000)]
+    // With one presentation, a new width leaves the height.
+    [InlineData(new[] { 381, 2540 }, 216, 1441, 998, 223, 1031, 1000, 999, 1000)]
+    [InlineData(new[] { 381, 2540 }, 216, 1441, 998, 7, 31, 1000, 999, 1000)]
+    public void ACutOffScaleDoesNotGoToAnotherPresentation(int[] extents, int width, int height, int scale, int next, int nextScale, int nextHeight, int back, int backHeight)
+    {
+        static int[] Scale(byte[] file) => TslvReader.ReadAll(NativeReportFixture.Payload(file)).Where(r => r.Tag == 9).SelectMany(r => new[] { r.ReadInt32BE(8), r.ReadInt32BE(12) }).ToArray();
+        byte[] original = Resize(Create(("Object", s =>
+        {
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40)), width: extents[0], height: extents[1]));
+            if (extents.Length > 2) Add(s, "\u0002OlePres001", Presentation(8, Dib(16, 16, (0, 0, 255)), aspect: 4, width: extents[2], height: extents[3]));
+        })), width, height);
+        original = NativeReportFixture.ReplaceContents(original, "", contents =>
+        {
+            byte[] payload = ContentsCodec.Decode(contents);
+            int at = TslvReader.ReadAll(payload).Single(r => r.Tag == 9).StreamOffset + 8;
+            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(at + 8), scale ^ 0x09090909);
+            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(at + 12), 1000 ^ 0x09090909);
+            return ContentsCodec.Encode(payload, contents);
+        });
+        Assert.Equal([scale, 1000], Scale(original));
+        byte[] resized = Resize(original, next, height);
+        Assert.Equal([nextScale, nextHeight], Scale(resized));
+        Assert.Equal([back, backHeight], Scale(Resize(resized, width, height)));
+    }
+
+    // Only a new size reads the presentations that are not shown.
+    [Fact]
+    public async Task ADamagedPresentationThatIsNotShownLeavesThePicture()
+    {
+        byte[] good = Create(("Sheet", s =>
+        {
+            Embedded(s, "Invented worksheet", Presentation(8, Dib(40, 20, (216, 31, 40))));
+            Add(s, "\u0002OlePres001", Presentation(8, Dib(60, 60, (1, 2, 3))));
+        }));
+        byte[] damaged = ChangeEntry(good, "\u0002OlePres001", 0, (file, at) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 116), 0x00fffff0));
+        var picture = ReportDocument.Open(damaged).Layout.Pictures["1"];
+        Assert.Equal((ReportDocument.Open(good).Layout.Pictures["1"].DataUrl, null), (picture.DataUrl, picture.Problem));
+        Assert.Empty((await PrintedReport.RenderAsync(damaged, Rows)).Warnings);
+    }
+
+    [Fact]
+    public void AnObjectWithoutAStoredExtentFollowsItsSizeInProportion()
+    {
+        var doc = ReportDocument.Open(Acceptance());
+        var changes = new DesignChanges();
+        changes.Bounds[Find(doc, "Worksheet").Id] = Find(doc, "Worksheet").Bounds with { Width = 1000, Height = 720 };
+        var scale = TslvReader.ReadAll(NativeReportFixture.Payload(doc.SaveDesign(changes))).Where(r => r.Tag == 9).ElementAt(3);
+        // 2000 x 1000 / 2880 = 694.4, and half of the height.
+        Assert.Equal((694, 1000), (scale.ReadInt32BE(8), scale.ReadInt32BE(12)));
+    }
+
     [Fact]
     public void ImportingAReportCopiesItsObjectsWhole()
     {

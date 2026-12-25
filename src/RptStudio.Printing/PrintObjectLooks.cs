@@ -1,7 +1,6 @@
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -20,7 +19,9 @@ namespace RptStudio.Printing;
 internal sealed class PrintObjectLooks
 {
     private const string RdlType = "RptStudio.Printing.PrintObjectLooks";
-    private static readonly XName Site = "RptStudioLook";
+    private static readonly XName Site = "RptStudioLook", CellSite = "RptStudioCellLook";
+    // The mark of a cell that the engine places.
+    internal const string Unplaced = "-1";
     // The frame stands outside the picture as it does around text: half its 1 pt line and 1.5 pt.
     private const float Outset = 1.5f;
 
@@ -28,6 +29,8 @@ internal sealed class PrintObjectLooks
     {
         internal Dictionary<string, string> Columns { get; init; } = [];
         internal bool Shadow { get; init; }
+        // One matrix box prints the values and the totals of a cross-tab, with the line pitch of the values.
+        internal double? PitchPerEm { get; init; }
         // The first-line indent needs its own line break when the field can grow.
         internal bool BreaksFirstLine => First != 0 && Object.Format.CanGrow;
         // A first line can hang left of the others, but not outside its object.
@@ -40,6 +43,10 @@ internal sealed class PrintObjectLooks
         internal bool Shadow { get; set; }
         internal int DeltaX { get; init; }
         internal int DeltaWidth { get; init; }
+        // The room below the text of a cross-tab cell. The cell can be higher than in the design.
+        internal float? Bottom { get; init; }
+
+        internal double Height(PageItem item) => Bottom is { } bottom ? Math.Max(0.5, item.H - Top - bottom) : Look.Object.Bounds.Height / 20d;
     }
 
     // An object as it is drawn: its frame in place, and its text turned about the middle of the object.
@@ -50,6 +57,7 @@ internal sealed class PrintObjectLooks
     private readonly Dictionary<ReportObject, int> pictures = [];
     private readonly Dictionary<ReportObject, Dictionary<string, string>> pictureColumns = [];
     private readonly Dictionary<ReportObject, string> vertical = [];
+    private readonly Dictionary<(ReportObject, string), string?> withoutRecord = [];
     private readonly Dictionary<PageItem, Placed> placed = [];
     private readonly Dictionary<PageItem, Turn> turns = [];
 
@@ -62,10 +70,28 @@ internal sealed class PrintObjectLooks
     internal static bool FramesPicture(string property) => property is "LeftLine" or "RightLine" or "TopLine" or "BottomLine" or
         "BorderColor" or "BackColor" or "DropShadow" or "DeltaX" or "DeltaWidth";
 
+    internal static bool FramesSubreport(string property) => FramesPicture(property) && property is not ("DeltaX" or "DeltaWidth");
+    // One on demand prints its caption, as a text in a frame or, in a table cell, as a text alone.
+    internal static bool PrintsInPlace(ReportObject obj) => obj is SubreportObject { OnDemand: false };
+
     internal void AddPictureColumns(ReportObject picture, Dictionary<string, string> columns) => pictureColumns[picture] = columns;
 
     // The result of a formula when the report has no rows to carry it.
     internal void SetVertical(ReportObject obj, string value) => vertical[obj] = value;
+
+    // What a formula for a subreport's frame gives without a record: its result when it reads none, or else the stored setting.
+    internal void SetWithoutRecord(ReportObject subreport, string property, FormulaEngine.Answer? answer)
+    {
+        var stored = subreport.Format;
+        string? result = null;
+        try { if (answer is { Error: null }) result = FormatResult.Value(property, answer); }
+        catch (ArgumentException) { }
+        withoutRecord[(subreport, property)] = result ?? property switch
+        {
+            "LeftLine" => Line(stored.BorderLeft), "RightLine" => Line(stored.BorderRight), "TopLine" => Line(stored.BorderTop), "BottomLine" => Line(stored.BorderBottom),
+            "BorderColor" => stored.BorderColor ?? "#000000", "DropShadow" => stored.DropShadow ? "true" : "false", _ => stored.BackColor
+        };
+    }
 
     private static IEnumerable<(ReportDefinition Report, ReportLayout Layout, ReportObject Object, LayoutObject Design)> Objects(
         IEnumerable<KeyValuePair<ReportDefinition, ReportLayout>> scopes) => Objects(scopes, design => design.Look is { Prints: true } ||
@@ -119,6 +145,7 @@ internal sealed class PrintObjectLooks
     }
 
     internal static byte Code(string? line) => line switch { "Solid" => 1, "Double" => 2, "Dashed" => 3, "Dotted" => 4, _ => 0 };
+    private static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
 
     // Runs after the conditional formats, whose columns the marks refer to.
     internal static void Mark(IReadOnlyCollection<KeyValuePair<ReportDefinition, ReportLayout>> scopes, ref PrintConditionalFormats.Plan? plan)
@@ -142,6 +169,23 @@ internal sealed class PrintObjectLooks
                 plan.Target(obj).Look = index;
             }
         }
+        if (scopes.SelectMany(s => s.Value.Sections).SelectMany(s => s.Objects).Any(PrintCrossTabFormats.PlacesText)) plan ??= new();
+        // The converter draws the shadow of a subreport at its size in the design, and the subreport grows.
+        foreach (var (_, _, obj, _) in Objects(scopes, design => design.Kind == "Subreport"))
+        {
+            var target = plan?.StyleTokens.GetValueOrDefault(obj.Format.ForeColor ?? "");
+            bool inPlace = PrintsInPlace(obj);
+            if (!(inPlace && obj.Format.DropShadow) && target == null) continue;
+            target = (plan ??= new()).Target(obj);
+            target.Frame = plan.Looks.looks.Count;
+            if (!inPlace)
+            {
+                plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns });
+                continue;
+            }
+            plan.Looks.looks.Add(new(new(), obj) { Columns = target.Columns, Shadow = obj.Format.DropShadow });
+            obj.Format = obj.Format with { DropShadow = false };
+        }
     }
 
     internal bool Marks(ReportObject picture) => pictures.ContainsKey(picture);
@@ -158,7 +202,6 @@ internal sealed class PrintObjectLooks
         // Without records the stored settings stand in for a formula. The format has the column of a fill by then.
         string? fill = withoutRecords && look.Columns.ContainsKey("BackColor") ? look.Stored.Frame?.Fill : format.BackColor;
         string Value(string property, string stored) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? $"=Fields!{column}.Value" : stored;
-        static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
         style.SetElementValue(ns + "BorderStyle", "");
         style.Element(ns + "BorderStyle")!.ReplaceNodes(
             new XElement(ns + "Left", Value("LeftLine", Line(format.BorderLeft))), new XElement(ns + "Right", Value("RightLine", Line(format.BorderRight))),
@@ -171,20 +214,6 @@ internal sealed class PrintObjectLooks
         image.SetAttributeValue(Site, $"{index},0,0,0");
     }
 
-    // A record's formula that gives no line or color leaves the stored one. So does one that waits for the print:
-    // it must not cost the report its other print formulas, such as one that hides a text.
-    internal static bool KeepsFrame(PageItem item, FormulaEngine.PrintScript script, JsonElement result, List<string> warnings)
-    {
-        if (item is not PageImage || !FramesPicture(script.Property!) || FormatResult.IsDefault(result)) return false;
-        try { FormatResult.Value(script.Property!, new(result, null)); return false; }
-        catch (ArgumentException ex)
-        {
-            string warning = $"Print variables: @{script.Name}: {ex.Message}";
-            if (!warnings.Contains(warning)) warnings.Add(warning);
-            return true;
-        }
-    }
-
     // The converter gives a subreport's frame its lines, and leaves out the background color.
     internal static string FillSubreports(ReportDefinition report, string rdl)
     {
@@ -195,10 +224,110 @@ internal sealed class PrintObjectLooks
         XNamespace ns = doc.Root!.Name.Namespace;
         foreach (var frame in doc.Descendants(ns + "Rectangle"))
         {
-            if ((string?)frame.Attribute("Name") is not { } name || !fills.TryGetValue(name, out var color)) continue;
+            if (FrameName(frame) is not { } name || !fills.TryGetValue(name, out var color)) continue;
             if (frame.Element(ns + "Style") == null) frame.Add(new XElement(ns + "Style"));
             frame.Element(ns + "Style")!.SetElementValue(ns + "BackgroundColor", color);
         }
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    // The converter's copy for an empty result has the same frame.
+    private static bool WithoutRecords(XElement item) => ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true;
+    internal static string? FrameName(XElement frame) => (string?)frame.Attribute("Name") is not { } name ? null : WithoutRecords(frame) ? name[..^"_NoRows".Length] : name;
+
+    internal static bool IsFramed(XElement? box) => box?.Parent?.Parent?.Attribute(Site) != null;
+
+    // The converter has written the fixed lines, and FillSubreports the fixed color. A formula replaces those that it gives.
+    internal void FrameSubreport(int index, XElement frame)
+    {
+        XNamespace ns = frame.Name.Namespace;
+        // Without a stored line the converter leaves the color out, which a line by formula has all the same.
+        if (looks[index].Object.Format.BorderColor is { } color && Child(frame, "Style").Element(ns + "BorderColor") == null)
+            Child(Child(Child(frame, "Style"), "BorderColor"), "Default").Value = color;
+        foreach (var (property, column) in looks[index].Columns)
+        {
+            if (property == "DropShadow" || !FramesSubreport(property)) continue;
+            string? stands = withoutRecord[(looks[index].Object, property)];
+            if (stands == null && WithoutRecords(frame)) continue;
+            var (part, side) = property switch
+            {
+                "LeftLine" => ("BorderStyle", "Left"), "RightLine" => ("BorderStyle", "Right"), "TopLine" => ("BorderStyle", "Top"),
+                "BottomLine" => ("BorderStyle", "Bottom"), "BorderColor" => ("BorderColor", "Default"), _ => ("BackgroundColor", null)
+            };
+            var style = Child(frame, "Style");
+            if (part == "BorderStyle" && style.Element(ns + "BorderWidth") == null) Child(Child(style, "BorderWidth"), "Default").Value = "1pt";
+            var setting = Child(style, part);
+            if (side != null) setting = Child(setting, side);
+            string otherwise = stands == null ? "Nothing" : $"\"{stands}\"";
+            setting.Value = WithoutRecords(frame) ? stands! : $"=IIf(IsNothing(Fields!{column}.Value), {otherwise}, Fields!{column}.Value)";
+        }
+        frame.SetAttributeValue(Site, $"{index},0,0,0");
+
+        XElement Child(XElement parent, string name)
+        {
+            if (parent.Element(ns + name) is { } child) return child;
+            parent.Add(child = new XElement(ns + name));
+            return child;
+        }
+    }
+
+    // A formula that gives a side of a subreport the same line for every record that prints is the fixed setting. Below a fixed
+    // bottom line the converter leaves 2 points in the child, which every record has. So a line that only some
+    // have changes nothing there, and neither does one that waits for the print.
+    internal static async Task<string> SettleFramesAsync(string main, Dictionary<string, string> children, System.Data.DataTable? rows, Func<Task<ISet<int>?>> select)
+    {
+        if (rows == null || !main.Contains(Site.LocalName, StringComparison.Ordinal)) return main;
+        var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        IEnumerable<int>? printed = rows.Rows.Count == 0 ? [] : null; // A group selection has taken them out.
+        bool changed = false;
+        var settled = new HashSet<string>();
+        var frames = doc.Descendants(ns + "Rectangle").Where(frame => frame.Attribute(Site) != null && !WithoutRecords(frame)).ToArray();
+        foreach (var frame in frames)
+            foreach (var side in frame.Elements(ns + "Style").Elements(ns + "BorderStyle").Elements())
+            {
+                if (Regex.Match(side.Value, """^=IIf\(IsNothing\(Fields!(\w+)\.Value\), "(\w+)",""") is not { Success: true } formula || rows.Columns[formula.Groups[1].Value] is not { } column) continue;
+                printed ??= await select() ?? Enumerable.Range(0, rows.Rows.Count);
+                var lines = printed.Select(row => rows.Rows[row][column] as string).DefaultIfEmpty(formula.Groups[2].Value).Distinct().Take(2).ToArray();
+                if (lines is not [{ Length: > 0 } line]) continue;
+                side.Value = line;
+                changed = true;
+                if (side.Name.LocalName == "Bottom") settled.UnionWith(Children(frame));
+            }
+        foreach (string name in settled.Where(children.ContainsKey))
+        {
+            var bottoms = frames.Where(frame => Children(frame).Contains(name)).Select(frame => frame.Element(ns + "Style")?.Element(ns + "BorderStyle")?.Element(ns + "Bottom")?.Value ?? "None").ToArray();
+            if (bottoms.All(line => line == "None")) children[name] = SetRoom(children[name], false);
+            else if (bottoms.Any(line => line != "None" && !line.StartsWith('='))) children[name] = SetRoom(children[name], true);
+        }
+        return changed ? doc.ToString(SaveOptions.DisableFormatting) : main;
+
+        IEnumerable<string> Children(XElement frame) => frame.Descendants(ns + "ReportName").Select(n => n.Value);
+    }
+
+    // The converter gives a child under a stored bottom line an empty last row in its last table.
+    private static string SetRoom(string child, bool wanted)
+    {
+        var doc = XDocument.Parse(child, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        if (doc.Root.Element(ns + "Body")?.Element(ns + "ReportItems")?.Elements(ns + "Table").LastOrDefault() is not { } table) return child;
+        var footer = table.Element(ns + "Footer");
+        var last = footer?.Element(ns + "TableRows");
+        var room = last?.Elements().FirstOrDefault(row => row.Descendants(ns + "Textbox")
+            .Any(t => t.Element(ns + "Value")?.Value == "" && Regex.IsMatch((string?)t.Attribute("Name") ?? "", "^Textbox_[0-9]+_Room$")));
+        if (wanted == (room != null)) return child;
+        if (room != null)
+        {
+            room.Remove();
+            if (!last!.HasElements) footer!.Remove();
+            return doc.ToString(SaveOptions.DisableFormatting);
+        }
+        if (footer == null) (table.Element(ns + "Details") ?? table.Element(ns + "TableGroups") ?? table.Elements().Last()).AddAfterSelf(footer = new XElement(ns + "Footer"));
+        if (last == null) footer.AddFirst(last = new XElement(ns + "TableRows"));
+        int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1;
+        last.Add(new XElement(ns + "TableRow", new XElement(ns + "Height", "2pt"), new XElement(ns + "TableCells", new XElement(ns + "TableCell",
+            columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
+            new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", "RptStudioFrame_Room"), new XElement(ns + "Value", "")))))));
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
@@ -236,6 +365,19 @@ internal sealed class PrintObjectLooks
         box.SetAttributeValue(Site, FormattableString.Invariant($"{index},{left:0.###},{top:0.###},{right:0.###}"));
     }
 
+    // The object stands in its cell inside the margins of the grid. Without the height of a row the room below is the room above.
+    // The converter has placed the text by the font of the box, which the object can replace with its own.
+    internal string PlaceCell(ObjectLook? look, ObjectBounds bounds, ObjectFormat font, XElement box, double? height, ObjectFormat? own = null)
+    {
+        XNamespace ns = box.Name.Namespace;
+        double Pad(string key) => PrintLineLimits.Points(box.Element(ns + "Style")?.Element(ns + key)?.Value);
+        double top = Pad("PaddingTop") - PrintFontSize.BaselineDrop(font);
+        looks.Add(new(look ?? new(), new FieldObject { Bounds = bounds, Format = own ?? font }) { PitchPerEm = own == null ? null : PrintFontSize.PitchPerEm(own) });
+        return FormattableString.Invariant($"{looks.Count - 1},{Pad("PaddingLeft"):0.###},{top:0.###},{Pad("PaddingRight"):0.###},0,0,0,{(height is { } row ? row - top - bounds.Height / 20d : top):0.###}");
+    }
+
+    internal static void MarkCell(XElement box, string expression) => box.SetAttributeValue(CellSite, expression);
+
     // A box that sets its own first line also applies its line limit, against that shorter line.
     internal bool LimitsLines(int index) => looks[index].BreaksFirstLine;
 
@@ -249,9 +391,14 @@ internal sealed class PrintObjectLooks
 
     private string Finish(string rdl)
     {
-        if (!rdl.Contains(Site.LocalName, StringComparison.Ordinal)) return rdl;
+        if (!rdl.Contains(Site.LocalName, StringComparison.Ordinal) && !rdl.Contains(CellSite.LocalName, StringComparison.Ordinal)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
+        foreach (var cell in doc.Descendants().Where(e => e.Attribute(CellSite) != null).ToArray())
+        {
+            PrintItemMarks.Append(cell, $"\"{prefix}\" & {(string)cell.Attribute(CellSite)!}");
+            cell.Attribute(CellSite)!.Remove();
+        }
         foreach (var item in doc.Descendants().Where(e => e.Attribute(Site) != null).ToArray())
         {
             string site = (string)item.Attribute(Site)!;
@@ -263,9 +410,12 @@ internal sealed class PrintObjectLooks
                 if (SplitsRecord(item) || Repeats(item)) LevelLines(item, style, look);
                 else IndentFirstLine(item, style, look);
             }
-            bool withoutRecords = item.Name.LocalName == "Image" && ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true;
-            string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value") : fallback;
-            PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", (withoutRecords && look.Columns.ContainsKey("DropShadow") ? look.Stored.Frame?.Shadow == true : look.Shadow) ? "\"1\"" : "\"0\"") +
+            bool withoutRecords = WithoutRecords(item);
+            string Column(string property, string text, string fallback) => !withoutRecords && look.Columns.TryGetValue(property, out var column) ? $"IIf(IsNothing(Fields!{column}.Value), {fallback}, {string.Format(CultureInfo.InvariantCulture, text, $"Fields!{column}.Value")})" : fallback;
+            bool shadow = look.Shadow;
+            if (look.Object is SubreportObject && look.Columns.ContainsKey("DropShadow")) shadow = withoutRecord[(look.Object, "DropShadow")] == "true";
+            else if (withoutRecords && look.Object is ImageObject && look.Columns.ContainsKey("DropShadow")) shadow = look.Stored.Frame?.Shadow == true;
+            PrintItemMarks.Append(item, $"\"{prefix}{site},\" & " + Column("DropShadow", "IIf({0}, \"1\", \"0\")", shadow ? "\"1\"" : "\"0\"") +
                 " & \",\" & " + Column("DeltaX", "CStr({0})", "\"0\"") + " & \",\" & " + Column("DeltaWidth", "CStr({0})", "\"0\""));
         }
         return doc.ToString(SaveOptions.DisableFormatting);
@@ -341,12 +491,12 @@ internal sealed class PrintObjectLooks
 
     // The length of a turned line is the height of its object.
     internal double? LineRoom(PageItem item) =>
-        placed.GetValueOrDefault(item) is { Look: { Stored.Rotation: not 0 } look } ? look.Object.Bounds.Height / 20d : null;
+        placed.GetValueOrDefault(item) is { Look.Stored.Rotation: not 0 } mark ? mark.Height(item) : null;
 
-    // A picture's shadow follows its frame, which is known only once every format is applied.
+    // The shadow of a picture or a subreport follows its frame, which is known only once every format is applied.
     internal bool SetShadow(PageItem item, bool? shadow)
     {
-        if (item is not PageImage || !placed.TryGetValue(item, out var mark)) return false;
+        if (item is not (PageImage or PageRectangle) || !placed.TryGetValue(item, out var mark)) return false;
         mark.Shadow = shadow ?? mark.Shadow;
         return true;
     }
@@ -365,8 +515,9 @@ internal sealed class PrintObjectLooks
                 float Number(int i) => mark.Length > i && float.TryParse(mark[i], NumberStyles.Float, CultureInfo.InvariantCulture, out float number) ? number : 0;
                 // The engine writes a record's own number in the culture of the print.
                 int Twips(int i) => mark.Length > i && int.TryParse(mark[i], NumberStyles.Integer, CultureInfo.CurrentCulture, out int twips) ? twips : 0;
+                if (Number(0) < 0) continue;
                 placed[item] = new(looks[(int)Number(0)], Number(1), Number(2), Number(3))
-                    { Shadow = mark.ElementAtOrDefault(4) == "1", DeltaX = Twips(5), DeltaWidth = Twips(6) };
+                    { Shadow = mark.ElementAtOrDefault(4) == "1", DeltaX = Twips(5), DeltaWidth = Twips(6), Bottom = mark.Length > 7 ? Number(7) : null };
             }
     }
 
@@ -387,6 +538,17 @@ internal sealed class PrintObjectLooks
             {
                 var mark = placed[item];
                 if (item is PageImage picture) Frame(page, picture, mark, edges, paintOrder);
+                // A subreport over several pages has a frame on each of them, and its shadow with it.
+                else if (item is PageRectangle subreport)
+                {
+                    // The engine paints a fill without a color white.
+                    if (!subreport.SI.BackgroundColor.IsEmpty && subreport.SI.BackgroundColor.A == 0)
+                    {
+                        subreport.SI = (StyleInfo)subreport.SI.Clone();
+                        subreport.SI.BackgroundColor = Color.Empty;
+                    }
+                    Shadow(page, subreport, mark, edges, paintOrder, new(subreport.X, subreport.Y, subreport.W, subreport.H));
+                }
                 else if (item is PageText text)
                 {
                     if (mark.Look.Stored.Rotation != 0) text = TurnText(text, mark);
@@ -405,8 +567,9 @@ internal sealed class PrintObjectLooks
         style.VerticalAlign = VerticalAlignEnum.Top;
         text.SI = style;
         // One part of an object that a page break splits holds no more than that part.
-        double height = mark.Look.Stored.Rotation != 0 ? text.H : Math.Min(mark.Look.Object.Bounds.Height / 20d, text.H - mark.Top);
+        double height = mark.Look.Stored.Rotation != 0 ? text.H : Math.Min(mark.Height(text), text.H - mark.Top);
         double lines;
+        if (mark.Look.PitchPerEm is { } own) style.LineHeight = (float)(own * style.FontSize);
         double pitch = Pitch(style);
         if (text is PageTextHtml html)
         {
@@ -434,7 +597,7 @@ internal sealed class PrintObjectLooks
     {
         var obj = mark.Look.Object;
         float x = item.X + mark.Left, y = item.Y + mark.Top;
-        float width = Math.Max(0.5f, item.W - mark.Left - mark.Right), height = obj.Bounds.Height / 20f;
+        float width = Math.Max(0.5f, item.W - mark.Left - mark.Right), height = (float)mark.Height(item);
         var frame = new PageText("")
         {
             Page = item.Page, X = item.X, Y = item.Y, W = item.W, H = item.H, ZIndex = item.ZIndex,
@@ -494,9 +657,14 @@ internal sealed class PrintObjectLooks
         picture.SI = (StyleInfo)line.Clone();
         picture.SI.BackgroundColor = Color.Empty;
         picture.SI.BStyleLeft = picture.SI.BStyleRight = picture.SI.BStyleTop = picture.SI.BStyleBottom = BorderStyleEnum.None;
-        if (mark.Shadow)
-            PrintConditionalFormats.Plan.InsertDropShadow(page, frame, edges, paintOrder,
-                new(picture.X - Outset, picture.Y - Outset, picture.W + 2 * Outset, picture.H + 2 * Outset));
+        Shadow(page, frame, mark, edges, paintOrder, new(picture.X, picture.Y, picture.W, picture.H));
+    }
+
+    private static void Shadow(Page page, PageItem frame, Placed mark, PrintSubreportEdges edges, PrintPaintOrder paintOrder, RectangleF box)
+    {
+        if (!mark.Shadow) return;
+        box.Inflate(Outset, Outset);
+        PrintConditionalFormats.Plan.InsertDropShadow(page, frame, edges, paintOrder, box);
     }
 
     internal Turn? TurnOf(PageItem item) => turns.GetValueOrDefault(item);

@@ -134,7 +134,7 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
 - A median or mode over a formula field prints a placeholder such as `[Median of @Gross]`.
-- Some properties are saved but not printed, such as text rotation in a cross-tab, a formula for a subreport's own border, and a link on a line or box.
+- Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
 - 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.
 
 A report with an OLAP grid makes no PDF. The message names the grid.

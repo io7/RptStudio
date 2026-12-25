@@ -96,20 +96,53 @@ internal sealed class NativePictureFormat
             !rec.Data.AsSpan(16).ContainsAnyExcept((byte)0));
     }
 
-    // The scale of an OLE object is its size divided by the extent of its presentation, so it follows the size in proportion.
+    // The scale of an OLE object is its size divided by the extent of the presentation that it shows. Crystal cuts some scales
+    // off where it rounds others. That difference stays, so a return to a size returns its scale. When no stored extent fits,
+    // the scale follows the size in proportion. A return can then be a few units off, because each scale is rounded.
     internal static void ResizeObject(ReportDefinitionPart part, ControlRecord control, byte[] payload, ObjectBounds after)
     {
         if (control.Embedding is not int slot || part.Pictures.GetValueOrDefault(slot)?.IsOle != true ||
             !FindScale(part, control, out var rec) || rec == null) return;
-        void ResizeAxis(int at, int previous, int next)
+        var (before, scale) = (control.Bounds, (Width: rec.ReadInt32BE(8), Height: rec.ReadInt32BE(12)));
+        var shown = Shown(scale, before);
+        var resized = (Width: Resized(scale.Width, shown?.Width, before.Width, after.Width, keep: true), Height: Resized(scale.Height, shown?.Height, before.Height, after.Height, keep: true));
+        // At a small size, a scale that was cut off can fit another presentation better. A return would follow that one, so both are rounded.
+        if (shown != null && Shown(resized, after) is { } other && !ReferenceEquals(other, shown))
+            resized = (Resized(scale.Width, shown.Width, before.Width, after.Width, keep: false), Resized(scale.Height, shown.Height, before.Height, after.Height, keep: false));
+        Write(8, resized.Width);
+        Write(12, resized.Height);
+
+        // More than one can be within a unit. The nearest is the one that is shown.
+        NativeOleObject.Extent? Shown((int Width, int Height) scale, ObjectBounds size)
         {
-            int scale = rec.ReadInt32BE(at);
-            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous) return;
-            decimal changed = decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero);
-            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(rec.StreamOffset + 8 + at), (int)Math.Clamp(changed, 1, int.MaxValue) ^ 0x09090909);
+            NativeOleObject.Extent? nearest = null;
+            for (var (extent, best) = (part.Pictures[slot].Ole?.Extents, decimal.MaxValue); extent != null; extent = extent.Next)
+            {
+                var (width, height) = (Along(extent.Width, scale.Width), Along(extent.Height, scale.Height));
+                if (!width.Matches(size.Width) || !height.Matches(size.Height)) continue;
+                decimal off = Off(width, size.Width) + Off(height, size.Height);
+                if (off < best) (nearest, best) = (extent, off);
+            }
+            return nearest;
         }
-        ResizeAxis(8, control.Bounds.Width, after.Width);
-        ResizeAxis(12, control.Bounds.Height, after.Height);
+        static Axis Along(int extent, int scale) => new(extent * 1440m / 2540, scale); // In 0.01 mm
+        static int Limited(decimal scale) => (int)Math.Clamp(scale, 1, int.MaxValue);
+        static decimal Off(Axis axis, int twips) => Math.Abs(twips * 1000m / axis.UnscaledTwips - axis.Scale);
+        static int Resized(int scale, int? extent, int previous, int next, bool keep)
+        {
+            if (scale <= 0 || previous <= 0 || next <= 0 || next == previous && keep) return scale;
+            if (extent is not int length) return Limited(decimal.Round((decimal)scale * next / previous, 0, MidpointRounding.AwayFromZero));
+            var natural = Along(length, scale);
+            if (!keep) return natural.ScaleFor(next);
+            decimal off = (decimal)scale - natural.ScaleFor(previous);
+            int changed = Limited(natural.ScaleFor(next) + off);
+            // A small object can be two units off. Where that no longer fits the extent, one unit does.
+            return (natural with { Scale = changed }).Matches(next) ? changed : Limited(natural.ScaleFor(next) + Math.Sign(off));
+        }
+        void Write(int at, int scale)
+        {
+            if (scale != rec.ReadInt32BE(at)) BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(rec.StreamOffset + 8 + at), scale ^ 0x09090909);
+        }
     }
 
     internal void Resize(byte[] payload, ObjectBounds before, ObjectBounds after)

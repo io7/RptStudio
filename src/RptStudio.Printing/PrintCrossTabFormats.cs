@@ -41,7 +41,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         internal Dictionary<(object? Value, int Row), (CellFont Font, object? Display)> Evaluated { get; } = [];
     }
 
-    private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color)
+    private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color, string Vertical = "Top")
     {
         internal string Get(string key) => key switch
         {
@@ -49,12 +49,13 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             "FontSize" => PrintConditionalFormats.FontEmPoints(Family, Points, Bold, Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt",
             "FontWeight" => Bold ? "Bold" : "Normal",
             "FontStyle" => Italic ? "Italic" : "Normal",
+            "VerticalAlign" => Vertical,
             "TextDecoration" => Strikeout ? "LineThrough" : Underline ? "Underline" : "None",
             _ => Color,
         };
     }
 
-    private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor";
+    private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor" or "VerticalAlignment";
     private static bool CellRule(FormatRule rule) => FontRule(rule) || FormatProperties.IsNumericFormatProperty(rule.Property) || FormatProperties.IsTemporalFormatProperty(rule.Property);
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
@@ -230,7 +231,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         return result;
     }
 
-    internal static string Rewrite(ReportDefinition definition, ReportLayout? layout, string rdl)
+    internal static string Rewrite(ReportDefinition definition, ReportLayout? layout, string rdl, PrintObjectLooks? looks = null)
     {
         if (layout == null || !rdl.Contains("<Matrix ", StringComparison.Ordinal) &&
             !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { HasStoredSummaries: true }))) return rdl;
@@ -262,7 +263,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             var model = definition.Sections[section.FileIndex].Objects.OfType<CrossTabObject>()
                 .Where(g => RdlConverter.SubreportRdlName("", g.Name) == name).Take(2).ToArray();
             changed |= PrintCrossTabSubtotals.Apply(matches[0], grid, model is [var one] ? one : null);
-            changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex]);
+            changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex], looks);
+            if (looks != null) changed |= PlaceHeadings(matches[0], grid, fields, model is [var headed] ? headed : null, looks);
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
@@ -303,7 +305,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         }
     }
 
-    private bool RewriteGrid(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout, Section section)
+    private bool RewriteGrid(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout, Section section, PrintObjectLooks? looks)
     {
         XNamespace ns = matrix.Name.Namespace;
         string[] Groups(string axis) => matrix.Element(ns + axis + "Groupings")?.Elements(ns + axis + "Grouping")
@@ -320,6 +322,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         }
         string input = RecordInput(matrix, section, layout, rowGroups.FirstOrDefault() ?? columnGroups.FirstOrDefault());
         bool changed = PositionStackedSummaries(matrix, grid, fields, boxes);
+        if (looks != null) changed |= PlaceValues(matrix, grid, fields, boxes, rowGroups, columnGroups, looks);
         for (int i = 0; i < boxes.Length; i++)
         {
             var box = boxes[i];
@@ -364,8 +367,9 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 // The converter would then write it to the shared textbox as a literal.
                 string storedFormat = style.Element(ns + "Format")?.Value ?? "";
                 bool existingFormatDiffers = key == "Format" && normal != (storedFormat.StartsWith('=') ? storedFormat[1..] : Literal(storedFormat));
-                bool storedStrikeout = key == "TextDecoration" && normal == Literal("LineThrough");
-                if (expression == normal && !normal.StartsWith(RdlType, StringComparison.Ordinal) && !existingFormatDiffers && !storedStrikeout) continue;
+                // The converter writes neither of these.
+                bool missing = key == "TextDecoration" && normal == Literal("LineThrough") || key == "VerticalAlign" && normal != Literal("Top");
+                if (expression == normal && !normal.StartsWith(RdlType, StringComparison.Ordinal) && !existingFormatDiffers && !missing) continue;
                 (key == "Value" ? box : style).SetElementValue(ns + key, "=" + expression);
                 changed = true;
             }
@@ -457,8 +461,9 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         ReportLayout layout, int? roundPlaces, NumberDisplay? number, string? language, out bool hasDecimalRule)
     {
         var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
-            format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000");
-        string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color"];
+            format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000",
+            placement?.CellLook?.VerticalAlignment ?? "Top");
+        string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color", "VerticalAlign"];
         var values = keys.ToDictionary(key => key, key => Literal(literal.Get(key)));
         values["Format"] = RdlCulture.Convert(() => DateFormat(null, format) ?? CurrencyFormat(null, format)) is { Length: > 1 } expression && expression[0] == '='
             ? expression[1..] : Literal(format.FormatString ?? "");
@@ -518,7 +523,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             {
                 "FontName" => key is "FontFamily" or "FontSize", "FontStyle" => key is "FontWeight" or "FontStyle" or "FontSize",
                 "FontSize" => key == "FontSize", "FontColor" => key == "Color",
-                "Underline" or "Strikeout" => key == "TextDecoration",
+                "Underline" or "Strikeout" => key == "TextDecoration", "VerticalAlignment" => key == "VerticalAlign",
                 _ => false
             });
             if (variable) values[key] = $"{RdlType}.Value({index}, {summary}, {input}, {Literal(key)})";
@@ -674,7 +679,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 {
                     "FontName" => font with { Family = text }, "FontSize" => font with { Points = double.Parse(text, CultureInfo.InvariantCulture) },
                     "Underline" => font with { Underline = text == "true" }, "Strikeout" => font with { Strikeout = text == "true" },
-                    "FontColor" => font with { Color = text }, _ => font,
+                    "FontColor" => font with { Color = text }, "VerticalAlignment" => font with { Vertical = text }, _ => font,
                 };
             }
         }

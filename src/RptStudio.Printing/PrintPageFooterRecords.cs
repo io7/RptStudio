@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
@@ -19,6 +20,10 @@ namespace RptStudio.Printing;
 // After pagination every footer takes the texts of the last section on its page, and a page that a
 // break row ended gets a copy of the footer. A footer with a part that cannot be worked out here,
 // such as a group summary, is copied only from the last page, and only for the same last record.
+//
+// A page footer without a field is a band of the page, and prints outside the records. The result of a
+// format formula is in the records all the same. A result that is the same in every record goes into the
+// band as it is. An item with any other result takes the parts of the last section, as above.
 internal sealed partial class PrintPageFooterRecords
 {
     private readonly string prefix = "RptStudioPageFooter" + Guid.NewGuid().ToString("N");
@@ -48,6 +53,8 @@ internal sealed partial class PrintPageFooterRecords
         internal bool Cover = true;
         // A value reads the record and the page number, and is known where the record's section printed.
         internal bool OnPage;
+        // The items from this one on are in the band of the page, which prints on every page by itself.
+        internal int PageBand = int.MaxValue;
     }
 
     // The object flow, the formats, the drill-down links and the record errors keep their values for
@@ -87,30 +94,31 @@ internal sealed partial class PrintPageFooterRecords
         return length > MaxHeaderExpression ? null : result;
     }
 
-    internal string Rewrite(string rdl, PrintVariables? variables = null)
+    internal string Rewrite(string rdl, PrintVariables? variables = null, DataTable? data = null,
+        IReadOnlySet<string>? constants = null, List<string>? warnings = null)
     {
         plan = null;
-        if (!rdl.Contains("FooterRowsAtBottomOfPage", StringComparison.Ordinal)) return rdl;
+        bool pageBand = rdl.Contains("<PageFooter", StringComparison.Ordinal) || rdl.Contains("<PageHeader", StringComparison.Ordinal);
+        if (!pageBand && !rdl.Contains("FooterRowsAtBottomOfPage", StringComparison.Ordinal)) return rdl;
         var xml = XElement.Parse(rdl);
         XNamespace ns = xml.Name.Namespace;
+        var fields = CalculatedFields(xml);
+        XElement[] pageBands = pageBand ? [.. new[] { "PageHeader", "PageFooter" }.Select(name => xml.Element(ns + name)).OfType<XElement>()] : [];
+        bool changed = false;
+        foreach (var one in pageBands) changed |= Settle(one, fields, data, constants);
         var body = xml.Element(ns + "Body");
         var table = body?.Element(ns + "ReportItems")?.Elements(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
         // Rows in columns side by side do not print from the top of the page to its foot.
-        if (table == null || (int?)body!.Element(ns + "Columns") > 1 ||
-            !int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value, NumberStyles.None,
-                CultureInfo.InvariantCulture, out int count) || count <= 0)
-            return rdl;
-        var footer = Rows(table.Element(ns + "Footer"));
-        if (footer.Length < count) return rdl;
-        var bottom = footer[^count..].Where(r => Hidden(r) != "True").ToArray();
-        if (bottom.Length == 0 || bottom.Any(r => r.Descendants().Any(e => e.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"))) return rdl;
-
+        if ((int?)body?.Element(ns + "Columns") > 1) table = null;
         var next = new Plan();
-        foreach (var row in bottom)
-        {
-            if (!Points(row.Element(ns + "Height")?.Value, out double height)) return rdl;
-            next.Height += (float)height;
-        }
+        var footer = Rows(table?.Element(ns + "Footer"));
+        var bottom = BottomRows();
+        int count = bottom.Length;
+        bottom = bottom.Where(r => Hidden(r) != "True").ToArray();
+        var band = BandItems();
+        // The items of the band that show the first record on each page.
+        var first = new HashSet<XElement>(band);
+        if (table == null || bottom.Length == 0 && band.All(OfHeader)) return Unchanged();
         var bands = (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? [])
             .SelectMany(g => new[] { Rows(g.Element(ns + "Header")), Rows(g.Element(ns + "Footer")) })
             .Append(Rows(table.Element(ns + "Details"))).ToList();
@@ -120,19 +128,20 @@ internal sealed partial class PrintPageFooterRecords
         // A report footer has the last record, which the section above it shows as well. Nothing may
         // print before its subreport: a page that holds anything takes the child's first page break.
         if (!footer[..^count].Descendants(ns + "Subreport").Any()) bands.Add(footer[..^count]);
-        next.Breaks = breaks.Length > 0;
+        next.Breaks = bottom.Length > 0 && breaks.Length > 0;
 
-        var fields = CalculatedFields(xml);
-        var items = bottom.SelectMany(r => r.Element(ns + "TableCells")!.Descendants())
-            .Where(e => e.Name.LocalName is "Textbox" or "Rectangle" or "Line" or "Image").ToArray();
+        var items = bottom.SelectMany(r => r.Element(ns + "TableCells")!.Descendants()).Where(IsItem).ToArray();
         var records = new List<(int Id, XElement Box)>();
         var numbers = new List<(int Id, XElement Box)>();
         string[] wholeTable = [table.Attribute("Name")!.Value, table.Element(ns + "DataSetName")?.Value ?? ""];
         foreach (string visibility in bottom.Concat(items).Select(Hidden).Where(h => h is not ("True" or "False")))
         {
-            Judge(new(true, ReadsPage(visibility), false));
+            JudgeRow(new(true, ReadsPage(visibility), false));
             next.Cover = false;
         }
+        next.PageBand = items.Length;
+        items = [.. items, .. band.Where(i => !OfHeader(i))];
+        first.ExceptWith(items);
         for (int id = 0; id < items.Length; id++)
         {
             var item = items[id];
@@ -146,18 +155,19 @@ internal sealed partial class PrintPageFooterRecords
             if (variables?.ComputesText(tooltip) == true)
                 value = value.Known ? value with { Page = false } : new(false, false, true);
             var bookmark = Look("Bookmark");
-            var parts = new Parts(box && Shows(value, true), box && Shows(Look("Style"), false), Shows(Look("ToolTip"), false), Shows(bookmark, box),
+            var parts = new Parts(box && Shows(value, true), Shows(Look("Style"), false), Shows(Look("ToolTip"), false), Shows(bookmark, box),
                 Shows(Look("Action"), false), value.Record && value.Page, bookmark.Record && bookmark.Page);
-            if (!box)
-                foreach (string part in new[] { "Value", "Style" }) Judge(Look(part));
+            if (!box) Judge(value);
             foreach (var other in item.Elements().Where(e => e.Name.LocalName is not ("Value" or "Style" or "ToolTip" or "Bookmark" or "Action" or "Visibility" or "ReportItems")))
                 Judge(Look(other.Name.LocalName));
+            if (id >= next.PageBand && ReadsField("=" + Hidden(item))) first.Add(item);
             if (parts.Text || parts.Style || parts.Tooltip || parts.Bookmark || parts.Link)
             {
                 records.Add((id, item));
                 next.Records.Add(id, parts);
                 next.OnPage |= parts.Text && parts.TextOnPage || parts.Bookmark && parts.BookmarkOnPage;
             }
+            if (id >= next.PageBand) continue;
             var number = (Text: box && value is { Known: true, Page: true, Record: false }, Bookmark: box && bookmark is { Known: true, Page: true, Record: false });
             if (number.Text || number.Bookmark)
             {
@@ -172,10 +182,18 @@ internal sealed partial class PrintPageFooterRecords
                 if (Accumulates(expression)) next.Cover = false;
                 // A total of all records is the same on every page. The copies below print in another
                 // scope, so one that names no scope stays unknown beside a value that changes.
-                expression = WithoutTotals(expression, wholeTable, out bool local);
+                expression = WithoutTotals(FirstValue().Replace(expression, "0"), wholeTable, out bool local);
                 bool record = Reads(expression), page = ReadsPage(expression);
                 return new(record, page, !Summarizes(expression) && !expression.Contains("ReportItems!", StringComparison.OrdinalIgnoreCase) &&
                     !(local && (record || page)) && !(record && ReadsPageCount(expression)));
+            }
+
+            // What the footer of another page tells about a part that is not corrected: nothing when the
+            // part reads the page number, and else its value for the same last record.
+            void Judge(Part part)
+            {
+                if (id >= next.PageBand) { if (part.Record) first.Add(item); }
+                else JudgeRow(part);
             }
 
             // Whether a section's copy tells this part. The value and the bookmark can show a page number too.
@@ -185,10 +203,11 @@ internal sealed partial class PrintPageFooterRecords
                 return part.Known && part.Record && (pages || !part.Page);
             }
         }
-        if (records.Count == 0 && !next.Breaks) return rdl;
+        if (records.Count == 0 && !next.Breaks) return Unchanged();
 
         int copies = 0;
         foreach (var row in bands.SelectMany(rows => rows).ToArray()) AddRecord(row);
+        ReadFirstRecord();
         if (next.Breaks && numbers.Count > 0 && !AddPageNumbers()) next.Breaks = false;
         for (int id = 0; id < items.Length; id++) Tag(items[id], $"F{Number(id)}");
         if (next.Breaks)
@@ -196,12 +215,57 @@ internal sealed partial class PrintPageFooterRecords
         plan = next;
         return xml.ToString(SaveOptions.DisableFormatting);
 
-        // What the footer of another page tells about a part that is not corrected: nothing when the
-        // part reads the page number, and else its value for the same last record.
-        void Judge(Part part)
+        void JudgeRow(Part part)
         {
             if (part.Page) next.Breaks = false;
             else if (part.Record || !part.Known) next.Known = false;
+        }
+
+        string Unchanged()
+        {
+            ReadFirstRecord();
+            return changed || band.Length > 0 ? xml.ToString(SaveOptions.DisableFormatting) : rdl;
+        }
+
+        // The rows at the foot of each page, unless one of them has a part that is not a plain item.
+        XElement[] BottomRows()
+        {
+            if (!int.TryParse(table?.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out int count) || count <= 0 || footer.Length < count) return [];
+            var found = footer[^count..];
+            float height = 0;
+            foreach (var row in found.Where(r => Hidden(r) != "True"))
+            {
+                if (!Points(row.Element(ns + "Height")?.Value, out double points) ||
+                    row.Descendants().Any(e => e.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix")) return [];
+                height += (float)points;
+            }
+            next.Height = height;
+            return found;
+        }
+
+        bool IsItem(XElement e) => e.Name.LocalName is "Textbox" or "Rectangle" or "Line" or "Image";
+
+        bool OfHeader(XElement item) => item.Ancestors(ns + "PageHeader").Any();
+
+        // The items of the page header and the page footer with a part that reads a record.
+        XElement[] BandItems() => [.. pageBands.Descendants().Where(e => IsItem(e) && !e.Ancestors().Any(a => a.Name.LocalName is "Table" or "List" or "Matrix") &&
+            Parts(e).Any(part => ReadsField(part.Value) || part.Value.StartsWith('=') && RecordNumber().IsMatch(part.Value)))];
+
+        // The expressions and the fixed values of one item, without those of the items inside it.
+        IEnumerable<XElement> Parts(XElement item) => item.Elements().Where(part => part.Name != ns + "ReportItems").DescendantsAndSelf().Where(part => !part.HasElements);
+
+        // The band has no record of its own, and the engine writes an error for a field in it.
+        void ReadFirstRecord()
+        {
+            foreach (string name in first.Where(i => Parts(i).Any(part => ReadsField(part.Value))).Select(i => (string?)i.Attribute("Name") ?? "")
+                .Where(n => !n.StartsWith("RptStudioObjectLayout", StringComparison.Ordinal)))
+            {
+                string warning = $"{(name.StartsWith("Backdrop_", StringComparison.Ordinal) ? "Section color" : name)}: a page header or footer without a field has no record, so the format is that of the first record.";
+                if (warnings?.Contains(warning) == false) warnings.Add(warning);
+            }
+            foreach (var text in band.SelectMany(Parts).Where(part => ReadsField(part.Value)))
+                text.Value = BandValue().Replace(text.Value, match => match.Groups[1].Success ? First(match.Groups[1].Value) : match.Value);
         }
 
         XElement[] Rows(XElement? band) => band?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
@@ -273,9 +337,9 @@ internal sealed partial class PrintPageFooterRecords
             {
                 var parts = next.Records[id];
                 string Part(bool read, string name) => read ? box.Element(ns + name)!.Value[1..] : "\"\"";
-                // A picture or a line has no text. An empty text box takes its link and its marks.
+                // A picture or a line has no text. An empty text box takes its style, its link and its marks.
                 var source = box.Name.LocalName == "Textbox" ? box
-                    : new XElement(ns + "Textbox", new XElement(ns + "Value", ""), box.Element(ns + "Action"));
+                    : new XElement(ns + "Textbox", new XElement(ns + "Value", ""), box.Element(ns + "Action"), parts.Style ? box.Element(ns + "Style") : null);
                 boxes.Add(Unseen(source, $"R{Number(id)}_{own}", parts.Tooltip || parts.Bookmark
                     ? $"({Part(parts.Tooltip, "ToolTip")}) & \"{PartEnd}\" & ({Part(parts.Bookmark, "Bookmark")})" : null));
             }
@@ -343,11 +407,56 @@ internal sealed partial class PrintPageFooterRecords
         }
     }
 
+    private static bool ReadsField(string expression) => expression.StartsWith('=') && BandValue().Matches(expression).Any(m => m.Groups[1].Success);
+
+    // The value of a field in the first record of the report, which is the same on every page.
+    private static string First(string field) => $"First(Fields!{field}.Value, \"DataSet1\")";
+
+    /// <summary>Takes each value that is the same in every record out of the records, so that nothing has to follow them for it.
+    /// One of these constants also holds when the selection leaves no record. True when something changed.</summary>
+    private static bool Settle(XElement band, IReadOnlyDictionary<string, string?> fields, DataTable? data, IReadOnlySet<string>? constants)
+    {
+        if (data is not { Rows.Count: > 0 }) return false;
+        var columns = band.Document?.Root ?? band.Parent!;
+        var stored = columns.Descendants(band.Name.Namespace + "Field").Where(f => f.Element(band.Name.Namespace + "DataField") != null)
+            .GroupBy(f => (string?)f.Attribute("Name") ?? "", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Element(band.Name.Namespace + "DataField")!.Value, StringComparer.OrdinalIgnoreCase);
+        var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        bool changed = false;
+        foreach (var text in band.DescendantNodes().OfType<XText>().Where(t => t.Value.StartsWith('=')).ToArray())
+            text.Value = FieldValue().Replace(WithoutFields(text.Value, fields) ?? text.Value, match =>
+            {
+                if (!match.Groups[1].Success) return match.Value;
+                string name = match.Groups[1].Value;
+                if (!values.TryGetValue(name, out string? value)) values.Add(name, value = Constant(name));
+                changed |= value != null;
+                return value ?? match.Value;
+            });
+        return changed;
+
+        string? Constant(string name)
+        {
+            if (data.Columns[stored.GetValueOrDefault(name, name)] is not { } column) return null;
+            object first = data.Rows[0][column];
+            if (!data.Rows.Cast<DataRow>().All(row => row[column].Equals(first))) return null;
+            if (constants?.Contains(column.ColumnName) != true) return First(name);
+            return first switch
+            {
+                DBNull => "Nothing",
+                string text => "\"" + text.Replace("\"", "\"\"") + "\"",
+                bool flag => flag ? "True" : "False",
+                double or int => ((IFormattable)first).ToString(null, CultureInfo.InvariantCulture),
+                _ => null
+            };
+        }
+    }
+
     // Run this after PrintSubreportContinuation, whose copies of the footer keep these marks.
     internal void Complete(Pages pages)
     {
         if (plan is not { } current) return;
         var footers = new List<(int Id, PageItem Item)>[pages.Count];
+        var bands = new List<(int Id, PageItem Item)>[pages.Count];
         var numbers = new Dictionary<int, (string Text, string Bookmark)>[pages.Count];
         // The last section of each row, the last one on each page, and the first of all.
         var printed = new Dictionary<string, Section>(StringComparer.Ordinal);
@@ -358,6 +467,7 @@ internal sealed partial class PrintPageFooterRecords
         {
             int page = n;
             footers[n] = [];
+            bands[n] = [];
             numbers[n] = [];
             // The items are in the order in which the sections printed.
             Items(pages[n]).RemoveAll(item => Read(item, page));
@@ -367,7 +477,7 @@ internal sealed partial class PrintPageFooterRecords
         {
             if (n > 0) last[n] ??= last[n - 1];
             if (last[n] is { } section)
-                foreach (var (id, item) in footers[n]) Show(id, item, section, n);
+                foreach (var (id, item) in footers[n].Concat(bands[n])) Show(id, item, section, n);
         }
 
         if (!current.Breaks) return;
@@ -442,7 +552,7 @@ internal sealed partial class PrintPageFooterRecords
                         rest = rest[(end + 1)..];
                         break;
                     case 'F':
-                        footers[page].Add((Id(key), item));
+                        (Id(key) < current.PageBand ? footers : bands)[page].Add((Id(key), item));
                         break;
                     case 'E':
                         ended.Add(page);
@@ -472,8 +582,8 @@ internal sealed partial class PrintPageFooterRecords
             if (parts.Tooltip) item.Tooltip = shown.Tooltip;
             if (parts.Bookmark && (here || !parts.BookmarkOnPage)) item.Bookmark = shown.Bookmark.Length == 0 ? null! : shown.Bookmark;
             if (parts.Link) (item.HyperLink, item.BookmarkLink) = (shown.Hyperlink!, shown.BookmarkLink!);
+            if (parts.Style) item.SI = shown.Style;
             if (item is not PageText text) return;
-            if (parts.Style) text.SI = shown.Style;
             if (!parts.Text || parts.TextOnPage && !here) return;
             text.Text = shown.Text;
             if (text is PageTextHtml html) html.Reset();
@@ -535,6 +645,13 @@ internal sealed partial class PrintPageFooterRecords
 
     [GeneratedRegex(@"""[^""]*""|Fields!\s*([A-Za-z_][A-Za-z0-9_]*)\.Value\b", RegexOptions.IgnoreCase)]
     private static partial Regex FieldValue();
+
+    // A field of the record, and not a quoted text or a value of the first record.
+    [GeneratedRegex(@"""[^""]*""|First\(Fields!\w+\.Value, ""DataSet1""\)|Fields!\s*([A-Za-z_][A-Za-z0-9_]*)\.Value\b", RegexOptions.IgnoreCase)]
+    private static partial Regex BandValue();
+
+    [GeneratedRegex(@"\bFirst\(Fields!\w+\.Value, ""DataSet1""\)")]
+    private static partial Regex FirstValue();
 
     [GeneratedRegex(@"\b(Sum|Count|CountDistinct|CountRows|Avg|Min|Max|First|Last|RunningValue|RowNumber|Previous|Next|StDev|StDevP|Var|VarP|Aggregate)\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex Summary();

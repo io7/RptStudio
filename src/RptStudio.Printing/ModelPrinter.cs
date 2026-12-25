@@ -73,7 +73,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
         Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations,
-        PrintReportFooterBreaks footers, DateTime printed, List<string> warnings)
+        PrintReportFooterBreaks footers, DateTime printed)
     {
         var footerReports = report.Sections.Where(s => s.Type == SectionType.PageFooter).SelectMany(s => s.Objects)
             .OfType<SubreportObject>().Select(s => s.Report).OfType<ReportDefinition>().ToHashSet();
@@ -83,10 +83,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             rdl = PrintTopN.Gather(definition, PrintGroupOrders.Rewrite(definition, rdl));
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
             updated = PrintGroupStatistics.Rewrite(updated, formats);
-            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated, warnings);
+            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, printed, updated);
             updated = PrintTopN.Rewrite(definition, updated);
             updated = PrintGroupNames.DateCaptions(definition, updated);
-            updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
+            updated = PrintCrossTabFormats.Rewrite(definition, layout, updated, formats?.Looks);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
             // A subreport in the page footer prints one page there, with its own page numbers. The converter
             // writes them so, and the fields written since need the same.
@@ -194,13 +194,13 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = divisions.Convert(printModel, () => PrintFieldNames.ConvertReport(printModel,
-                    () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true)), formats);
+                    () => PrintPageFooter.PaintBands(printModel, () => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true))), formats);
                 if (divisions.Active) recordErrors = formats;
                 pagination.Edges.RetainSideColumns(printModel, layout, subreportRdls);
                 fields.Rewrite(ref mainRdl, subreportRdls);
                 specials.Rewrite(ref mainRdl, subreportRdls);
             }
-            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment, warnings);
+            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, pagination.Decorations, footers, printClock.Moment);
             mainRdl = pagination.Sheets.Mark(mainRdl, printModel);
             // Child matrices share the final parent pages. Tag their cells before
             // the parent runs so the split uses the child's actual page position.
@@ -222,7 +222,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (design?.FormatIndex == null) continue;
             var stem = RdlConverter.SubreportRdlName("Report_", placement.SubreportName);
             if (!design.KeepObjectTogether) pagination.Continuation.Splitting.Add(stem);
-            else if (PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
+            else if (formats?.Frames(placement) != true && PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
         }
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
         // Crystal's Time functions in terms the engine has; the probes below run it on these too.
@@ -338,6 +338,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             printRdl = pagination.Patterns.Rewrite(printRdl);
             foreach (var name in printed.Keys.ToList()) printed[name] = pagination.Patterns.Rewrite(printed[name]);
         }
+        if (formats != null) printRdl = await PrintObjectLooks.SettleFramesAsync(printRdl, printed, rows, () => SelectionProbe.SelectedIndicesAsync(mainRdl, rows!, parms));
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
         pagination.PaintOrder.Mark(printModel, ref printRdl, printed);
@@ -361,7 +362,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             }
 
             // The continuation's markers go on last, so they are the first read after pagination.
-            string main = HtmlFontSize.Rewrite(pagination.Continuation.Rewrite(pagination.FooterRecords.Rewrite(pagination.Flow.Rewrite("Report", pagination.VisibleRecords.ApplyGroupLayout("Report", printRdl), measure), variables)));
+            string main = HtmlFontSize.Rewrite(pagination.Continuation.Rewrite(pagination.FooterRecords.Rewrite(pagination.Flow.Rewrite("Report", pagination.VisibleRecords.ApplyGroupLayout("Report", printRdl), measure), variables, rows, formats?.Constants, warnings)));
             if (counts?.HasRegions == true) main = PrintConditionalFormats.ScopeOutsideDataRegions(PrintAllRecords.Finish(main));
             var engineReport = await compilation.ParseAsync(main, tempDir, (printSubreports ?? subreportRdls).Keys);
             pagination.Continuation.Attach(engineReport);

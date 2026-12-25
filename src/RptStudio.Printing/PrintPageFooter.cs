@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -20,6 +22,60 @@ internal static class PrintPageFooter
             WarnUnsupportedPageSections(report, rdl, layout, handledFooter, warnings);
         return hidden;
     }
+
+    // The engine reads the background of a page header and a page footer and does not paint it. A box behind the
+    // items takes the colour, fixed or by formula. The converter writes the same box when there are two footers, and hides
+    // it with its section. It does not say which section a band is: a footer with a field goes into the table instead.
+    // So each color carries the index of its section through the conversion.
+    internal static (string Main, Dictionary<string, string> Subreports) PaintBands(ReportDefinition report, Func<(string Main, Dictionary<string, string> Subreports)> convert)
+    {
+        var sections = report.Sections.Where(s => s.Type is SectionType.PageHeader or SectionType.PageFooter && s.BackColor != null).ToArray();
+        if (sections.Length == 0) return convert();
+        var colors = sections.Select(s => s.BackColor).ToArray();
+        string mark = "\uE0F7" + Guid.NewGuid().ToString("N") + ":";
+        try
+        {
+            for (int i = 0; i < sections.Length; i++) SetBackColor(sections[i], FormattableString.Invariant($"{colors[i]}{mark}{i};"));
+            var (main, children) = convert();
+            return (Regex.Replace(PaintBands(report, main, sections, mark), mark + "[0-9]+;", ""), children);
+        }
+        finally { for (int i = 0; i < sections.Length; i++) SetBackColor(sections[i], colors[i]); }
+    }
+
+    private static string PaintBands(ReportDefinition report, string rdl, Section[] sections, string mark)
+    {
+        var doc = XElement.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Name.Namespace;
+        var names = new Lazy<HashSet<string>>(() => doc.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        bool changed = false;
+        foreach (var band in new[] { "PageHeader", "PageFooter" }.Select(name => doc.Element(ns + name)).OfType<XElement>())
+        {
+            if (band.Element(ns + "Style")?.Element(ns + "BackgroundColor") is not { } color || Points("PageWidth") is not (> 0 and var width)) continue;
+            var section = sections[int.Parse(color.Value.AsSpan(color.Value.IndexOf(mark, StringComparison.Ordinal) + mark.Length).TrimEnd(';'), NumberStyles.None, CultureInfo.InvariantCulture)];
+            string? hidden = Hidden(null, section.SuppressFormula, report) ?? (section.Suppress ? "true" : null);
+            width -= Points("LeftMargin") + Points("RightMargin");
+            var items = band.Element(ns + "ReportItems");
+            if (items == null) band.Add(items = new XElement(ns + "ReportItems"));
+            string name;
+            int number = 0;
+            do { name = FormattableString.Invariant($"Backdrop_{band.Name.LocalName}_{number++}"); } while (!names.Value.Add(name));
+            items.AddFirst(new XElement(ns + "Rectangle", new XAttribute("Name", name), new XElement(ns + "Top", "0pt"), new XElement(ns + "Left", "0pt"),
+                new XElement(ns + "Width", FormattableString.Invariant($"{width:0.###}pt")), new XElement(ns + "Height", band.Element(ns + "Height")!.Value),
+                hidden is null or "false" ? null : new XElement(ns + "Visibility", new XElement(ns + "Hidden", hidden)), new XElement(ns + "Style", new XElement(color))));
+            color.Remove();
+            changed = true;
+        }
+        return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+
+        double Points(string name) => doc.Element(ns + name)?.Value is { } value && value.EndsWith("pt", StringComparison.Ordinal) &&
+            double.TryParse(value.AsSpan(0, value.Length - 2), NumberStyles.Float, CultureInfo.InvariantCulture, out double points) ? points : 0;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_BackColor")]
+    private static extern void SetBackColor(Section section, string? color);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSuppressFormula")]
+    private static extern string? Hidden(RdlConverter? _, string? formula, ReportDefinition? report);
 
     private static string? ApplySingleFooter(ReportDefinition report, ref string rdl, out Section? handledFooter)
     {
