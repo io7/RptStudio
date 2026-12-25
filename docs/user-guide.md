@@ -127,7 +127,7 @@ The browser editor is for small changes. It has no print preview and no PDF expo
 These cases give a wrong or incomplete print without stopping it. Check for them before you rely on a report.
 
 - A formula that divides by zero stops the print and names the formula, and the subreport when it is in one. One kind can still print ∞ without a warning: a formula that reads a total, when it also reads the page count, or divides after a `Select`, a loop or a variable.
-- When no record is selected, a color, font or number format with a formula that reads a summary or the position of the record keeps its fixed setting. There is no warning. **Suppress** does read them then, if its formula has Crystal syntax.
+- When no record is selected, a color, font, number format or **Display String** with a formula can keep its fixed setting, for example when the formula reads a summary or the position of the record. There is no warning. **Suppress** does read them then, if its formula has Crystal syntax.
 - A counter in a `WhileReadingRecords` formula also counts the records that the record selection leaves out when that selection reads a formula, or a prompt without an answer. There is no warning.
 - A text that grows longer than a page is cut at the bottom of the page. With a database field in the page footer, a page with only the footer can follow it.
 - After a forced page break, a page footer can be missing. This happens when it holds a group summary, a database picture, an object that a condition hides, or a formula that joins the number of pages with a field. The roadmap lists [the cases](../ROADMAP.md#fields-in-the-page-footer).
