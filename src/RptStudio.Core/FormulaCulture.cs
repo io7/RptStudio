@@ -16,6 +16,11 @@ internal sealed record FormulaCulture(string? Decimal, string? Group, string? Ne
 {
     internal static FormulaCulture? Current => Of(CultureInfo.CurrentCulture);
 
+    /// <summary>The same with the English separators where the current culture has those: "1,234.50". The report engine reads such a text,
+    /// and a formula that cannot go back to it needs them.</summary>
+    internal static FormulaCulture WithSeparators => Current is { Decimal: not null } current ? current
+        : (Current ?? new(null, null, null, null, null, null)) with { Decimal = ".", Group = ",", Negative = "-" };
+
     internal static FormulaCulture? Of(CultureInfo culture)
     {
         var invariant = CultureInfo.InvariantCulture;

@@ -163,7 +163,7 @@ internal static partial class ReportEngineFormulas
     {
         "Abs", "Asc", "AscW", "Ceiling", "Fix", "Floor", "Int", "Remainder", "Round", "Sgn", "Truncate",
         "CBool", "CCur", "CDbl", "CInt", "CLng", "CStr", "ToNumber", "ToText", "ToWords", "Val",
-        "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
+        "Chr", "ChrW", "InStr", "InStrRev", "LCase", "Left", "Len", "Length", "LowerCase", "LTrim", "Mid", "Picture", "ProperCase", "Replace", "ReplicateString", "Right", "RTrim",
         "Space", "StrCmp", "StrReverse", "Trim", "TrimLeft", "TrimRight", "UCase", "UpperCase",
         "CDate", "CDateTime", "CTime", "Date", "DateAdd", "DateDiff", "DatePart", "DateTime", "DateValue", "Day", "DayOfWeek", "Hour", "Minute",
         "Month", "MonthName", "Second", "Time", "TimeSerial", "TimeValue", "WeekDay", "WeekdayName", "Year",
@@ -194,15 +194,52 @@ internal static partial class ReportEngineFormulas
     /// <summary>Whether the report engine can compile a formula with variables, which the converter restates.</summary>
     internal static bool Compiles(ReportFormula formula) => Known(formula, steps: true) && !Lacks(formula);
 
+    /// <summary>Whether the formula asks if a text is a date. The formula engine knows fewer forms of one: no "05.03.2026".</summary>
+    internal static bool AsksForADate(ReportFormula formula) => DateTest().IsMatch(FormulaCalls.Words(formula.Text, formula.Basic));
+
+    [GeneratedRegex(@"\bisdate(?:time)?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DateTest();
+
     /// <summary>Whether the report engine is known to calculate the formula as Crystal does. The converter restates a formula
     /// with variables by rules of its own, which know no null, percentage or part of a text.</summary>
     internal static bool Knows(ReportFormula formula, WholeNumbers numbers)
     {
+        if (AsksForADate(formula)) return Compiles(formula);
         if (!Known(formula, steps: false) || RoundsComparison(formula.Text, formula.Basic, numbers) || numbers.Rounds(formula) || formula.Basic && BasicFormulas.LeavesOutARead(formula)) return false;
         string words = FormulaCalls.Words(formula.Text, formula.Basic);
         // In Basic, only a statement can leave out the Else, and BasicFormulas writes it.
         return formula.Basic || !OpenChoice().IsMatch(words) || !PrintNullGuards.LeavesOpen(formula.Text);
     }
+
+    /// <summary>The formula with each number rounded before ToText writes it with a number of places. The report engine writes 2.5 as 2.
+    /// The commas of a Select are no arguments.</summary>
+    internal static string RoundedTexts(string formula, bool basic) => FormulaCalls.Replace(formula, basic, call =>
+        call.Name.ToLowerInvariant() is "totext" or "cstr" && call.Arguments is [var value, var places, ..] && places.All(char.IsAsciiDigit) && !Select().IsMatch(value)
+            ? $"{call.Name}(Round({RoundedTexts(value, basic)}, {places}), {string.Join(", ", call.Arguments.Skip(1))})" : null);
+
+    /// <summary>The formula with 0 for each number that is null. One with default values for nulls stays here only where the formula engine
+    /// cannot take it, and the report engine has a number of 29 digits for a null amount.</summary>
+    internal static string WithZeros(string formula, bool basic, FormulaInputs? inputs)
+    {
+        return FormulaCalls.Replace(formula, basic, OnCall, field => IsNumber(field) ? $"CDbl(IIf(IsNull({field}), 0, {field}))" : null);
+
+        bool IsNumber(string field) => field[1] is not ('@' or '?' or '#') && inputs?.Types.GetValueOrDefault(field[1..^1].Trim().ToLowerInvariant()) is 1 or 2;
+
+        string? OnCall(FormulaCalls.Call call)
+        {
+            if (Summaries.Contains(call.Name) || Neighbors.Contains(call.Name)) return call.Text;
+            // The converter gives the text of a column two places, and of a product of columns. It does not know the type of a call.
+            return call.Name.ToLowerInvariant() is "totext" or "cstr" && call.Arguments is [var value] && value.Contains('{') &&
+                Arithmetic().IsMatch(FormulaCalls.Replace(value, basic, _ => null, field => IsNumber(field) ? "0" : null))
+                ? $"{call.Name}({WithZeros(value, basic, inputs)}, 2, \",\")" : null;
+        }
+    }
+
+    [GeneratedRegex(@"^[\d\s.+\-*/()]*$")]
+    private static partial Regex Arithmetic();
+
+    // These take the field itself.
+    private static readonly HashSet<string> Neighbors = new(StringComparer.OrdinalIgnoreCase) { "GroupName", "IsNull", "Next", "NextIsNull", "NextValue", "Previous", "PreviousIsNull", "PreviousValue" };
 
     /// <summary>
     /// Whether the print can leave out a field that the formula reads. It takes HasValue out once it has the answers, and what
@@ -211,11 +248,14 @@ internal static partial class ReportEngineFormulas
     internal static bool LosesARead(ReportFormula formula) => FormulaCalls.Words(formula.Text, formula.Basic) is var words &&
         words.Contains("HasValue", StringComparison.OrdinalIgnoreCase) && AndOr().IsMatch(words);
 
+    [GeneratedRegex(@"\bselect\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Select();
+
     [GeneratedRegex(@"\b(?:and|or)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AndOr();
 
-    /// <summary>The same for a record selection. A parameter beside a whole number, as in Year({date}) = {?Year}, is a whole number there. A call
-    /// takes long for each record of each parent, and selects none for a parameter without an answer.</summary>
+    /// <summary>The same for a record selection. A parameter beside a whole number, as in Year({date}) = {?Year}, is a whole number there. The
+    /// formula engine needs a column for it, and takes long where each parent has a subreport.</summary>
     internal static bool KnowsSelection(string selection, WholeNumbers numbers) => Knows(new(LoneParameter().Replace(selection, "0")), numbers);
 
     [GeneratedRegex(@"(?<=(?:[=<>]|\b(?:in|to)\b)[\s(]*)\{\?[^{}]+\}(?!\s*[-+*/\\^%&\[])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

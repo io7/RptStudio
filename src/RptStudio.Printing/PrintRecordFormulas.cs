@@ -298,7 +298,9 @@ internal static class PrintRecordFormulas
             // On an unevaluable row let the renderer read the original expression at that point.
             if (fallbackFlags.TryGetValue(field, out var flag))
             {
-                string fallback = formula.FormulaText;
+                // A Basic formula that got too long for the renderer has its author's text here.
+                string fallback = formula.FormulaText == BasicFormulas.NoValue && layout.Formulas.TryGetValue(formula.Name, out var own) ? own.Text : formula.FormulaText;
+                if (formula.DefaultValuesForNulls && !report.ConvertDatabaseNulls) fallback = ReportEngineFormulas.WithZeros(fallback, formula.Syntax == FormulaSyntax.Basic, layout.Inputs);
                 if (formula.Syntax == FormulaSyntax.Basic || fallback.Contains(';'))
                 {
                     // The renderer can still interpret functions the row interpreter does
@@ -316,7 +318,8 @@ internal static class PrintRecordFormulas
                 recordColumn ??= AddColumn("Boolean", true, counted: false);
                 value = $"If IsNull({{{recordColumn}}}) Then {literal} Else {value}";
             }
-            formula.FormulaText = value;
+            // The report engine had these itself.
+            formula.FormulaText = names.Added.Contains(formula.Name) ? PrintEngineCalls.KeepBreaks(value, formula.FormulaText) : value;
             formula.Syntax = FormulaSyntax.Crystal;
             if (field == selectionField && !fallbackFlags.ContainsKey(field))
                 report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{" + field + "}", $"({{{columns[field]}}} = True)", StringComparison.Ordinal);

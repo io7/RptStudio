@@ -7,7 +7,8 @@ namespace RptStudio.Printing;
 
 // What the report engine lacks to compare text as the formula engine does. It orders text in the computer's language, so
 // that Aardal came after Oslo with Norwegian settings, and it has no StartsWith, StrCmp, Sgn or range without its ends.
-// ReportEngineFormulas writes these calls into a formula, and PrintTimeFunctions gives them the name of this class.
+// ReportEngineFormulas writes these calls into a formula, and PrintTimeFunctions gives them the name of this class. It also
+// has the functions that the report engine finds only with a whole number, for a fraction.
 internal static class PrintText
 {
     internal const string Key = "RptStudioTextKey", Start = "RptStudioTextStart", Range = "RptStudioRange";
@@ -28,6 +29,51 @@ internal static class PrintText
         };
         return method == null ? null : $"{RdlType}.{method}({string.Join(", ", arguments)})";
     }
+
+    /// <summary>The call of a function that the report engine has only for a whole number, where the argument can be a fraction, such
+    /// as the value of a formula. Null for another function.</summary>
+    internal static string? WithWhole(string name, string[] arguments)
+    {
+        switch (name.ToLowerInvariant(), arguments.Length)
+        {
+            case ("chr" or "space", 1) or ("weekdayname", 1 or 2): return Wrapped(0);
+            case ("instr", 4): return Wrapped(0, 3);
+            case ("instrrev", 3 or 4): return Wrapped(2, 3);
+            case ("replace", 4 or 5 or 6): return Wrapped(3, 4, 5);
+            // The number is the start or, after two texts, the way to compare. A literal text at the end tells which.
+            case ("instr", 3) when arguments[2].StartsWith('"'): return Wrapped(0);
+            case ("instr", 3) when IsComputed(arguments[2]): return Own(nameof(InStr), arguments);
+            // The converter writes the places of the author second, and after them the way to round.
+            case ("round", 3) when IsComputed(arguments[1]): return Own(nameof(Round), arguments[..2]);
+            default: return null;
+        }
+
+        string? Wrapped(params int[] whole)
+        {
+            whole = [.. whole.Where(i => i < arguments.Length && IsComputed(arguments[i]))];
+            return whole.Length == 0 ? null : $"{name}({string.Join(", ", arguments.Select((a, i) => whole.Contains(i) ? Own(nameof(Whole), [a]) : a))})";
+        }
+        static string Own(string method, string[] arguments) => $"{RdlType}.{method}({string.Join(", ", arguments)})";
+        // A field, a call or a number with decimals.
+        static bool IsComputed(string argument) => !argument.StartsWith('"') && !argument.StartsWith($"{RdlType}.{nameof(Whole)}(", StringComparison.Ordinal) && argument.AsSpan().ContainsAny('!', '(', '.');
+    }
+
+    // The formula engine cuts the decimals off as well. A null number is NaN, and an expression that throws has no value.
+    public static int Whole(object? value) => Convert.ToInt32(Math.Truncate(Convert.ToDouble(value, CultureInfo.InvariantCulture)));
+
+    // Fewer than no places are tens, hundreds and so on.
+    public static decimal Round(object? value, object? places)
+    {
+        decimal number = Convert.ToDecimal(value, CultureInfo.InvariantCulture), unit = 1;
+        int count = Whole(places);
+        if (count >= 0) return Math.Round(number, Math.Min(count, 28), MidpointRounding.AwayFromZero);
+        for (int i = Math.Max(count, -28); i < 0; i++) unit *= 10;
+        return Math.Round(number / unit, MidpointRounding.AwayFromZero) * unit;
+    }
+
+    // A null text is in no other one.
+    public static int InStr(object? first, object? second, object? third) => first == null || second == null || third == null ? 0
+        : first is string or char ? VBFunctions.InStr(Text(first), Text(second), Whole(third)) : VBFunctions.InStr(Whole(first), Text(second), Text(third));
 
     /// <summary>A text that the report engine orders as the formula engine orders the value. It has digits alone, which
     /// every language orders alike, after a letter, so that no two of them are compared as numbers.</summary>

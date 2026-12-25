@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
@@ -149,6 +150,179 @@ public sealed class FormulaEngineCallTests
         Assert.Equal("K1 | K2", (await PrintAsync(doc, rows: Rows().Take(3))).Text.Replace("\n", " | "));
     }
 
+    // The last line break takes no room, also where the formula has its value from the formula engine.
+    [Theory]
+    [InlineData("\"A\" & CStr(Sqr({Crew.Units}))", " & Chr(10)")]
+    [InlineData("\"A\" & CStr(Sqr({Crew.Units}))", " & Chr(\n 13) & Chr(10)")]
+    public async Task ALineBreakAtTheEndPrintsNoLine(string formula, string end)
+    {
+        async Task<double> Place(string text)
+        {
+            var doc = Formula(New, "String", text);
+            var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField");
+            byte[] file = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", "true")]));
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open((await RptStudio.Printing.PrintedReport.RenderAsync(file, Data(rows: Rows().Take(3)))).Pdf);
+            return pdf.GetPage(1).GetWords().Single(word => word.Text == "K2").BoundingBox.Bottom;
+        }
+        Assert.Equal(await Place(formula), await Place(formula + end), 1);
+        Assert.NotEqual(await Place(formula), await Place(formula + end + end), 1);
+    }
+
+    // The formula engine writes a number in English only, and takes no time in DateDiff. A text without a number of places keeps its comma.
+    [Theory, Culture("nb-NO")]
+    [InlineData("WhilePrintingRecords; ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
+    [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) * 1234.5)", "Sum 8641,5 | Sum 8641,5 | Sum 8641,5")]
+    [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) / 2, 0)", "Sum 4 | Sum 4 | Sum 4")]
+    [InlineData("WhilePrintingRecords; ToText(Select {Crew.Units} Case 1, 2, 3: 10 Default: 20, 0)", "10 | 10 | 20")]
+    public async Task TheTextOfANumberBesideATotalKeepsTheLanguage(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
+
+    // A text field beside arithmetic. 12.5 is no number in Norwegian, and main's print had it.
+    [Theory, Culture("nb-NO")]
+    [InlineData("ToNumber({Crew.Name}) * 2", "25.00 | 25.00 | ")]
+    [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * 2 Else -1", "25.00 | 25.00 | -1.00")]
+    [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * Count({Crew.Units}) Else -1", "37.50 | 37.50 | -1.00")]
+    [InlineData("If IsNumeric({Crew.Name}) Then Round(ToNumber({Crew.Name}), 1) Else 0", "12.50 | 12.50 | 0.00")]
+    [InlineData("// \"A\"\nToNumber({Crew.Name}) % 50", "25.00 | 25.00 | ")]
+    // The report engine keeps a formula with IsDate, with Val around the text as on main.
+    [InlineData("If IsNumeric({Crew.Name}) Then ToNumber({Crew.Name}) * 2 Else If IsDate({Crew.Name}) Then 0 Else -1", "25.00 | 24.00 | 0.00")]
+    public async Task ATextWithDecimalsIsANumberInBothForms(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["12.5", "12,5", "x"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(New, "Number", formula), rows));
+    }
+
+    [Theory, Culture("en-US")]
+    [InlineData("Number", "Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; n", "1.00 | 0.00 | 1.00")]
+    [InlineData("Number", "WhilePrintingRecords; Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; n", "1.00 | 0.00 | 1.00")]
+    [InlineData("String", "If IsDate({Crew.Name}) Then ToText(Count({Crew.Units}) * 1.5, 1) Else \"-\"", "4.5 | - | 4.5")]
+    public async Task ATextWithPeriodsIsADateToo(string type, string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["05.03.2026", "x", "2026-03-05"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(New, type, formula), rows));
+    }
+
+    [Theory, Culture("en-US")]
+    [InlineData("5 + (If {@Dated} = 1 Then 2)", "7.00 | 5.00 | 7.00")]
+    [InlineData("If {@Dated} = 1 Then Length({Crew.Name}) Else 2.6", "10.00 | 2.60 | 10.00")]
+    [InlineData("If {@Dated} = 1 Then Count({Crew.Units}) Else 2.6", "3.00 | 2.60 | 3.00")]
+    [InlineData("If IsDate({Crew.Name}) Then {@Open} Else 0", "2.00 | 0.00 | 5.00")]
+    [InlineData("{@Dated} * {@Open}", "2.00 | 0.00 | 5.00")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "{@Dated} = 1 And Length({Crew.Key}) <= {Crew.Units} + 1.5")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "{@Dated} = 1 And {@Open} > 0")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "5 < {@Long}")]
+    [InlineData("{@Dated}", "1.00 | 1.00", "IsDate({Crew.Name}) And {@Open} > 0")]
+    public async Task AFormulaReadsThatATextWithPeriodsIsADate(string formula, string expected, string? selection = null)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["05.03.2026", "x", "2026-03-05"])) row["Crew.Name"] = name;
+        var doc = Open(New.SetScript(new("", "Dated", "Crystal", "Number", "If IsDate({Crew.Name}) Then 1 Else 0")));
+        doc = Open(doc.SetScript(new("", "Long", "Crystal", "Number", "If {@Dated} = 1 Then Length({Crew.Name}) Else 2.6")));
+        doc = Formula(Open(doc.SetScript(new("", "Open", "Crystal", "Number", "If Length({Crew.Key}) <= {Crew.Units} Then 5 Else 2"))), "Number", formula);
+        Assert.Equal(expected, await Values(selection == null ? doc : Select(doc, selection), rows));
+    }
+
+    [Theory, Culture("en-US")]
+    [InlineData("ToText(ToNumber({Crew.Name}) * Count({Crew.Units}), 0)", "3,704 |  | 8")]
+    [InlineData("WhilePrintingRecords; ToText(ToNumber({Crew.Name}), 2)", "1,234.50 |  | 2.50")]
+    [InlineData("WhilePrintingRecords; ToText(Sqr(ToNumber({Crew.Name})), 2)", "35.14 |  | 1.58")]
+    [InlineData("WhilePrintingRecords; Local NumberVar n := ToNumber({Crew.Name}); ToText(n, 2)", "1,234.50 |  | 2.50")]
+    [InlineData("WhilePrintingRecords; Local NumberVar n := 0; If IsNumeric({Crew.Name}) Then n := ToNumber({Crew.Name}); ToText(n, 2)", "1,234.50 | 0.00 | 2.50")]
+    [InlineData("ToText(ToNumber({Crew.Name}) % Sum({Crew.Units}), 1)", "17,635.7 |  | 35.7")]
+    public async Task ANumberInATextPrintsBesideATotal(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["1,234.50", "x", "2.5"])) row["Crew.Name"] = name;
+        Assert.Equal(expected, await Values(Formula(New, "String", formula), rows));
+    }
+
+    [Theory]
+    [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, {Crew.Units})), 0)", "570 | 570 | 570")]
+    [InlineData("WhilePrintingRecords; ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, 0)) / 4, 0) & {Crew.Key}", "143K0 | 143K1 | 143K2")]
+    [InlineData("If Sum({Crew.Units}) > 1 Then ToText(DateDiff(\"n\", Time(8, 0, 0), Time(17, 30, 0)), 0) Else \"\"", "570 | 570 | 570")]
+    public async Task ATimeInDateDiffPrintsBesideATotal(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
+
+    // The formula engine does not know this form of a date.
+    [Theory, Culture("nb-NO")]
+    [InlineData("If Count({Crew.Units}) = 3 Then Day(CDate({Crew.Name})) Else 2.6")]
+    [InlineData("If Count({Crew.Units}) = 3 And IsDate({Crew.Name}) Then Day(CDate({Crew.Name})) Else 2.6")]
+    [InlineData("WhilePrintingRecords; Val(ToText(CDate({Crew.Name}), \"dd\"))")]
+    [InlineData("If Count({Crew.Units}) = 3 Then Day(CDate(Left({Crew.Name}, 10))) Else 2.6")]
+    public async Task ADateInATextKeepsTheFormOfTheLanguage(string formula)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, name) in rows.Zip(["05.03.2026", "06.03.2026", "07.03.2026"])) row["Crew.Name"] = name;
+        Assert.Equal("5.00 | 6.00 | 7.00", await Values(Formula(New, "Number", formula), rows));
+    }
+
+    // The converter puts Val around a text field beside a minus, a product or a quotient, and the text printed as 0.
+    [Theory]
+    [InlineData("String", "If {Crew.Units} * 2 > 3 Then {Crew.Name} Else {Crew.Key}", "K0 | Bea | Cia")]
+    [InlineData("String", "If {Crew.Units} - 1 > 0 Then UCase({Crew.Name}) Else {Crew.Name}", "Ada | BEA | CIA")]
+    [InlineData("String", "If {Crew.Units} % 50 > 3 Then {Crew.Name} Else {Crew.Key}", "K0 | Bea | Cia")]
+    [InlineData("String", "If Sum({Crew.Units}) / 2 > {Crew.Units} Then {Crew.Name} Else {Crew.Key}", "Ada | Bea | K2")]
+    [InlineData("String", "If {Crew.Units} * 2 > 3 Then Maximum({Crew.Name}) Else {Crew.Name} + {Crew.Key}", "AdaK0 | Cia | Cia")]
+    [InlineData("String", "If {Crew.Units} * 2 > 3 Then {Crew.Name} + Chr(45) + {Crew.Key} Else {Crew.Key}", "K0 | Bea-K1 | Cia-K2")]
+    [InlineData("Number", "Len({Crew.Name}) * 2", "6.00 | 6.00 | 6.00")]
+    [InlineData("Number", "-Len({Crew.Name})", "-3.00 | -3.00 | -3.00")]
+    [InlineData("Number", "Len({Crew.Name}) / {Crew.Units}", "3.00 | 1.50 | 0.75")]
+    public async Task ATextFieldBesideArithmeticIsAText(string type, string formula, string expected)
+    {
+        var doc = Formula(New, type, formula);
+        Assert.Equal(expected, await Values(doc));
+        Assert.Equal(expected, Lines((await InSubreport(doc, [.. Rows().Take(3)])).Text));
+    }
+
+    // Crystal takes no text here. A file has one where its column was a number once, and the print calculates with it. ToNumber has no
+    // value for a word, as without the product.
+    [Theory]
+    [InlineData("{Crew.Low} * 2", "24.00 | 14.00 | 0.00")]
+    [InlineData("-{Crew.Low}", "-12.00 | -7.00 | 0.00")]
+    [InlineData("Sum({Crew.Low}) / 2", "9.50 | 9.50 | 9.50")]
+    [InlineData("Round({Crew.Low}, 0) * 2", "24.00 | 14.00 | 0.00")]
+    [InlineData("Abs({Crew.Low}) - 5", "7.00 | 2.00 | -5.00")]
+    [InlineData("Maximum({Crew.Low}) - Minimum({Crew.Low})", "12.00 | 12.00 | 12.00")]
+    [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else 1", "1.00 | 7.00 | 0.00")]
+    [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else {Crew.Low}", "12.00 | 7.00 | 0.00")]
+    [InlineData("If {Crew.Low} > 7 Then {Crew.Units} * 2 Else 0", "2.00 | 0.00 | 0.00")]
+    [InlineData("If {Crew.Low} > {?Top} Then {Crew.Units} * 2 Else 0", "2.00 | 0.00 | 0.00")]
+    [InlineData("If {Crew.Units} * 2 > 3 Then {Crew.Low} Else {#Rows}", "1.00 | 7.00 | 0.00")]
+    [InlineData("If Maximum({Crew.Low}) > 9 Then Sum({Crew.Low}) * 2 Else 0", "38.00 | 38.00 | 38.00")]
+    [InlineData("If {Crew.Low} > {Crew.Low} - 1 Then {Crew.Low} - 1 Else 0", "11.00 | 6.00 | -1.00")]
+    [InlineData("Val({Crew.Key}) * 2", "24.00 | 14.00 | 0.00")]
+    [InlineData("ToNumber({Crew.Key}) * 2", "24.00 | 14.00 | ")]
+    [InlineData("If IsNumeric({Crew.Key}) Then ToNumber({Crew.Key}) * 2 Else -1", "24.00 | 14.00 | -1.00")]
+    public async Task ANumberThatIsStoredAsATextStillCounts(string formula, string expected)
+    {
+        var rows = Rows().Take(3).ToArray();
+        foreach (var (row, key) in rows.Zip(["12", "7", "x"])) row["Crew.Key"] = key;
+        var doc = Open(Parameter(New, new() { Name = "Top", Type = "Number" }).InsertRunningTotal(new("", "Rows", "Crew.Units", "Count")));
+        // The editor writes the number Low, and the file gets the text Key in its place.
+        byte[] file = Stored(Formula(doc, "Number", formula), "{Crew.Low}", "{Crew.Key}");
+        var answers = new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = 7 };
+        Assert.Equal(expected, string.Join(" | ", (await PrintAsync(file, Data(answers, rows))).Text.Split('\n').Select(line => line.Contains(' ') ? line[..line.LastIndexOf(' ')] : "")));
+    }
+
+    // The formula engine has no Picture, and the editor refuses it. The report engine still ignores the case of the other text.
+    [Fact]
+    public async Task AFunctionThatOnlyTheReportEngineHasPrints()
+    {
+        var doc = Formula(New, "String", "If {Crew.Name} = {?One} Then {Crew.Key} & StrCmp ({Crew.Name}, \"x-xx\") Else {Crew.Name}");
+        var answers = new { One = "ADA", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" } };
+        Assert.Equal("K0A-da | Bea | ", Lines((await PrintAsync(Stored(doc, "StrCmp (", "Picture("), Data(answers, Rows(["Ada", "Bea", null])))).Text));
+    }
+
+    // A file with another text of the same length in its formulas. Each record has a mask of its own over its bytes.
+    private static byte[] Stored(ReportDocument doc, string from, string to) => NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", contents =>
+    {
+        byte[] raw = ContentsCodec.Decode(contents);
+        byte[] Masked(string text, int mask) => [.. text.Select(c => (byte)(c ^ mask))];
+        for (int mask = 0, at; mask < 256; mask++)
+            while ((at = raw.AsSpan().IndexOf(Masked(from, mask))) >= 0) Masked(to, mask).CopyTo(raw, at);
+        return ContentsCodec.Encode(raw, contents);
+    });
+
     private static ReportDocument Headed => Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
 
     // The report engine compiles each formula and condition, also where no record needs it.
@@ -233,6 +407,9 @@ public sealed class FormulaEngineCallTests
     [InlineData("If HasValue({?Least}) Or {Crew.Units} > 2 Then Sum({Crew.Units}) Else 0", 3, "4.00 | 4.00 | 4.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", null, "5.00 | 5.00 | 5.00")]
     [InlineData("If HasValue({?Least}) And {?Least} > 2 Then Sgn(Sum({Crew.Units})) Else 5", 3, "1.00 | 1.00 | 1.00")]
+    [InlineData("If HasValue({?Least}) And IsDate(\"05.03.2026\") Then Length({Crew.Key}) Else 0", 3, "2.00 | 2.00 | 2.00")]
+    [InlineData("Sqr(Count({Crew.Key}) + 1) * IIf(HasValue({?Least}), {Crew.Units}, 7.5)", null, "15.00 | 15.00 | 15.00")]
+    [InlineData("Sqr(Count({Crew.Key}) + 1) * IIf(HasValue({?Least}), {Crew.Units}, 7.5)", 3, "0.00 |  | 8.00")]
     public async Task AFormulaAsksWhetherAParameterHasAnAnswer(string formula, int? answer, string expected)
     {
         var rows = Rows().Take(3).ToArray();
@@ -270,9 +447,9 @@ public sealed class FormulaEngineCallTests
         Assert.Equal(expected.Split(' '), (await PrintAsync(doc, new { One = "", List = new[] { "" }, Range = new { lower = "", upper = "" }, Mix = new[] { "" }, Top = answer }, rows)).Text.Split('\n'));
     }
 
-    // The report engine has a whole number for Day, and lets every record through where the parameter has no answer.
+    // The report engine has a whole number for Day. A parameter without an answer selects no record.
     [Theory]
-    [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", null, "K0 K1 K2")]
+    [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", null, "")]
     [InlineData("Day(CDate(2026, 1, {Crew.Units})) = {?Top}", 2, "K1")]
     [InlineData("Day(CDate(2026, 1, {Crew.Units})) In {?Top} To 4", 2, "K1 K2")]
     public async Task ASelectionComparesAPartOfADateWithAParameter(string condition, int? answer, string expected)
@@ -345,7 +522,7 @@ public sealed class FormulaEngineCallTests
     }
 
     // The report engine cannot compile these in a subreport, and it compiles every formula there. The print pass has their values.
-    [Theory]
+    [Theory, Culture("en-US")]
     [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := w + Sqr({Crew.Units} * {Crew.Units}); w", "1.00 | 3.00 | 7.00")]
     [InlineData("Boolean", "WhilePrintingRecords; BooleanVar w; w := ({Crew.Units} > 1) Xor ({Crew.Units} > 2); w", "False | True | False")]
     [InlineData("Number", "WhilePrintingRecords; NumberVar w; w := Maximum([{Crew.Units}, 2]); w", "2.00 | 2.00 | 4.00")]

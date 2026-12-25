@@ -35,6 +35,7 @@ internal sealed partial class PrintNullGuards
 
     private readonly ReportDefinition report;
     private readonly HashSet<string> columns;
+    private readonly Dictionary<string, string> types = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> texts;
     private readonly Dictionary<string, Formula> formulas = new(StringComparer.OrdinalIgnoreCase);
 
@@ -67,6 +68,11 @@ internal sealed partial class PrintNullGuards
         this.report = report;
         columns = report.Fields.OfType<DatabaseField>().Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         texts = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "String").Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in report.Fields.OfType<DatabaseField>())
+        {
+            types.TryAdd(field.TableName + "." + field.ColumnName, field.DataType);
+            types.TryAdd(field.ColumnName, field.DataType);
+        }
         foreach (var field in report.Fields.OfType<FormulaField>()) formulas.TryAdd(field.Name.TrimStart('@'), new(field));
     }
 
@@ -142,7 +148,10 @@ internal sealed partial class PrintNullGuards
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
         bool converts = report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls;
         if (!converts && WithNullTexts(script) is { } asked && Script.Parse(asked) is { } asking) (formula.Text, script) = (asked, asking);
-        if (KeepsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
+        // Val reads "12.5" where the computer's language does not, and the formula engine does not get a formula that asks for a date.
+        bool keepsTexts = texts.Count > 0 && !new TextAsNumber(Type).Calculates(script.Root, OfType(formula.Field.ResultType) == TextAsNumber.Kind.Number) &&
+            !(ReportEngineFormulas.AsksForADate(new(formula.Text)) && NeedsBothForms(formula.Text));
+        if (keepsTexts && CountsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
         if (converts) return formula;
         formula.Script = script;
         formula.Always = Facts(script.Root, null);
@@ -161,7 +170,7 @@ internal sealed partial class PrintNullGuards
         };
         formula.Written = script.Guarded(before, after + ")");
         // The test can bring a minus or a text column from another formula.
-        if (KeepsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
+        if (keepsTexts && CountsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
         return formula;
     }
 
@@ -185,7 +194,7 @@ internal sealed partial class PrintNullGuards
 
     // In a formula with a minus, a product or a quotient, the converter reads each text column as a number: "Length({note}) - 1"
     // was 0 for each note, and IsNull({note}) never true. It does so for a column that is a number under another type, and
-    // not in a formula with a quoted text. So such a text goes in here where no text column takes part in the arithmetic.
+    // not in a formula with a quoted text. So such a text goes in here where the formula calculates with no text column.
     private const string AsText = ", False, \"\uFDD3\"";
 
     /// <summary>What the converter wrote, without the texts that kept it from reading text as numbers.</summary>
@@ -212,20 +221,42 @@ internal sealed partial class PrintNullGuards
         }
     }
 
-    private bool KeepsTexts(string text)
+    /// <summary>
+    /// Whether a formula needs the formula engine to read a number in a text column, "12.5" or "12,5", where the computer's language has
+    /// a decimal comma. The report engine reads the second form alone. The converter puts Val around such a column, which reads the
+    /// first form and makes 0 of a word, and the guard keeps it from that.
+    /// </summary>
+    internal bool NeedsBothForms(string text) => FormulaCulture.Current?.Decimal != null && NumberReader().IsMatch(text) &&
+        Script.Parse(text) is { } script && new TextAsNumber(Type).Reads(script.Root) && CountsTexts(text);
+
+    [GeneratedRegex(@"\b(?:tonumber|cdbl|isnumeric)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NumberReader();
+
+    // Whether the converter puts Val around a column of the formula. It finds the text columns by their names without a table.
+    private bool CountsTexts(string text)
     {
-        if (texts.Count == 0 || Script.Parse(text) is not { } script || !Names(script.Root).Any(IsText) || Calculates(script.Root)) return false;
-        string written = FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = text });
+        if (Script.Parse(text) is not { } script || !Names(script.Root).Any(name => name[0] is not ('@' or '?' or '#') && Column(name, texts))) return false;
+        string written = RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = text }));
         return written.IndexOfAny(['"', '&']) < 0 && written.IndexOfAny(['-', '*', '/']) >= 0;
 
-        bool IsText(string name) => name[0] is not ('@' or '?' or '#' or '%') && Column(name, texts);
-        // Two texts can be joined with a plus.
-        bool Calculates(ParseTreeNode node) =>
-            Operator(node) is { } sign && (sign is "*" or "/" or "\\" or "^" or "mod" or "-" ||
-                sign == "+" && node.ChildNodes.Where(c => c.ChildNodes.Count > 0 || c.Token?.Terminal is not KeyTerm).Any(c => Unwrap(c).Term.Name == CrystalFormulaGrammar.NumberTerm)) &&
-                node.ChildNodes.Any(c => Reference(Unwrap(c)) is { } name && IsText(name)) || node.ChildNodes.Any(Calculates);
         static IEnumerable<string> Names(ParseTreeNode node) => Reference(node) is { } name ? [name] : node.ChildNodes.SelectMany(Names);
     }
+
+    private TextAsNumber.Kind Type(string name) => name[0] switch
+    {
+        '@' => OfType(formulas.GetValueOrDefault(name[1..])?.Field.ResultType),
+        '?' => OfType(report.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.Equals(name[1..], StringComparison.OrdinalIgnoreCase))?.DataType),
+        '#' => OfType(report.Fields.OfType<RunningTotalField>().FirstOrDefault(t => t.Name.Equals(name[1..], StringComparison.OrdinalIgnoreCase))?.DataType),
+        // Two tables can have a column of one name.
+        _ => OfType(types.GetValueOrDefault(name) ?? types.GetValueOrDefault(name[(name.IndexOf('.') + 1)..]) ?? types.GetValueOrDefault(name[(name.LastIndexOf('.') + 1)..]))
+    };
+
+    private static TextAsNumber.Kind OfType(string? type) => type switch
+    {
+        "String" => TextAsNumber.Kind.Text,
+        "Float64" or "Float32" or "Currency" or "Decimal" or "Byte" or "Int16" or "Int32" or "Int64" => TextAsNumber.Kind.Number,
+        _ => TextAsNumber.Kind.Unknown
+    };
 
     // The converter takes a formula with such an assignment for Basic, whatever its syntax says.
     private static bool LooksBasic(string text) => BasicResult().IsMatch(text) && BasicResult().IsMatch(FormulaCalls.Words(text, basic: false));

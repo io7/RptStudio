@@ -64,7 +64,7 @@ internal sealed class WholeNumbers(ReportLayout layout)
     private static bool IsChoose(ParseTreeNode node) => "Choose".Equals(node.ChildNodes[0].FindTokenAndGetText(), StringComparison.OrdinalIgnoreCase);
 
     // The values that a choice can give. An Else If is a value with values of its own.
-    private static List<ParseTreeNode> Values(ParseTreeNode node)
+    internal static List<ParseTreeNode> Values(ParseTreeNode node)
     {
         var children = node.ChildNodes;
         switch (node.Term.Name)

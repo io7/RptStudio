@@ -86,6 +86,20 @@ public sealed class NullInFormulaTests
     public async Task AFormulaWithoutAValueStopsItsCaller(string formula, string expected) =>
         Assert.Equal(expected, await Values(Formula(Cost(New), "Number", formula)));
 
+    // IIf reads the name in its last value. Whether IsNull ran before that is not to be seen in the text.
+    [Theory]
+    [InlineData("Basic", "If {Crew.Low} > 0 Then\n formula = IIf({Crew.Units} < 5 And (IsNull({Crew.Name})), \"small\", \"[\" & {Crew.Name} & \"]\")\nElse\n formula = \"other\"\nEnd If")]
+    [InlineData("Crystal", "If {Crew.Low} > 0 Then IIf({Crew.Units} < 5 And (IsNull({Crew.Name})), \"small\", \"[\" & {Crew.Name} & \"]\") Else \"other\"")]
+    public async Task ASelectionFindsTheFormulaThatANullEnds(string syntax, string formula)
+    {
+        var rows = new (string? Name, double Units, double Low)[] { ("Ada", 1, 1), (null, 10, 1), ("Moss", 10, 1), (null, 1, 1), (null, 1, 0) }
+            .Select((r, i) => new Dictionary<string, object?> { ["Crew.Name"] = r.Name, ["Crew.Key"] = "K" + i, ["Crew.Units"] = r.Units, ["Crew.Low"] = r.Low }).ToArray();
+        var doc = Formula(New, "String", formula, syntax);
+        Assert.Equal("[Ada] |  | [Moss] | small | other", await Values(doc, rows));
+        Assert.Equal("", await Values(Select(doc, "IsNull({@Answer})"), rows));
+        Assert.Equal("[Ada] | [Moss] | small | other", await Values(Select(doc, "Not IsNull({@Answer})"), rows));
+    }
+
     private static ReportDocument Cost(ReportDocument doc) => Open(doc.SetScript(new("", "Cost", "Crystal", "Number", "If {Crew.Key} <> \"\" Then -{Crew.Units} Else 0")));
 
     [Theory]
@@ -268,6 +282,9 @@ public sealed class NullInFormulaTests
     [InlineData("Not ({Crew.Units} > 5)", "K0 K1")]
     [InlineData("{Crew.Key} <> \"\" And {Crew.Units} < 5", "K0 K1")]
     [InlineData("IsNull({Crew.Units}) Or {Crew.Units} < 5", "K0")]
+    [InlineData("Next({Crew.Name}) = \"\" And 0 < Length({Crew.Key})", "K0 K1 K2")]
+    [InlineData("Previous({Crew.Name}) = \"\" And Sqr(4) = 2", "K0 K1 K2")]
+    [InlineData("Next({Crew.Name}) <> \"\" And 0 < Length({Crew.Key})", "K0 K2")]
     public async Task ASuppressionThatReadsANullShowsTheSection(string condition, string expected)
     {
         var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")])));
@@ -302,6 +319,29 @@ public sealed class NullInFormulaTests
         Assert.Equal("5.00 | 2.00 | 5.00", await Values(Formula(doc, "Number", "If IsNull({Crew.Name}) Then 2 Else If {@Inner} > 0 Then 5 Else 6")));
     }
 
+    // Where the formula engine calculates the formula, IIf and Choose take the value that they return, also beside a total. The report engine
+    // leaves the field empty. Crystal is not measured. Low is null for Moss.
+    [Theory, Culture("en-US")]
+    [InlineData("ToText(IIf({Crew.Key} <> \"\", 99.5, {Crew.Units}), 2)", "99.50 | 99.50 | 99.50")]
+    [InlineData("ToText(IIf(Count({Crew.Key}) = 3, 99.5, {Crew.Units}), 2)", "99.50 | 99.50 | 99.50")]
+    [InlineData("ToText(Choose(1, 96.5, {Crew.Units}) + Count({Crew.Key}), 2)", "99.50 | 99.50 | 99.50")]
+    [InlineData("ToText(IIf(Count({Crew.Key}) = 9 And {Crew.Low} > 0, 99.5, 1.5), 2)", "1.50 | 1.50 | 1.50")]
+    [InlineData("IIf({Crew.Name} = \"\", \"No name: \", \"Name: \") & ToText(Sum({Crew.Low}), 2)", "Name: 8.00 | No name: 8.00 | Name: 8.00")]
+    public async Task ANullInAValueThatIsNotReturnedDoesNotCount(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));
+
+    // A null of another formula is no empty text, beside a total too. Name is null for K1.
+    [Theory, Culture("en-US")]
+    [InlineData("ToText(IIf({@Other} = \"\", Sum({Crew.Low}), 0), 2)", "0.00 |  | 0.00")]
+    [InlineData("ToText(IIf(\"\" <> {@Other}, 0, Sum({Crew.Low})), 2)", "0.00 |  | 0.00")]
+    [InlineData("If {@Other} = \"\" Or {@Other}[1] = \"A\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "8.00 |  | -")]
+    [InlineData("If IsNull({@Other}) Or {@Other} = \"\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "- | 8.00 | -")]
+    [InlineData("If {@Other} = // no name\n\"\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "- |  | -")]
+    [InlineData("ToText(Sum({Crew.Low}), 2) & ' {v.1} = \"\"'", "8.00 {v.1} = \"\" | 8.00 {v.1} = \"\" | 8.00 {v.1} = \"\"")]
+    [InlineData("If Not IsNull({@Other}) And ({@Other}) <> \"\" Then ToText(Sum({Crew.Low}), 2) Else \"-\"", "8.00 | - | 8.00")]
+    [InlineData("ToText(IIf({Crew.Name} = \"\", Sum({Crew.Low}), 0), 2)", "0.00 | 8.00 | 0.00")]
+    public async Task ANullOfAnotherFormulaIsNoEmptyText(string formula, string expected) => Assert.Equal(expected,
+        await Values(Formula(Open(New.SetScript(new("", "Other", "Crystal", "String", "Trim({Crew.Name})"))), "String", formula)));
+
     // An If without an Else inside an expression has the default of its type too.
     [Theory]
     [InlineData("1 + (If {Crew.Low} = 4 Then 2)", "3.00 | 3.00 | ")]
@@ -325,6 +365,32 @@ public sealed class NullInFormulaTests
         }
         Assert.Equal("11.00 | 1.00 | -2.00", await Print("{Crew.Units} + 1"));
         Assert.Equal("40.00 | 0.00 | 0.00", await Print("{Crew.Units} * {Crew.Low}"));
+    }
+
+    // A date in a text keeps these with the report engine, and a number of "1,234.50" sends the record back to it.
+    [Theory, Culture("en-US")]
+    [InlineData("Number", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then -{Crew.Low} Else 0", "-4.00 | 0.00 | -2.00")]
+    [InlineData("Number", "If CDate({Crew.Name}) > CDate(\"2025-01-01\") And Count({Crew.Key}) = 3 Then {Crew.Low} + Sum({Crew.Low}) Else 0", "10.00 | 6.00 | 8.00")]
+    [InlineData("Number", "WhilePrintingRecords; 5 + (If CDate({Crew.Name}) > CDate(\"2027-01-01\") Then {Crew.Low})", "5.00 | 5.00 | 5.00")]
+    [InlineData("String", "WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then ToText({Crew.Low}) & \"/\" & ToText({Crew.Low} * 1000) Else \"\"", "4.00/4,000.00 | 0.00/0.00 | 2.00/2,000.00")]
+    [InlineData("Number", "If ToNumber({Crew.Name}) > 0 Then -{Crew.Low} Else 0", "-4.00 | 0.00 | -2.00", "1,234.50")]
+    public async Task DefaultValuesForNullsHoldWhereTheReportEngineKeepsTheFormula(string type, string formula, string expected, string name = "2026-03-05") =>
+        Assert.Equal(expected, await WithDefaults(type, formula, name));
+
+    // The null is 0 there, and a division by zero stops the print.
+    [Theory]
+    [InlineData("8 / {Crew.Low}")]
+    [InlineData("WhilePrintingRecords; 8 / {Crew.Low}")]
+    [InlineData("WhilePrintingRecords; If CDate({Crew.Name}) > CDate(\"2025-01-01\") Then 8 / {Crew.Low} Else 0")]
+    public async Task ANullThatDividesIsAZeroWithDefaultValues(string formula) =>
+        Assert.EndsWith("Division by zero.", (await Assert.ThrowsAsync<ArgumentException>(() => WithDefaults("Number", formula, "2026-03-05"))).Message);
+
+    private static async Task<string> WithDefaults(string type, string formula, string name)
+    {
+        var rows = new double?[] { 4, null, 2 }.Select((low, i) => new Dictionary<string, object?> { ["Crew.Name"] = name, ["Crew.Key"] = "K" + i, ["Crew.Units"] = 1, ["Crew.Low"] = low });
+        var doc = Formula(New, type, formula);
+        var script = doc.Layout.Scripts.Single(s => s.Name == "Answer");
+        return await Values(Open(doc.SetScript(new("", "Answer", "Crystal", type, script.Text) { Ordinal = script.Ordinal, DefaultValuesForNulls = true })), rows);
     }
 
     // The formula reads one of the read pass and stays outside it.

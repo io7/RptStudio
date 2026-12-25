@@ -85,6 +85,8 @@ public sealed class BasicFormulaPrintTests
     // Variables.
     [InlineData("String", "Dim s As String ' a text\ns = {sales.city} & _\n \"!\"\nIf {sales.amount} > 20 Then s = s & \"b\"\nformula = s", "Oslo!", "Bergen!b", "Rome!b")]
     [InlineData("Number", "Dim x As Number : x = 3 : formula = x + 1", "4.00", "4.00", "4.00")]
+    [InlineData("Number", "If {sales.city} In Array(\"Oslo\", \"Rome\") Then formula = 100 * {sales.amount} / Sum({sales.amount}) Else formula = 1", "4.00", "1.00", "16.00")]
+    [InlineData("Number", "If {sales.amount} In Array(10, 200) Then formula = {sales.amount} \\ 5 Else formula = 2.4", "2.00", "40.00", "2.40")]
     [InlineData("Number", "WhilePrintingRecords ' counts\nShared n As Number\nn = n + _\n 1\nformula = n", "1.00", "2.00", "3.00")]
     public async Task AFormulaPrintsItsValue(string type, string text, string oslo, string bergen, string rome)
     {
@@ -112,11 +114,14 @@ public sealed class BasicFormulaPrintTests
     }
 
     // A part can be a number, and no part at all is an empty text. A sum keeps the fraction of each part.
+    [Culture("en-US")]
     [Theory]
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula & ({sales.amount} + 0.25)", "Oslo", "Bergen200.25", "Rome40.25")]
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula & 5.25\nElse\n formula = formula & \"-\" & ({sales.amount} + 0.25)\nEnd If", "Oslo-10.25", "Bergen5.25", "Rome")]
     [InlineData("String", "formula = {sales.city}\nIf Sum({sales.amount}) > 20 Then formula = formula & (Count({sales.amount}) + 0.25)", "Oslo3.25", "Bergen3.25", "Rome3.25")]
     [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + \"!\" + {sales.city}", "Oslo", "Bergen!Bergen", "Rome!Rome")]
+    [InlineData("String", "formula = {sales.city}\nformula = formula + Chr(65) + Chr(66)", "OsloAB", "BergenAB", "RomeAB")]
+    [InlineData("String", "formula = {sales.city}\nIf {sales.amount} > 20 Then formula = formula + Chr(65) + Chr(66) + CStr(1 + 2, 0)", "Oslo", "BergenAB3", "RomeAB3")]
     [InlineData("Number", "formula = {sales.amount}\nIf {sales.amount} > 20 Then\n If {sales.amount} > 100 Then formula = formula + 1\nElse\n formula = formula + {sales.amount} / 4\nEnd If", "12.50", "201.00", "40.00")]
     // The report engine gives an If the type of its first value, and a whole number has no place for a fraction.
     [InlineData("Number", "formula = 0\nIf {sales.amount} > 100 Then\n formula = formula + 10\nElseIf {sales.amount} > 20 Then\n formula = formula + 7.5\nEnd If", "0.00", "10.00", "7.50")]
@@ -163,6 +168,7 @@ public sealed class BasicFormulaPrintTests
     }
 
     // A value and its type agree, because the report engine compares with them: 2 is more than 1.5, and it is not 2.4.
+    [Culture("en-US")]
     [Theory]
     [InlineData("If {sales.amount} > 100 Then\n formula = {sales.amount} / 100\nElseIf {sales.amount} > 20 Then\n formula = 2\nElse\n formula = 1\nEnd If")]
     [InlineData("If {sales.amount} > 100 Then\n formula = {sales.amount} / 100\nElse\n If {sales.amount} > 20 Then formula = Len(\"ab\") Else formula = 0.5 + 0.5\nEnd If")]
@@ -170,6 +176,9 @@ public sealed class BasicFormulaPrintTests
     [InlineData("formula = 2.4\nIf {sales.amount} < 100 Then formula = ({sales.amount} + 20) \\ 30")]
     [InlineData("formula = 1\nIf {sales.amount} > 100 Then formula = 2.4\nIf {sales.amount} < 20 Then formula = 1 + 0\nIf {sales.amount} = 40 Then formula = Len(\"ab\")")]
     [InlineData("formula = 1\nIf {sales.amount} > 100 Then\n formula = formula + 1.4\nElseIf {sales.amount} > 20 Then\n formula = formula + Len(\"a\")\nEnd If")]
+    [InlineData("If {sales.amount} < 100 Then ' small\n formula = 1 + {sales.amount} \\ 40\nElse\n formula = 2.4\nEnd If")]
+    [InlineData("If {sales.amount} < 100 Then formula = 1 + {sales.amount} \\ 40 Else formula = _\n 2.4")]
+    [InlineData("If {sales.amount} < 100 Then formula = formula + 1 + {sales.amount} \\ 40 Else formula = 2.4")]
     public async Task ASelectionAndAGroupCompareTheValue(string text)
     {
         (string, int?, string?)[] sales = [("Oslo", 10, "x"), ("Bergen", 240, "x"), ("Rome", 40, "x")];
@@ -202,8 +211,74 @@ public sealed class BasicFormulaPrintTests
         {
             var shown = Shown("Number", text, doc: doc);
             foreach (var report in new[] { shown, Inside(shown) }) Assert.Equal("Oslo 10.00 Bergen Rome 2.40", await Print(report, sales));
-            Assert.Equal("Rome 2.40", await Print(Select(shown, "{@F} < 2.5 And {@F} > 2.3"), sales));
+            foreach (string selection in new[] { "{@F} < 2.5 And {@F} > 2.3", "{@F} < 2.5" }) Assert.Equal("Rome 2.40", await Print(Select(shown, selection), sales));
         }
+    }
+
+    // The report engine finds these functions only with a whole number.
+    [Fact]
+    public async Task AFractionCanBeAWholeArgument()
+    {
+        var rounds = Write(Plain.Value, "F", "Number", "If {sales.amount} > 20 Then\n formula = 1\nElse\n formula = 0\nEnd If ' ignores case");
+        rounds = Place(Write(rounds, "G", "String", "CStr(InStr(\"abcABC\", \"C\", {@F}), 0) + \" \" + CStr(Round(234.5678, {@F} - 2), 0)", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
+        foreach (var report in new[] { rounds, Inside(rounds) }) Assert.Equal("Oslo 6 200 Bergen 3 230 Rome 3 230", await Print(report));
+        // Neither the restated formula nor the whole number loses the selection for the report engine.
+        Assert.Equal("Bergen 3 230 Rome 3 230", await Print(Inside(Select(rounds, "Round({sales.amount}, {@F}) > {?Limit}"))));
+        Assert.Equal("Oslo 6 200", await Print(Select(rounds, "Round({sales.amount}, {@F}) > 5 And NumericText({sales.note})"), [("Oslo", 10, "42"), ("Bergen", 200, "x")]));
+        // A main report is rewritten twice.
+        string once = PrintTimeFunctions.Expression("=InStrRev(\"a, a\", \"a\", Fields!F.Value, 0) & Chr(InStr(\"b\", \"b\", Fields!F.Value)) & Space(Fields!F.Value)");
+        Assert.Equal("=InStrRev(\"a, a\", \"a\", RptStudio.Printing.PrintText.Whole(Fields!F.Value), 0) & Chr(RptStudio.Printing.PrintText.Whole(RptStudio.Printing.PrintText.InStr(\"b\", \"b\", Fields!F.Value))) & Space(RptStudio.Printing.PrintText.Whole(Fields!F.Value))", once);
+        Assert.Equal(once, PrintTimeFunctions.Expression(once));
+        var tab = Shown("Number", "formula = InStr({sales.city}, \"|\")\nIf formula = 0 Then formula = InStr(1, {sales.city}, Chr(114))");
+        foreach (var report in new[] { tab, Inside(tab) }) Assert.Equal("Oslo 0.00 Bergen 3.00 Rome 0.00", await Print(report));
+        // A null ends the formula there.
+        (string, int?, string?)[] sales = [("Oslo", 1, null), ("Bergen", null, "erg"), ("Rome", 2, "me")];
+        Assert.Equal("Bergen Rome", await Print(Select(Plain.Value, "InStr(1, {sales.city}, {sales.note}) > 0"), sales));
+        Assert.Equal("Oslo Rome", await Print(Select(Plain.Value, "Round(12.5, {sales.amount}) > 5"), sales));
+        // The formula engine applies a selection with a fraction there. It cuts the decimals off.
+        sales = [("Oslo", 123, "x"), ("Bergen", 180, "x"), ("Rome", 200, "x")];
+        Assert.Equal("Oslo Bergen", await Print(Select(Plain.Value, "Len(Space({sales.amount} / 100)) = 1"), sales));
+        Assert.Equal("Oslo", await Print(Select(Plain.Value, "Round({sales.amount}, {sales.amount} / -123) = 120"), sales));
+        var doc = Write(Plain.Value, "F", "Number", "If {sales.amount} > 20 Then\n formula = 2\nElse\n formula = 1\nEnd If\nIf {sales.amount} > 100 Then formula = formula + 1");
+        var start = Place(Write(doc, "G", "Number", "If Sum({sales.amount}) > 0 Then InStr({@F}, {sales.city}, \"o\") Else 0", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
+        foreach (var report in new[] { start, Inside(start) }) Assert.Equal("Oslo 4.00 Bergen 0.00 Rome 2.00", await Print(report));
+        doc = Place(Write(doc, "G", "String", "CStr(Round(2.34567, {@F}), 5) + Space({@F}) + Chr(64 + {@F}) + WeekdayName({@F})", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
+        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Oslo 2.30000 ASunday Bergen 2.34600 CTuesday Rome 2.35000 BMonday", await Print(report));
+    }
+
+    // The formula engine has no NumericText. The report engine then applies the selection.
+    [Fact]
+    public async Task ASelectionCanCallWhatOnlyTheReportEngineHas()
+    {
+        (string, int?, string?)[] sales = [("Oslo", 10, "42"), ("Bergen", 200, "x"), ("Rome", 40, "7")];
+        foreach (string text in new[] { "Dim n As Number\nn = {sales.amount}\nformula = n", "If {sales.amount} > 0 Then\n If {sales.city} > \"A\" Then formula = {sales.amount}\nEnd If" })
+            Assert.Equal("Oslo 10.00 Rome 40.00", await Print(Select(Shown("Number", text), "{@F} > 0 And NumericText({sales.note})"), sales));
+        // No answer lets every record through, also where the parameter is in a formula.
+        var open = Select(Write(Plain.Value, "F", "Number", "Dim n As Number : n = {?Limit} : formula = n"), "{sales.amount} <= {@F}");
+        var rows = sales.Select(r => new Dictionary<string, object?> { ["sales.city"] = r.Item1, ["sales.amount"] = r.Item2, ["sales.note"] = r.Item3 }).ToArray();
+        var print = await PrintedReport.RenderAsync(open.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Equal("Oslo Bergen Rome", Regex.Replace(PrintedReport.ReadPage(print.Pdf, 1).Text, @"\s+", " ").Trim());
+        Assert.Contains("'Limit'", Assert.Single(print.Warnings));
+    }
+
+    // The last statement reads the null also where an If gave another value before it.
+    [Fact]
+    public async Task AnotherFormulaKnowsTheNullOfTheLastStatement()
+    {
+        (string, int?, string?)[] sales = [("Oslo", 10, "x"), ("Bergen", null, null), ("Rome", 40, "xy")];
+        foreach (string last in new[] { "Len({sales.note})", "{sales.amount} / 10" })
+        {
+            var doc = Write(Plain.Value, "F", "Number", "formula = 0\nIf {sales.city} = \"Oslo\" Then formula = 1\nformula = " + last);
+            doc = Place(Write(doc, "G", "String", "If {@F} > 1 Then \"big\" Else \"small\"", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
+            foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Oslo small Bergen Rome big", await Print(report, sales));
+            Assert.Equal("Bergen", await Print(Select(doc, "IsNull({@F})"), sales));
+        }
+        var asked = Shown("Number", "formula = 0\nIf {sales.city} = \"Oslo\" Then formula = 1\nformula = IIf(IsNull({sales.amount}), 0, {sales.amount})");
+        foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 10.00 Bergen 0.00 Rome 40.00", await Print(report, sales));
+        asked = Shown("Number", "formula = 10\nIf {sales.city} <> \"x\" Then formula = formula + IIf((Not (IsNull({sales.amount}))), {sales.amount}, 0)");
+        foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 20.00 Bergen 10.00 Rome 50.00", await Print(report, sales));
+        asked = Shown("Number", "formula = 0\nIf {sales.city} = \"Bergen\" Then formula = IIf(IsNull({sales.amount}), 0, 1) * {sales.amount}");
+        foreach (var report in new[] { asked, Inside(asked) }) Assert.Equal("Oslo 0.00 Bergen Rome 0.00", await Print(report, sales));
     }
 
     // The converter has no expression for the shared variable. The print pass gives the value on the finished page.
@@ -240,6 +315,9 @@ public sealed class BasicFormulaPrintTests
         // The formula engine calculates one that also reads a total.
         var total = Shown("String", "formula = CStr(Sum({sales.amount}), 0)\n" + Steps("formula = \"#\" & formula"));
         foreach (var doc in new[] { total, Inside(total) }) Assert.Equal("Oslo 250 Bergen 6543210987654321250 Rome 321250", await Print(doc));
+        // The converter would read the first If of this one alone.
+        var first = Shown("Number", "If {sales.amount} > 0 Then\n formula = {sales.amount}\nElse\n formula = 0\nEnd If\n" + Steps("formula = formula * 2") + "\nformula = formula + Sum({sales.amount})");
+        Assert.Equal("Oslo 260.00 Bergen 13,107,450.00 Rome 570.00", await Print(first));
         // It has no selection formula beside a total. A warning names the formula.
         var lost = Shown("String", "formula = CStr(Sum({sales.amount}), 0) & RecordSelection\n" + Steps("formula = \"#\" & formula"));
         Assert.Equal("Oslo Bergen Rome", await Print(lost, warning: "@F: print preview cannot read this formula in Basic syntax. Its field is empty."));

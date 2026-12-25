@@ -33,14 +33,14 @@ internal sealed partial class PrintDivisions : IDisposable
             DefaultValuesForNulls = p.Value.DefaultValuesForNulls || report.ConvertDatabaseNulls }, StringComparer.OrdinalIgnoreCase);
         var names = formulas.Keys.ToArray();
         var checks = Check(names).ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
-        // A condition has no place for a Basic comment or a joined line, and the converter reads no Basic subscript. The restated
-        // formula has none of them.
+        // A condition has no place for a Basic comment or a joined line. The restated formula has none of them.
         var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null } check && (check.ZeroDivisor || check.References.Any(r => r.Name.StartsWith('@'))) &&
             (check.ZeroDivision is not { } zero || !ReportEngineFormulas.CanRead(ReportEngineFormulas.Write(NestedFormula().Replace(zero, "False"), layout.Inputs)))).ToArray();
         foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], layout, name, readsBranches: false);
         foreach (var (name, check) in Check(unread)) checks[name] = check;
         IEnumerable<(string First, FormulaEngine.Check Second)> Check(string[] some) =>
-            some.Zip(FormulaEngine.CheckFormulas(some.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions));
+            some.Zip(FormulaEngine.CheckFormulas(some.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions),
+                (name, check) => (name, formulas[name].Basic && check.ZeroDivision is { } zero ? check with { ZeroDivision = BasicFormulas.Part(zero) } : check));
         // The print pass has the value of these when it evaluates the formula that reads them.
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -98,6 +98,8 @@ internal sealed partial class PrintDivisions : IDisposable
                 found = true;
                 return "{@" + Add(match.Groups[1].Value, "Boolean", nested) + "}";
             });
+            // A null is 0 with default values for nulls.
+            if (formulas[name].DefaultValuesForNulls && !report.ConvertDatabaseNulls) text = ReportEngineFormulas.WithZeros(text, false, layout.Inputs);
             text = PrintGroupOrders.Bind(report, ReportEngineFormulas.Write(text, layout.Inputs));
             return conditions[name] = found && ReportEngineFormulas.CanRead(text) ? text : null;
         }

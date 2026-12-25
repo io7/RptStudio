@@ -15,10 +15,11 @@ namespace RptStudio.Printing;
 // calculated field of a dataset whether or not anything prints it, and printing the subreport
 // then throws. Rewrite each call with functions the engine has, on the date that every time has
 // there: TimeValues.Day. The engine's own TimeValue returns a time in the first day of year 1.
-// The calls of ReportEngineTimes, PrintText and PrintEngineCalls get their expression here too.
+// The calls of ReportEngineTimes, PrintText and PrintEngineCalls get their expression here too, and a function that takes a
+// whole number alone gets one of a fraction.
 internal static partial class PrintTimeFunctions
 {
-    internal static string Rewrite(string rdl)
+    internal static string Rewrite(string rdl, bool fractions = true)
     {
         rdl = PrintNullAverages.Rewrite(rdl);
         if (!Candidate().IsMatch(rdl)) return rdl;
@@ -28,7 +29,7 @@ internal static partial class PrintTimeFunctions
         {
             // An RDL value is an expression when it starts with "=": anything else prints as written.
             if (!text.Value.TrimStart().StartsWith('=') || !Candidate().IsMatch(text.Value)) continue;
-            string rewritten = Expression(text.Value);
+            string rewritten = Expression(text.Value, fractions);
             if (rewritten == text.Value) continue;
             text.Value = rewritten;
             changed = true;
@@ -38,7 +39,7 @@ internal static partial class PrintTimeFunctions
 
     // The expression with every call that the engine lacks and that has an equivalent rewritten,
     // inside string literals left alone.
-    internal static string Expression(string text)
+    internal static string Expression(string text, bool fractions = true)
     {
         var output = new StringBuilder(text.Length + 64);
         for (int i = 0; i < text.Length;)
@@ -67,9 +68,9 @@ internal static partial class PrintTimeFunctions
             // The report text is written more than once, so a call that already has its date stays.
             // Rewrite the arguments of these calls alone. The scan reads those of another one next, and twice at each level would
             // double the work with each nested IIf.
-            if (!member && !Dated(output) && Call(text, i) is { } call && Replacement(name, call.Arguments) != null)
+            if (!member && !Dated(output) && Call(text, i) is { } call && Replacement(name, call.Arguments, fractions) != null)
             {
-                output.Append(Replacement(name, call.Arguments.Select(a => Expression(a.Trim())).ToArray()));
+                output.Append(Replacement(name, call.Arguments.Select(a => Expression(a, fractions)).ToArray(), fractions));
                 i = call.End;
                 continue;
             }
@@ -86,12 +87,13 @@ internal static partial class PrintTimeFunctions
     private static bool Dated(StringBuilder output) => output.Length >= OnDay.Length &&
         output.ToString(output.Length - OnDay.Length, OnDay.Length) == OnDay;
 
-    private static string? Replacement(string name, string[] arguments) => (name.ToLowerInvariant(), arguments.Length) switch
+    private static string? Replacement(string name, string[] arguments, bool fractions) => (name.ToLowerInvariant(), arguments.Length) switch
     {
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1899, 12, 30))",
         ("time" or "ctime" or "timevalue", 1) => TimeOf(arguments[0]),
-        _ => ReportEngineTimes.Expression(name, arguments) ?? PrintText.Call(name, arguments) ?? PrintEngineCalls.Call(name, arguments),
+        _ => ReportEngineTimes.Expression(name, arguments) ?? PrintText.Call(name, arguments) ?? PrintEngineCalls.Call(name, arguments) ??
+            (fractions ? PrintText.WithWhole(name, arguments) : null),
     };
 
     /// <summary>Writes the print's own date and time in a Crystal formula that the report engine evaluates. It has the
@@ -175,10 +177,10 @@ internal static partial class PrintTimeFunctions
                     break;
                 case ')':
                     string last = text[start..i];
-                    if (arguments.Count > 0 || last.Trim().Length > 0) arguments.Add(last);
+                    if (arguments.Count > 0 || last.Trim().Length > 0) arguments.Add(last.Trim());
                     return (arguments.ToArray(), i + 1);
                 case ',' when depth == 0:
-                    arguments.Add(text[start..i]);
+                    arguments.Add(text[start..i].Trim());
                     start = i + 1;
                     break;
             }
@@ -198,7 +200,7 @@ internal static partial class PrintTimeFunctions
         return text.Length;
     }
 
-    [GeneratedRegex(@"\b(?:c?time|timeserial|timevalue|strcmp|sgn|rptstudio\w+)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:c?time|timeserial|round|chr|space|weekdayname|instr|instrrev|replace|strcmp|sgn|rptstudio\w+|timevalue)\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Candidate();
 
     // A field can stand without its braces: Today.Units, @Today.
