@@ -1072,7 +1072,8 @@ fn check(
                         .get(offsets.original(node.span.start)..offsets.original(node.span.end))
                         .is_some_and(|text| text.to_lowercase().contains(" as ")))
         };
-        operand_types::problems(&ast, &lookup, &untyped)
+        let own = |name: &str| functions.keys().any(|key| key.eq_ignore_ascii_case(name));
+        operand_types::problems(&ast, &lookup, &untyped, &own)
             .into_iter()
             .map(|p| json!({"message": p.message, "place": place(p.start)}))
             .collect()

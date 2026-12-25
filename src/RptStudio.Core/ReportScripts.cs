@@ -136,6 +136,7 @@ internal static class ReportScripts
         if (check.TypeProblems.Count > 0 && check.NewTypeProblem(stored == null ? null : FormulaEvaluationTime.CheckAll(part, [stored.Expression])[0]) is { } mismatch)
             throw new ArgumentException(mismatch.Place + mismatch.Message);
         if (original?.Purpose is 1 or 2 && !string.IsNullOrWhiteSpace(source)) FormulaEvaluationTime.CheckSelection(part, original, formula, check);
+        if (original?.Purpose is 0 or 11) FormulaEvaluationTime.CheckSelectionsWith(part, original, formula, check);
         int result = change.ResultType == "Auto" ? check.ResultKind : Array.IndexOf(Types, change.ResultType);
         if (selection) result = 3;
         if (!function && check.ResultKind != 0 && result != check.ResultKind)
@@ -279,13 +280,20 @@ internal static class ReportScripts
         var after = FormulaEvaluationTime.CheckAll(part, others.Select(f => f.Expression).ToArray(), types, functions);
         for (int i = 0; i < others.Length; i++)
         {
-            if (after[i].NewTypeProblem(before[i]) is not { } mismatch) continue;
+            string? problem = after[i].NewTypeProblem(before[i])?.Message;
+            // What a selection or a condition gives has one type, such as true or false. The edit can change it. A group
+            // keeps its stored order when its formula gives none, and the preview says so.
+            if (problem == null && others[i].Purpose != NativeGroupCondition.SortFormulaPurpose && before[i].Error == null && after[i].Error == null &&
+                before[i].ResultKind is > 0 and var was && after[i].ResultKind is > 0 and var now && was < Types.Length && now < Types.Length &&
+                was != now && !(Numeric(was) && Numeric(now)))
+                problem = $"it would give a value of type {Types[now]} instead of {Types[was]}";
+            if (problem == null) continue;
             string name = others[i].Purpose switch
             {
                 1 => "The record selection", 2 => "The group selection", 23 => "The saved data selection", 6 => $"The condition {others[i].Name}",
                 RunningTotalCondition => "The condition of a running total", _ => "The order formula of a group"
             };
-            throw new ArgumentException($"{name} uses {edited} and does not work with its new result type: {mismatch.Message}. Change {char.ToLowerInvariant(name[0])}{name[1..]} first.");
+            throw new ArgumentException($"{name} uses {edited} and does not work with its new result type: {problem}. Change {char.ToLowerInvariant(name[0])}{name[1..]} first.");
         }
     }
 

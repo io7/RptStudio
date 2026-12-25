@@ -102,12 +102,34 @@ public sealed class FormulaEvaluationTimeTests
         Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.SetScript(Selection(doc, kind, text))).Message);
     }
 
+    // The formula was fine when the selection was checked.
+    [Theory]
+    [InlineData("Group selection", "{@Later} > 1", "RecordNumber", "{@Later}, which uses RecordNumber", "It has a value for one record, and the selection reads a group.")]
+    [InlineData("Group selection", "Sum({@Later}, {ledger.region}) > 1", "RecordNumber", "the summary Sum({@Later})", "RptStudio totals a formula there only when it has its value on each record before the report prints.")]
+    [InlineData("Record selection", "{@Later} > 1", "Rnd", "{@Later}, which uses Rnd", "RptStudio cannot calculate it there, and the print of a record would stop.")]
+    public async Task AFormulaCannotGiveASelectionWhatThePrintHasNoValueFor(string kind, string selection, string text, string value, string reason)
+    {
+        const string first = "{ledger.id} + 1";
+        var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Later", "Crystal", "Number", first)));
+        doc = ReportDocument.Open(doc.SetScript(Selection(doc, kind, selection)));
+        ScriptChange Edit(string body) => new("", "Later", "Crystal", "Number", body) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Later").Ordinal };
+        string message = $"The {kind.ToLowerInvariant()} uses this formula and cannot use {value}. {reason}";
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.CheckScript(Edit(text))).Message);
+        Assert.Equal(message, Assert.Throws<ArgumentException>(() => doc.SetScript(Edit(text))).Message);
+        Assert.NotEmpty(doc.SetScript(Edit("{ledger.id} + 2")));
+        // A report that another program saved so stops its print. An edit that leaves that as it is saves.
+        doc = ReportDocument.Open(NativeReportFixture.ReplaceText(doc.SaveDesign(new()), first, text.PadRight(first.Length)));
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { new Dictionary<string, object> { ["ledger.id"] = 5, ["ledger.region"] = "West", ["ledger.amount"] = 3 } } });
+        await Assert.ThrowsAnyAsync<Exception>(() => PrintedReport.RenderAsync(doc.SaveDesign(new()), rows));
+        Assert.NotEmpty(doc.SetScript(Edit(text + " + 1")));
+    }
+
     [Theory]
     [InlineData("Record selection", "RecordNumber <= 5 And Not OnLastRecord")]
     [InlineData("Record selection", "PreviousIsNull({ledger.id}) Or Previous({ledger.id}) <> {ledger.id}")]
     [InlineData("Record selection", "NumberVar Timer := 5; {ledger.id} < Timer")]
     [InlineData("Record selection", "{ledger.region} <> \"Rnd DataDate\" // ReportTitle")]
-    [InlineData("Group selection", "Sum({@Place}, {ledger.region}) > 3")]
+    [InlineData("Group selection", "Sum({@Twice}, {ledger.region}) > 3")]
     [InlineData("Group selection", "Sum({ledger.amount}, {ledger.region}) > 3")]
     [InlineData("Group selection", "{@Total} > 3")]
     [InlineData("Record selection", "{ledger.amount} > 3 And {@Twice} < 40")]

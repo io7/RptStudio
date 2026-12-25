@@ -24,10 +24,12 @@ pub(super) fn problems(
     ast: &Node,
     lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
     untyped: &dyn Fn(&Node, usize) -> bool,
+    custom: &dyn Fn(&str) -> bool,
 ) -> Vec<Problem> {
     let mut walk = Walk {
         lookup,
         untyped,
+        custom,
         variables: HashMap::new(),
         found: Vec::new(),
     };
@@ -38,6 +40,7 @@ pub(super) fn problems(
 struct Walk<'a> {
     lookup: &'a dyn Fn(RefKind, &str) -> Option<ResultKind>,
     untyped: &'a dyn Fn(&Node, usize) -> bool,
+    custom: &'a dyn Fn(&str) -> bool,
     variables: HashMap<String, ResultKind>,
     found: Vec<Problem>,
 }
@@ -201,6 +204,10 @@ impl Walk<'_> {
             NodeKind::Call { name, args } => {
                 let kinds: Vec<_> = args.iter().map(|arg| self.visit(arg)).collect();
                 let function = name.to_ascii_lowercase();
+                // The report's own function comes before one of the language with the same name.
+                if (self.custom)(&function) {
+                    return ResultKind::Unknown;
+                }
                 if ranges::predicate(&function) {
                     return ResultKind::Boolean;
                 }

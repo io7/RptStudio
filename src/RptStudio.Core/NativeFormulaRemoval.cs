@@ -19,7 +19,7 @@ internal static class NativeFormulaRemoval
         var entries = stored.Entries(kind);
         var removed = new HashSet<int>();
         var linked = ReportScripts.LinkedFormulaSlots(part, root);
-        var fixedSlots = linked.Concat(NamelessConditions(part)).ToHashSet();
+        var fixedSlots = linked.Concat(NamelessConditions(payload)).ToHashSet();
         // Use the original ordinals until all obsolete records have been removed. A condition may omit the @ of its name.
         IEnumerable<NativeFieldPool.Reference> References(NativeFormula formula) =>
             NativeFieldPool.FindReferences(payload, "@" + formula.Name, kind.Pool, formula.Ordinal)
@@ -57,7 +57,7 @@ internal static class NativeFormulaRemoval
     }
 
     // The conditions of running totals that are stored without a name to find them by.
-    private static IEnumerable<int> NamelessConditions(ReportDefinitionPart part) =>
-        part.Records.Where(r => r.Tag == 128).SelectMany(NativeRunningTotals.Triggers)
+    private static IEnumerable<int> NamelessConditions(byte[] payload) =>
+        TslvReader.ReadAll(payload).Where(r => r.Tag == 128).SelectMany(NativeRunningTotals.Triggers)
             .Where(t => t is { Name.Length: 0, Pool: 1, Slot: not ushort.MaxValue }).Select(t => t.Slot);
 }

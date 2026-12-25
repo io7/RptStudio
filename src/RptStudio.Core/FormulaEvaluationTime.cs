@@ -53,6 +53,32 @@ internal static partial class FormulaEvaluationTime
 
         internal Dictionary<string, NativeFormula> Named => named ??= RunningTotalFormulas.Named(part);
 
+        /// <summary>The checks with a new text of one formula field or custom function.</summary>
+        internal static Known With(ReportDefinitionPart part, NativeFormula edited, ReportFormula formula, FormulaEngine.Check check)
+        {
+            var known = new Known(part);
+            if (edited.Purpose != 11) known.formulas[edited.Name] = check;
+            else if (known.Function(edited.Name) != null) known.functions![edited.Name] = (formula with { FunctionName = edited.Name }, check);
+            return known;
+        }
+
+        /// <summary>Whether a formula field has its value on each record before the report prints, also through what it calls.
+        /// A total in a selection needs that.</summary>
+        internal bool HasRecordValue(string field)
+        {
+            var pending = new Queue<string>(["@" + field]);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (pending.TryDequeue(out var node))
+            {
+                if (!visited.Add(node)) continue;
+                var check = node[0] == '@' ? Named.TryGetValue(node[1..], out var called) ? Formula(called) : null : Function(node[2..])?.Check;
+                if (check == null) continue;
+                if (!GroupSelection.HasRecordValue(check with { Error = null })) return false;
+                foreach (string next in Next(check, references: node[0] == '@')) pending.Enqueue(next);
+            }
+            return true;
+        }
+
         /// <summary>What a formula field ("@name") or custom function ("()name") reads itself, as the
         /// messages name it, and the formula fields and functions it calls, read once for each allowance.</summary>
         internal (string[] Messages, string[] Next) Node(string node, Allow allow)
@@ -297,12 +323,47 @@ internal static partial class FormulaEvaluationTime
             throw new ArgumentException(original.Purpose == 1
                 ? $"The record selection cannot use {value}. Records are selected while they are read, before that value is known."
                 : $"The group selection cannot use {value}. Groups are selected before the report prints, before that value is known.");
-        CheckCalculated(part, original, formula, check, known, selection);
+        var uncalculated = Uncalculated(formula, check, known, original.Purpose == 2);
+        if (uncalculated.Count == 0) return;
+        if (!string.IsNullOrWhiteSpace(original.Text) && CheckAll(part, [original.Expression])[0] is { Error: null } saved)
+            uncalculated = Added(uncalculated, Uncalculated(original.Expression, saved, known, original.Purpose == 2));
+        if (uncalculated.FirstOrDefault() is { } first) throw new ArgumentException($"The {selection} cannot use {first.Value}. {first.Reason}");
     }
+
+    /// <summary>Refuses a new text of a formula field or custom function that gives a selection a value that RptStudio cannot
+    /// calculate there. What the selection could not use before the edit is left as it is.</summary>
+    internal static void CheckSelectionsWith(ReportDefinitionPart part, NativeFormula edited, ReportFormula formula, FormulaEngine.Check check)
+    {
+        var selections = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose is 1 or 2 && !string.IsNullOrWhiteSpace(f.Text)).ToArray();
+        if (selections.Length == 0) return;
+        var texts = CheckAll(part, selections.Select(f => f.Expression).ToArray());
+        Known known = Known.With(part, edited, formula, check), stored = new(part);
+        for (int i = 0; i < selections.Length; i++)
+        {
+            var (selection, groups) = (selections[i], selections[i].Purpose == 2);
+            var values = Uncalculated(selection.Expression, texts[i], known, groups);
+            if (values.Count > 0) values = Added(values, Uncalculated(selection.Expression, texts[i], stored, groups));
+            if (values.FirstOrDefault() is { } first)
+                throw new ArgumentException($"The {(groups ? "group" : "record")} selection uses this {(edited.Purpose == 11 ? "function" : "formula")} and cannot use {first.Value}. {first.Reason}");
+        }
+    }
+
+    private static List<Missing> Added(List<Missing> values, List<Missing> before)
+    {
+        var known = before.Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return values.Where(v => !known.Contains(v.Key)).ToList();
+    }
+
+    /// <summary>A value that a print has not got for a selection. The key tells which formula field or custom function reads it.</summary>
+    private sealed record Missing(string Key, string Value, string Reason);
+
+    private const string NoValue = "RptStudio cannot calculate it there, and the print of a record would stop.",
+        OneRecord = "It has a value for one record, and the selection reads a group.",
+        NoRecordValue = "RptStudio totals a formula there only when it has its value on each record before the report prints.";
 
     // Functions and special fields that RptStudio has no value for in a selection, so that every print stops. It has none
     // for most of them in any formula. Crystal's own rule for these is unmeasured.
-    private static readonly string[] Uncalculated =
+    private static readonly string[] WithoutValue =
     [
         "AlertMessage", "ContentLocale", "CountHierarchicalChildren", "CurrentCEUserID", "CurrentCEUserName", "CurrentCEUserTimeZone",
         "CurrentColumnIndex", "CurrentPageOrientation", "CurrentRowIndex", "CurrentSummaryIndex", "DataDate", "DataTime", "DataTimeZone",
@@ -314,24 +375,14 @@ internal static partial class FormulaEvaluationTime
     // The group selection asks about a whole group, which has no place among the records.
     private static readonly string[] OfOneRecord = ["CurrentFieldValue", "OnFirstRecord", "OnLastRecord", "RecordNumber"];
 
-    private static void CheckCalculated(ReportDefinitionPart part, NativeFormula original, ReportFormula formula, FormulaEngine.Check check, Known known, string selection)
+    private static List<Missing> Uncalculated(ReportFormula selection, FormulaEngine.Check selectionCheck, Known known, bool groups)
     {
-        bool groups = original.Purpose == 2;
-        var values = Walk(formula, check).ToList();
-        if (values.Count == 0) return;
-        if (!string.IsNullOrWhiteSpace(original.Text) && CheckAll(part, [original.Expression])[0] is { Error: null } stored)
-        {
-            var before = Walk(original.Expression, stored).Select(v => v.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            values.RemoveAll(v => before.Contains(v.Key));
-        }
-        if (values.FirstOrDefault() is ({ } _, { } value, var one))
-            throw new ArgumentException(one ? $"The {selection} cannot use {value}. It has a value for one record, and the selection reads a group."
-                : $"The {selection} cannot use {value}. RptStudio cannot calculate it there, and the print of a record would stop.");
+        return Walk(selection, selectionCheck).ToList();
 
         // The values of the selection's own text, and those of each formula field and custom function that it calls.
-        IEnumerable<(string Key, string Value, bool OfOneRecord)> Walk(ReportFormula root, FormulaEngine.Check rootCheck)
+        IEnumerable<Missing> Walk(ReportFormula root, FormulaEngine.Check rootCheck)
         {
-            foreach (var (name, one) in Values(rootCheck, root: true)) yield return (name, name, one);
+            foreach (var (name, reason) in Values(rootCheck, root: true)) yield return new(name, name, reason);
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pending = new Queue<string>(Called(rootCheck, references: root.FunctionName == null));
             while (pending.TryDequeue(out var node))
@@ -346,7 +397,7 @@ internal static partial class FormulaEvaluationTime
                 }
                 else if (known.Function(node[2..]) is var (function, functionCheck)) (called, label) = (functionCheck, $"the custom function {function.FunctionName ?? node[2..]}");
                 else continue;
-                foreach (var (name, one) in Values(called, root: false)) yield return (node + " " + name, $"{label}, which uses {name}", one);
+                foreach (var (name, reason) in Values(called, root: false)) yield return new(node + " " + name, $"{label}, which uses {name}", reason);
                 foreach (string next in Called(called, references: node[0] == '@')) pending.Enqueue(next);
             }
         }
@@ -355,18 +406,20 @@ internal static partial class FormulaEvaluationTime
         static IEnumerable<string> Called(FormulaEngine.Check read, bool references) =>
             Next(read with { References = [.. read.References.Where(r => r.Summary == null)] }, references);
 
-        IEnumerable<(string Name, bool OfOneRecord)> Values(FormulaEngine.Check read, bool root)
+        IEnumerable<(string Name, string Reason)> Values(FormulaEngine.Check read, bool root)
         {
             // A variable or a custom function can have one of these names.
             bool Reads(string name) => read.Identifiers.Contains(name, StringComparer.OrdinalIgnoreCase) &&
                 !read.Variables.Any(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && known.Function(name) == null;
-            foreach (string name in Uncalculated.Where(Reads)) yield return (name, false);
+            foreach (string name in WithoutValue.Where(Reads)) yield return (name, NoValue);
             // The converter has these for the selection's own text.
-            if (!(groups && root) && Reads("DefaultAttribute")) yield return ("DefaultAttribute", false);
-            foreach (string name in new[] { "GroupingLevel", "HierarchyLevel" }) if ((groups || !root) && Reads(name)) yield return (name, false);
+            if (!(groups && root) && Reads("DefaultAttribute")) yield return ("DefaultAttribute", NoValue);
+            foreach (string name in new[] { "GroupingLevel", "HierarchyLevel" }) if ((groups || !root) && Reads(name)) yield return (name, NoValue);
             if (!groups) yield break;
-            foreach (string name in OfOneRecord.Where(Reads)) yield return (name, true);
-            foreach (var adjacent in read.Adjacent) yield return ($"the value of {{{adjacent.Name}}} in another record", true);
+            foreach (string name in OfOneRecord.Where(Reads)) yield return (name, OneRecord);
+            foreach (var adjacent in read.Adjacent) yield return ($"the value of {{{adjacent.Name}}} in another record", OneRecord);
+            foreach (var total in read.References.Where(r => r.Summary != null && r.Name.StartsWith('@') && !known.HasRecordValue(r.Name[1..])))
+                yield return ($"the summary {SummaryNames.GetValueOrDefault(total.Summary!, total.Summary!)}({{{total.Name}}})", NoRecordValue);
         }
     }
 }

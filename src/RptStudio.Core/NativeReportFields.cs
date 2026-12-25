@@ -13,6 +13,8 @@ internal sealed class NativeReportFields
 {
     private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType, bool Range);
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
+    // The conditions of formats and running totals. No list offers them. An earlier version did, so a subreport link can name one.
+    private Entry[] conditions = [];
     // Every declared special field that RptStudio knows by its code, also one that this report does not offer.
     private readonly Dictionary<int, string> specialNames = [];
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
@@ -40,7 +42,12 @@ internal sealed class NativeReportFields
         fields.TryGetValue(source, out var field) && field.Pool == 9 && field.Slot == slot;
 
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
-        .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot, Range = f.Range });
+        .Select(LinkField);
+
+    /// <summary>The conditions that a stored link can name, by a name that no other field or condition has.</summary>
+    internal IEnumerable<SubreportLinkField> LinkedConditions => conditions.Where(f => f.ScalarType.HasValue).Select(LinkField);
+
+    private static SubreportLinkField LinkField(Entry f) => new(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot, Range = f.Range };
 
     public (NativeDatabaseFields.Field Field, byte Pool) Resolve(string kind, string? source)
     {
@@ -110,7 +117,11 @@ internal sealed class NativeReportFields
             ReadGridTypes(121, 10, 4, null); // Row or column group name
         }
         // The conditions of formats and running totals, and formulas that Crystal keeps for itself, are in this list too.
-        ReadPool(119, 4, 1, "Formula", (r, slot) => part.Formulas.ElementAtOrDefault(slot) is { Purpose: not 0 } ? null : Named(r, 118, formulas, "@"));
+        bool Condition(int slot) => part.Formulas.ElementAtOrDefault(slot) is { Purpose: not 0 };
+        ReadPool(119, 4, 1, "Formula", (r, slot) => Condition(slot) ? Named(r, 118, formulas, "@") : null);
+        var conditions = candidates.ToArray();
+        candidates.Clear();
+        ReadPool(119, 4, 1, "Formula", (r, slot) => Condition(slot) ? null : Named(r, 118, formulas, "@"));
         ReadPool(120, 6, 3, "Special", (r, slot) =>
         {
             if (Special(r) is not { } name) return null;
@@ -122,6 +133,8 @@ internal sealed class NativeReportFields
         ReadPool(128, 14, 9, "Running total", (r, _) => Named(r, 126, totals, "#"));
         foreach (var group in candidates.GroupBy(e => e.Choice.Source, StringComparer.OrdinalIgnoreCase))
             if (group.Count() == 1) result.fields.Add(group.Key, group.First());
+        result.conditions = conditions.GroupBy(e => e.Choice.Source, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1 && !candidates.Any(c => c.Choice.Source.Equals(g.Key, StringComparison.OrdinalIgnoreCase))).Select(g => g.First()).ToArray();
         return result;
 
         NativeDatabaseFields.Field? Declared(NativeSummaryDefinition.Reference reference) =>

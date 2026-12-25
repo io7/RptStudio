@@ -66,6 +66,18 @@ public sealed class FormulaPurposeTests
         Assert.Equal(4, text.Split("abc").Length - 1);
     }
 
+    // The report engine has no functions of the report. The parser writes the call out, also when a condition has the field's name.
+    [Theory]
+    [InlineData("Plain")]
+    [InlineData("Font_Underline")]
+    public async Task ACustomFunctionOfATotalPrints(string name)
+    {
+        var doc = Open(Table().SetScript(new("", "Twice", "Crystal", "Auto", "Function (NumberVar n) n * 2") { Kind = "Custom function" }));
+        doc = Script(doc, name, "Twice(Sum({sales.amount}))");
+        doc = Place(Underline(doc, "Twice({sales.amount}) > 15"), "T", "@" + name, "Formula", 3000);
+        Assert.Contains("60.00", await Print(doc));
+    }
+
     [Fact]
     public async Task AFormulaFieldNamedRecordSelectionFiltersNothing()
     {

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RptStudio.Core;
 using RptStudio.Printing;
+using Majorsilence.Crystal.Parser.Chunks;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -93,6 +94,63 @@ public sealed class FormulaOperandTypeTests
         // An edit elsewhere in the formula keeps the calculation. A second one is new.
         Assert.Equal("{sales.city} * 300", Set(doc, "Num", "{sales.city} * 300", "Number").Layout.Scripts.Single(s => s.Name == "Num").Text);
         Assert.Contains("operator `-`", Refusal(doc, Change(doc, "Num", "{sales.city} * 200 - {sales.note}", "Number")));
+        Assert.Contains("operator `*`", Refusal(doc, Change(doc, "Num", "{sales.city} * 200 + {sales.amount} + {sales.note} * 3", "Number")));
+    }
+
+    [Fact]
+    public void AFunctionOfTheReportComesBeforeOneOfTheLanguage()
+    {
+        var doc = Open(Table().SetScript(new("", "Round", "Crystal", "Auto", "Function (StringVar s) Length(s)") { Kind = "Custom function" }));
+        Assert.Equal("Number", Set(doc, "F", "Round({sales.city}) * 2", "Number").Layout.Scripts.Single(s => s.Name == "F").ResultType);
+    }
+
+    [Fact]
+    public void AStoredConditionCalculatesOnlyWithFieldsOfTheRightType()
+    {
+        var doc = Table();
+        doc = Open(doc.InsertControl(new("", doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"), "Field", "C", new(0, 0, 3000, 240)) { Binding = "sales.city" }));
+        LayoutObject Placed() => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "C");
+        doc = Open(doc.SetObjectFormat(new(new("", Placed().FormatIndex!.Value) { FormatDialog = true }, [new("Suppress", null, "{sales.city} = \"5\"")])));
+        Assert.Equal("The Crystal formula is not valid: operator `*` cannot be applied to a string and a number. The saved condition is unchanged.",
+            Assert.Throws<ArgumentException>(() => doc.ValidateSuppressFormula(Placed().Id, "{sales.city} * 3 > 5")).Message);
+        Assert.Equal("{sales.city} > \"5\"", doc.ValidateSuppressFormula(Placed().Id, "{sales.city} > \"5\""));
+    }
+
+    // Nothing compares the value of the selection itself, so no operator is wrong.
+    [Fact]
+    public void AFormulaThatIsAWholeSelectionOrConditionKeepsItsType()
+    {
+        foreach (var (kind, name) in new[] { ("Record selection", "record"), ("Group selection", "group") })
+        {
+            var doc = Set(Set(Table(), "Keep", "{sales.amount} > 1"), "", "{@Keep}", "Boolean", kind);
+            Assert.Equal($"The {name} selection uses this formula and does not work with its new result type: it would give a value of type String instead of Boolean. " +
+                $"Change the {name} selection first.", Refusal(doc, Change(doc, "Keep", "\"exclude\"")));
+            Assert.Equal("{sales.amount} > 2", Set(doc, "Keep", "{sales.amount} > 2").Layout.Scripts.Single(s => s.Name == "Keep").Text);
+        }
+    }
+
+    // Crystal adds 0 for a text, so the total would lose its values.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFormulaThatARunningTotalSumsStaysANumber(bool staleSlot)
+    {
+        var doc = Set(Set(Set(Table(), "Num", "{sales.amount} * 2"), "Copy", "{@Num}"), "Other", "1");
+        byte[] report = doc.InsertRunningTotal(new("", "Total", "@Copy", "Sum"));
+        // The print finds the formula by its name, also where another program left the slot of an earlier formula.
+        if (staleSlot) report = NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            var total = TslvReader.ReadAll(payload).Single(r => r.Tag == 128);
+            var named = NativeFieldPool.FindReferences(payload, "@Copy", 1, 1).Where(r => r.At > total.StreamOffset && r.At < total.StreamOffset + 8 + total.Data.Length).ToArray();
+            Assert.NotEmpty(named);
+            NativeFieldPool.Renumber(payload, named, 2);
+            return ContentsCodec.Encode(payload, stored);
+        });
+        doc = Open(report);
+        Assert.Equal("The running total {#Total} calculates with this formula and needs a number. Change the running total first.", Refusal(doc, Change(doc, "Copy", "\"abc\"")));
+        Assert.Equal("{@Copy} takes its result type from this formula. The running total {#Total} calculates with {@Copy} and needs a number. Change the running total first.",
+            Refusal(doc, Change(doc, "Num", "\"abc\"")));
     }
 
     [Fact]

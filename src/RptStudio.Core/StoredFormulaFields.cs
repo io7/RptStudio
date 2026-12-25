@@ -23,12 +23,20 @@ internal static class StoredFormulaFields
         int listed = Listed(part);
         var fields = part.Formulas.OfType<NativeFormula>().Where(f => f.Ordinal < listed && f.Purpose == 0)
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1).Select(g => g.First()).ToArray();
+        var stored = part.Formulas.OfType<NativeFormula>().ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
         bool changed = false;
         foreach (var field in fields)
         {
             var read = report.Fields.OfType<FormulaField>().Where(f => f.Name.TrimStart('@').Equals(field.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (read is [var only] && only.FormulaText == field.Text) continue;
+            var named = stored[field.Name].ToArray();
+            // The parser read every record of this name. Its field stays: in its text the custom functions are written out.
             // A condition can have the name of the field. Nothing refers to a condition by its name.
+            if (read.Length == named.Length)
+            {
+                foreach (var other in read.Where((_, i) => named[i] != field)) changed |= report.Fields.Remove(other);
+                continue;
+            }
+            if (read is [var only] && only.FormulaText == field.Text) continue;
             int at = read.Length > 0 ? report.Fields.IndexOf(read[0]) : report.Fields.Count;
             foreach (var other in read) report.Fields.Remove(other);
             report.Fields.Insert(at, new FormulaField
@@ -46,8 +54,8 @@ internal static class StoredFormulaFields
         (string? Text, bool _)? Selection(string name, string? read)
         {
             if (!fields.Any(f => f.Name == name)) return null;
-            string? stored = part.Formulas.OfType<NativeFormula>().LastOrDefault(f => f.Ordinal >= listed && f.Name == name)?.Text;
-            return stored == read ? null : (stored, true);
+            string? selection = part.Formulas.OfType<NativeFormula>().LastOrDefault(f => f.Ordinal >= listed && f.Name == name)?.Text;
+            return selection == read ? null : (selection, true);
         }
     }
 

@@ -21,15 +21,16 @@ internal static class SummaryTypes
             var record = part.Records[i];
             if (record.Tag == 229 && Period(record, formula) is int period && !HasPeriod(newType, period))
                 return $"The group on {{@{formula.Name}}} is for a period of a date or time, and {own} would give no such value. Change the group first";
-            // Print preview names a running total that gets a text through another formula.
-            if (record.Tag != 127 && (record.Tag != 128 || !edited)) continue;
+            if (record.Tag is not (127 or 128)) continue;
             bool listed = i > manager && i < end;
             if (record.Tag == 127 && listed) summary++;
             if (!NativeDatabaseFields.Nested(record.Data, 126, out var body) || NativeSummaryDefinition.Read(body) is not { } total) continue;
             bool first = Names(total.Summarized, formula), second = total.Operation is 10 or 11 or 12 && Names(total.Secondary, formula);
             if (!first && !second || total.Operation is 6 or 9) continue;
-            // An object that is gone leaves its summary in the list, where nothing shows it.
-            if (record.Tag == 127 && listed && !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, formula.Name)) continue;
+            // An object that is gone leaves its summary in the list, where nothing shows it. The caption of a summary of two
+            // fields can name only the first.
+            if (record.Tag == 127 && listed && !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, formula.Name) &&
+                !NativeFieldPool.HasReference(part.Payload, NativeFieldPool.Summary.Pool, summary, total.Summarized.Name.TrimStart('@'))) continue;
             var (what, change) = record.Tag == 128 ? ($"The running total {{#{total.Name}}}", "the running total")
                 : listed ? (total.Name.Length > 0 ? $"The summary {total.Name}" : $"A summary of {{@{formula.Name}}}", "the summary") : ($"The chart's {total.Name}", "the chart");
             // A count, the largest and the smallest take any value.
@@ -41,8 +42,9 @@ internal static class SummaryTypes
 
     private static bool Numeric(int kind) => kind is 1 or 2;
 
+    // The print finds the formula by its name. A slot that an earlier edit left behind does not count.
     private static bool Names(NativeSummaryDefinition.Reference reference, NativeFormula formula) => reference.Pool == NativeFieldPool.Formula.Pool &&
-        reference.Slot == formula.Ordinal && reference.Name.TrimStart('@').Equals(formula.Name, StringComparison.OrdinalIgnoreCase);
+        reference.Name.TrimStart('@').Equals(formula.Name, StringComparison.OrdinalIgnoreCase);
 
     // A group condition starts with its field and the period: 1 to 7 of a day, 8 and up of a time.
     private static int? Period(TslvRecord condition, NativeFormula formula)

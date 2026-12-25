@@ -118,6 +118,10 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         }
     }
 
+    // Whether this print shows a design. A subreport that opens on demand prints in a report of its own.
+    private static bool Prints(ReportDefinition report, ReportDefinition design) => report == design ||
+        report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Any(s => !s.OnDemand && s.Report != null && Prints(s.Report, design));
+
     // Prepare the model and row bindings once. Only the engine report is recreated between passes.
     private async Task<PrintPagination.Plan> PrepareAsync(string tempDir, PrintPagination pagination)
     {
@@ -138,7 +142,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         if (scopes != null)
             foreach (var (definition, scope) in scopes)
             {
-                PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
+                PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables, prints: Prints(printModel, definition));
                 PrintNumberSpacing.Apply(definition, scope.Layout);
             }
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);

@@ -1,4 +1,5 @@
 using System.Reflection;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
 
@@ -47,6 +48,27 @@ public sealed class LinkedFieldRemovalTests
         Assert.Equal(["Key"], doc.Layout.Subreports.Single().Layout.ParameterDefinitions!.Select(p => p.Definition.Name));
         // The condition is gone, or empty where the link holds its slot.
         Assert.DoesNotContain(Scope(doc, Child).Part.Formulas.OfType<NativeFormula>(), f => f.Text == "crRed");
+    }
+
+    // An earlier version offered the condition of a format as a field to link on. Such a link can still be changed and removed.
+    [Fact]
+    public void ALinkThatSelectsOnAConditionCanBeRemoved()
+    {
+        var doc = Open(WithSubreport("Key").SetScript(new(Child, "Twice", "Crystal", "Number", "{sales.amount} * 2")));
+        doc = Open(doc.SetSubreportLink(new(Subreport(doc).Id, "Key", "sales.amount", "Add") { SelectData = true, SelectionField = "@Twice" }));
+        doc = Open(NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "Subdocument 1", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            // The purpose follows the text of the formula.
+            byte[] text = [.. System.Text.Encoding.UTF8.GetBytes("{sales.amount} * 2"), 0, 0];
+            for (int mask = 0; mask < 256; mask++)
+                for (int at; (at = payload.AsSpan().IndexOf(text.Select(b => (byte)(b ^ mask)).ToArray())) >= 0;) payload[at + text.Length - 1] = (byte)(6 ^ mask);
+            return ContentsCodec.Encode(payload, stored);
+        }));
+        Assert.Equal(6, Scope(doc, Child).Part.Formulas.OfType<NativeFormula>().Single(f => f.Name == "Twice").Purpose);
+        Assert.DoesNotContain(doc.Layout.Subreports.Single().Layout.ReportFields, f => f.Source == "@Twice");
+        Assert.Equal(("@Twice", true, true), (Link(doc).SelectionField, Link(doc).CanRemove, Link(doc).CanSetSelection));
+        Assert.Empty(Subreport(Open(doc.SetSubreportLink(new(Subreport(doc).Id, "Key", null, "Remove")))).SubreportLinks!);
     }
 
     [Fact]

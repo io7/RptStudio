@@ -145,7 +145,7 @@ internal sealed class NativeFormula
     /// Every stored dependency is kept. A new plain reference copies the entry another formula in
     /// the same design already stores for that name. New summaries and special fields are refused.
     /// </summary>
-    internal IReadOnlyList<FormulaDependency> Revise(string text, IEnumerable<NativeFormula?> design)
+    internal IReadOnlyList<FormulaDependency> Revise(string text, ReportDefinitionPart part)
     {
         string dialect = Basic ? "Basic" : "Crystal";
         if (!IsSupported(text)) throw new ArgumentException($"Use a formula of up to {MaxTextBytes} UTF-8 bytes without NUL or unpaired surrogate characters.");
@@ -153,12 +153,15 @@ internal sealed class NativeFormula
             throw new ArgumentException("Enter a condition. RptStudio cannot remove a stored condition yet. The saved condition is unchanged.");
         var checks = FormulaEngine.CheckFormulas([new(text, Basic), new(Text, Basic)]);
         if (checks[0].Error is { } error) throw new ArgumentException($"The {dialect} formula is not valid: {error.TrimEnd('.')}. The saved condition is unchanged.");
+        var typed = FormulaEvaluationTime.CheckAll(part, [new(text, Basic), Expression]);
+        if (typed[0].NewTypeProblem(typed[1]) is { } mismatch)
+            throw new ArgumentException($"The {dialect} formula is not valid: {mismatch.Message}. The saved condition is unchanged.");
         var before = checks[1];
         var summaries = before.References.Where(r => r.Summary != null)
             .Select(r => (r.Summary!, r.Name.ToLowerInvariant())).ToHashSet();
         var dependencies = Dependencies.ToList();
         var known = dependencies.Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var donors = design.OfType<NativeFormula>().SelectMany(f => f.Dependencies)
+        var donors = part.Formulas.OfType<NativeFormula>().SelectMany(f => f.Dependencies)
             .GroupBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         foreach (var reference in checks[0].References)
         {

@@ -144,7 +144,7 @@ internal static partial class FormulaEngine
 
         /// <summary>The first problem that the formula did not have before the edit.</summary>
         internal TypeProblem? NewTypeProblem(Check? before) =>
-            TypeProblems.FirstOrDefault(p => before?.TypeProblems.Any(old => old.Message == p.Message) != true);
+            TypeProblems.GroupBy(p => p.Message).Select(g => g.ElementAtOrDefault(before?.TypeProblems.Count(old => old.Message == g.Key) ?? 0)).FirstOrDefault(p => p != null);
     }
     /// <summary>What is wrong, and its line and column as the start of a message.</summary>
     internal sealed record TypeProblem(string Message, string Place);

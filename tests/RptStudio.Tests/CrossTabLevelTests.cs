@@ -169,6 +169,34 @@ public sealed class CrossTabLevelTests
             "160.00 30.00 190.00 565.00"], Lines(printed.Pdf, 2));
     }
 
+    // No print from Crystal shows which total a percentage in a cross-tab divides by, so one that shows stops its print.
+    [Fact]
+    public async Task AGridWithoutACalculationStopsOnlyAPrintThatShowsIt()
+    {
+        byte[] Percentage(byte[] report) => NativeReportFixture.ReplaceContents(report, "", stored =>
+        {
+            byte[] payload = ContentsCodec.Decode(stored);
+            foreach (var summary in TslvReader.ReadAll(payload).Where(r => r.Tag == 127))
+                if (NativeDatabaseFields.Nested(summary.Data, 126, out var body)) payload[summary.StreamOffset + 8 + 8 + body.Length - 1] ^= 1;
+            return ContentsCodec.Encode(payload, stored);
+        });
+        var data = JsonSerializer.SerializeToElement(new { rows = Data(Records), subreports = new { Child = Data(Records) } });
+        var rows = JsonSerializer.SerializeToElement(new { rows = Data(Records) });
+        byte[] shown = Percentage(Insert().SaveDesign(new()));
+        Assert.Contains("as a percentage", (await Assert.ThrowsAnyAsync<Exception>(() => PrintedReport.RenderAsync(shown, rows))).Message);
+
+        var doc = Insert();
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Grid(doc).FormatIndex!.Value) { FormatDialog = true }, [new("Suppress", "true")])));
+        Assert.NotEmpty((await PrintedReport.RenderAsync(Percentage(doc.SaveDesign(new())), rows)).Pdf);
+
+        doc = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Header(doc), "Subreport", "Child", new(0, 0, 9000, 1500)) { Report = shown, ReportName = "Child.rpt" }));
+        var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+        byte[] parent = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var printed = await PrintedReport.RenderAsync(parent, data);
+        Assert.Contains("as a percentage", (await Assert.ThrowsAnyAsync<Exception>(() => SubreportPreview.RenderAsync(parent, data, [Assert.Single(printed.Links).Target]))).Message);
+    }
+
     // Crystal's Suppress Subtotal: the Int16 that starts 78 bytes before the end of an outer level's condition.
     private static byte[] SuppressSubtotal(byte[] report, params string[] levels) => NativeReportFixture.ReplaceContents(report, "", envelope =>
     {
