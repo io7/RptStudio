@@ -710,6 +710,39 @@ public sealed class SubreportValueTests
         Assert.Equal("Oslo Rome", Text(await PrintedReport.RenderAsync(main.SaveDesign(new()), data)));
     }
 
+    // A formula can read the link only in HasValue. The check before the print leaves it out, so the opening has it.
+    [Fact]
+    public async Task ADivisionBehindHasValueOfALinkGivesItsMessage()
+    {
+        object[] rows = [Row("Oslo", 10), Row("Rome", 20)];
+        var selected = Select(Child(), "{line.city} = {?Word} And (If HasValue({?Word}) Then 100 / ({line.amount} - 10) < 0 Else True)");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(selected, rows, linked: true));
+        Assert.Equal("Subreport Lines: Record selection on row 1: Division by zero.", error.Message);
+        var grouped = Change(Groups(Child(("Part", "Number", "{line.amount}")), "@Part"), "Part", "If HasValue({?Word}) Then 100 / ({line.amount} - 10) Else 0");
+        grouped = Select(grouped, "{line.city} = {?Word}");
+        error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(grouped, rows, linked: true));
+        Assert.Equal("Subreport Lines: @Part on row 1: Division by zero.", error.Message);
+    }
+
+    // An empty link has a value too, so these selections take every record, and the colour rule reaches them all.
+    [Theory]
+    [InlineData("HasValue({?Limit}) Or {line.city} = {?Word}")]
+    [InlineData("If HasValue({?Limit}) Then {line.amount} > 0 Else {line.city} = {?Word}")]
+    public async Task AnEmptyLinkInHasValueLeavesNoRecordOutOfTheRules(string selection)
+    {
+        var child = Select(Format(Child(), "City", "FontColor", "If {line.city} <> {?Word} Then crRed Else crBlack"), selection);
+        var main = Table("main");
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "First", new(0, 0, 11000, 600)) { ReportName = "Lines", Report = child.SaveDesign(new()) }));
+        string id = main.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "First").Id;
+        foreach (var (parameter, field) in new[] { ("Word", "main.word"), ("Limit", "main.amount") }) main = Open(main.SetSubreportLink(new(id, parameter, field, "Add") { SelectData = false }));
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object?> { ["main.city"] = "Alpha", ["main.amount"] = null, ["main.word"] = "Oslo" } },
+            subreports = new { Lines = new[] { Row("Oslo", 10), Row("Rome", 20) } }
+        });
+        Assert.Equal("Oslo Rome*", Text(await PrintedReport.RenderAsync(main.SaveDesign(new()), data)));
+    }
+
     // The key of an opening holds every value that a formula can read.
     [Fact]
     public void OpeningsWithOtherValuesAreToldApart()
@@ -719,14 +752,19 @@ public sealed class SubreportValueTests
         string Key(object a, object b) => SubreportAnswers.Key(definition, bound, new Dictionary<string, object?> { ["A"] = a, ["B"] = b, ["Note"] = "not of this subreport" });
         Assert.NotEqual(Key("Oslo\nB=x", "Rome"), Key("Oslo", "x\nB=Rome"));
         Assert.NotEqual(Key(double.PositiveInfinity, 1), Key(double.NegativeInfinity, 1));
+        Assert.NotEqual(Key(new DateTime(2026, 1, 5, 9, 41, 30, 125), 1), Key(new DateTime(2026, 1, 5, 9, 41, 30, 875), 1));
         Assert.DoesNotContain("not of this subreport", Key(1, 2));
         Assert.False(SubreportAnswers.Takes(null, double.PositiveInfinity));
         // Long answers do not stay in memory for every opening.
         var openings = new SubreportAnswers.Openings<int>();
         var rows = new System.Data.DataTable();
-        foreach (char c in "abc") openings.Add(rows, new string(c, 640_000), []);
-        Assert.False(openings.TryGet(rows, new string('a', 640_000), out _));
-        Assert.True(openings.TryGet(rows, new string('c', 640_000), out _));
+        foreach (char c in "abc") openings.Add(rows, new string(c, 1_500_000), []);
+        Assert.False(openings.TryGet(rows, new string('a', 1_500_000), out _));
+        Assert.True(openings.TryGet(rows, new string('c', 1_500_000), out _));
+        // Two openings of 10,000 records do stay, so a parent with two answers in turn calculates each of them once.
+        openings = new();
+        foreach (string key in new[] { "one", "two" }) openings.Add(rows, key, [.. Enumerable.Range(0, 10_000)]);
+        Assert.True(openings.TryGet(rows, "one", out _));
     }
 
     // A text is no answer for a number. The report engine stopped there, and the print ended after the first record.
