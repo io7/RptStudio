@@ -23,20 +23,25 @@ internal sealed class EditorHistory
     internal void ChangeSidebar<T>(TemplateChanges pending, Func<TemplateChanges, Dictionary<string, T>> values,
         string id, T? value, RestoreRevision restore) where T : class
     {
-        void Apply(TemplateChanges changes)
-        {
-            if (value == null) values(changes).Remove(id);
-            else values(changes)[id] = value;
-        }
-
         var before = pending.Copy();
-        Apply(pending);
+        Put(values(pending), id, value);
+        RecordChange(before, values, id, value, restore);
+    }
+
+    // A caption is in the pending changes while the user types. Its step starts from the changes before the first key.
+    internal void RecordChange<T>(TemplateChanges before, Func<TemplateChanges, Dictionary<string, T>> values,
+        string id, T? value, RestoreRevision restore) where T : class =>
         Record(() => restore(before), () =>
         {
             var after = before.Copy();
-            Apply(after);
+            Put(values(after), id, value);
             return restore(after);
         });
+
+    private static void Put<T>(Dictionary<string, T> values, string id, T? value) where T : class
+    {
+        if (value == null) values.Remove(id);
+        else values[id] = value;
     }
 
     internal void Clear()
