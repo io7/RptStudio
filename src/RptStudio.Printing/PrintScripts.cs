@@ -365,7 +365,8 @@ internal static partial class PrintScripts
                             : link == null ? call : ReportEngineFormulas.Write(link, scope.Inputs) + " And " + call;
                     }
                 }
-                // The report engine also gets the text of an interpreted formula, where there is no record or none has a value.
+                // The report engine also gets the text of an interpreted formula, where there is no record or none has a value. That is the
+                // author's text, unless the converter lacks a word of it.
                 foreach (var (field, check) in fields.Zip(checks))
                     if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) && !timed.Contains(field.Name) &&
                         (unknown.Contains(field.Name) || printText.Contains(field.Name) || unreadable.Contains(field.Name)) &&
@@ -373,8 +374,9 @@ internal static partial class PrintScripts
                         (field.FormulaText, field.Syntax) = (call, FormulaSyntax.Crystal);
                     else if (definition != report && check.Error == null && unknown.Contains(field.Name) && check.Variables.Any(v => v.Scope != 2) && !ReportEngineFormulas.Compiles(scope.Formulas[field.Name]))
                         (field.FormulaText, field.Syntax) = (PrintEngineCalls.Wait(field.Name, scope.Formulas[field.Name], check, field.ResultType), FormulaSyntax.Crystal);
-                    else field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
-                        : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
+                    else if (!interpret.Contains(field.Name) && !bound.Contains(field.Name) || ReportEngineFormulas.Lacks(scope.Formulas[field.Name]))
+                        field.FormulaText = field.Syntax == FormulaSyntax.Basic ? ReportEngineFormulas.WriteBasic(field.FormulaText, scope.Inputs)
+                            : ReportEngineFormulas.Write(field.FormulaText, scope.Inputs);
                 if (interpret.Count + divided.Count > 0) needsInterpreter.Add(definition, interpret);
             }
             foreach (var obj in definition.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))

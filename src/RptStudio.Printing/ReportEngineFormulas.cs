@@ -206,8 +206,8 @@ internal static partial class ReportEngineFormulas
     [GeneratedRegex(@"\b(?:and|or)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AndOr();
 
-    /// <summary>The same for a record selection. A parameter beside a whole number, as in Year({date}) = {?Year}, is a whole number there. A call
-    /// takes long for each record of each parent, and selects none for a parameter without an answer.</summary>
+    /// <summary>The same for a record selection. A parameter beside a whole number, as in Year({date}) = {?Year}, is a whole number there. The
+    /// formula engine needs a column for it, and takes long where each parent has a subreport.</summary>
     internal static bool KnowsSelection(string selection, WholeNumbers numbers) => Knows(new(LoneParameter().Replace(selection, "0")), numbers);
 
     [GeneratedRegex(@"(?<=(?:[=<>]|\b(?:in|to)\b)[\s(]*)\{\?[^{}]+\}(?!\s*[-+*/\\^%&\[])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

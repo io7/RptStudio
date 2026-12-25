@@ -35,7 +35,7 @@ internal sealed partial class PrintNullGuards
 
     private readonly ReportDefinition report;
     private readonly HashSet<string> columns;
-    private readonly HashSet<string> texts;
+    private readonly HashSet<string> texts, numbers;
     private readonly Dictionary<string, Formula> formulas = new(StringComparer.OrdinalIgnoreCase);
 
     // The formulas whose tests are being written into another one.
@@ -67,6 +67,7 @@ internal sealed partial class PrintNullGuards
         this.report = report;
         columns = report.Fields.OfType<DatabaseField>().Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         texts = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "String").Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        numbers = report.Fields.OfType<DatabaseField>().Where(f => Numeric(f.DataType)).Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var field in report.Fields.OfType<FormulaField>()) formulas.TryAdd(field.Name.TrimStart('@'), new(field));
     }
 
@@ -142,7 +143,7 @@ internal sealed partial class PrintNullGuards
         if (complete != formula.Text && Script.Parse(complete) is { } completed) (formula.Text, script) = (complete, completed);
         bool converts = report.ConvertDatabaseNulls || formula.Field.DefaultValuesForNulls;
         if (!converts && WithNullTexts(script) is { } asked && Script.Parse(asked) is { } asking) (formula.Text, script) = (asked, asking);
-        if (KeepsTexts(formula.Text)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
+        if (KeepsTexts(formula.Text, formula.Field.ResultType)) formula.Written = script.Guarded("Switch(True, ", ", False, Null" + AsText + ")");
         if (converts) return formula;
         formula.Script = script;
         formula.Always = Facts(script.Root, null);
@@ -161,7 +162,7 @@ internal sealed partial class PrintNullGuards
         };
         formula.Written = script.Guarded(before, after + ")");
         // The test can bring a minus or a text column from another formula.
-        if (KeepsTexts(formula.Written)) formula.Written = script.Guarded(before, after + AsText + ")");
+        if (KeepsTexts(formula.Written, formula.Field.ResultType)) formula.Written = script.Guarded(before, after + AsText + ")");
         return formula;
     }
 
@@ -212,18 +213,20 @@ internal sealed partial class PrintNullGuards
         }
     }
 
-    private bool KeepsTexts(string text)
+    private bool KeepsTexts(string text, string? type)
     {
-        if (texts.Count == 0 || Script.Parse(text) is not { } script || !Names(script.Root).Any(IsText) || Calculates(script.Root)) return false;
+        if (texts.Count == 0 || Script.Parse(text) is not { } script || !Names(script.Root).Any(name => name[0] != '@' && Type(name) == TextAsNumber.Kind.Text) ||
+            new TextAsNumber(Type).Calculates(script.Root, OfType(type) == TextAsNumber.Kind.Number)) return false;
         string written = FormulaTranspiler.ToRdlExpression(new FormulaField { Name = "", FormulaText = text });
         return written.IndexOfAny(['"', '&']) < 0 && written.IndexOfAny(['-', '*', '/']) >= 0;
 
-        bool IsText(string name) => name[0] is not ('@' or '?' or '#' or '%') && Column(name, texts);
-        // Two texts can be joined with a plus.
-        bool Calculates(ParseTreeNode node) =>
-            Operator(node) is { } sign && (sign is "*" or "/" or "\\" or "^" or "mod" or "-" ||
-                sign == "+" && node.ChildNodes.Where(c => c.ChildNodes.Count > 0 || c.Token?.Terminal is not KeyTerm).Any(c => Unwrap(c).Term.Name == CrystalFormulaGrammar.NumberTerm)) &&
-                node.ChildNodes.Any(c => Reference(Unwrap(c)) is { } name && IsText(name)) || node.ChildNodes.Any(Calculates);
+        TextAsNumber.Kind Type(string name) => name[0] switch
+        {
+            '@' => OfType(formulas.GetValueOrDefault(name[1..])?.Field.ResultType),
+            '?' or '#' or '%' => TextAsNumber.Kind.Unknown,
+            _ => Column(name, texts) ? TextAsNumber.Kind.Text : Column(name, numbers) ? TextAsNumber.Kind.Number : TextAsNumber.Kind.Unknown
+        };
+        static TextAsNumber.Kind OfType(string? type) => type == "String" ? TextAsNumber.Kind.Text : Numeric(type) ? TextAsNumber.Kind.Number : TextAsNumber.Kind.Unknown;
         static IEnumerable<string> Names(ParseTreeNode node) => Reference(node) is { } name ? [name] : node.ChildNodes.SelectMany(Names);
     }
 
@@ -244,6 +247,8 @@ internal sealed partial class PrintNullGuards
         '?' or '#' => false,
         _ => Column(name, columns)
     };
+
+    private static bool Numeric(string? type) => type is "Float64" or "Float32" or "Currency" or "Decimal" or "Byte" or "Int16" or "Int32" or "Int64";
 
     private static bool Column(string name, HashSet<string> columns) =>
         columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..]);
