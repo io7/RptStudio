@@ -124,6 +124,8 @@ internal static class PrintBlankSections
                 do { next = "RptStudioPageHeading" + ++id; } while (!names.Add(next));
                 name.Value = next;
             }
+            // The engine prints the header of a single page in any case. A subreport can start the page numbers again.
+            foreach (var item in copy.Elements()) item.Add(new XElement(ns + "Visibility", new XElement(ns + "Hidden", "=Globals!OverallPageNumber = 1")));
             header.Add(new XElement(ns + "PrintOnFirstPage", false), new XElement(ns + "PrintOnLastPage", true), copy);
         }
         // The converter leaves the page header's height in the first-page body

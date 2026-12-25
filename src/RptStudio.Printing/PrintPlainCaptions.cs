@@ -38,7 +38,7 @@ internal static class PrintPlainCaptions
         var indented = report.Sections.SelectMany(section => section.Objects).OfType<TextObject>()
             .Where(text => captions.Contains(text.Name) && text.Runs.Count <= 1 && !text.Format.CanGrow
                 && text.Paragraphs is [{ Start: 0, Indented: true }, ..])
-            .ToLookup(text => RdlConverter.SubreportRdlName("", text.Name), StringComparer.Ordinal);
+            .ToLookup(text => PrintBandPlaces.PrintName(report, text.Name, text.Bounds), StringComparer.Ordinal);
         if (indented.Count == 0) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);

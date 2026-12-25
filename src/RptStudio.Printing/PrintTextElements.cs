@@ -227,13 +227,14 @@ internal sealed class PrintTextElements
             if (textObjects[name].ToArray() is not [var source]) continue;
             var format = PrintSpecialFields.StoredFormats(source, report);
             var pieces = Divide(styled.Lines, source).ToArray();
+            string printName = PrintBandPlaces.PrintName(report, source.Name, source.Bounds);
             for (int i = 0; i < pieces.Length; i++)
             {
                 var (piece, first) = pieces[i];
                 // The converter leaves out the lines under a box that is full.
                 int next = ReferenceEquals(piece, source) ? int.MaxValue : first + piece.Text.Count(c => c == '\n') + 1;
                 var own = styled.Elements.Where(e => e.Element.Paragraph >= first && e.Element.Paragraph < next).ToArray();
-                string part = RdlConverter.SubreportRdlName("", piece.Name);
+                string part = printName + RdlConverter.SubreportRdlName("", piece.Name)[name.Length..];
                 // Another object can have the name of a later piece.
                 if (own.Length > 0 && (i == 0 || !placed.Contains(part))) Write(part, piece, first, own, styled.Lines, format);
             }
