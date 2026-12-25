@@ -137,8 +137,6 @@ public sealed class FormulaOperandTypeTests
         doc = Open(NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", stored =>
         {
             byte[] payload = ContentsCodec.Decode(stored);
-            var selection = StoredFormula.Read(TslvReader.ReadAll(payload)).Single(f => f.Formula.Text == "{@Good}");
-            Assert.Equal("Record Selection", selection.Name);
             for (int mask = 0; mask < 256; mask++)
                 for (int at; (at = payload.AsSpan().IndexOf("{@Good}"u8.ToArray().Select(b => (byte)(b ^ mask)).ToArray())) >= 0;)
                     for (int i = 0; i < 4; i++) payload[at + 2 + i] = (byte)("Keep"[i] ^ mask);

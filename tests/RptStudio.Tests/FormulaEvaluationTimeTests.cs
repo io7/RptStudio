@@ -106,11 +106,12 @@ public sealed class FormulaEvaluationTimeTests
     [Theory]
     [InlineData("Group selection", "{@Later} > 1", "RecordNumber", "{@Later}, which uses RecordNumber", "It has a value for one record, and the selection reads a group.")]
     [InlineData("Group selection", "Sum({@Later}, {ledger.region}) > 1", "RecordNumber", "the summary Sum({@Later})", "RptStudio totals a formula there only when it has its value on each record before the report prints.")]
+    [InlineData("Group selection", "Sum({@Later}, {ledger.region}) > 1", "WhileReadingRecords; RecordNumber", "the summary Sum({@Later})", "RptStudio totals a formula there only when it has its value on each record before the report prints.")]
     [InlineData("Record selection", "{@Later} > 1", "Rnd", "{@Later}, which uses Rnd", "RptStudio cannot calculate it there, and the print of a record would stop.")]
     [InlineData("Group selection", "Sum({@Later}, {ledger.region}) > 1", "Rnd", "{@Later}, which uses Rnd", "RptStudio cannot calculate it there, and the print of a record would stop.")]
     public async Task AFormulaCannotGiveASelectionWhatThePrintHasNoValueFor(string kind, string selection, string text, string value, string reason)
     {
-        const string first = "{ledger.id} + 1";
+        const string first = "{ledger.id} + 1 + 0 + 0 + 0 + 0 + 0";
         var doc = ReportDocument.Open(ReportDocument.Open(Ledger()).SetScript(new("", "Later", "Crystal", "Number", first)));
         doc = ReportDocument.Open(doc.SetScript(Selection(doc, kind, selection)));
         ScriptChange Edit(string body) => new("", "Later", "Crystal", "Number", body) { Ordinal = doc.Layout.Scripts.Single(s => s.Name == "Later").Ordinal };
@@ -128,7 +129,7 @@ public sealed class FormulaEvaluationTimeTests
     // The print calculates these while it reads the records: 2 for West and 1 for North.
     [Theory]
     [InlineData("WhileReadingRecords; Global NumberVar n; n := n + 1; If {ledger.region} = \"West\" Then 2 Else 1")]
-    [InlineData("WhileReadingRecords; If RecordNumber > 1 Then 2 Else 1")]
+    [InlineData("WhileReadingRecords; If {ledger.id} > 1 Then 2 Else 1")]
     [InlineData("Global NumberVar Array a := [1, 2]; If {ledger.region} = \"West\" Then a[2] Else a[1]")]
     public async Task AGroupSelectionTotalsAFormulaThatIsCalculatedAsTheRecordsAreRead(string text)
     {

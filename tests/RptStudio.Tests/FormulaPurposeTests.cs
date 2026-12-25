@@ -66,6 +66,20 @@ public sealed class FormulaPurposeTests
         Assert.Equal(4, text.Split("abc").Length - 1);
     }
 
+    // The parser gives a placed field the format of its type.
+    [Fact]
+    public async Task AFieldWithTheNameOfAConditionPrintsAsAnyOtherOfItsType()
+    {
+        var doc = Script(Script(Table(), "Plain", "{sales.amount} * 100"), "Font_Size", "{sales.amount} * 100");
+        doc = Place(Place(doc, "P", "@Plain", "Formula", 3000), "F", "@Font_Size", "Formula", 6000);
+        string text = await Print(doc);
+        Assert.Contains("1,000.00 1,000.00", text);
+        Assert.Contains("2,000.00 2,000.00", text);
+        LayoutObject Placed(string name) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+        Assert.Equal(Placed("P").NumberDisplay, Placed("F").NumberDisplay);
+        Assert.Equal(Placed("P").Alignment, Placed("F").Alignment);
+    }
+
     // The report engine has no functions of the report. The parser writes the call out, also when a condition has the field's name.
     [Theory]
     [InlineData("Plain")]

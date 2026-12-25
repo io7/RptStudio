@@ -67,17 +67,19 @@ internal static partial class FormulaEvaluationTime
         /// then totals the result.</summary>
         internal bool HasRecordValue(string field)
         {
-            var pending = new Queue<string>(["@" + field]);
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            while (pending.TryDequeue(out var node))
+            var pending = new Queue<(string Node, bool Reading)>([("@" + field, false)]);
+            var visited = new HashSet<(string Node, bool Reading)>();
+            while (pending.TryDequeue(out var next))
             {
-                if (!visited.Add(node)) continue;
+                var (node, reading) = next;
+                if (!visited.Add((node.ToLowerInvariant(), reading))) continue;
                 var check = node[0] == '@' ? Named.TryGetValue(node[1..], out var called) ? Formula(called) : null : Function(node[2..])?.Check;
-                if (check == null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) continue;
+                if (check == null) continue;
+                reading |= check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords");
                 // A formula with a global list is calculated there too.
-                var variables = check.Variables.Where(v => !(v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15)).ToArray();
+                var variables = check.Variables.Where(v => !reading && !(v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15)).ToArray();
                 if (!GroupSelection.HasRecordValue(check with { Error = null, Variables = variables })) return false;
-                foreach (string next in Next(check, references: node[0] == '@')) pending.Enqueue(next);
+                foreach (string inner in Next(check, references: node[0] == '@')) pending.Enqueue((inner, reading));
             }
             return true;
         }

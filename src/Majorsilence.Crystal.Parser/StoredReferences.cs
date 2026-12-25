@@ -11,7 +11,8 @@ namespace Majorsilence.Crystal.Parser;
 
 // The parser finds the field that a placement, a cross-tab cell or a chart shows by looking for a text of
 // printable ASCII, and splits it at its first period. So a formula named "Beløp" or "Avg. price" lost its
-// placement, and a chart of the column "beløp" was left out or showed its next value.
+// placement, and a chart of the column "beløp" was left out or showed its next value. A formula field named "Font_Size"
+// passes for the condition of a format, and an object that shows it lost the format of its number.
 //
 // Read such a section once more from records that spell those names in ASCII, with the parser's own code,
 // so that the format, the font and the alignment follow the field's type as they do for any other name.
@@ -51,7 +52,8 @@ public sealed partial class RptParser
         ExtractGroups(records, again);
         ExtractSortFields(records, again);
         ExtractPercentageBases(records, again);
-        again.Fields.AddRange(again.Fields.Select(SpelledCopy).OfType<ReportField>().ToArray());
+        again.Fields.AddRange(again.Fields.Concat(report.Fields.OfType<FormulaField>().Where(f => Reserved(f.Name.TrimStart('@'))))
+            .Select(SpelledCopy).OfType<ReportField>().ToArray());
         for (int i = 0; i < spelled.Count;)
             i = spelled[i].Tag is TagReportAreaStart or TagPageAreaStart or TagDetailAreaStart or TagGroupAreaStart
                 ? ParseAreaPair(spelled, i, again, []) : i + 1;
@@ -89,6 +91,18 @@ public sealed partial class RptParser
         ChartTemplateReader.Apply(ole, scope.Length == 0 ? "" : scope.Trim('/') + "/", charts, []);
     }
 
+    /// <summary>Writes the report's own functions out in a formula field, as the parser does in each one that it reads.</summary>
+    public static void ExpandCustomFunctions(FormulaField field, List<TslvRecord> records)
+    {
+        var report = new ReportBuilder();
+        report.Fields.Add(field);
+        ExpandCustomFunctionCalls(records, report);
+    }
+
+    // The parser takes a formula with one of these names for a selection or a condition, and gives the report no field for it.
+    private static bool Reserved(string name) => name is "Record Selection" or "Group Selection" || name.Contains("_Visibility", StringComparison.Ordinal) ||
+        name.StartsWith("Group #", StringComparison.Ordinal) || ObjectFormatHookNames.Contains(name);
+
     // The reference follows the object's header, which is a record of its own.
     private static string? PlacedReference(byte[] data) =>
         data.Length >= 8 && data[0] == 0xF8 && data[1] == 158 && BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4)) is >= 0 and var size && size <= data.Length - 8
@@ -108,12 +122,12 @@ public sealed partial class RptParser
     private static string SpellText(string text)
     {
         string name = Summarized(text);
-        bool period = Marked(name) && name.Contains('.');
+        bool period = Marked(name) && name.Contains('.'), reserved = name is ['@', .. var formula] && Reserved(formula);
         // A name that already has such a group of characters must come back as it was too.
-        if (!period && text.All(Plain) && !Spelled.IsMatch(text)) return text;
+        if (!period && !reserved && text.All(Plain) && !Spelled.IsMatch(text)) return text;
         var result = new StringBuilder();
         for (int i = 0; i < text.Length; i++)
-            if (!Plain(text[i]) || text[i] == '~' || period && text[i] == '.' && i >= text.Length - name.Length)
+            if (!Plain(text[i]) || text[i] == '~' || period && text[i] == '.' && i >= text.Length - name.Length || reserved && i == text.Length - name.Length + 1)
                 result.Append('~').Append(((int)text[i]).ToString("X4", CultureInfo.InvariantCulture)).Append('~');
             else result.Append(text[i]);
         return result.ToString();
@@ -218,7 +232,7 @@ public sealed partial class RptParser
 
     private static bool Differs(ReportObject before, ReportObject after) => (before, after) switch
     {
-        (FieldObject a, FieldObject b) => a.FieldName != b.FieldName || a.SummaryFunction != b.SummaryFunction,
+        (FieldObject a, FieldObject b) => a.FieldName != b.FieldName || a.SummaryFunction != b.SummaryFunction || b.FieldName is ['@', .. var formula] && Reserved(formula),
         (CrossTabObject a, CrossTabObject b) => !a.Cells.SequenceEqual(b.Cells),
         (ChartObject a, ChartObject b) => a.SeriesField != b.SeriesField || a.SeriesFunction != b.SeriesFunction || !a.CategoryFields.SequenceEqual(b.CategoryFields),
         _ => false
