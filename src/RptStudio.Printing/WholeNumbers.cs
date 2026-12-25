@@ -19,9 +19,12 @@ internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
         "PageNumber", "RecordNumber", "Second", "TotalPageCount", "WeekDay", "Year"
     };
 
+    // These have the type of what they read.
+    private static readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase) { "Maximum", "Minimum", "Next", "NextValue", "Previous", "PreviousValue" };
+
     private readonly Dictionary<string, bool> whole = new(StringComparer.OrdinalIgnoreCase), withoutFraction = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly HashSet<string> columns = report.Fields.OfType<DatabaseField>().Where(f => f.DataType is "Int16" or "Int32").Select(f => f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> columns = report.Fields.OfType<DatabaseField>().Where(f => f.DataType is "Int16" or "Int32").Select(f => f.TableName + "." + f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether the report engine has a whole number for {@formula} or {#running total}. A formula that would round there
     /// goes to the formula engine, and its value keeps the fraction.</summary>
@@ -51,8 +54,15 @@ internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
     {
         node = PrintNullGuards.Unwrap(node);
         var values = Values(node);
-        return values.Count > 1 && TakesWhole(node, values) && !values.All(HasNoFraction) || node.ChildNodes.Any(Rounds);
+        return values.Count > 1 && TakesWhole(node, values) && !values.All(HasNoFraction) ||
+            node.Term.Name == CrystalFormulaGrammar.SelectExprRule && IsWhole(node.ChildNodes[0]) && !node.ChildNodes[1].ChildNodes.All(ComparesWithoutFraction) || node.ChildNodes.Any(Rounds);
     }
+
+    // Case 1, {field}, 5 To 7: each value beside the one that Select has, without the result at the end.
+    private bool ComparesWithoutFraction(ParseTreeNode clause) => clause.ChildNodes.SkipLast(1).All(NoFraction);
+
+    private bool NoFraction(ParseTreeNode test) => test.Token?.Terminal is KeyTerm ||
+        (test.Term.Name is CrystalFormulaGrammar.CaseValueListRule or CrystalFormulaGrammar.CaseValueRule ? test.ChildNodes.All(NoFraction) : HasNoFraction(test));
 
     // Whether the first value makes the choice whole. The converter gives a number that stands alone the type of the others, but not in Choose.
     private bool TakesWhole(ParseTreeNode node, List<ParseTreeNode> values) =>
@@ -84,13 +94,14 @@ internal sealed class WholeNumbers(ReportLayout layout, ReportDefinition report)
     {
         node = PrintNullGuards.Unwrap(node);
         var children = node.ChildNodes;
-        if (PrintNullGuards.Reference(node) is { } name) return Has(name) || name[0] is not ('@' or '#' or '?') && PrintNullGuards.Column(name, columns);
+        if (PrintNullGuards.Reference(node) is { } name) return Has(name) || name[0] is not ('@' or '#' or '?') && columns.Contains(name);
         if (Values(node) is { Count: > 0 } values) return TakesWhole(node, values);
         return node.Term.Name switch
         {
             CrystalFormulaGrammar.NumberTerm => !node.Token.Text.Contains('.'),
             CrystalFormulaGrammar.StmtListRule => IsWhole(children[^1]),
-            CrystalFormulaGrammar.FuncCallRule => Functions.Contains(children[0].FindTokenAndGetText() ?? ""),
+            CrystalFormulaGrammar.FuncCallRule => children[0].FindTokenAndGetText() is { } function &&
+                (Functions.Contains(function) || Reading.Contains(function) && children[1].ChildNodes is [var read, ..] && IsWhole(read)),
             CrystalFormulaGrammar.ExprRule => PrintNullGuards.Operator(node) switch
             {
                 "\\" => true,

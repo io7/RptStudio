@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RptStudio.Core;
+using RptStudio.Printing;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
 
@@ -127,20 +128,58 @@ public sealed class FormulaEngineCallTests
         Assert.Equal("K2", (await InSubreport(child, [.. Rows().Take(3)])).Text);
     }
 
+    // CustomerID is a whole number in the stored file. It is 1 and 2 here.
+    [Theory]
+    [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then {CReport_Models_Customer.CustomerID} Else {CReport_Models_Customer.CustomerID} / 5", "1.00 0.40")]
+    [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then Maximum({CReport_Models_Customer.CustomerID}) Else {CReport_Models_Customer.CustomerID} / 5", "2.00 0.40")]
+    [InlineData("If {CReport_Models_Customer.CustomerID} < {CReport_Models_Customer.CustomerID} * 1.2 Then 1 Else 0", "1.00 1.00")]
+    [InlineData("If Maximum({CReport_Models_Customer.CustomerID}) < 2.4 Then 1 Else 0", "1.00 1.00")]
+    [InlineData("Select {CReport_Models_Customer.CustomerID} Case 1.4: 7 Default: 0", "0.00 0.00")]
+    public async Task AFractionBesideAWholeColumnStays(string formula, string expected)
+    {
+        var doc = Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));
+        var rows = JsonSerializer.SerializeToElement(new[] { 1, 2 }.Select(id => new { CustomerID = id, CustomerName = "Aker", CustomerCity = "City" }));
+        var answers = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":null,"upper":"Aster & Wheel"}}""");
+        string page = PrintedReport.ReadPage((await PrintedReport.RenderAsync(Formula(doc, "Number", formula).SaveDesign(new()), rows, answers)).Pdf, 1).Text;
+        Assert.Equal(expected, string.Join(" ", System.Text.RegularExpressions.Regex.Matches(page, @"\b\d\.\d\d\b").Select(m => m.Value)));
+    }
+
+    private static ReportDocument Headed => Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
+
     // The report engine compiles each formula and condition, also where no record needs it.
     [Theory]
     [InlineData("Sqr({Crew.Units}) > 1")]
     [InlineData("({Crew.Units} > 1) Xor ({Crew.Low} = 1)")]
     [InlineData("{Crew.Name} Like [\"A*\", \"*ia\"]")]
     [InlineData("{Crew.Units} In 1 _To 4")]
+    [InlineData("DateTime(Date(2026, 1, {Crew.Units}), Time(8, 0, 0)) > DateTime(2026, 1, 1, 0, 0, 0)")]
     public async Task AReportWithoutRecordsPrintsItsHeading(string condition)
     {
-        var headed = Open(New.InsertControl(new("", Section(New, "Report header"), "Text", "Heading", new(0, 0, 2400, 260), "Heading")));
-        foreach (var doc in new[] { Formula(headed, "Boolean", condition), Select(headed, condition),
-            Open(headed.SetObjectFormat(new(new("", Section: Section(headed, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")]))) })
+        foreach (var doc in new[] { Formula(Headed, "Boolean", condition), Select(Headed, condition),
+            Open(Headed.SetObjectFormat(new(new("", Section: Section(Headed, "Details")), [new("SectionSuppress", "false", Formula: condition, Syntax: "Crystal")]))) })
         {
             Assert.Equal("Heading", (await PrintAsync(doc, rows: [])).Text);
             Assert.Equal("Heading", (await InSubreport(doc, [])).Text);
+        }
+    }
+
+    [Fact]
+    public async Task AFormulaWithTheClockNeedsNoRecord()
+    {
+        var doc = Formula(Headed, "Number", "If {Crew.Units} = 1 And CurrentDate > Date(2020, 1, 1) Then Sqr({Crew.Units}) Else 0");
+        Assert.Equal("Heading", (await PrintAsync(doc, rows: [])).Text);
+        Assert.Equal("Heading", (await InSubreport(doc, [])).Text);
+    }
+
+    // A heading has its value without a record too, also beside a function that the report engine lacks.
+    [Fact]
+    public async Task AReportWithoutRecordsPrintsTheFormulaOfItsHeading()
+    {
+        foreach (string text in new[] { "Sqr(PageNumber + 3)", "If CurrentDate > Date(2020, 1, 1) Then Sqr(4) Else 1" })
+        {
+            var doc = Formula(New, "Number", text, section: "Report header");
+            Assert.Equal("2.00", (await PrintAsync(doc, rows: [])).Text);
+            Assert.Equal("2.00", (await InSubreport(doc, [])).Text);
         }
     }
 
@@ -160,6 +199,9 @@ public sealed class FormulaEngineCallTests
     [InlineData("If {Crew.Key} = \"K2\" Then {#Rows} Else {Crew.Units}", "0.40 | 2.40 | 3.00")]
     [InlineData("Choose(2, 1, {Crew.Units}) + 1", "1.40 | 3.40 | 4.00")]
     [InlineData("If {@Two} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 1.00")]
+    [InlineData("If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {@Rate}", "33.33 | 33.33 | 2.00")]
+    [InlineData("Select {#Rows} Case {Crew.Units}: 5 Default: 0", "0.00 | 0.00 | 5.00")]
+    [InlineData("Select {#Rows} Case 7, 1 To {Crew.Units}: 5 Default: 0", "0.00 | 5.00 | 5.00")]
     [InlineData("If {#Rows} < {Crew.Units} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("WhilePrintingRecords; If 2 < {@Mixed} Then 1 Else 0", "0.00 | 1.00 | 0.00")]
     [InlineData("If {@Two} < {Crew.Units} And Count({Crew.Key}) > 0 Then 1 Else 0", "0.00 | 1.00 | 1.00")]
@@ -169,6 +211,7 @@ public sealed class FormulaEngineCallTests
         foreach (var (row, units) in rows.Zip([0.4, 2.4, 3.0])) row["Crew.Units"] = units;
         var doc = Open(New.SetScript(new("", "Two", "Crystal", "Number", "Length({Crew.Key})")));
         doc = Open(doc.SetScript(new("", "Mixed", "Crystal", "Number", "If {Crew.Key} = \"K2\" Then Length({Crew.Key}) Else {Crew.Units}")));
+        doc = Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "1 % 3")));
         doc = Open(doc.InsertRunningTotal(new("", "Rows", "Crew.Key", "Count")));
         Assert.Equal(expected, await Values(Formula(doc, "Number", formula), rows));
     }

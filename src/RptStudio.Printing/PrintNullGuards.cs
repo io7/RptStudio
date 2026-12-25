@@ -245,7 +245,7 @@ internal sealed partial class PrintNullGuards
         _ => Column(name, columns)
     };
 
-    internal static bool Column(string name, HashSet<string> columns) =>
+    private static bool Column(string name, HashSet<string> columns) =>
         columns.Contains(name) || columns.Contains(name[(name.IndexOf('.') + 1)..]) || columns.Contains(name[(name.LastIndexOf('.') + 1)..]);
 
     // IsNull of a formula calculates it once more, and so on through each formula that it reads. Test what it reads instead.

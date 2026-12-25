@@ -284,6 +284,7 @@ public sealed class BasicFormulaPrintTests
     [InlineData("Dim limit As Number : limit = 2 ' it's one\nformula = {CReport_Models_Customer.CustomerID} _\n < limit")]
     // The first record has no name, and nothing reads the name there.
     [InlineData("If {CReport_Models_Customer.CustomerID} = 1 Then\n formula = True\nElse\n formula = {CReport_Models_Customer.CustomerName} > \"Zz\"\nEnd If", null)]
+    [InlineData("formula = {CReport_Models_Customer.CustomerID} = 1\nIf {CReport_Models_Customer.CustomerID} = 2 Then formula = {CReport_Models_Customer.CustomerName} > \"Zz\"", null)]
     public async Task ASelectionInBasicSyntaxFindsItsRecords(string text, string? first = "Aker")
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StringRangeCustomers.rpt")));

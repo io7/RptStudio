@@ -33,6 +33,10 @@ internal static class PrintEngineCalls
     private static readonly Dictionary<string, int> Words = new(StringComparer.OrdinalIgnoreCase)
         { ["PageNumber"] = 1, ["TotalPageCount"] = 1, ["RecordNumber"] = 1, ["OnFirstRecord"] = 3, ["OnLastRecord"] = 3 };
 
+    // The converter ends a formula at a null that is always read. A branch is not, and here the formula engine decides. Beside
+    // HasValue the print takes an If True away (PrintParameters.FoldOptional).
+    private const string Always = "(If 1 = 1 Then ";
+
     internal static bool Has(string? text) => text != null && (text.Contains(Formula + "(", StringComparison.Ordinal) || text.Contains(Later + "(", StringComparison.Ordinal));
 
     /// <summary>The call as the report engine finds it, or null for another function.</summary>
@@ -60,7 +64,7 @@ internal static class PrintEngineCalls
     /// print pass writes the value over it. The field is there because a report without records prints none of its formulas.
     /// </summary>
     internal static string Wait(string name, ReportFormula formula, FormulaEngine.Check check, string? type) =>
-        $"{Later}(\"{name.Replace("\"", "\"\"")}\", {(FormulaCalls.Fields(formula.Text, formula.Basic).FirstOrDefault(f => f is [not ('@' or '?' or '#'), ..]) is { } field ? $"(If True Then {{{field}}})" : "0")}, {Result(check, type)})";
+        $"{Later}(\"{name.Replace("\"", "\"\"")}\", {(FormulaCalls.Fields(formula.Text, formula.Basic).FirstOrDefault(f => f is [not ('@' or '?' or '#'), ..]) is { } field ? Always + "{" + field + "})" : "0")}, {Result(check, type)})";
 
     public static object? Missing(object? name, object? value) => $"@{name}: print preview has no value for this formula here.";
 
@@ -92,8 +96,7 @@ internal static class PrintEngineCalls
         if (Evaluate(source, new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create("v." + i.ToString(CultureInfo.InvariantCulture), Example(kind))))).Error is { } error &&
             (error.StartsWith("unsupported", StringComparison.Ordinal) || error.StartsWith("unknown name", StringComparison.Ordinal))) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        // The converter ends a formula at a null that is always read. A branch is not, and here the formula engine decides.
-        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(value.Text[0] == '{' && value.Text[1] != '?' ? $"(If True Then {value.Text})" : value.Text)})");
+        string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(value.Text[0] == '{' && value.Text[1] != '?' ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
 
         string Add(string source, int kind, bool column = false)
@@ -119,10 +122,9 @@ internal static class PrintEngineCalls
             if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase)) complete = false;
             if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
             {
-                // The print takes HasValue out of a selection once it has the answers, and what the answer decides goes with it. The
-                // report engine tells a call whether there is one, before a null gets a default value.
-                if (selects || FormulaCalls.Field(call.Arguments[0]) is not ['?', .. var parameter] || inputs.Prompts.GetValueOrDefault(parameter) is not { Multiple: false, Range: false }) complete = false;
-                else return $"(Not {Add($"IsNull({{?{parameter}}})", 3)})";
+                // The print writes True or False here once it has the answers, and takes the part out of the text of a selection.
+                if (selects) complete = false;
+                else return Add(call.Text, 3);
             }
             bool number = Numbers.Contains(call.Name);
             if (!number && !Read.Contains(call.Name) || FormulaCalls.Field(call.Arguments[0]) is not { } field || field.StartsWith('?'))
@@ -140,14 +142,13 @@ internal static class PrintEngineCalls
     /// <summary>The author's formula again, where the text is one call. Null for another text.</summary>
     internal static ReportFormula? Authored(string text)
     {
-        const string first = "(If True Then ";
         if (Only(text) is not { Name: Formula } call) return null;
         var values = new Stack<string>();
         string inner = call.Arguments[0];
         while (Only(inner) is { } input)
         {
             string value = input.Arguments[1].Trim();
-            values.Push(value.StartsWith(first, StringComparison.Ordinal) ? value[first.Length..^1] : value);
+            values.Push(value.StartsWith(Always, StringComparison.Ordinal) ? value[Always.Length..^1] : value);
             inner = input.Arguments[0];
         }
         var source = Decode(inner);

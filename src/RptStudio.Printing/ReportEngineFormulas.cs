@@ -114,7 +114,7 @@ internal static partial class ReportEngineFormulas
         Parse(ListedText().Replace(formula, m => m.Groups[1].Success ? "In".PadRight(m.Length) : m.Value), out _);
 
     // The converter's grammar has no percent operator, no StartsWith and no range without one of its ends. They bind as tightly
-    // as a product, Like and To, so parse each as that one, in the same place. UpTo and UpFrom have one end, which a plain In
+    // as a quotient, Like and To, so parse each as that one, in the same place. UpTo and UpFrom have one end, which a plain In
     // reads. A range that begins with a bracket is a list there, so parse it without the brackets.
     private static ParseTree Parse(string formula, out Dictionary<int, string> lacking)
     {
@@ -122,7 +122,7 @@ internal static partial class ReportEngineFormulas
         var text = new StringBuilder(formula);
         foreach (var (at, word) in lacking)
             text.Remove(at, word.Length).Insert(at, word[0] == 'u' ? new(' ', word.Length)
-                : word switch { "%" => "*", "startswith" => "Like      ", _ => word.Replace('_', ' ') });
+                : word switch { "%" => "/", "startswith" => "Like      ", _ => word.Replace('_', ' ') });
         foreach (var open in OpenedRange().Matches(formula).Select(m => m.Groups[1]).Where(g => g.Success))
         {
             int close = Close(formula, open.Index);
@@ -208,6 +208,13 @@ internal static partial class ReportEngineFormulas
     [GeneratedRegex(@"\b(?:and|or)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AndOr();
 
+    /// <summary>A selection without its links to a formula of the parent report. Both sides are the same formula, so nothing rounds,
+    /// and a call for each record of each parent takes long.</summary>
+    internal static string WithoutLinks(string selection) => FormulaLink().Replace(selection, "True");
+
+    [GeneratedRegex(@"(?<![-+*/\\^%&]\s*)(?:\{@[^{}]+\}\s*=\s*\{\?Pm-[^{}]+\}|\{\?Pm-[^{}]+\}\s*=\s*\{@[^{}]+\})(?!\s*[-+*/\\^%&\[])", RegexOptions.CultureInvariant)]
+    private static partial Regex FormulaLink();
+
     // Whether the report engine has every function and word of the formula.
     private static bool Known(ReportFormula formula, bool steps)
     {
@@ -219,6 +226,8 @@ internal static partial class ReportEngineFormulas
                 : Joining.Contains(call.Name) || Alike.Contains(call.Name) && call.Name.ToLowerInvariant() switch
                 {
                     "weekdayname" => call.Arguments.Length < 3,
+                    // A date and a time.
+                    "datetime" or "cdatetime" => call.Arguments.Length != 2,
                     // The report engine has the days between two dates for their weeks.
                     "datediff" or "datepart" => call.Arguments[0].Trim().Trim('"', '\'').ToLowerInvariant() is "yyyy" or "q" or "m" or "y" or "d" or "h" or "n" or "s",
                     _ => true
@@ -244,7 +253,7 @@ internal static partial class ReportEngineFormulas
             if (Joining.Contains(call.Name)) return null;
             rounds |= call.Arguments.Any(argument => RoundsComparison(argument, basic, formulas));
             return Whole.Contains(call.Name) ? "0" : "{}";
-        }, field => field[1..^1].Trim() is var name && (formulas.Has(name) || name.StartsWith("?Pm-", StringComparison.Ordinal)) ? "0" : null, word => Whole.Contains(word) ? "0" : null);
+        }, field => formulas.Has(field[1..^1].Trim()) ? "0" : null, word => Whole.Contains(word) ? "0" : null);
         return rounds || WholeCompared().IsMatch(FormulaCalls.Words(numbers, basic));
     }
 

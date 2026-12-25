@@ -43,7 +43,7 @@ internal static partial class PrintScripts
     }
 
     // One with variables stays in Basic syntax, with each statement on a line of its own.
-    private static ReportFormula BasicSelection(string text) => BasicFormulas.ForConverter(new(text, true), "Boolean");
+    private static ReportFormula BasicSelection(string text) => BasicFormulas.ForConverter(new(text, true), "Boolean", readsBranches: false);
 
     internal static string? RecordSelection(ReportLayout layout)
     {
@@ -203,7 +203,7 @@ internal static partial class PrintScripts
             bool checkOperations = sources.Any(MayNeedOperations);
             // The formulas that the report engine is not known to calculate as Crystal does.
             var unknown = fields.Where(f => !ReportEngineFormulas.Knows(scope.Formulas[f.Name], numbers) || ReportEngineFormulas.LosesARead(scope.Formulas[f.Name])).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            bool knownSelection = ReportEngineFormulas.Knows(new(selection), numbers);
+            bool knownSelection = ReportEngineFormulas.Knows(new(ReportEngineFormulas.WithoutLinks(selection)), numbers);
             bool lost = !string.IsNullOrWhiteSpace(selection) && ConvertedSelection.Lost(definition, selection) && !PrintLateSelections.IsLate(scope, selection);
             bool Opened(ReportDefinition part) => part == report || Opens(report, part);
             // Steps with local variables need no other record, and a selection always runs while the records are read.

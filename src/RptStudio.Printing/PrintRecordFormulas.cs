@@ -77,10 +77,13 @@ internal static class PrintRecordFormulas
             scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
             // The report engine compiles each formula, also for no record, and one that it cannot compile stops a subreport.
-            foreach (var formula in report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !ReportEngineFormulas.Compiles(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic))))
-                if (helpers.Contains(formula)) formula.FormulaText = "True";
-                else if (layout.Formulas.TryGetValue(formula.Name, out var source) && PrintEngineCalls.Write(source, formula.ResultType, layout, report.ConvertOtherNulls) is { } call)
-                    (formula.FormulaText, formula.Syntax) = (call, FormulaSyntax.Crystal);
+            var unknown = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !ReportEngineFormulas.Compiles(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic))).ToArray();
+            foreach (var formula in unknown.Intersect(helpers)) (formula.FormulaText, formula.Syntax) = ("True", FormulaSyntax.Crystal);
+            var others = unknown.Where(f => layout.Formulas.ContainsKey(f.Name)).ToArray();
+            var values = PrintScripts.WithoutRecord(others, layout, DatabaseInputs(layout, others.Select(f => "@" + f.Name).ToArray()).Select(i => i.Field), printClock, parameters);
+            foreach (var formula in others)
+                (formula.FormulaText, formula.Syntax) = (PrintEngineCalls.Write(layout.Formulas[formula.Name], formula.ResultType, layout, report.ConvertOtherNulls)
+                    ?? values.GetValueOrDefault(formula.Name, "Switch(False, 0, False, Null)"), FormulaSyntax.Crystal);
             return;
         }
         // The saved clock and selection text still print in a heading when selection removes every row.

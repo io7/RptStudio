@@ -37,7 +37,7 @@ internal sealed partial class PrintDivisions : IDisposable
         // formula has none of them.
         var unread = names.Where(name => formulas[name].Basic && checks[name] is { Error: null } check && (check.ZeroDivisor || check.References.Any(r => r.Name.StartsWith('@'))) &&
             (check.ZeroDivision is not { } zero || !ReportEngineFormulas.CanRead(ReportEngineFormulas.Write(NestedFormula().Replace(zero, "False"), layout.Inputs)))).ToArray();
-        foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], BasicFormulas.ResultType(layout, name));
+        foreach (string name in unread) formulas[name] = BasicFormulas.ForConverter(formulas[name], BasicFormulas.ResultType(layout, name), readsBranches: false);
         foreach (var (name, check) in Check(unread)) checks[name] = check;
         IEnumerable<(string First, FormulaEngine.Check Second)> Check(string[] some) =>
             some.Zip(FormulaEngine.CheckFormulas(some.Select(name => formulas[name]).ToArray(), layout.Inputs?.Types, layout.Functions));
