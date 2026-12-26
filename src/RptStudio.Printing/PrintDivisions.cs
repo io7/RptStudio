@@ -19,9 +19,10 @@ internal sealed partial class PrintDivisions : IDisposable
 
     internal bool Active => markers.Count > 0;
 
-    internal void Mark(ReportDefinition report, ReportLayout layout, bool main, Dictionary<string, string>? totalNames, ref PrintConditionalFormats.Plan? formats)
+    internal void Mark(ReportDefinition report, ReportLayout layout, string subreport, Dictionary<string, string>? totalNames, ReadTimeFormulas? reading, ref PrintConditionalFormats.Plan? formats)
     {
         if (!layout.Formulas.Values.Any(PrintScripts.MayNeedOperations)) return;
+        bool main = subreport.Length == 0;
         var placed = report.Sections.SelectMany(section => section.Objects.OfType<FieldObject>()
                 .Where(o => o.SummaryFunction == null && o.FieldName.StartsWith('@')).Select(o => (Section: section, Name: o.FieldName[1..], o.Bounds)))
             .Concat(InText(report, layout)).Where(p => layout.Formulas.ContainsKey(p.Name)).ToLookup(p => p.Name, StringComparer.OrdinalIgnoreCase);
@@ -49,10 +50,11 @@ internal sealed partial class PrintDivisions : IDisposable
         foreach (var sites in placed)
         {
             var read = Closure(sites.Key).ToArray();
-            // The formula engine reports the others with their row. It has no value for a subreport's parameter.
-            if (!read.Any(PrintScripts.NeedsPrintContext) && (main || !read.Any(c => c.References.Any(r => r.Name.StartsWith('?')))) || read.Any(c => c.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) ||
+            // The formula engine reports the others with their row. It has no value for a subreport's parameter, or for a formula that
+            // is calculated while the records of this opening are read.
+            if (!read.Any(PrintScripts.NeedsPrintContext) && (main || !read.Any(c => c.References.Any(r => r.Name.StartsWith('?'))) && reading?.WaitsForOpening(layout.Formulas[sites.Key], layout) != true) || read.Any(c => c.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) ||
                 !read.Any(c => c.ZeroDivisor) || PrintsAfterLayout(read, sites.Any(s => s.Section.Type == SectionType.PageFooter)) || Condition(sites.Key) is not { } condition) continue;
-            string marker = Add(sites.Key, "String", $"If {condition} Then \"@{sites.Key.Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
+            string marker = Add(sites.Key, "String", $"If {condition} Then \"{(subreport + "@" + sites.Key).Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
             foreach (var (section, _, bounds) in sites.DistinctBy(s => s.Section))
             {
                 var site = new FieldObject { Name = marker, FieldName = "@" + marker, Bounds = new(bounds.Left, bounds.Top, 1, 1), SuppressOverride = true };

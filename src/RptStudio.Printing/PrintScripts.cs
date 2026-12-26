@@ -509,7 +509,7 @@ internal static partial class PrintScripts
     private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, PrintClock clock,
-        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null, string subreport = "")
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
@@ -542,7 +542,7 @@ internal static partial class PrintScripts
             {
                 if (errors != null && answer.NativeError)
                 {
-                    string diagnostic = Quote($"@{field.Name}: {answer.Error}");
+                    string diagnostic = Quote($"{subreport}@{field.Name}: {answer.Error}");
                     foreach (var site in report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
                         .Where(o => o.FieldName.Equals("@" + field.Name, StringComparison.OrdinalIgnoreCase)))
                         errors[site] = diagnostic;

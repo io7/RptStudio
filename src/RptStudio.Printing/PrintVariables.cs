@@ -109,6 +109,8 @@ internal sealed partial class PrintVariables
     internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<ReportLayout> layouts = [];
+    // The start of a message about a formula of each scope.
+    private readonly List<string> subreports = [];
     private readonly List<Placement> placements = [];
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
@@ -295,6 +297,7 @@ internal sealed partial class PrintVariables
         {
             int index = plan.layouts.Count;
             plan.layouts.Add(scope.Layout);
+            plan.subreports.Add(SubreportMessages.Prefix(report, scope.Definition));
             if (ReadPass(scope) is { } pass)
             {
                 pass.ReplayAtPrint = true;
@@ -1409,7 +1412,11 @@ internal sealed partial class PrintVariables
             {
                 if (failure != null) return;
                 failure = error.Message;
-                if (FormulaEngine.FailedEvent(error) is not int at || failure != "@" + scripts[events[at].Script].Name + PrintDivisions.Message) return;
+                if (FormulaEngine.FailedEvent(error) is not int at) return;
+                var failed = scripts[events[at].Script];
+                bool divides = failure == "@" + failed.Name + PrintDivisions.Message;
+                failure = subreports[failed.Scope] + failure;
+                if (!divides) return;
                 var readers = new HashSet<int> { at };
                 for (int i = at + 1; i < events.Count; i++)
                     if (events[i].EarlierValues?.Values.Any(readers.Contains) == true) readers.Add(i);

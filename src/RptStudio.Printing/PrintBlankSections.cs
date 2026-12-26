@@ -78,7 +78,7 @@ internal static class PrintBlankSections
                 if (sub.OnDemand || sub.Report is not { } child) continue;
                 string name = ChildName(sub);
                 var supplied = sub.ParameterValueOverrides;
-                var complete = CanCollapse(child) && child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name));
+                var complete = CanCollapse(child) && child.Fields.OfType<ParameterField>().All(p => supplied.GetValueOrDefault(p.Name) != null);
                 Visit(child, name, children.GetValueOrDefault(name), complete && supplied.Count > 0
                     ? ParameterCoercion.Coerce(child, supplied).Values : null, complete);
             }

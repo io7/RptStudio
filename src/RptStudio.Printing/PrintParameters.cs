@@ -306,19 +306,30 @@ internal static class PrintParameters
         name is "haslowerbound" or "hasupperbound" or "includeslowerbound" or "includesupperbound";
 
     internal static void RewriteSubreportOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
-        IReadOnlySet<string> rangeNames)
+        IReadOnlySet<string> rangeNames, Func<ReportDefinition, IReadOnlyDictionary<string, NativeParameterPrompt>?>? prompts = null)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-        bool ParentAnswered(string name) =>
-            rangeNames.Contains(name) || (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
-            (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
+        object? Answer(string name) => overrides.Parameters.GetValueOrDefault(name) ??
+            (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue) ? field.DefaultValue : null);
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
-            RewriteChild(sub, ParentAnswered);
+        {
+            var own = prompts?.Invoke(sub.Report!);
+            // The report engine passes the answer whatever its type is, and it stops at a text for a number.
+            foreach (var field in sub.Report!.Fields.OfType<ParameterField>().Where(f => fields.ContainsKey(f.Name) && !sub.Links.ContainsKey(f.Name)))
+                if (Answer(field.Name) is { } answer && !SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), answer))
+                    sub.ParameterValueOverrides.TryAdd(field.Name, SubreportAnswers.Own(field, own?.GetValueOrDefault(field.Name), null));
+            RewriteChild(report, sub, name => rangeNames.Contains(name) || Answer(name) != null,
+                field => SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), Answer(field.Name)));
+        }
     }
 
-    private static void RewriteChild(SubreportObject sub, Func<string, bool> parentAnswered)
+    private static void RewriteChild(ReportDefinition parent, SubreportObject sub, Func<string, bool> parentAnswered, Func<ParameterField, bool> inherited)
     {
         var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        // A parameter without a link has the answer of the same one in the report that holds the subreport.
+        foreach (var field in sub.Report!.Fields.OfType<ParameterField>())
+            if (string.IsNullOrEmpty(field.DefaultValue) && parent.Fields.OfType<ParameterField>().Any(p => p.Name.Equals(field.Name, StringComparison.OrdinalIgnoreCase)))
+                linked[field.Name] = inherited(field);
         foreach (var (child, source) in sub.Links)
             linked[child.TrimStart('?')] = !source.StartsWith('?') || parentAnswered(source[1..]);
         foreach (var (child, value) in sub.ParameterValueOverrides)
@@ -355,7 +366,51 @@ internal static class PrintParameters
             obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
         if (!recurseSubreports) return;
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
-            RewriteChild(sub, IsAnswered);
+            RewriteChild(report, sub, IsAnswered, field => IsAnswered(field.Name));
+    }
+
+    /// <summary>Where the text of a part of a formula starts and ends.</summary>
+    internal static (int Start, int End) Bounds(string current, ParseTreeNode node)
+    {
+        int start = node.Span.Location.Position;
+        int end = start + node.Span.Length;
+        // Irony excludes outer punctuation. A parenthesized left or right
+        // operand can leave its opening or closing delimiter outside the span.
+        int depth = 0, missingOpen = 0;
+        char quote = '\0';
+        void Step(char ch, ref int index)
+        {
+            if (quote != '\0')
+            {
+                if (ch == quote)
+                {
+                    if (index + 1 < current.Length && current[index + 1] == quote) index++;
+                    else quote = '\0';
+                }
+                return;
+            }
+            if (ch is '"' or '\'') quote = ch;
+            else if (ch == '(') depth++;
+            else if (ch == ')')
+            {
+                if (depth > 0) depth--;
+                else missingOpen++;
+            }
+        }
+        for (int i = start; i < end; i++) Step(current[i], ref i);
+        while (missingOpen > 0 && start > 0)
+        {
+            if (current[start - 1] == '(') missingOpen--;
+            else if (!char.IsWhiteSpace(current[start - 1])) break;
+            start--;
+        }
+        while (depth > 0 && end < current.Length)
+        {
+            int i = end;
+            Step(current[i], ref i);
+            end = i + 1;
+        }
+        return (start, end);
     }
 
     internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered)
@@ -377,7 +432,7 @@ internal static class PrintParameters
 
         string Slice(ParseTreeNode node)
         {
-            var (start, end) = Bounds(node);
+            var (start, end) = Bounds(current, node);
             return current[start..end];
         }
         bool? BoolLiteral(ParseTreeNode n)
@@ -402,51 +457,9 @@ internal static class PrintParameters
                 n = n.ChildNodes[0];
             return n;
         }
-        (int Start, int End) Bounds(ParseTreeNode node)
-        {
-            int start = node.Span.Location.Position;
-            int end = start + node.Span.Length;
-            // Irony excludes outer punctuation. A parenthesized left or right
-            // operand can leave its opening or closing delimiter outside the span.
-            int depth = 0, missingOpen = 0;
-            char quote = '\0';
-            void Step(char ch, ref int index)
-            {
-                if (quote != '\0')
-                {
-                    if (ch == quote)
-                    {
-                        if (index + 1 < current.Length && current[index + 1] == quote) index++;
-                        else quote = '\0';
-                    }
-                    return;
-                }
-                if (ch is '"' or '\'') quote = ch;
-                else if (ch == '(') depth++;
-                else if (ch == ')')
-                {
-                    if (depth > 0) depth--;
-                    else missingOpen++;
-                }
-            }
-            for (int i = start; i < end; i++) Step(current[i], ref i);
-            while (missingOpen > 0 && start > 0)
-            {
-                if (current[start - 1] == '(') missingOpen--;
-                else if (!char.IsWhiteSpace(current[start - 1])) break;
-                start--;
-            }
-            while (depth > 0 && end < current.Length)
-            {
-                int i = end;
-                Step(current[i], ref i);
-                end = i + 1;
-            }
-            return (start, end);
-        }
         void AddEdit(ParseTreeNode node, string replacement)
         {
-            var (start, end) = Bounds(node);
+            var (start, end) = Bounds(current, node);
             edits.Add((start, end - start, replacement));
         }
         void Visit(ParseTreeNode node)

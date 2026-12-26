@@ -227,7 +227,7 @@ public sealed partial class ControlTests
     }
 
     // What earlier versions wrote for a link to a child parameter that takes a range: an ordinary direct link record.
-    private static ReportDocument LinkAsEarlier(ReportDocument doc, string placement, string parameter, string source)
+    internal static ReportDocument LinkAsEarlier(ReportDocument doc, string placement, string parameter, string source)
     {
         const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
         (ReportDefinitionPart Part, ReportLayout Layout) Scope(string scope) =>

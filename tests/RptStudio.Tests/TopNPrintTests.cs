@@ -222,7 +222,7 @@ public sealed class TopNPrintTests
     {
         byte[] child = ReportDocument.Open(Report(false)).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
         byte[] report = SuppressBlank(Linked(Rank(Select(child, "Record selection", "{ledger.amount} < {?Key}"), 1, caption: "Sum of elsewhere")));
-        await Lines(report, LinkedRows([100, 5]), "Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
+        await Lines(report, LinkedRows([100, 5]), "Subreport Sub.rpt: Group 1 ({ledger.region}) prints all its groups, not only the top 1: RptStudio cannot calculate the summary that ranks them.");
         await Lines(Select(report, "Record selection", "{ledger.id} < 100"), LinkedRows([100, 5]));
     }
 

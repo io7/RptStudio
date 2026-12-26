@@ -59,17 +59,52 @@ internal static class PrintSubreportParameters
     // the rest of a record selection, on either side of a top-level conjunction.
     internal static (string Link, string Other)? SeparateLink(string selection, IEnumerable<string> parameters)
     {
-        var bound = parameters.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (bound.Count == 0) return null;
-        var tree = CrystalExpressions.Parse(selection);
-        if (tree.Root == null || tree.HasErrors()) return null;
-        var links = new List<(Token Left, Token Right)>();
-        Visit(tree.Root);
+        var links = Links(selection, parameters);
         if (links.Count == 0) return null;
         var other = new StringBuilder(selection);
         foreach (var token in links.SelectMany(l => new[] { l.Left, l.Right }).OrderByDescending(t => t.Location.Position))
             other.Remove(token.Location.Position, token.Length).Insert(token.Location.Position, "0");
         return (string.Join(" And ", links.Select(l => $"({l.Left.Text} = {l.Right.Text})")), other.ToString());
+    }
+
+    /// <summary>The parts of a record selection that must all be true: "a And (b And c)" has three.</summary>
+    internal static string[] Conditions(string selection)
+    {
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return [selection];
+        var parts = new List<string>();
+        Visit(tree.Root);
+        return [.. parts];
+
+        void Visit(ParseTreeNode node)
+        {
+            var inner = Operand(node);
+            if (inner.Term.Name == CrystalFormulaGrammar.ExprRule && inner.ChildNodes.Count == 3 && string.Equals(inner.ChildNodes[1].Token?.Text, "And", StringComparison.OrdinalIgnoreCase))
+            {
+                Visit(inner.ChildNodes[0]);
+                Visit(inner.ChildNodes[2]);
+            }
+            else
+            {
+                var (start, end) = PrintParameters.Bounds(selection, node);
+                parts.Add(selection[start..end]);
+            }
+        }
+    }
+
+    /// <summary>The columns and formulas that a record selection compares with a parameter in this way.</summary>
+    internal static IEnumerable<(string Field, string Parameter)> LinkFields(string selection, IEnumerable<string> parameters) =>
+        Links(selection, parameters, formulas: true).Select(l => l.Left.Text.StartsWith("{?", StringComparison.Ordinal) ? (l.Right.Text[1..^1], l.Left.Text[2..^1]) : (l.Left.Text[1..^1], l.Right.Text[2..^1]));
+
+    private static List<(Token Left, Token Right)> Links(string selection, IEnumerable<string> parameters, bool formulas = false)
+    {
+        var links = new List<(Token Left, Token Right)>();
+        var bound = parameters.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (bound.Count == 0) return links;
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return links;
+        Visit(tree.Root);
+        return links;
 
         void Visit(ParseTreeNode node)
         {
@@ -89,16 +124,16 @@ internal static class PrintSubreportParameters
             if (left?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm || right?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm) return;
             var parameter = left.Text.StartsWith("{?") ? left : right;
             var field = parameter == left ? right : left;
-            if (!parameter.Text.StartsWith("{?") || !bound.Contains(parameter.Text[2..^1]) || field.Text[1] is '?' or '#' or '@') return;
+            if (!parameter.Text.StartsWith("{?") || !bound.Contains(parameter.Text[2..^1]) || field.Text[1] is '?' or '#' || field.Text[1] == '@' && !formulas) return;
             links.Add((left, right));
         }
+    }
 
-        static ParseTreeNode Operand(ParseTreeNode node)
-        {
-            while (node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule)
-                node = node.ChildNodes[0];
-            return node;
-        }
+    private static ParseTreeNode Operand(ParseTreeNode node)
+    {
+        while (node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule)
+            node = node.ChildNodes[0];
+        return node;
     }
 
     // A parameter such as {?Pm-customer.customer_id} names the parent. The parser's
@@ -287,6 +322,19 @@ internal static class PrintSubreportParameters
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
+    private static string Needs(string parameter, string place, string remedy) => $"The record selection for '{place}' needs '{parameter}'. {remedy}";
+    private static string Supply(string parameter, string place) => $"Add a parent link or supply '{parameter}' for '{place}' in subreportParameters.";
+
+    /// <summary>The message when the record selection of a place needs a parameter that the main report has with an answer of another type.
+    /// It is for the opening of the subreport, because a hidden one needs no answer.</summary>
+    internal static string? MissingAnswer(SubreportObject placement, string place)
+    {
+        var unanswered = placement.ParameterValueOverrides.Where(p => p.Value == null).Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (unanswered.Count == 0 || placement.Report?.RecordSelectionFormula is not { } formula) return null;
+        return CrystalExpressions.Parse(formula).Tokens.Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && t.Text.StartsWith("{?", StringComparison.Ordinal))
+            .Select(t => t.Text[2..^1]).FirstOrDefault(unanswered.Contains) is { } name ? Needs(name, place, Supply(name, place)) : null;
+    }
+
     // The converter lets every row through when a selection parameter is unanswered.
     // Follow the emitted bindings through nested placements, including same-name inheritance.
     internal static IEnumerable<(string Stem, SubreportObject Placement)> DataPlacements(ReportDefinition report, string mainRdl,
@@ -329,7 +377,7 @@ internal static class PrintSubreportParameters
                     if (!string.IsNullOrEmpty(field.DefaultValue)) return null;
                     return sub.Links.TryGetValue(field.Name, out var linked)
                         ? $"The parent link '{linked}' has no printable source."
-                        : $"Add a parent link or supply '{field.Name}' for '{companions?.PlacementName(stem) ?? sub.SubreportName}' in subreportParameters.";
+                        : Supply(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName);
                 }
 
                 if (data.TryGetValue(stem, out var table))
@@ -340,7 +388,7 @@ internal static class PrintSubreportParameters
                         foreach (var token in CrystalExpressions.Parse(formula).Tokens)
                             if (token.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && token.Text.StartsWith("{?", StringComparison.Ordinal) &&
                                 fields.TryGetValue(token.Text[2..^1], out var field) && MissingValue(field) is { } remedy)
-                                throw new ArgumentException($"The record selection for '{companions?.PlacementName(stem) ?? sub.SubreportName}' needs '{field.Name}'. {remedy}");
+                                throw new ArgumentException(Needs(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName, remedy));
                     }
                     yield return (stem, sub);
                 }

@@ -21,10 +21,11 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null)
+        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
+            var warnings = Warnings == null ? null : new List<string>();
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
             // The layout has no prompts after a read pass.
@@ -40,31 +41,46 @@ internal static class PrintGroupSelection
                 // The report engine has no value for a list or a range. The answer of the main report stays.
                 if (value == null && prompts?.GetValueOrDefault(field.Name) is { } prompt && (prompt.Multiple || prompt.Range))
                 {
-                    bool answered = Supplied.GetValueOrDefault(field.Name) != null;
-                    if (!answered) unanswered.Add(field.Name);
+                    bool answered = SubreportAnswers.Takes(prompt, Supplied.GetValueOrDefault(field.Name));
+                    if (!answered)
+                    {
+                        unanswered.Add(field.Name);
+                        native.Remove(field.Name);
+                    }
                     // The read pass takes no value for these. A required list gets an empty one there.
                     bool required = !answered && prompt is { Multiple: true, Range: false, Optional: false };
                     if (!required) kept.Add(field.Name);
                     if (!required || Reading == null) continue;
                 }
                 bound[parameter.Name] = value;
-                native[field.Name] = value;
+                // The formula engine takes one date of the main report as an item of a list. After a read pass the layout has no prompts, and a date stays one.
+                native[field.Name] = SubreportAnswers.Item(Layout?.Inputs?.Prompts.GetValueOrDefault(field.Name), value);
             }
             try
             {
+                if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, Warnings, Cut, Counts).ConfigureAwait(false);
+                PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
+                var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError, AvailableCells, warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.
                 return RunningTotals == null ? prepared :
-                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, Warnings ?? []).ConfigureAwait(false);
+                    await RunningTotals.FillAsync(Definition, Cut ?? Rdl, prepared, bound, native, Clock, warnings ?? []).ConfigureAwait(false);
             }
-            catch (Exception error) when (RecordError != null && error is ArgumentException or NotSupportedException or InvalidDataException)
+            catch (Exception error) when (RecordError != null)
             {
                 // The report engine drops an error from here, and the subreport with it.
                 RecordError(error.Message);
                 return Source.Clone();
+            }
+            finally
+            {
+                if (warnings is { Count: > 0 })
+                {
+                    SubreportMessages.Name(warnings, 0, Subreport);
+                    Warnings!.AddRange(warnings.Except(Warnings));
+                }
             }
 
             void RequireLists(ReportLayout asked)
@@ -80,6 +96,13 @@ internal static class PrintGroupSelection
         }
     }
 
+    // The error of a record can be a warning: the print goes on, and only a selected record gives it.
+    internal const string WarningMark = "\u0001";
+    // The record selection of this record fails, and the report engine decides whether the record is in the subreport. It calculates
+    // with infinity, so it can leave out a record that belongs there. Then the print gives a warning.
+    internal const string LinkMark = "\u0002";
+    internal static bool HasError(DataRow row) => row.HasErrors && !row.RowError.StartsWith(WarningMark, StringComparison.Ordinal);
+
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections,
         Action<string>? recordError = null, long? availableCells = null, List<string>? warnings = null, string? cut = null, PrintAllRecords? counts = null)
@@ -87,11 +110,22 @@ internal static class PrintGroupSelection
         if (data.HasErrors)
         {
             var selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, bound);
+            bool reported = false;
             foreach (var row in data.GetErrors())
             {
-                if (selected != null && !selected.Contains(data.Rows.IndexOf(row))) continue;
-                if (recordError == null) throw new ArgumentException(row.RowError);
-                recordError(row.RowError);
+                bool linked = row.RowError.StartsWith(LinkMark, StringComparison.Ordinal), leftOut = selected != null && !selected.Contains(data.Rows.IndexOf(row));
+                if (leftOut && (!linked || reported)) continue;
+                reported |= leftOut;
+                // Without a list of warnings the caller asks only whether the subreport has something to say.
+                if (leftOut && warnings != null || !HasError(row))
+                {
+                    string warning = row.RowError[WarningMark.Length..] + (leftOut ? " The print leaves this record out." : "");
+                    if (warnings?.Contains(warning) == false) warnings.Add(warning);
+                    continue;
+                }
+                string error = row.RowError.TrimStart(LinkMark[0]);
+                if (recordError == null) throw new ArgumentException(error);
+                recordError(error);
                 break;
             }
         }

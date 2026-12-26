@@ -51,10 +51,11 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if ((childError ?? plan.Variables?.DivisionError) is { } error) throw new ArgumentException(error);
             matrixFormats.ThrowIfError();
             byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
-            return new(bytes, [.. warnings.Concat(calls.Problems).Concat(missingData).Distinct()]) { Links = links };
+            return new(bytes, [.. warnings.Concat(matrixFormats.Warnings).Concat(calls.Problems).Concat(missingData).Distinct()]) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.
+        catch (Exception e) when (childError != null && e is SubreportMessages.Stopped or NullReferenceException) { throw new ArgumentException(childError, e); }
         catch (Exception e) when (compilation.Explain(e) is { } error) { throw error; }
         finally { directory.Delete(recursive: true); }
     }
@@ -145,7 +146,9 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables, prints: Prints(printModel, definition));
                 PrintNumberSpacing.Apply(definition, scope.Layout);
             }
-        PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
+        // The layout has no prompts after a read pass.
+        PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames, definition =>
+            scopes?.GetValueOrDefault(definition).Layout is { } own ? (reading?.GetValueOrDefault(own)?.Source ?? own).Inputs?.Prompts : null);
         // Resolve native column types before colliding link sources become formula aliases.
         var numericDetailLinks = PrintSubreportParameters.NumericDetailLinks(printModel, layout);
         PrintSubreportParameters.BindFormulaSources(printModel);
@@ -197,7 +200,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);
-                        divisions.Mark(definition, scope.Layout, definition == printModel, totalNames.GetValueOrDefault(definition), ref formats);
+                        divisions.Mark(definition, scope.Layout, SubreportMessages.Prefix(printModel, definition), totalNames.GetValueOrDefault(definition), reading?.GetValueOrDefault(scope.Layout), ref formats);
                     }
                 pagination.Patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = divisions.Convert(printModel, () => PrintFieldNames.ConvertReport(printModel,
@@ -251,6 +254,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             foreach (var (stem, placement) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions, parms))
             {
                 var child = placement.Report!;
+                string prefix = SubreportMessages.Prefix(placement);
                 subreportRdls[stem] = PrintSubreportParameters.RequireParentKeys(placement, subreportRdls[stem]);
                 string? cut = null;
                 string childRdl = subreportRdls[stem];
@@ -269,7 +273,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     foreach (var pair in supplied) childValues[pair.Key] = pair.Value;
                     // Linked parameters can vary for each parent row. Probe the child filter
                     // once only when every parameter has an explicit value for this placement.
-                    if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
+                    if (child.Fields.OfType<ParameterField>().All(p => supplied.GetValueOrDefault(p.Name) != null))
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
@@ -278,17 +282,25 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 var opening = openings?.GetValueOrDefault(companions?.Original(stem) ?? child);
                 var totals = childTotals.GetValueOrDefault(child) is { } plan && plan.PrepareInstances(subreportRdls[stem], warnings) ? plan : null;
                 if (totals != null) childTotalStems[stem] = totals;
-                if (subreportData[stem].HasErrors || readPass != null || opening != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                // Two places of one subreport can have different values of their own, and their cells print after both are prepared here.
+                bool cells = PrintCrossTabFormats.ReadsParameter(childLayout) && child.Fields.OfType<ParameterField>().Any();
+                string? missing = subreportData[stem].Rows.Count == 0 ? null : PrintSubreportParameters.MissingAnswer(placement, companions?.PlacementName(stem) ?? placement.SubreportName);
+                if (missing != null || subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, RecordError,
-                        totals, warnings, cut, opening, childCounts);
+                    linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, sections, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
+                        totals, warnings, cut, opening, childCounts, prefix, missing);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
-                    availableCells: availableCells, warnings: warnings, cut: cut, counts: childCounts);
-                if (totals != null)
-                    subreportData[stem] = await totals.FillAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, warnings);
+                PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);
+                int warned = warnings.Count;
+                subreportData[stem] = await SubreportMessages.RunAsync(prefix, async () =>
+                {
+                    var prepared = await PrintGroupSelection.PrepareRowsAsync(child, childRdl, subreportData[stem], staticValues, childValues, printClock, childLayout, sections,
+                        availableCells: availableCells, warnings: warnings, cut: cut, counts: childCounts);
+                    return totals == null ? prepared : await totals.FillAsync(child, subreportRdls[stem], prepared, staticValues, childValues, printClock, warnings);
+                });
+                SubreportMessages.Name(warnings, warned, prefix);
             }
         }
 
@@ -389,18 +401,24 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 int instance = 0;
                 engineReport.SubreportDataRetrieval += (_, e) =>
                 {
-                    if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
+                    // The report engine leaves the rest of the report out after an error here.
+                    try { Supply(e.Report); }
+                    catch (Exception error) { RecordError(SubreportMessages.Add(SubreportMessages.Prefix(compilation.Placements.GetValueOrDefault(e.Report.Description ?? "")), error.Message)); }
+                };
+                void Supply(Report child)
+                {
+                    if (child.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
                         sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
-                    if (e.Report.Description is not string stem) return;
+                    if (child.Description is not string stem) return;
                     if (missingByStem.TryGetValue(stem, out var message)) missingData.Add(message);
                     if (subreportData.TryGetValue(stem, out var table)
-                        && e.Report.DataSets?["DataSet1"] is not null)
+                        && child.DataSets?["DataSet1"] is not null)
                     {
                         if (linkedSelections.TryGetValue(stem, out var selection))
-                            table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
-                        PrintAllRecords.SetDataAsync(e.Report, table, stem).GetAwaiter().GetResult();
+                            table = selection.RowsAsync(child, instance).GetAwaiter().GetResult();
+                        PrintAllRecords.SetDataAsync(child, table, stem).GetAwaiter().GetResult();
                     }
-                };
+                }
             }
 
             await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
