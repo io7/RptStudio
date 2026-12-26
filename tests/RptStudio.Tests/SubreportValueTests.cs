@@ -838,6 +838,19 @@ public sealed class SubreportValueTests
         Assert.Equal("Oslo in*", Text(await Opened(child, [Row("Oslo", 10)], main, answers)));
     }
 
+    // A format in the printed order takes the date as it was too.
+    [Theory]
+    [InlineData("Date", "2026-01-15", "CDate(2026, 1, 15)")]
+    [InlineData("Time", "10:30:00", "Time(10, 30, 0)")]
+    public async Task OneMomentOfTheMainReportStandsBesideARecordNumber(string type, string answer, string value)
+    {
+        var child = Parameter(Child(), new() { Name = "Area", Type = type, AllowMultipleValues = true });
+        child = Open(child.SetScript(new("", "Has", "Crystal", "String", $"WhileReadingRecords; If {value} In {{?Area}} Then \"in\" Else \"out\"")));
+        child = Band(Place(child, "Report footer", "HasField", "@Has", "Formula", 0), "Details", "SectionSuppress", "RecordNumber = 2");
+        var main = Parameter(Table("main"), new() { Name = "Area", Type = type });
+        Assert.Equal("Alpha Oslo in Beta Oslo in", Text(await PrintRows(child, [Row("Oslo", 10), Row("Rome", 20)], main: main, answers: new { Word = "Oslo", Limit = 1, Area = answer })));
+    }
+
     // The group selection takes the date as it was, also after a read pass.
     [Fact]
     public async Task OneDateOfTheMainReportSelectsGroups()

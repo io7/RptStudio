@@ -196,6 +196,7 @@ public sealed class FormulaEngineCallTests
     [InlineData("Number", "Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; n", "1.00 | 0.00 | 1.00")]
     [InlineData("Number", "WhilePrintingRecords; Local NumberVar n := 0; If IsDate({Crew.Name}) Then n := 1; n", "1.00 | 0.00 | 1.00")]
     [InlineData("String", "If IsDate({Crew.Name}) Then ToText(Count({Crew.Units}) * 1.5, 1) Else \"-\"", "4.5 | - | 4.5")]
+    [InlineData("Number", "WhilePrintingRecords; If IsDate({Crew.Name}) Then Year(#3/5/2026#) Else 0", "2,026.00 | 0.00 | 2,026.00")]
     public async Task ATextWithPeriodsIsADateToo(string type, string formula, string expected)
     {
         var rows = Rows().Take(3).ToArray();

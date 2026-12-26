@@ -52,13 +52,13 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
         switch (property)
         {
             case "DecimalPlaces":
-                if (isDefault) { numberOverrides.Decimals = null; return; }
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.Decimals = null; return; }
                 if (FormatResult.DecimalPlaces(value) is not { } digits)
                     throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
                 numberOverrides.Decimals = digits;
                 return;
             case "Rounding":
-                if (isDefault) { numberOverrides.RoundPlaces = null; return; }
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.RoundPlaces = null; return; }
                 if (FormatResult.RoundingPlaces(value) is not { } places)
                     throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
                 numberOverrides.RoundPlaces = places;
@@ -210,15 +210,17 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
 
     internal void SuppressDuplicate(JsonElement value, bool fallback)
     {
-        // Without a value to compare, the condition has no result, and hides nothing.
-        suppress |= value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.ValueKind == JsonValueKind.True;
+        // Without a value to compare, the condition has no result, and the stored setting stays. A value of another type hides nothing.
+        suppress |= value.ValueKind == JsonValueKind.Null || value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.ValueKind == JsonValueKind.True;
     }
 
     internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null, bool dropShadowDefault = false)
     {
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
+        // A formula without a value keeps the stored setting. An error here would take every formula of the print pass with it.
+        bool none = value.ValueKind == JsonValueKind.Null;
+        if (none || value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
         {
-            if (property == "DisplayString") displayString = "";
+            if (property == "DisplayString" && !none) displayString = "";
             else if (property == "DropShadow") dropShadow = dropShadowDefault;
             else if (property == "DeltaX") { deltaX = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }
             else if (property == "DeltaWidth") { deltaWidth = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }

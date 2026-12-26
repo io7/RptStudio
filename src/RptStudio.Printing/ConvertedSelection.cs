@@ -78,9 +78,20 @@ internal static partial class ConvertedSelection
     /// <summary>A selection without the comments and semicolons that can end it, so that more can follow.</summary>
     internal static string Operand(string selection) => FormulaCalls.WithoutComments(selection, false).Trim(';', ' ', '\t', '\r', '\n');
 
+    /// <summary>Whether the report engine can calculate the condition of a suppression, with the formulas in it. One that it cannot compile would stop the whole report.</summary>
+    internal static bool Knows(ReportDefinition report, string condition)
+    {
+        try { return Expression(report, condition) != Untranslated && Unknown(report, condition, formulas: true, suppression: true) == null; }
+        catch (Exception)
+        {
+            // The condition alone is no report that the converter takes, so nobody can say that it is safe.
+            return false;
+        }
+    }
+
     // What the report engine does not know in a selection or in a formula that it reads. With formulas, also a formula
     // that the converter cannot translate, which gives an empty text.
-    private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool asWritten = false)
+    private static string? Unknown(ReportDefinition report, string selection, bool formulas, bool asWritten = false, bool suppression = false)
     {
         var read = new Dictionary<string, FormulaField>(StringComparer.OrdinalIgnoreCase);
         var expressions = new List<string> { Expression(report, selection) };
@@ -98,23 +109,37 @@ internal static partial class ConvertedSelection
                 }
         bool calls = false;
         foreach (string expression in expressions)
-            foreach (Match name in Name().Matches(expression).Where(m => m.Groups[1].Success && !Known.Contains(m.Groups[1].Value)))
+            foreach (Match name in Name().Matches(expression).Where(m => m.Groups[1].Success && !Known.Contains(m.Groups[1].Value) &&
+                !(suppression && m.Groups[1].Value.ToLowerInvariant() is "sum" or "count" or "countdistinct" or "avg" or "max" or "min")))
                 if (name.Groups[2].Success) calls = true;
                 else return $"{name.Groups[1].Value} is not known there.";
-        return calls ? Compile(report, selection, read.Values, asWritten) : null;
+        return calls ? Compile(report, selection, read.Values, asWritten, suppression) : null;
     }
 
     // The report engine looks a function up by its name and the types of its arguments, so let it compile the selection.
-    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool asWritten)
+    private static string? Compile(ReportDefinition report, string selection, IEnumerable<FormulaField> formulas, bool asWritten, bool suppression)
     {
+        // A suppression can read a running total. A field with a name of its own stands for it here: a report can give a running
+        // total the name of a formula, and the engine does not survive a formula that reads itself through another one.
+        var totals = new Dictionary<string, DatabaseField>(StringComparer.OrdinalIgnoreCase);
+        if (suppression)
+        {
+            foreach (var total in report.Fields.OfType<RunningTotalField>())
+                totals.TryAdd("{#" + total.Name.TrimStart('#') + "}", new() { Name = "RptStudioTotal" + totals.Count, ColumnName = "RptStudioTotal" + totals.Count, DataType = total.DataType });
+            selection = WithTotals(selection, false);
+            formulas = formulas.Select(f => WithTotals(f.FormulaText, f.Syntax == FormulaSyntax.Basic) is var text && text == f.FormulaText ? f
+                : new FormulaField { Name = f.Name, Kind = f.Kind, Syntax = f.Syntax, ResultType = f.ResultType, DateOnly = f.DateOnly, DefaultValuesForNulls = f.DefaultValuesForNulls, FormulaText = text }).ToArray();
+        }
+        string WithTotals(string text, bool basic) => FormulaCalls.Replace(text, basic, _ => null, field => totals.TryGetValue(field, out var total) ? "{" + total.Name + "}" : null);
         var detail = new Section { Type = SectionType.Details, HeightTwips = 240 };
         if (report.Fields.OfType<DatabaseField>().FirstOrDefault() is { } field)
             detail.Objects.Add(new FieldObject { Name = "Selected", FieldName = field.TableName.Length == 0 ? field.ColumnName : field.TableName + "." + field.ColumnName, Bounds = new(0, 0, 1200, 240) });
+        if (suppression) detail.Objects.Add(new TextObject { Name = "Hidden", Text = "Hidden", Bounds = new(1400, 0, 1200, 240), SuppressFormula = selection });
         var model = new ReportDefinition
         {
             Page = report.Page, DataSources = report.DataSources, Language = report.Language, ConvertDatabaseNulls = report.ConvertDatabaseNulls,
             ConvertOtherNulls = report.ConvertOtherNulls, CaseInsensitiveStrings = report.CaseInsensitiveStrings,
-            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. formulas], Sections = [detail], RecordSelectionFormula = selection
+            Fields = [.. report.Fields.Where(f => f is DatabaseField or ParameterField), .. totals.Values, .. formulas], Sections = [detail], RecordSelectionFormula = suppression ? null : selection
         };
         PrintFieldNames.Choose(model);
         string rdl = PrintFieldNames.ConvertReport(model, () => new RdlConverter { OmitConnections = true }.Convert(model));

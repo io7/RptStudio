@@ -337,7 +337,9 @@ internal sealed class ReadTimeFormulas
             if (!pending.Add(field) || pending.Count > 128) throw new ArgumentException($"Circular or excessively nested record formula @{field.Name}.");
             if (field.Check.Error is { } error) throw new ArgumentException($"@{field.Name}: {error}");
             if (FormulaDependencies.UsesRecord(field.Check) ||
-                field.Check.Identifiers.Any(id => id == "currentfieldvalue" || FormulaDependencies.RequiresPrintPass(id)) ||
+                // WhilePrintingRecords alone changes no value: the formula needs only its own record. PrintScripts has the same rule.
+                field.Check.Identifiers.Any(id => id == "currentfieldvalue" || FormulaDependencies.RequiresPrintPass(id) &&
+                    !(id == "whileprintingrecords" && field.Check.Variables.Count == 0)) ||
                 field.Check.References.Any(r => r.Summary != null || r.Name.StartsWith('#')))
                 throw new ArgumentException($"@{field.Name} needs a value that is available only when the report prints.");
             if (before && (field.Reading || field.Check.References.Any(r => !r.Name.StartsWith('@') && !r.Name.StartsWith('?'))))

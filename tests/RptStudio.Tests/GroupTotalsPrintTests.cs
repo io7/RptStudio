@@ -203,20 +203,23 @@ public sealed class GroupTotalsPrintTests
         Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
     }
 
-    // The print engine takes no group in these sections, so the rule reads the report there.
+    // The rule reads the group of a record there: the first one of the report in its header, and the last one on the page in the page footer.
+    // The groups have 75 and 53, and in the specified order 75 and 60.
     [Theory]
-    [InlineData("Page footer")]
-    [InlineData("Report header")]
-    public async Task ARuleThatNamesAGroupPrintsWhereTheEngineHasNone(string section)
+    [InlineData("Page footer", "Sum({ledger.amount}, {ledger.region}) = 53", false, true)]
+    [InlineData("Page footer", "Sum({ledger.amount}, {ledger.region}) = 60", true, false)]
+    [InlineData("Report header", "Sum({ledger.amount}, {ledger.region}) = 53", true, true)]
+    [InlineData("Report header", "Sum({ledger.amount}, {ledger.region}) = 75", false, false)]
+    public async Task ARuleThatNamesAGroupPrintsWhereTheEngineHasNone(string section, string rule, bool selected, bool ordered)
     {
-        string Expected(string rows) => section == "Report header" ? "135.0 " + rows : rows + " 135.0";
+        string Expected(string rows, bool shown) => !shown ? rows : section == "Report header" ? "135.0 " + rows : rows + " 135.0";
         var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
         var field = doc.Layout.Sections.Single(s => s.Name == section).Objects.Last();
-        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "Sum({ledger.amount}, {ledger.region}) < 100"), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
-        Assert.Equal(Expected("North 2 25.00 3 40.00 South 4 50.00"), await Text(Selected(report)));
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule), new("DecimalPlaces", Formula: "1", Syntax: "Crystal")]));
+        Assert.Equal(Expected("North 2 25.00 3 40.00 South 4 50.00", selected), await Text(Selected(report)));
         // The rule finds a named group in another way.
         report = GroupOrderPrintTests.SetOrder(report, "Specified", GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("North", "Equal", "North")));
-        Assert.Equal(Expected("North 1 10.00 2 25.00 3 40.00 The rest 4 50.00 5 3.00 6 7.00"), await Text(report));
+        Assert.Equal(Expected("North 1 10.00 2 25.00 3 40.00 The rest 4 50.00 5 3.00 6 7.00", ordered), await Text(report));
     }
 
     // The total of a group is 75 in North and 53 in South, and the report has 135.

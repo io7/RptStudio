@@ -18,7 +18,8 @@ internal static partial class FormulaEngine
     {
         var results = new JsonElement[events.Count];
         var defaultScopes = printScripts.Where(s => NeedsTypes(s.Formula)).Select(s => s.Scope).ToHashSet();
-        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null).ToArray();
+        // A report that converts nulls converts those of the database only: a total without records stays a null.
+        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { ConvertDatabase: true } n ? n : defaultScopes.Contains(i) ? WithFormulas(s) : null).ToArray();
         var shared = JsonSerializer.SerializeToElement(new { });
         var globals = new Dictionary<(int Scope, int Instance), Globals>();
         var saved = new Dictionary<int, JsonElement>();
@@ -36,6 +37,40 @@ internal static partial class FormulaEngine
         for (int start = 0; start < events.Count; start += PrintBatchSize)
             Evaluate(start, Math.Min(PrintBatchSize, events.Count - start));
         return results;
+
+        // The default value of a null formula depends on its type, as that of a field does. A total without records stays a null, also in a formula
+        // that reads it and no field of a record.
+        static FormulaNulls WithFormulas(ReportLayout scope)
+        {
+            var separated = scope.SeparatedTotals.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var formulas = scope.Formulas.Select(f => (Name: f.Key, Reads: Reads(f.Value))).ToArray();
+            var ofRecord = Through(formulas.Where(f => !separated.Contains(f.Name) && f.Reads.Any(name => name is not ['@' or '?', ..])).Select(f => f.Name), separated);
+            var totals = Through(separated, ofRecord);
+
+            static List<string> Reads(ReportFormula formula)
+            {
+                var names = new List<string>();
+                FormulaReferences.Rename(formula.Text, formula.Basic, name => { names.Add(name); return null; });
+                return names;
+            }
+
+            // These formulas and each one that names one of them, also through another formula.
+            HashSet<string> Through(IEnumerable<string> names, HashSet<string> except)
+            {
+                var found = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                for (int before = -1; before < found.Count;)
+                {
+                    before = found.Count;
+                    found.UnionWith(formulas.Where(f => !except.Contains(f.Name) && f.Reads.Any(name => name.StartsWith('@') && found.Contains(name[1..]))).Select(f => f.Name).ToArray());
+                }
+                return found;
+            }
+
+            var kinds = new Dictionary<string, int>(scope.Inputs?.Nulls?.Fields ?? new Dictionary<string, int>());
+            foreach (var (name, formula) in scope.Formulas)
+                if (formula.ResultKind != 0 && !totals.Contains(name)) kinds["@" + name.ToLowerInvariant()] = formula.ResultKind;
+            return new(kinds, false);
+        }
 
         (int Scope, int Instance) Instance(PrintEvent e) => (printScripts[e.Script].Scope, e.Instance);
 

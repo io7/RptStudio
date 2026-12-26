@@ -923,14 +923,14 @@ public sealed class GroupDrawingPageBreakTests
                     : "if GroupNumber mod 2 = 0 then crSilver else crYellow", Syntax: "Crystal")]));
         }
         var printed = await PrintedReport.RenderAsync(bytes, PvCountRows());
-        // The print refuses a print-time formula on a text that can grow. It says so and leaves the counter out.
+        // The print refuses a print-time formula on a text that can grow. It says so, and the counter still prints.
         bool refused = growing.Contains("GroupNumber");
-        Assert.Equal(refused, printed.Warnings.Any(w => w.StartsWith("Print variables: @FootText3.BackColor", StringComparison.Ordinal)));
+        Assert.Equal(refused, printed.Warnings.Any(w => w.StartsWith("Print variables: FootText3.BackColor (", StringComparison.Ordinal)));
         Assert.Equal(refused ? 1 : 0, printed.Warnings.Count);
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
         AssertPieces(page, (84.1, 190.1), (279.1, 457.1));
-        Assert.Equal(refused ? [] : ["1.00", "2.00"], Counters(page));
+        Assert.Equal(["1.00", "2.00"], Counters(page));
     }
 
     [Theory]

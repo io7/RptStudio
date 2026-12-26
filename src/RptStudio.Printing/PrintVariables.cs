@@ -95,8 +95,8 @@ internal sealed partial class PrintVariables
     // On an empty report no record exists to carry the value of an implicit constant to its heading.
     private static bool BeforeRecords(Formula f) => f.Condition == null && (f.Check.Identifiers.Contains("beforereadingrecords") ||
         ReadTimeFormulas.ConstantGlobalArray(f.Check));
-    private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
-        .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
+    private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false, bool sized = false) => formula.Check.Variables
+        .Where(v => !assignedOnly || v.Assigned || sized && v.Kind is >= 15 and <= 27).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
     // The bound parameter belongs to this child placement. The record prepass only has the report defaults.
     private static bool NeedsBoundSelection(Formula formula) => FormulaDependencies.UsesSelectionText(formula.Check) &&
@@ -105,6 +105,8 @@ internal sealed partial class PrintVariables
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
     private const string SuppressedCell = "\u0002SuppressedCell";
+    // The value that the object of a condition prints, for CurrentFieldValue: an amount, and the total of a placed summary.
+    private const string PlacedAmount = "\u0002PlacedAmount", PlacedTotal = "\u0002PlacedTotal";
     private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
     internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
     private readonly List<FormulaEngine.PrintScript> scripts = [];
@@ -139,6 +141,7 @@ internal sealed partial class PrintVariables
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
     private readonly Dictionary<int, (ReadTimeFormulas Plan, int ScriptOffset)> readingScopes = [];
     private IReadOnlyDictionary<string, object?>? rangeParameters;
+    private HashSet<string>? neighborColumns;
     private string? pageLabel;
     // The number format and language of each total page count that stands alone.
     private readonly List<(string? Format, string? Language)> pageCounts = [];
@@ -228,7 +231,37 @@ internal sealed partial class PrintVariables
         (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
-    private static string NoNeighbor(Formula formula, string reason) => $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
+    // The report engine calls the formula engine for this formula, so an amount has its currency there.
+    private static bool HasCall(Formula formula) => formula.Scope.Definition.Fields.OfType<FormulaField>()
+        .Any(f => f.Name.TrimStart('@').Equals(formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase) && PrintEngineCalls.Has(f.FormulaText));
+
+    // An amount beside a page number or a total prints in the report engine too, only without its currency.
+    private static bool JoinsForCurrency(Formula formula) => formula.CallError == null && formula.Condition == null && formula.Tab == null && ReadsCurrency(formula) &&
+        formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
+
+    // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
+    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } || JoinsForNeighbor(formula) || JoinsForCurrency(formula);
+
+    // Summaries and running totals have their own evaluation passes.
+    private static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
+
+    // The report engine has no currency, so an amount would lose its symbol there.
+    private static bool ReadsCurrency(Formula f) => WithoutTotals(f) && (f.Check.Calls.Contains("ccur") || f.Check.References.Any(r => r.Name.StartsWith('@')
+        ? f.Scope.Layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2 : f.Scope.Layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2));
+
+    // The name of a formula in a message. An object can have another name inside the print.
+    private static string Name(Formula formula) => formula.Condition is { Title: { Length: > 0 } title } ? title[..title.IndexOf(" (", StringComparison.Ordinal)] : "@" + formula.Name;
+
+    // Why a formula leaves the print pass on its own. The report engine no longer has one of the first three.
+    private static string LeftOut(Formula formula, string reason)
+    {
+        if (formula.Condition is { Title: { Length: > 0 } title, Property: var property })
+            return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property is "Suppress" or "SuppressDuplicate" or "DropShadow" ? " Print preview prints without this formula." : " Print preview uses the stored setting.")}";
+        if (JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
+            return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
+        return JoinsForCurrency(formula) || PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name) ? $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}"
+            : reason.StartsWith('@') ? reason : $"@{formula.Name}: {reason}";
+    }
 
     private static (string Stem, string Name, string? Property) Key(Formula formula) => (formula.Scope.Stem, formula.Name, formula.Condition?.Property);
 
@@ -244,6 +277,9 @@ internal sealed partial class PrintVariables
         Collect(new("Report", report, layout));
         for (int i = 0; i < candidates.Count; i++)
             if (refused.TryGetValue(Key(candidates[i]), out var reason)) candidates[i] = candidates[i] with { CallError = reason };
+            else if (candidates[i] is { CallError: null, Scope.Stem: not "Report" } inChild && FormulaDependencies.UsesPage(inChild.Check))
+                // The page of a subreport is not known here. This formula would stop all the others.
+                candidates[i] = inChild with { CallError = LeftOut(inChild, $"@{inChild.Name}: a formula in a subreport cannot read the page here") };
         // A format formula that stays in the report runs its called formulas without print state. When they write a
         // variable that a print formula shares, that formula would print values without the writes. Report the call
         // and leave the linked formulas out. The format formula itself keeps its report result.
@@ -266,8 +302,6 @@ internal sealed partial class PrintVariables
         bool UsesPrintRange(Formula f) => f.Scope.Stem == "Report" && rangeParameters != null &&
             f.Check.Identifiers.Contains("whileprintingrecords") &&
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
-        // Summaries and running totals have their own evaluation passes.
-        static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
         // A child can span several pages while the last parent row stays the
         // same. Re-evaluate PageNumber for each occurrence of its page footer.
         var footerFields = report.Sections.Where(s => s.Type == SectionType.PageFooter)
@@ -284,15 +318,16 @@ internal sealed partial class PrintVariables
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
             f.Tab != null && (f.Check.Variables.Count > 0 || FormulaDependencies.UsesPage(f.Check) || FormulaDependencies.UsesRecord(f.Check)) ||
             FormulaDependencies.UsesRecord(f.Check) && WithoutTotals(f) ||
+            f.Condition?.PlacedTotal != null || f.Condition == null && PrintedTotals.HoldsCurrency(f.Scope.Layout, f.Name) ||
             f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) && (f.Condition != null ||
                 WithoutTotals(f) && (f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") ||
                     footerFields.Contains("@" + f.Name)) ||
-                f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
+                ReadsCurrency(f) && (f.Condition != null || !HasCall(f)) || f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
-        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters };
+        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters, neighborColumns = formats?.NeighborColumns };
         int Register(Scope scope)
         {
             int index = plan.layouts.Count;
@@ -334,12 +369,16 @@ internal sealed partial class PrintVariables
             // share its variables, evaluation order or printed value. The rest of the report keeps its values.
             var blocked = participants.Where(f => f.CallError != null).ToList();
             foreach (var formula in blocked) warnings.Add("Print variables: " + formula.CallError);
+            var alone = new List<string>();
             for (int i = 0; i < blocked.Count; i++)
-                foreach (var other in participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray())
+                foreach (var other in participants.Where(other => !blocked.Contains(other) && Needs(other, blocked[i])).ToArray())
                 {
                     blocked.Add(other);
-                    if (JoinsForNeighbor(other)) warnings.Add("Print variables: " + NoNeighbor(other, $"It needs @{blocked[i].Name}."));
+                    if (JoinsAlone(other)) warnings.Add("Print variables: " + LeftOut(other, $"It needs {Name(blocked[i])}."));
+                    // A stored setting of an object is no formula of the report.
+                    else if (other.Condition == null || other.EmbeddedValue) alone.Add(Name(other));
                 }
+            if (alone.Count > 0) warnings.Add($"Print variables: These formulas can print another value, because they need one of the formulas above: {string.Join(", ", alone.Distinct())}.");
             participants.ExceptWith(blocked);
             if (participants.Count == 0) return null;
             var pageDependent = PageDependentLayoutRules(candidates, users);
@@ -360,13 +399,13 @@ internal sealed partial class PrintVariables
         }
         catch (NotSupportedException ex)
         {
-            // Without a formula that joined for a neighbor, one that fails stops this pass, and the report engine prints the values.
-            var joined = candidates.Where(JoinsForNeighbor).ToArray();
+            // Without a formula that can leave on its own, one that fails stops this pass, and the report engine prints the values.
+            var joined = candidates.Where(JoinsAlone).ToArray();
             if (plan.marking is { } failed)
             {
-                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), ex.Message.StartsWith('@') ? ex.Message : $"@{failed.Name}: {ex.Message}");
+                if (joined.Length > 0 || refused.Count > 0) refused.TryAdd(Key(failed), LeftOut(failed, ex.Message));
             }
-            else foreach (var formula in joined) refused.TryAdd(Key(formula), NoNeighbor(formula, ex.Message));
+            else foreach (var formula in joined.Where(f => JoinsForNeighbor(f) || JoinsForCurrency(f))) refused.TryAdd(Key(formula), LeftOut(formula, ex.Message));
             warnings.Add("Print variables: " + ex.Message);
             return null;
         }
@@ -396,7 +435,7 @@ internal sealed partial class PrintVariables
             while (callable.FirstOrDefault(f => !stateful.Contains(f.Key) && NamesStateful(f.Value.Text)).Key is { } more) stateful.Add(more);
             bool NamesStateful(string text) => stateful.Any(name => text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase));
             bool Candidate(string text) => hasOrder || FormulaDependencies.MayUsePrintState(text) || NamesStateful(text);
-            var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) && Candidate(f.Value.Text)).ToArray();
+            var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) && (Candidate(f.Value.Text) || PrintedTotals.HoldsCurrency(scope.Layout, f.Key))).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
             var tabs = scope.Stem == "Report" && drilldowns != null ? drilldowns.TabFields.Where(t =>
                 scope.Layout.Formulas.TryGetValue(t.Field.TrimStart('@'), out var source) && Candidate(source.Text)).ToArray() : [];
@@ -476,6 +515,10 @@ internal sealed partial class PrintVariables
         }
     }
 
+    // Whether the field that a condition formats holds an amount.
+    private static bool IsCurrency(Formula formula) => formula.Condition is { } rule && (rule.PlacedTotal == "Currency" || rule.PlacedTotal == null && rule.Field is { Length: > 1 } field &&
+        (field[0] == '@' ? formula.Scope.Layout.Formulas.GetValueOrDefault(field[1..])?.ResultKind : formula.Scope.Layout.Inputs?.Types.GetValueOrDefault(field.ToLowerInvariant())) == 2);
+
     private static bool UsesPrintClock(FormulaEngine.Check check, ReportFormula source, ReportLayout layout) =>
         check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesReportClock(source, layout);
 
@@ -505,9 +548,11 @@ internal sealed partial class PrintVariables
     private static bool Pure(Formula formula) => !formula.Check.Variables.Any(v => v.Assigned) &&
         !formula.Check.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
 
-    // Two formulas that share a variable, an evaluation order or a printed value give one print result together.
-    private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
-        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameDisplayFormat(a, b));
+    // Whether a formula has another value when the missing one does not run: that one sets a variable of it, comes before
+    // it, or has a part in the same printed value. Basic syntax can give an array its size where it declares it, and an
+    // array without a size stops its readers.
+    private static bool Needs(Formula formula, Formula missing) => Variables(missing, assignedOnly: true, sized: missing.Source.Basic).Intersect(Variables(formula)).Any() ||
+        formula.Scope == missing.Scope && (Uses(formula, missing) || SameDisplayFormat(formula, missing));
 
     private static bool SameDisplayFormat(Formula a, Formula b) =>
         a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
@@ -679,7 +724,10 @@ internal sealed partial class PrintVariables
         {
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
             foreach (string parameter in earlyParameters)
+            {
+                marking = early.First(f => f.Check.References.Any(r => r.Name.Equals(parameter, StringComparison.OrdinalIgnoreCase)));
                 bindings.Add(parameter, BindInput(sources[0].Scope, fields, ns, doc, parameter));
+            }
             var ordered = sources.OrderBy(f => f.Tab != null).ThenBy(f => f.Condition != null && !f.EmbeddedValue).ToArray();
             var ids = new List<int>();
             foreach (var formula in ordered)
@@ -703,8 +751,12 @@ internal sealed partial class PrintVariables
                         var (key, rdlType) = PrintDisplayFormats.PlacedValueBinding(displayTarget.Kind);
                         bindings.TryAdd(key, new(key, expression[1..], rdlType));
                         if (current != null) current = key;
+                        if (current != null && displayTarget.Kind == PrintDisplayKind.Number && IsCurrency(formula))
+                            bindings.TryAdd(current = PlacedAmount, new(PlacedAmount, expression[1..], "Currency"));
                     }
                 }
+                else if (formula.Condition?.PlacedTotal is { } totalType && current != null && formula.Cell?.OriginalValue is ['=', .. var printed])
+                    bindings.TryAdd(current = PlacedTotal, new(PlacedTotal, printed, totalType));
                 if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
                     bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32", "1:0"));
                 foreach (var group in formula.Check.Groups)
@@ -999,7 +1051,7 @@ internal sealed partial class PrintVariables
             var input = BindInput(report, fields, ns, doc, neighbor.Name, allowCalculated: true, neighbor: true);
             string table = (string?)cell.Ancestors(ns + "Table").FirstOrDefault()?.Attribute("Name") ?? "DataSet1";
             string direction = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? "Previous" : "Next";
-            string expression = $"{direction}({input.Expression}, \"{table}\")";
+            string expression = neighborColumns?.Contains(neighbor.Name) == true ? input.Expression : $"{direction}({input.Expression}, \"{table}\")";
             string key = "\u0001" + neighbor.Operation + ":" + neighbor.Name;
             return neighbor.Operation.EndsWith("IsNull", StringComparison.Ordinal)
                 ? new(key, $"IsNothing({expression})", "Boolean", "4:True") : new(key, expression, input.Type, "-1:");
@@ -1064,11 +1116,11 @@ internal sealed partial class PrintVariables
         {
             var parameter = scope.Definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name[1..], StringComparison.OrdinalIgnoreCase));
             if (scope.Stem == "Report" && rangeParameters?.TryGetValue(name[1..], out var range) == true)
-                return new(name, "", "", Constant: range);
+                return new(name, "", "", Constant: Bound(range));
             var rdlName = parameter == null ? null : RdlConverter.ParameterRdlName(parameter);
             var xml = doc.Descendants(ns + "ReportParameter").FirstOrDefault(e => (string?)e.Attribute("Name") == rdlName);
             if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
-            return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
+            return new(name, "Parameters!" + rdlName + ".Value", Typed(xml.Element(ns + "DataType")?.Value ?? "String"));
         }
         var readColumns = reading?.GetValueOrDefault(scope.Layout)?.Columns;
         string fieldName = readColumns?.TryGetValue(name, out var column) == true ? column : name;
@@ -1086,7 +1138,17 @@ internal sealed partial class PrintVariables
         if (matches.Length != 1 || Ambiguous(scope.Definition, fieldName))
             throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
-        return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
+        return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", Typed(field.Element(ns + "TypeName")?.Value ?? "String"));
+
+        // The report engine has numbers only. The formula engine gives an amount its symbol.
+        string Typed(string type) => type is not ("String" or "Boolean" or "DateTime") && scope.Layout.Inputs?.Types.GetValueOrDefault(name.ToLowerInvariant()) == 2 ? "Currency" : type;
+
+        // A range has the types of its bounds, as in every other formula.
+        object? Bound(object? range)
+        {
+            var raw = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [name] = range });
+            return (scope.Layout.Inputs?.Bind(raw) ?? raw).GetProperty(name);
+        }
     }
 
     // Conversion may have retained only the first table's column for a bare name.
@@ -1156,7 +1218,7 @@ internal sealed partial class PrintVariables
             },
             _ => throw new NotSupportedException($"Unsupported calculated field type '{definition.ResultType}' for {name}.")
         };
-        return new(name, $"Fields!{rdlFieldName}.Value", type);
+        return new(name, $"Fields!{rdlFieldName}.Value", kind == 2 && type is not ("String" or "Boolean" or "DateTime") ? "Currency" : type);
 
         void Validate(string currentName, bool isRoot)
         {

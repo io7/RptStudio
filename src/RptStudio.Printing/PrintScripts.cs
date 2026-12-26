@@ -95,6 +95,12 @@ internal static partial class PrintScripts
         PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check => !NeedsPrintContext(check) &&
             RecordIndependent(check with { References = check.References.Where(r => !r.Name.StartsWith('?')).ToArray() }, layout));
 
+    /// <summary>Whether a heading can print a formula although the selection keeps no record: one of constants and parameters. WhilePrintingRecords
+    /// alone changes no value.</summary>
+    /// <param name="answered">The parameters with an answer of their own in the records.</param>
+    internal static bool IsHeading(ReportFormula formula, ReportLayout layout, IReadOnlySet<string> answered) => PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).All(check =>
+        RecordIndependent(check with { References = [.. check.References.Where(r => !r.Name.StartsWith('?') || answered.Contains(r.Name))], Identifiers = [.. check.Identifiers.Where(t => t != "whileprintingrecords")] }, layout));
+
     /// <summary>What comparisons show when no record is selected, such as "No sales" after IsNull, as literals of a formula.</summary>
     internal static Dictionary<string, string> WithoutRecord(IReadOnlyCollection<FormulaField> fields, ReportLayout layout, IEnumerable<string> columns, PrintClock clock,
         IReadOnlyDictionary<string, object?> parameters)
@@ -236,6 +242,11 @@ internal static partial class PrintScripts
                 Identifiers = check.Identifiers.Where(t => t is not ("whilereadingrecords" or "beforereadingrecords")).ToArray() });
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
+            // WhilePrintingRecords alone changes no value: the formula reads the record that it stands beside. The print has the clock, and a formula
+            // that the report engine does not know, or one with the text of a number, has its call there. A test for a date stays with the report engine.
+            bool IsForItsRecord(FormulaEngine.Check check) => !UsesReportClock(check) && check.Identifiers.Contains("whileprintingrecords") &&
+                !NeedsPrintContext(check with { Identifiers = check.Identifiers.Where(t => t != "whileprintingrecords").ToArray() });
+
             bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false) =>
                 NeedsTextRule(check) || NeedsCrystalTypes(check, convertNulls, currencyResult);
             bool NeedsCrystalTypes(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
@@ -274,7 +285,8 @@ internal static partial class PrintScripts
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
-                    else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
+                    else if (NeedsPrintContext(checks[i]) && (unknown.Contains(fields[i].Name) || checks[i].NumericText || !IsForItsRecord(checks[i]) ||
+                        ReadsADate(scope.Formulas[fields[i].Name], new(StringComparer.OrdinalIgnoreCase)))) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]) || HasDateLiteral(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
@@ -509,7 +521,7 @@ internal static partial class PrintScripts
     private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, PrintClock clock,
-        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null, string subreport = "")
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null, IReadOnlySet<string>? compared = null, string subreport = "", IReadOnlySet<string>? headings = null)
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
@@ -520,7 +532,8 @@ internal static partial class PrintScripts
                 .Any(f => ClockToken().IsMatch(f.Text));
             fields = fields.Where(field =>
             {
-                if (layout.ConstantFormulas.ContainsKey(field.Name) || compared?.Contains(field.Name) == true && ReadsNoRecord(layout.Formulas[field.Name], layout)) return true;
+                if (layout.ConstantFormulas.ContainsKey(field.Name) || compared?.Contains(field.Name) == true && ReadsNoRecord(layout.Formulas[field.Name], layout) ||
+                    headings?.Contains(field.Name) == true) return true;
                 var formula = layout.Formulas[field.Name];
                 bool selection = FormulaDependencies.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;

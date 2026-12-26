@@ -58,7 +58,7 @@ public class DuplicateFieldFormatTests
     }
 
     [Fact]
-    public async Task AConditionWithoutAResultHidesNoDuplicate()
+    public async Task AConditionWithoutAResultKeepsTheStoredSetting()
     {
         var doc = ReportDocument.Open(Template);
         var report = doc.SetObjectFormat(new(Target(doc), [new("SuppressDuplicate", Value: "true", Formula: "{customer.credit_limit} > 0", Syntax: "Crystal")]));
@@ -70,7 +70,7 @@ public class DuplicateFieldFormatTests
             })
         });
         using var printed = await Print(report, rows);
-        Assert.Equal(["Alder", "Alder", ""], VisibleNames(printed.GetPage(1)));
+        Assert.Equal(["Alder", "", ""], VisibleNames(printed.GetPage(1)));
     }
 
     [Theory]

@@ -325,9 +325,9 @@ public sealed class PageFooterRecordTests
         Assert.Equal(["40.00", "90.00"], pdf.GetPages().Select(p => p.GetWords().Last(w => w.Text.EndsWith(".00", StringComparison.Ordinal)).Text));
     }
 
-    // The converter can put the footer in the table of the groups.
+    // The converter can put the footer in the table of the groups. The tiers have 150 and 300.
     [Theory]
-    [InlineData("Sum({customer.credit_limit}, {customer.tier}) < 400")]
+    [InlineData("Sum({customer.credit_limit}, {customer.tier}) < 150")]
     [InlineData("Sum({customer.credit_limit}) < 400")]
     public async Task ARuleWithATotalKeepsTheFooterOfItsPage(string hidden)
     {

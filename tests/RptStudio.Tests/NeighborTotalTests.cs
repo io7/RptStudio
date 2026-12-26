@@ -54,7 +54,7 @@ public sealed class NeighborTotalTests
     [InlineData("if OnFirstRecord then \"-\" else Previous({ledger.region}) & Maximum({ledger.region})", "- EastWest NorthWest NorthWest SouthWest SouthWest")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + DistinctCount({ledger.region}), 0)", "- 10 8 9 5 6")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.fee}) + Sum({ledger.fee}, {ledger.region}), 2)", "- 38.50 -18.50 116.50 66.50 26.00")]
-    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Price}) + Sum({@Price}, {ledger.region}), 2)", "- 38.50 -18.50 116.50 66.50 26.00")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Price}) + Sum({@Price}, {ledger.region}), 2)", "- $38.50 ($18.50) $116.50 $66.50 $26.00")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0) & ToText(Maximum({@Day}, {ledger.region}), \"/dd\")", "- 6/14 4/14 5/11 1/11 2/12")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Twice}) + Sum({ledger.amount}), 0)", "- 104 100 102 94 96")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + {@Total}, 0)", "- 36 34 40 36 22")]
@@ -185,7 +185,7 @@ public sealed class NeighborTotalTests
         Assert.Empty(warnings);
     }
 
-    // A Suppress formula that reads GroupNumber through another formula works where the print pass can hide the object.
+    // A Suppress formula that reads GroupNumber through another formula also hides an object that can grow.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -198,9 +198,8 @@ public sealed class NeighborTotalTests
         doc = Open(doc.SetObjectFormat(new(new("", format), [new("Suppress", Formula: "{@Place} = 2", Syntax: "Crystal"), new("CanGrow", grows ? "true" : "false")])));
         var (text, warnings) = await Print(doc);
         Assert.Equal("1 2 3 4 5 6", Shown(text, "C"));
-        Assert.Equal(grows ? 6 : 4, Regex.Count(text, "<Tnote>"));
-        if (grows) Assert.Contains("Note.Suppress", Assert.Single(warnings));
-        else Assert.Empty(warnings);
+        Assert.Equal(4, Regex.Count(text, "<Tnote>"));
+        Assert.Empty(warnings);
     }
 
     // The report has the ids 1 to 4 in the order of these letters, and they arrive in another order.
@@ -240,7 +239,9 @@ public sealed class NeighborTotalTests
         {
             rows = new[] { new Dictionary<string, object> { ["customer.customer_id"] = 1, ["customer.account_code"] = "A" } }, subreports = new Dictionary<string, object[]> { ["/1"] = [] }
         }));
-        Assert.Contains("@SelectedSequence: @Change refers to @Line", Assert.Single(warnings));
+        Assert.Contains(warnings, w => w.Contains("@SelectedSequence: @Change refers to @Line", StringComparison.Ordinal));
+        // Its font rules follow that value, so they keep the stored font.
+        Assert.All(warnings.Skip(1), w => Assert.Contains("It needs @SelectedSequence. Print preview uses the stored setting.", w));
     }
 
     // Its own total gives way to a formula that has the name already, and that one stays a formula as any other.

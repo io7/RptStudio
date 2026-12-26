@@ -13,12 +13,13 @@ namespace RptStudio.Printing;
 // the order of the data, printed the smallest number there is where it found none, and has no GroupNumber.
 //
 // So each total in such a formula becomes a formula of its own. The report engine still calculates it, and the print
-// pass reads its value in the same section and record.
+// pass reads its value in the same section and record. So does each total that a format formula reads: the formula engine
+// decides that one, and it has no totals.
 internal static partial class PrintedTotals
 {
     private const string Prefix = "RptStudioPrintedTotal";
 
-    internal static bool Is(ReportLayout layout, string name) => layout.SeparatedTotals.Contains(name.TrimStart('@'));
+    internal static bool Is(ReportLayout layout, string name) => layout.SeparatedTotals.ContainsKey(name.TrimStart('@'));
 
     /// <summary>The layout with these totals apart, and a warning for each printed formula where that is not possible.</summary>
     internal static ReportLayout Separate(ReportDefinition report, ReportLayout layout, List<string> warnings)
@@ -29,7 +30,7 @@ internal static partial class PrintedTotals
         ReportLayout Visit(ReportDefinition definition, ReportLayout scope)
         {
             if (separated.TryGetValue(definition, out var prior)) return prior;
-            var result = SeparateOne(definition, scope, warnings);
+            var result = ForFormats(definition, SeparateOne(definition, scope, warnings));
             var children = scope.Subreports.Select(child =>
             {
                 var nested = child.Layout;
@@ -47,7 +48,7 @@ internal static partial class PrintedTotals
     private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings)
     {
         // The second one finds other calls with a field in them too.
-        if (!layout.Formulas.Values.Any(FollowsPrint) || !layout.Formulas.Values.Any(f => f.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(f.Text)))
+        if (!layout.Formulas.Values.Any(FollowsPrint) && !WritesAmounts(layout) || !layout.Formulas.Values.Any(MayReadTotal))
             return layout;
         // The formula engine finds no summary in Sum(({field})).
         var unwrapped = layout.Formulas.Select(f => (f.Key, Text: Unbracketed(f.Value))).Where(f => f.Text != layout.Formulas[f.Key].Text).ToArray();
@@ -61,7 +62,7 @@ internal static partial class PrintedTotals
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
-        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => f.Read.Any(n => NeedsPrintedOrder(checks[n])))
+        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => f.Read.Any(n => NeedsPrintedOrder(checks[n])) || Prints(f.Name) && WritesAmount(f.Read))
             .Select(f => (f.Name, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
@@ -71,37 +72,18 @@ internal static partial class PrintedTotals
         var whole = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string name in totals.SelectMany(f => f.Read).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var (source, check) = (formulas[name], checks[name]);
-            var added = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            int next = helpers.Count;
-            string text = Replace(source, check, total =>
-            {
-                if (helpers.TryGetValue(total, out var known) || added.TryGetValue(total, out known)) return known;
-                string helper;
-                do { helper = Prefix + (++next).ToString(CultureInfo.InvariantCulture); } while (formulas.ContainsKey(helper));
-                added.Add(total, helper);
-                return helper;
-            });
-            var parts = added.Keys.Select(total => new ReportFormula(total)).ToArray();
-            var results = FormulaEngine.CheckFormulas([source with { Text = text }, .. parts], layout.Inputs?.Types, layout.Functions);
-            var kinds = added.Keys.Zip(results.Skip(1), (total, result) => total[0] == '{' ? running.GetValueOrDefault(total[2..^1]) : result.ResultKind).ToArray();
-            // What the scanner did not read as the formula engine does stays as it was, and so does a total of an unknown type.
-            if (results[0].Error != null || ReadsTotal(results[0]) || results.Skip(1).Any(r => r.Error != null || !ReadsTotal(r)) || kinds.Any(kind => kind is < 1 or > 7))
-            {
-                whole.Add(name);
-                continue;
-            }
-            formulas[name] = source with { Text = text };
-            foreach (var ((total, helper), kind) in added.Zip(kinds))
-            {
-                helpers.Add(total, helper);
-                formulas.Add(helper, new(total) { ResultKind = kind });
-                report.Fields.Add(new FormulaField { Name = helper, FormulaText = total });
-            }
+            if (Apart(report, layout, formulas[name], checks[name], running, helpers, formulas) is { } text) formulas[name] = text;
+            else whole.Add(name);
         }
         foreach (var (name, _) in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)))
             warnings.Add($"@{name}: print preview could not separate a total in this formula from the values that follow the printed order. The printed value can be wrong.");
-        return helpers.Count == 0 ? layout : layout with { Formulas = formulas, SeparatedTotals = helpers.Values.ToHashSet(StringComparer.OrdinalIgnoreCase) };
+        return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
+            { AmountTexts = totals.Where(f => !Read(f.Name).Any(n => NeedsPrintedOrder(checks[n]))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+
+        // The report engine writes an amount as a plain number.
+        bool WritesAmount(HashSet<string> read) => read.Any(n => WritesText(checks[n])) && read.Any(n => checks[n].Calls.Contains("ccur") || checks[n].References.Any(IsAmount));
+        bool IsAmount(FormulaEngine.Reference r) => r.Summary is not ("count" or "distinctcount") &&
+            (r.Name.StartsWith('@') ? layout.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind : layout.Inputs?.Types.GetValueOrDefault(r.Name.ToLowerInvariant())) == 2;
 
         bool Prints(string name) => report.Sections.SelectMany(s => s.Objects).Any(o => o is TextObject text
             ? text.Text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) : ("@" + name).Equals(PrintFormulaCalls.ValueSource(o), StringComparison.OrdinalIgnoreCase));
@@ -117,6 +99,82 @@ internal static partial class PrintedTotals
             return read;
         }
     }
+
+    private static bool WritesText(FormulaEngine.Check check) => check.NumericText || check.Calls.Any(call => call is "totext" or "cstr");
+
+    private static bool WritesAmounts(ReportLayout layout) => layout.Formulas.Values.Any(f => f.ResultKind == 2 || f.Text.Contains("ccur", StringComparison.OrdinalIgnoreCase)) || layout.Inputs?.Types.Values.Contains(2) == true;
+
+    /// <summary>Whether a formula has its totals apart only to write an amount with its currency.</summary>
+    internal static bool HoldsCurrency(ReportLayout layout, string name) => layout.AmountTexts.Contains(name);
+
+    private static ReportLayout With(ReportLayout layout, Dictionary<string, ReportFormula> formulas, Dictionary<string, string> helpers) =>
+        layout with { Formulas = formulas, SeparatedTotals = helpers.ToDictionary(h => h.Value, h => h.Key, StringComparer.OrdinalIgnoreCase) };
+
+    // The formula with a reference to a helper in the place of each total. A new helper goes into the report, the formulas and the
+    // known helpers. Null when a total stays: what the scanner did not read as the formula engine does, and a total of an unknown type.
+    private static ReportFormula? Apart(ReportDefinition report, ReportLayout layout, ReportFormula source, FormulaEngine.Check check,
+        Dictionary<string, int> running, Dictionary<string, string> helpers, Dictionary<string, ReportFormula> formulas)
+    {
+        var added = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int next = helpers.Count;
+        string text = Replace(source, check, total =>
+        {
+            if (helpers.TryGetValue(total, out var known) || added.TryGetValue(total, out known)) return known;
+            string helper;
+            do { helper = Prefix + (++next).ToString(CultureInfo.InvariantCulture); } while (formulas.ContainsKey(helper));
+            added.Add(total, helper);
+            return helper;
+        });
+        var parts = added.Keys.Select(total => new ReportFormula(total)).ToArray();
+        var results = FormulaEngine.CheckFormulas([source with { Text = text }, .. parts], layout.Inputs?.Types, layout.Functions);
+        var kinds = added.Keys.Zip(results.Skip(1), (total, result) => total[0] == '{' ? running.GetValueOrDefault(total[2..^1]) : result.ResultKind).ToArray();
+        if (results[0].Error != null || ReadsTotal(results[0]) || results.Skip(1).Any(r => r.Error != null || !ReadsTotal(r)) || kinds.Any(kind => kind is < 1 or > 7)) return null;
+        foreach (var ((total, helper), kind) in added.Zip(kinds))
+        {
+            helpers.Add(total, helper);
+            formulas.Add(helper, new(total) { ResultKind = kind });
+            report.Fields.Add(new FormulaField { Name = helper, FormulaText = total });
+        }
+        return source with { Text = text };
+    }
+
+    // A format formula reads its totals from the helpers too, and so do the formulas that it names. The text of those stays as it
+    // is here, because a field can print them. What cannot be separated gives a warning where the format is applied.
+    private static ReportLayout ForFormats(ReportDefinition report, ReportLayout layout)
+    {
+        var sources = new List<ReportFormula>();
+        var pending = new Stack<ReportFormula>(PrintConditionalFormats.Formulas(layout));
+        var read = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (pending.TryPop(out var formula))
+        {
+            if (MayReadTotal(formula)) sources.Add(formula with { Text = Unbracketed(formula) });
+            foreach (string field in FormulaCalls.Fields(formula.Text, formula.Basic))
+                if (field.StartsWith('@') && read.Add(field) && layout.Formulas.TryGetValue(field[1..], out var named)) pending.Push(named);
+        }
+        // A summary of a group that the report does not have has no value.
+        sources = sources.Distinct().Where(f => PrintSummaryGroups.Missing(report, f) == null).ToList();
+        if (sources.Count == 0) return layout;
+        var checks = FormulaEngine.CheckFormulas(sources, layout.Inputs?.Types, layout.Functions);
+        var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
+        var helpers = layout.SeparatedTotals.ToDictionary(h => h.Value, h => h.Key, StringComparer.OrdinalIgnoreCase);
+        var running = PrintRunningTotals.ResultKinds(report, layout);
+        for (int i = 0; i < sources.Count; i++)
+            if (checks[i].Error == null && ReadsTotal(checks[i])) Apart(report, layout, sources[i], checks[i], running, helpers, formulas);
+        return helpers.Count == layout.SeparatedTotals.Count ? layout : With(layout, formulas, helpers);
+    }
+
+    /// <summary>The formula with a reference to the helper of each total that has one.</summary>
+    internal static ReportFormula FromHelpers(ReportLayout layout, ReportFormula formula)
+    {
+        if (layout.SeparatedTotals.Count == 0 || !MayReadTotal(formula)) return formula;
+        var helpers = layout.SeparatedTotals.ToDictionary(h => h.Value, h => h.Key, StringComparer.OrdinalIgnoreCase);
+        formula = formula with { Text = Unbracketed(formula) };
+        string? Helper(string total) => helpers.TryGetValue(total, out var helper) ? "{@" + helper + "}" : null;
+        return formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call => Helper(call.Text), Helper) };
+    }
+
+    /// <summary>Whether a formula can read a summary or a running total.</summary>
+    internal static bool MayReadTotal(ReportFormula formula) => formula.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(formula.Text);
 
     /// <summary>Whether a formula reads a value that follows the printed order.</summary>
     internal static bool FollowsPrint(ReportFormula formula) =>
@@ -153,7 +211,7 @@ internal static partial class PrintedTotals
 
     private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber");
 
-    private static bool ReadsTotal(FormulaEngine.Check check) => check.References.Any(r => r.Summary != null || r.Name.StartsWith('#'));
+    internal static bool ReadsTotal(FormulaEngine.Check check) => check.References.Any(r => r.Summary != null || r.Name.StartsWith('#'));
 
     // The formula with a reference in the place of each summary and each running total. Sum([1, {field}]) is no summary.
     private static string Replace(ReportFormula formula, FormulaEngine.Check check, Func<string, string> helper)

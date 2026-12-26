@@ -211,8 +211,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal IReadOnlyList<(string Field, Majorsilence.Crystal.Model.GroupCondition Condition, bool Original)> GroupLevels { get; init; } = [];
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
-    // The formulas that the print added for the totals in other formulas.
-    internal IReadOnlySet<string> SeparatedTotals { get; init; } = new HashSet<string>();
+    // The formulas that the print added for the totals in other formulas and in format formulas, each with its total.
+    internal IReadOnlyDictionary<string, string> SeparatedTotals { get; init; } = new Dictionary<string, string>();
+    // The formulas whose totals are apart only because they write an amount, which needs its currency.
+    internal IReadOnlySet<string> AmountTexts { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
     internal HashSet<string>? ParentParameters { get; init; }
     internal bool IsParentParameter(string name) => ParentParameters is { } links &&
