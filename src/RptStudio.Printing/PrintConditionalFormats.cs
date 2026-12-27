@@ -970,7 +970,7 @@ internal static class PrintConditionalFormats
                     if (mainReport && layoutObj.RecordNumberIndex != null && rule.Property == "Suppress")
                         counterSuppressions.Add(key);
                     if (staticDuplicate && rule.Property == "SuppressDuplicate") staticRules.Add(key);
-                    rules.Add(new(key, rule.Expression, layoutObj.Binding));
+                    rules.Add(new(key, ColorExpression(modelObj, layoutObj.Binding, rule), layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
                 }
@@ -987,6 +987,24 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        // A color rule that reads its own printed formula needs the value at this placement.
+        // Calling the formula again would repeat its writes or leave both scripts to the report
+        // engine, which prints infinity for division by zero. Keep references to other rows intact.
+        ReportFormula ColorExpression(ReportObject obj, string? field, FormatRule rule)
+        {
+            var expression = rule.Expression;
+            if (rule.Property is not ("FontColor" or "BackColor") || obj is not FieldObject { SummaryFunction: null } ||
+                field is not ['@', _, ..] || !FormulaReferences.Mentions(expression.Text, expression.Basic, field) ||
+                !Calls().CanCall(field[1..])) return expression;
+
+            var check = FormulaEngine.CheckFormulas([expression], functions: layout.Functions)[0];
+            bool Own(string name) => field.Equals(name, StringComparison.OrdinalIgnoreCase);
+            if (check.Error != null || check.References.Any(r => Own(r.Name) && (r.After || r.Summary != null)) ||
+                check.Adjacent.Any(r => Own(r.Name)) || check.Groups.Any(r => Own(r.Name))) return expression;
+            return expression with { Text = FormulaCalls.Replace(expression.Text, expression.Basic, _ => null,
+                reference => Own(reference[1..^1]) ? "(CurrentFieldValue)" : null) };
+        }
+
         // The report engine cannot compare a number or a date with a list of them.
         bool ReadsList(ReportFormula formula) => (reading?.Source ?? layout).Inputs?.Prompts is { Count: > 0 } prompts && FormulaCalls.Fields(formula.Text, formula.Basic)
             .Any(field => field.StartsWith('?') && prompts.GetValueOrDefault(field[1..]) is { Multiple: true } or { Range: true });
@@ -1004,7 +1022,7 @@ internal static class PrintConditionalFormats
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
         var fieldRules = placedRules.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
-            (t.Rule.Property is "DisplayString" or "Suppress" || PrintDisplayFormats.IsFormatProperty(t.Rule.Property) || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
+            (t.Rule.Property is "DisplayString" or "Suppress" || PrintDisplayFormats.IsFormatProperty(t.Rule.Property) || byKey[t.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
             layout.Formulas.TryGetValue(field[1..], out var source) && PrintFormulaCalls.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
         var calculated = fieldRules.Select(group => group.Key).ToArray();

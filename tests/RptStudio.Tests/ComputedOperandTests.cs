@@ -14,6 +14,46 @@ public sealed class ComputedOperandTests
     private const string Start = "Start position is less than 1 or not an integer.";
     private const string Length = "String length is less than 0 or not an integer.";
 
+    private static ReportDocument ColoredAnswer(string formula, string rule, string property = "FontColor", string syntax = "Crystal")
+    {
+        var doc = Formula(New, "Number", "WhilePrintingRecords; " + formula);
+        int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        return Open(doc.SetObjectFormat(new(new("", field), [new(property, Formula: rule, Syntax: syntax)])));
+    }
+
+    [Theory]
+    [InlineData("NumberVar", "FontColor", "Crystal", "If {@Answer} > 0 Then crRed Else crBlack")]
+    [InlineData("Shared NumberVar", "BackColor", "Crystal", "If {@Answer} > 0 Then crRed Else crBlack")]
+    [InlineData("NumberVar", "FontColor", "Basic", "If {@Answer} > 0 Then\nFormula = crRed\nElse\nFormula = crBlack\nEnd If")]
+    public async Task AColorReadingThePrintedValueKeepsItsDivisionError(string declaration, string property, string syntax, string rule)
+    {
+        var doc = ColoredAnswer(declaration + " d := {Crew.Low}; {Crew.Units} / d", rule, property, syntax);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
+        Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Fact]
+    public async Task AFailedColorKeepsThePrintedAnswer()
+    {
+        var doc = ColoredAnswer("NumberVar d := {Crew.Units}; d", "If {@Answer} / {Crew.Low} > 0 Then crRed Else crBlack");
+        var (text, warnings) = await PrintAsync(doc);
+        Assert.Equal(63, Marked(text));
+        Assert.Contains(warnings, w => w.Contains(Zero, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AColorUsesTheValueOfTheBranchThatRan()
+    {
+        var doc = ColoredAnswer("NumberVar d := {Crew.Low}; If d = 0 Then 0 Else {Crew.Units} / d",
+            "If {@Answer} > 0 Then crRed Else crBlack");
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data());
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var amounts = pdf.GetPage(1).GetWords().Where(w => !w.Text.StartsWith('K')).OrderByDescending(w => w.BoundingBox.Bottom)
+            .Select(w => w.Text.Replace(',', '.').Replace('\u2212', '-') + (w.Letters[0].Color.ToRGBValues() is (1, 0, 0) ? "*" : ""));
+        Assert.Equal(["-1.00", "0.00", "4.00*", "-8.00", "0.00", "32.00*"], amounts);
+    }
+
     // Low is -1, 0, 1, -1, 0, 1.
     [Theory]
     [InlineData("{Crew.Units} / {Crew.Low}", "Crystal", "row 2")]

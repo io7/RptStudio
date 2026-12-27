@@ -255,6 +255,7 @@ public sealed class SubreportValueTests
         { "formula", "@Part" },
         { "read formula", "@Read" },
         { "print formula", "@Print" },
+        { "print formula with its own color rule", "@Print" },
         { "section suppress", "Details Section suppress on row 1 ({line.amount} / ({?Limit} - 15) < -99)" },
         { "section color", "Details Section background color on row 1 (If {line.amount} / ({?Limit} - 15) < -99 Then crRed Else crYellow)" },
         { "color", "City Font color on row 1 (If {line.amount} / ({?Limit} - 15) < -99 Then crRed Else crBlue)" },
@@ -279,6 +280,8 @@ public sealed class SubreportValueTests
             "formula" => Place(doc, "Details", "Shown", "@Part", "Formula", 4000),
             "read formula" => Place(doc, "Details", "Shown", "@Read", "Formula", 4000),
             "print formula" => Place(doc, "Details", "Shown", "@Print", "Formula", 4000),
+            "print formula with its own color rule" => Format(Place(doc, "Details", "Shown", "@Print", "Formula", 4000),
+                "Shown", "FontColor", "If {@Print} > 0 Then crRed Else crBlue"),
             "section suppress" => Band(doc, "Details", "SectionSuppress", part + " < -99"),
             "section color" => Band(doc, "Details", "SectionBackColor", "If " + part + " < -99 Then crRed Else crYellow"),
             "color" => Format(doc, "City", "FontColor", "If " + part + " < -99 Then crRed Else crBlue"),
@@ -288,6 +291,17 @@ public sealed class SubreportValueTests
         Assert.Equal($"Subreport Lines: {formula}: Division by zero.", error.Message);
         // With the main report's 1 as its own value, nothing divides by zero.
         await Print(doc, "alone", own: new { Word = "Rome", Limit = 1 });
+    }
+
+    [Fact]
+    public async Task TheColorOfAPrintedFormulaUsesItsValueOnce()
+    {
+        var child = Place(Child(("Count", "String", "WhilePrintingRecords; NumberVar n; n := n + 1; \"Visit\" & ToText(n, 0)")),
+            "Details", "Counter", "@Count", "Formula", 4000);
+        child = Format(child, "Counter", "FontColor", "If {@Count} = \"Visit2\" Or {@Count} = \"Visit3\" Then crRed Else crBlue");
+        var print = await Print(child, "linked", [("Oslo", 10), ("Rome", 20)]);
+        Assert.Equal("Alpha Oslo Visit1 Rome Visit2* Beta Oslo Visit1 Rome Visit2*", Text(print));
+        Assert.Empty(print.Warnings);
     }
 
     private static ReportDocument Change(ReportDocument doc, string name, string text, string type = "Number")
