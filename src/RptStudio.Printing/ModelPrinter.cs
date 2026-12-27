@@ -286,8 +286,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 bool cells = PrintCrossTabFormats.ReadsParameter(childLayout) && child.Fields.OfType<ParameterField>().Any();
                 string place = companions?.PlacementName(stem) ?? placement.SubreportName;
                 string? missing = subreportData[stem].Rows.Count == 0 ? null : PrintSubreportParameters.MissingAnswer(placement, place);
-                string? indirect = subreportData[stem].Rows.Count == 0 ? null :
-                    PrintSubreportParameters.MissingFormulaAnswer(placement, place, readPass?.Source ?? childLayout, missingValue);
+                var indirect = subreportData[stem].Rows.Count == 0 ? null :
+                    PrintSubreportParameters.MissingFormulaAnswers(placement, place, readPass?.Source ?? childLayout, missingValue);
                 if (missing != null || indirect != null || subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (ordered != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {

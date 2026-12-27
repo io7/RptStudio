@@ -22,7 +22,7 @@ internal static class PrintGroupSelection
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
         PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null,
-        string? MissingInFormula = null)
+        IReadOnlyDictionary<string, string>? MissingInFormula = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -64,9 +64,20 @@ internal static class PrintGroupSelection
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 if (MissingInFormula != null && warnings != null && rows.Rows.Count > 0 &&
-                    (asked == null || rows.Rows.Cast<DataRow>().Any(SubreportAnswers.MayBeLinked(Definition, asked, rows, native))) &&
+                    !MissingInFormula.Values.All(message => Warnings!.Contains(SubreportMessages.Add(Subreport, message))) &&
                     await SelectionProbe.SelectedIndicesAsync(Rdl, rows, bound).ConfigureAwait(false) is { Count: 0 })
-                    warnings.Add(MissingInFormula);
+                {
+                    try
+                    {
+                        var message = asked == null ? MissingInFormula.Values.First() :
+                            PrintSubreportParameters.MissingSelectionMessage(Definition, asked, rows, native, Clock, MissingInFormula);
+                        if (message != null) warnings.Add(message);
+                    }
+                    catch (Exception error) when (FormulaEngine.ReachedLimit(error))
+                    {
+                        warnings.Add($"The record selection returned no rows. Print preview could not check for missing answers. {error.Message}");
+                    }
+                }
                 PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, RecordError, AvailableCells, warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.

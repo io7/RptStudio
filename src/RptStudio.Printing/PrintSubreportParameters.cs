@@ -401,7 +401,7 @@ internal static class PrintSubreportParameters
     // A formula in the selection can still select records when a branch needs an unanswered parameter.
     // Check the original formulas before the read pass replaced them with columns. RowsAsync decides
     // whether the selection actually left the subreport empty.
-    internal static string? MissingFormulaAnswer(SubreportObject placement, string place, ReportLayout? layout,
+    internal static IReadOnlyDictionary<string, string>? MissingFormulaAnswers(SubreportObject placement, string place, ReportLayout? layout,
         Func<ParameterField, string?> missingValue)
     {
         var child = placement.Report!;
@@ -417,6 +417,7 @@ internal static class PrintSubreportParameters
             .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), null), StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pending = new Queue<string>(FormulaCalls.Fields(Fold(selection), false).Where(n => n.StartsWith('@')));
+        var messages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         while (pending.TryDequeue(out var name))
         {
             if (!seen.Add(name) || !formulas.TryGetValue(name[1..], out var source)) continue;
@@ -427,7 +428,46 @@ internal static class PrintSubreportParameters
             {
                 if (input.StartsWith('@')) pending.Enqueue(input);
                 if (input.StartsWith('?') && fields.TryGetValue(input[1..], out var field) && Remedy(field) is { } remedy)
-                    return Needs(field.Name, place, remedy);
+                    messages.TryAdd(field.Name, Needs(field.Name, place, remedy));
+            }
+        }
+        return messages.Count == 0 ? null : messages;
+    }
+
+    // A branch that no eligible record takes can mention an unanswered parameter. The engine
+    // gives declared parameters without answers a null, but fails on reading an undeclared one.
+    // Removing one declaration at a time identifies the answer actually read, even with several
+    // missing. An unrelated error stays the same and does not implicate a parameter.
+    internal static string? MissingSelectionMessage(ReportDefinition report, ReportLayout layout, DataTable rows,
+        IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing)
+    {
+        var selection = new ReportFormula(PrintScripts.RecordSelection(layout) ?? report.RecordSelectionFormula!);
+        var linked = SubreportAnswers.MayBeLinked(report, layout, rows, answers);
+        var parameters = SubreportAnswers.Bind(report, layout, answers);
+        string[] names = [.. report.Fields.OfType<ParameterField>().Select(f => f.Name)];
+        var columns = PrintGroupSelection.Dependencies(selection, layout.Formulas, layout.Functions)
+            .SelectMany(c => c.References).Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(name => (Name: name, Column: name.StartsWith('@') ? rows.Columns[name] : PrintData.FindColumn(rows, name)))
+            .Where(c => c.Column != null && c.Column.DataType != typeof(byte[])).ToArray();
+        JsonElement Inputs(int index)
+        {
+            var row = rows.Rows[index];
+            var values = columns.Where(c => !row.IsNull(c.Column!) || c.Name[0] is not ('?' or '@'))
+                .ToDictionary(c => c.Name, c => row.IsNull(c.Column!) ? null : row[c.Column!]);
+            var raw = JsonSerializer.SerializeToElement(values);
+            return layout.Inputs?.Bind(raw, parameters) ?? raw;
+        }
+        var eligible = Enumerable.Range(0, rows.Rows.Count).Where(i => linked(rows.Rows[i]));
+        foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
+        {
+            JsonElement[] inputs = [.. batch.Select(r => r.Values)];
+            string?[] Errors(string[] declared) => FormulaEngine.EvaluateRows(inputs, layout.Formulas, [new("keep", selection)],
+                clock, true, declared, layout.Functions, selections: layout.Selections, inputs: layout.Inputs).Select(r => r["keep"].Error).ToArray();
+            var original = Errors(names);
+            foreach (var (name, message) in missing)
+            {
+                var without = Errors([.. names.Except([name], StringComparer.OrdinalIgnoreCase)]);
+                if (without.Where((error, index) => error != null && error != original[index]).Any()) return message;
             }
         }
         return null;

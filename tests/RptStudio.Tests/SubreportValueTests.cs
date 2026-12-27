@@ -848,6 +848,20 @@ public sealed class SubreportValueTests
         var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Oslo", 10), Row("Rome", 40)]);
         Assert.Equal(expected, Text(print));
         Assert.Empty(print.Warnings);
+        var empty = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(empty));
+        Assert.Empty(empty.Warnings);
+    }
+
+    [Fact]
+    public async Task TheSelectionNamesOnlyTheAnswerThatItReads()
+    {
+        var child = Parameter(Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true }),
+            new() { Name = "Other", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "If {line.amount} > 50 Then {?Cut} Else {?Other}")));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains("The record selection for 'First' needs 'Other'", Assert.Single(print.Warnings));
     }
 
     [Fact]
