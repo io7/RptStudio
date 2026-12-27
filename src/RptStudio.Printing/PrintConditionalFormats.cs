@@ -93,6 +93,7 @@ internal static class PrintConditionalFormats
         internal bool GrowDefault { get; init; }
         internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
+        internal bool ReadsPrintedFormula { get; init; }
         internal bool DropShadowDefault { get; init; }
         // A stored setting has no formula. The print pass supplies DefaultAttribute for each occurrence.
         internal bool Static { get; init; }
@@ -970,7 +971,7 @@ internal static class PrintConditionalFormats
                     if (mainReport && layoutObj.RecordNumberIndex != null && rule.Property == "Suppress")
                         counterSuppressions.Add(key);
                     if (staticDuplicate && rule.Property == "SuppressDuplicate") staticRules.Add(key);
-                    rules.Add(new(key, ColorExpression(modelObj, layoutObj.Binding, rule), layoutObj.Binding));
+                    rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
                 }
@@ -987,22 +988,19 @@ internal static class PrintConditionalFormats
                 }
             }
         }
-        // A color rule that reads its own printed formula needs the value at this placement.
-        // Calling the formula again would repeat its writes or leave both scripts to the report
-        // engine, which prints infinity for division by zero. Keep references to other rows intact.
-        ReportFormula ColorExpression(ReportObject obj, string? field, FormatRule rule)
+        // A color rule can read the value of the printed formula at this placement. Keep the
+        // reference in the expression so the rule still applies its own treatment of nulls.
+        bool ReadsPrintedFormula(ReportObject obj, string? field, FormatRule rule)
         {
             var expression = rule.Expression;
             if (rule.Property is not ("FontColor" or "BackColor") || obj is not FieldObject { SummaryFunction: null } ||
                 field is not ['@', _, ..] || !FormulaReferences.Mentions(expression.Text, expression.Basic, field) ||
-                !Calls().CanCall(field[1..])) return expression;
+                !Calls().CanCall(field[1..])) return false;
 
             var check = FormulaEngine.CheckFormulas([expression], functions: layout.Functions)[0];
             bool Own(string name) => field.Equals(name, StringComparison.OrdinalIgnoreCase);
-            if (check.Error != null || check.References.Any(r => Own(r.Name) && (r.After || r.Summary != null)) ||
-                check.Adjacent.Any(r => Own(r.Name)) || check.Groups.Any(r => Own(r.Name))) return expression;
-            return expression with { Text = FormulaCalls.Replace(expression.Text, expression.Basic, _ => null,
-                reference => Own(reference[1..^1]) ? "(CurrentFieldValue)" : null) };
+            return check.Error == null && !check.References.Any(r => Own(r.Name) && (r.After || r.Summary != null)) &&
+                !check.Adjacent.Any(r => Own(r.Name)) && !check.Groups.Any(r => Own(r.Name));
         }
 
         // The report engine cannot compare a number or a date with a list of them.
@@ -1021,8 +1019,9 @@ internal static class PrintConditionalFormats
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
+        var ownColors = placedRules.Where(t => ReadsPrintedFormula(t.Obj, byKey[t.Key].Current, t.Rule)).Select(t => t.Key).ToHashSet();
         var fieldRules = placedRules.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
-            (t.Rule.Property is "DisplayString" or "Suppress" || PrintDisplayFormats.IsFormatProperty(t.Rule.Property) || byKey[t.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
+            (t.Rule.Property is "DisplayString" or "Suppress" || PrintDisplayFormats.IsFormatProperty(t.Rule.Property) || ownColors.Contains(t.Key) || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
             layout.Formulas.TryGetValue(field[1..], out var source) && PrintFormulaCalls.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
         var calculated = fieldRules.Select(group => group.Key).ToArray();
@@ -1034,6 +1033,7 @@ internal static class PrintConditionalFormats
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
              fieldChecks[i].Identifiers.Contains("beforereadingrecords") || FormulaDependencies.UsesRecord(fieldChecks[i]) || mainReport && FormulaDependencies.UsesPage(fieldChecks[i])))
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
+        ownColors.IntersectWith(printedFieldRules);
         printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
             byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
         PrintDisplayTarget? MatchDisplayFormat(ReportObject obj, FormatRule rule) =>
@@ -1057,7 +1057,7 @@ internal static class PrintConditionalFormats
             var script = byKey[key];
             var needs = ordered.Of(script.Formula, script.Current);
             bool display = MatchDisplayFormat(obj, rule) != null, printed = display || printedFieldRules.Contains(key);
-            bool readsOwnValue = script.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase);
+            bool readsOwnValue = ownColors.Contains(key) || script.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase);
             bool total = readsOwnValue && placedTotals.ContainsKey(obj);
             bool calls = rule.Property != "Suppress" && PrintPassSets(obj, rule) && (needs.Order || needs.Print || printed) && NamesFormula(script.Formula);
             if (!needs.Order && !calls && !total || needs.Order && needs.Direct && PrintPassSets(obj, rule) && !total && !calls) continue;
@@ -1143,6 +1143,7 @@ internal static class PrintConditionalFormats
 
                 string? Part(string name, bool nulls)
                 {
+                    if (ownColors.Contains(site) && name.Equals(byKey[site].Current, StringComparison.OrdinalIgnoreCase)) return null;
                     if (!name.StartsWith('@') || PrintedTotals.Is(layout, name) || !layout.Formulas.TryGetValue(name[1..], out var called)) return null;
                     var needs = ordered.Of(called, null);
                     if (needs.Print)
@@ -1201,9 +1202,12 @@ internal static class PrintConditionalFormats
             var script = byKey[key];
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
-            plan.AddPrintCondition(obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
+            // The value comes from the earlier print event, so it is neither a new call nor a column to bind.
+            bool readsPrinted = ownColors.Contains(key);
+            var inputs = readsPrinted ? checks[i] with { References = [.. checks[i].References.Where(r => !r.Name.Equals(script.Current, StringComparison.OrdinalIgnoreCase))] } : checks[i];
+            plan.AddPrintCondition(obj, new(rule.Property, script.Formula, inputs, script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
                 { TextElement = element, DisplayFormat = displayFormat, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticRules.Contains(key),
-                    PlacedTotal = ownTotal ? placedTotals[obj] : null, Title = staticRules.Contains(key) ? "" : Title(key, rule.Formula) });
+                    ReadsPrintedFormula = readsPrinted, PlacedTotal = ownTotal ? placedTotals[obj] : null, Title = staticRules.Contains(key) ? "" : Title(key, rule.Formula) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
             if (check.Error != null) continue;

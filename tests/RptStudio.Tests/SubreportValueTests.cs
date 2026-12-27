@@ -293,6 +293,20 @@ public sealed class SubreportValueTests
         await Print(doc, "alone", own: new { Word = "Rome", Limit = 1 });
     }
 
+    [Theory]
+    [InlineData(true, "YR")]
+    [InlineData(false, "Y")]
+    public async Task AColorReadingItsOwnPrintedFormulaRespectsNulls(bool defaults, string fills)
+    {
+        var doc = Place(Child(("Part", "Number", "WhilePrintingRecords; {line.amount}")), "Details", "Shown", "@Part", "Formula", 4000);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Shown").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("BackColor", Formula: "If {@Part} = 0 Then crRed Else crYellow",
+            Syntax: "Crystal") { DefaultValuesForNulls = defaults }])));
+        var data = JsonSerializer.SerializeToElement(new { rows = new[] { Row("Oslo", 5), Row("Rome", null) }, parameters = Home });
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
+        Assert.Equal(fills, Fills(print));
+    }
+
     [Fact]
     public async Task TheColorOfAPrintedFormulaUsesItsValueOnce()
     {
