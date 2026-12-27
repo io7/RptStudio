@@ -113,9 +113,10 @@ internal static class PrintConditionalFormats
 
     internal sealed class Plan
     {
-        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns)
+        internal sealed record FormatTarget(string? Foreground, string? BorderColor, Dictionary<string, string> Columns)
         {
             internal ReportObject? GrowingFont { get; init; }
+            internal string? SectionFill { get; set; }
             internal int? Frame { get; set; }
             internal FormulaPlacement? FormulaField { get; set; }
             internal int MaxLines { get; set; }
@@ -345,7 +346,7 @@ internal static class PrintConditionalFormats
         {
             if (StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target)) return target;
             string token = NextToken();
-            StyleTokens.Add(token, target = new(obj.Format.ForeColor, []));
+            StyleTokens.Add(token, target = new(obj.Format.ForeColor, obj.Format.BorderColor, []));
             obj.Format = obj.Format with { ForeColor = token };
             return target;
         }
@@ -596,6 +597,16 @@ internal static class PrintConditionalFormats
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
                     }
+                    // Without a fixed side the converter omits the border color. A formula can
+                    // still add the first side, either in the record above or at print time.
+                    static bool IsSide(string key) => key is "LeftLine" or "RightLine" or "TopLine" or "BottomLine";
+                    if (!framed && style.Parent is { Name.LocalName: "Textbox" } && target.BorderColor is { } border &&
+                        style.Element(ns + "BorderColor") == null &&
+                        (target.Columns.Keys.Any(IsSide) || conditions.Any(c => IsSide(c.Property))))
+                        SetChild("BorderColor", "Default", border);
+                    // A plain table cell is its own backdrop. A framed cell already has a rectangle behind it.
+                    if (target.SectionFill is { } fill && style.Parent is { Name.LocalName: "Textbox", Parent.Parent.Name.LocalName: "TableCell" } cell)
+                        cell.SetAttributeValue(PrintPaintOrder.SectionFill, fill);
                     if (target.GrowingFont is { } growing && !target.Conditions.Any(c => c.Property == "FontSize" && c.Check.RecordLayout?.Numbers != null))
                     {
                         string points = target.Columns.TryGetValue("FontSize", out var size)
@@ -909,6 +920,8 @@ internal static class PrintConditionalFormats
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
+                if (layoutObj.ConditionalBorderColor is { } border)
+                    modelObj.Format = modelObj.Format with { BorderColor = border };
                 if (section.Type == SectionType.Details && modelObj is FieldObject && modelObj.Format.DropShadow)
                     staticDetailsShadows.Add(modelObj);
                 vertical[modelObj] = layoutObj.Look?.VerticalAlignment;
@@ -1898,11 +1911,20 @@ internal static class PrintConditionalFormats
                 !columns.ContainsKey("DropShadow") && obj.Format.DropShadow;
             if (staticDropShadow) obj.Format = obj.Format with { DropShadow = false };
             string token = plan.NextToken();
-            plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
+            plan.StyleTokens[token] = new(obj.Format.ForeColor, obj.Format.BorderColor, columns)
                 { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
             obj.Format = obj.Format with { ForeColor = token };
         }
         MarkStaticDetailsShadows();
+
+        foreach (var (obj, rule, key) in placedRules)
+        {
+            if (rule.Property != "BackColor" || obj is not (FieldObject or TextObject) || elementRules.ContainsKey(key)) continue;
+            var band = ruleSites[key].Section;
+            var column = sectionColumns.FirstOrDefault(c => c.Section == band && c.Rule.Property == "SectionBackColor").Column;
+            if (column != null || band.BackColor != null)
+                plan.Target(obj).SectionFill = column != null ? $"Fields!{column}.Value" : $"\"{band.BackColor}\"";
+        }
 
         // Selection can discard every input row. In the empty copy the calculated
         // suppression column has no value, but a constant or parameter still applies.

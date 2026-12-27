@@ -27,6 +27,8 @@ internal sealed partial class PrintPaintOrder
     private readonly string prefix = "RptStudioPaintOrder" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, Role> marks = [];
     private readonly Dictionary<PageItem, Role> roles = [];
+    internal const string SectionFill = "RptStudioSectionFill";
+    private readonly Dictionary<PageItem, Color> underlays = [];
     internal bool Active { get; private set; }
 
     [GeneratedRegex(@"^Backdrop_(?:ReportHeader|PageHeader|GroupHeader|Details|GroupFooter|ReportFooter|PageFooter)_\d+$", RegexOptions.CultureInvariant)]
@@ -291,6 +293,15 @@ internal sealed partial class PrintPaintOrder
             }
         }
 
+        // The object's background replaces the section's in a plain table cell.
+        // Keep the section's own value until print-time formulas have run.
+        foreach (var cell in doc.Descendants(ns + "Textbox"))
+            if (cell.Attribute(SectionFill) is { } fill)
+            {
+                PrintItemMarks.Append(cell, $"\"{prefix}Fill\" & {fill.Value}");
+                fill.Remove();
+                tagged = true;
+            }
         if (tagged) rdl = doc.ToString(SaveOptions.DisableFormatting);
         return true;
     }
@@ -299,10 +310,22 @@ internal sealed partial class PrintPaintOrder
     {
         if (!Active) return;
         roles.Clear();
+        underlays.Clear();
+        string fillMark = prefix + "Fill";
         foreach (Page page in pages)
             foreach (PageItem item in page)
             {
-                if (item.Tooltip is not { } tip || tip.IndexOf(prefix, StringComparison.Ordinal) is not (>= 0 and var at)
+                if (item.Tooltip is not { } tip) continue;
+                int fill = tip.LastIndexOf(fillMark, StringComparison.Ordinal);
+                if (fill >= 0)
+                {
+                    var value = tip.AsSpan(fill + fillMark.Length);
+                    if (value.Length == 7 && value[0] == '#' && int.TryParse(value[1..], System.Globalization.NumberStyles.HexNumber, null, out int rgb))
+                        underlays[item] = Color.FromArgb(255, Color.FromArgb(rgb));
+                    tip = tip[..fill];
+                    item.Tooltip = tip.Length == 0 ? null! : tip;
+                }
+                if (tip.IndexOf(prefix, StringComparison.Ordinal) is not (>= 0 and var at)
                     || !marks.TryGetValue(tip[at..], out var role)) continue;
                 roles[item] = role;
                 item.Tooltip = at == 0 ? null! : tip[..at];
@@ -312,6 +335,14 @@ internal sealed partial class PrintPaintOrder
     internal void Apply(Pages pages, PrintSubreportEdges? edges = null)
     {
         if (!Active) return;
+        foreach (var (item, color) in underlays)
+            if (item.SI.BackgroundColor.A == 0)
+            {
+                item.SI = (StyleInfo)item.SI.Clone();
+                item.SI.BackgroundColor = color;
+                if (item is PageTextHtml html) html.Reset();
+                roles[item] = Role.SectionFill;
+            }
         foreach (Page page in pages)
         {
             var items = PageItems(page);
