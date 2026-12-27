@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -107,6 +108,51 @@ public sealed partial class ObjectLookPrintTests
         Assert.Contains(Lines(pdf), l => l.Text == word);
         Assert.Equal(fill, Assert.Single(Inks(pdf), i => i.Fill != null).Fill);
         Assert.Equal(word == "first" ? 1 : 0, Inks(pdf).Count(i => i.Stroke != null));
+    }
+
+    [Theory]
+    [InlineData("Record selection", true)]
+    [InlineData("Saved data selection", false)]
+    [InlineData("Saved data selection", true)]
+    public async Task EmptySelectionAppliesColorsWhenNullsConvertToDefaults(string kind, bool convert)
+    {
+        var doc = CrewReport.Place(FramedParent.Value, "Report header", "Heading", "sales.city", null, 0);
+        doc = Format(doc, "Heading", Formula("DisplayString", "\"Title\""), Formula("FontColor", "crRed"),
+            Formula("BottomLine", "crSingleLine"), Formula("BorderColor", "crBlue"), Formula("BackColor", "crYellow"));
+        doc = CrewReport.Select(doc, "{sales.amount} < 0", kind);
+        var file = doc.SaveDesign(new());
+        if (convert) file = ConvertDatabaseNulls(file);
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["sales.city"] = "R1", ["sales.amount"] = 1 } }
+        });
+        var print = await PrintedReport.RenderAsync(file, data, applySavedSelection: true);
+        Assert.Empty(print.Warnings);
+        Assert.Equal("Title", Assert.Single(Lines(print.Pdf)).Text);
+        var ink = Inks(print.Pdf);
+        Assert.Contains(ink, i => i.Fill == "FFFF00");
+        Assert.Contains(ink, i => i.Stroke == "0000FF");
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(print.Pdf);
+        Assert.All(pdf.GetPage(1).Letters, l => Assert.Equal((1d, 0d, 0d), l.Color.ToRGBValues()));
+    }
+
+    private static byte[] ConvertDatabaseNulls(byte[] file) =>
+        NativeReportFixture.ReplaceContents(file, "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var options = TslvReader.ReadAll(payload).First(r => r.Tag == 352);
+            Assert.Equal(0, options.Data[4]);
+            payload[options.StreamOffset + 8 + 4] ^= 1;
+            return ContentsCodec.Encode(payload, stored);
+        });
+
+    [Fact]
+    public async Task EmptySelectionWithOnlyAColorAndNullConversion()
+    {
+        var doc = EmptyBand("Report header", false, Formula("BackColor", "crYellow"));
+        var (pdf, warnings) = await PrintFramed(ReportDocument.Open(ConvertDatabaseNulls(doc.SaveDesign(new()))));
+        Assert.Empty(warnings);
+        Assert.Equal("FFFF00", Assert.Single(Inks(pdf)).Fill);
     }
 
     [Theory]

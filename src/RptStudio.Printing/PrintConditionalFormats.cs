@@ -287,7 +287,7 @@ internal static class PrintConditionalFormats
         {
             string field = $"Fields!{column}.Value";
             return EmptyBandValues.TryGetValue(column, out var value)
-                ? $"=IIf(IsNothing({field}), {value}, {field})" : "=" + field;
+                ? $"=IIf(Fields!{SelectedRow}.Value = True, {field}, {value})" : "=" + field;
         }
         // The columns that hold the value of the record before or after. Previous and Next stay around them in the formula, because a null from these does not end it.
         internal HashSet<string> NeighborColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -599,7 +599,7 @@ internal static class PrintConditionalFormats
                                     fallback = $"IIF(IsNothing({fallback}), \"\", Format({fallback}, {(format[0] == '=' ? format[1..] : "\"" + format.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"")}))";
                                 // An unanswered rule on a real row still prints the field value.
                                 if (scope == "Report" && SelectedRow != null && EmptyBandValues.TryGetValue(column, out var empty))
-                                    fallback = $"IIf(IsNothing(Fields!{SelectedRow}.Value), {empty}, {fallback})";
+                                    fallback = $"IIf(Fields!{SelectedRow}.Value = True, {fallback}, {empty})";
                                 value.Value = $"=IIF(Not IsNothing(Fields!{column}.Value), Fields!{column}.Value, {fallback})";
                             }
                         }
@@ -1866,7 +1866,7 @@ internal static class PrintConditionalFormats
         // A selection may leave a header or footer without the row that supplies its
         // format columns. Evaluate the rules without a record, using the same stored
         // defaults and color decoding as a real row. Never add this row to the data.
-        if (mainReport && (layout.Selections.Record.Length != 0 || layout.Selections.Group.Length != 0))
+        if (mainReport && (!string.IsNullOrWhiteSpace(report.RecordSelectionFormula) || !string.IsNullOrWhiteSpace(report.GroupSelectionFormula)))
         {
             var bands = objectColumns.Where(c => c.Obj is FieldObject or TextObject &&
                 ruleSites[c.Key].Section.Type is SectionType.ReportHeader or SectionType.PageHeader or SectionType.PageFooter or SectionType.ReportFooter &&
@@ -1875,11 +1875,13 @@ internal static class PrintConditionalFormats
             {
                 var empty = tables.First().NewRow();
                 Write(empty, WithoutRecord(bands.Select(c => byKey[c.Key]).Distinct().ToList()));
-                foreach (var (_, rule, _, primary, _) in bands)
+                foreach (var (_, _, _, primary, _) in bands)
                 {
                     if (empty[primary] is not string value) continue;
-                    plan.EmptyBandValues[primary] = "\"" + value.Replace("\"", "\"\"") + "\"";
-                    if (rule.Property == "DisplayString") plan.SelectedRow ??= AddColumn("Boolean", true);
+                    // A missing column can read as an empty string instead of Nothing
+                    // when the report converts database nulls to defaults.
+                    plan.SelectedRow ??= AddColumn("Boolean", true);
+                    plan.EmptyBandValues[primary] = PrintSpecialFields.QuoteLiteral(value);
                 }
             }
         }
