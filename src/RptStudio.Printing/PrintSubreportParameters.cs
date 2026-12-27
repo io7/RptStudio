@@ -411,7 +411,7 @@ internal static class PrintSubreportParameters
         string? Remedy(ParameterField field) => placement.ParameterValueOverrides.TryGetValue(field.Name, out var value) && value == null
             ? Supply(field.Name, place) : missingValue(field);
         bool Answered(string name) => fields.TryGetValue(name, out var field) && Remedy(field) == null;
-        string Fold(string text) => PrintParameters.FoldOptional(text, fields, Answered, ReportEngineFormulas.ParseForEither);
+        string Fold(string text) => PrintParameters.FoldOptional(text, fields, Answered);
 
         var formulas = layout?.Formulas ?? child.Fields.OfType<FormulaField>().GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), null), StringComparer.OrdinalIgnoreCase);
@@ -441,13 +441,23 @@ internal static class PrintSubreportParameters
     internal static string? MissingSelectionMessage(ReportDefinition report, ReportLayout layout, DataTable rows,
         IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing)
     {
-        var selection = new ReportFormula(PrintScripts.RecordSelection(layout) ?? report.RecordSelectionFormula!);
+        // HasValue tests for the absence of an answer. It must still return False during
+        // the check without that declaration, including in scripts with local variables.
+        ReportFormula Guarded(ReportFormula source)
+        {
+            if (!source.Text.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) return source;
+            return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, call =>
+                call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase) && call.Arguments is [var argument] &&
+                FormulaCalls.Field(argument) is ['?', .. var name] && missing.ContainsKey(name) ? "(False)" : null) };
+        }
+        var selection = Guarded(new(PrintScripts.RecordSelection(layout) ?? report.RecordSelectionFormula!));
+        var formulas = layout.Formulas.ToDictionary(f => f.Key, f => Guarded(f.Value), StringComparer.OrdinalIgnoreCase);
         var linked = SubreportAnswers.MayBeLinked(report, layout, rows, answers);
         var parameters = SubreportAnswers.Bind(report, layout, answers);
         string[] names = [.. report.Fields.OfType<ParameterField>().Select(f => f.Name)];
-        var columns = PrintGroupSelection.Dependencies(selection, layout.Formulas, layout.Functions)
+        var columns = PrintGroupSelection.Dependencies(selection, formulas, layout.Functions)
             .SelectMany(c => c.References).Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(name => (Name: name, Column: name.StartsWith('@') ? rows.Columns[name] : PrintData.FindColumn(rows, name)))
+            .Select(name => (Name: name, Column: name[0] is '@' or '?' ? rows.Columns[name] : PrintData.FindColumn(rows, name)))
             .Where(c => c.Column != null && c.Column.DataType != typeof(byte[])).ToArray();
         JsonElement Inputs(int index)
         {
@@ -461,7 +471,7 @@ internal static class PrintSubreportParameters
         foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
         {
             JsonElement[] inputs = [.. batch.Select(r => r.Values)];
-            string?[] Errors(string[] declared) => FormulaEngine.EvaluateRows(inputs, layout.Formulas, [new("keep", selection)],
+            string?[] Errors(string[] declared) => FormulaEngine.EvaluateRows(inputs, formulas, [new("keep", selection)],
                 clock, true, declared, layout.Functions, selections: layout.Selections, inputs: layout.Inputs).Select(r => r["keep"].Error).ToArray();
             var original = Errors(names);
             foreach (var (name, message) in missing)

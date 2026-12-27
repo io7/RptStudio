@@ -63,19 +63,26 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
-                if (MissingInFormula != null && warnings != null && rows.Rows.Count > 0 &&
-                    !MissingInFormula.Values.All(message => Warnings!.Contains(SubreportMessages.Add(Subreport, message))) &&
+                if (MissingInFormula != null && rows.Rows.Count > 0 &&
+                    (Warnings == null || !MissingInFormula.Values.All(message => Warnings.Contains(SubreportMessages.Add(Subreport, message)))) &&
                     await SelectionProbe.SelectedIndicesAsync(Rdl, rows, bound).ConfigureAwait(false) is { Count: 0 })
                 {
+                    // A blank-section probe only asks whether to open this child when the parent
+                    // prints. A diagnostic makes it present, just like a directly missing answer.
+                    void ReportMissing(string message)
+                    {
+                        if (warnings == null) RecordError?.Invoke(message);
+                        else warnings.Add(message);
+                    }
                     try
                     {
                         var message = asked == null ? MissingInFormula.Values.First() :
                             PrintSubreportParameters.MissingSelectionMessage(Definition, asked, rows, native, Clock, MissingInFormula);
-                        if (message != null) warnings.Add(message);
+                        if (message != null) ReportMissing(message);
                     }
                     catch (Exception error) when (FormulaEngine.ReachedLimit(error))
                     {
-                        warnings.Add($"The record selection returned no rows. Print preview could not check for missing answers. {error.Message}");
+                        ReportMissing($"The record selection returned no rows. Print preview could not check for missing answers. {error.Message}");
                     }
                 }
                 PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);

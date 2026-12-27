@@ -838,6 +838,8 @@ public sealed class SubreportValueTests
     [Theory]
     [InlineData("If HasValue({?Cut}) Then {?Cut} Else 15")]
     [InlineData("If HasValue({?Cut}) Then {?Cut} Else 0", "Alpha Beta")]
+    [InlineData("Local NumberVar v; If HasValue({?Cut}) Then {?Cut} Else 0", "Alpha Beta")]
+    [InlineData("Dim v As Number\nIf HasValue({?Cut}) Then\nFormula = {?Cut}\nElse\nFormula = 0\nEnd If", "Alpha Beta", "Basic")]
     [InlineData("If HasValue({?Cut}) Then\nFormula = {?Cut}\nElse\nFormula = 0\nEnd If", "Alpha Beta", "Basic")]
     [InlineData("If HasValue({?Cut}) Then {?Cut} Else If {line.city} StartsWith \"X\" Then 15 Else 0", "Alpha Beta")]
     [InlineData("15 // {?Cut}")]
@@ -853,6 +855,41 @@ public sealed class SubreportValueTests
         var empty = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Rome", 40)]);
         Assert.Equal("Alpha Beta", Text(empty));
         Assert.Empty(empty.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Pm-parent.amount")]
+    [InlineData("Cut.amount")]
+    public async Task AnUnqualifiedColumnIsNoAnswerForADottedParameter(string name)
+    {
+        var child = Parameter(Child(), new() { Name = name, Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "{?" + name + "} * 2")));
+        var main = Open(ReportDocument.CreateFromTable("main", [new("city", TableColumnType.Text)]));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"),
+            [new Dictionary<string, object> { ["city"] = "Rome", ["amount"] = 40 }], main: main, answers: new { });
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains(name, Assert.Single(print.Warnings));
+    }
+
+    [Fact]
+    public async Task ABlankSectionStillReportsAMissingSelectionAnswer()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "{?Cut} * 2")));
+        var main = Place(Table("main"), "Report header", "Name", "main.city", null, 0);
+        int details = Section(main, "Details");
+        main = Open(main.InsertControl(new("", details, "Subreport", "First", new(0, 0, 11000, 600))
+            { ReportName = "Lines", Report = Select(child, "{line.amount} < {@Bound}").SaveDesign(new()) }));
+        main = Open(main.SetObjectFormat(new(new("", Section: details), [new("SuppressBlankSection", "true")])));
+        var sub = main.Layout.Sections[details].Objects.Single(o => o.Name == "First");
+        var file = main.SetObjectFormat(new(new("", sub.FormatIndex!.Value) { FormatDialog = true }, [new("SuppressBlankSubreport", "true")]));
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["main.city"] = "Alpha", ["main.amount"] = 1, ["main.word"] = "Oslo" } },
+            parameters = Home, subreports = new { Lines = new[] { Row("Rome", 40) } }
+        });
+        var print = await PrintedReport.RenderAsync(file, data);
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
     }
 
     [Fact]

@@ -413,15 +413,14 @@ internal static class PrintParameters
         return (start, end);
     }
 
-    internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered,
-        Func<string, ParseTree>? parse = null)
+    internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered)
     {
         if (!formula.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) return formula;
         string current = formula;
         var edits = new List<(int Start, int Length, string Replacement)>();
         for (int pass = 0; pass < 8; pass++)
         {
-            var tree = parse?.Invoke(current) ?? CrystalExpressions.Parse(current);
+            var tree = CrystalExpressions.Parse(current);
             if (tree.Root == null || tree.HasErrors()) return current;
             edits.Clear();
             Visit(tree.Root);
