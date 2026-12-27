@@ -891,11 +891,12 @@ public sealed class SubreportValueTests
     [InlineData("If {line.amount} < 20 Then b := 5; If {line.amount} < 20 Then {?Cut} Else b")]
     [InlineData("If {line.amount} < 20 Then b := {?Cut} Else b := 0; b")]
     [InlineData("If {line.amount} < 20 Then b := {?Cut} Else If {line.amount} > 20 Then b := 5; b")]
-    public async Task ASelectionCanUseAnAnswerStoredIndependentlyOfTheParameter(string expression)
+    [InlineData("WhileReadingRecords\nGlobal b As Number\nIf {line.amount} < 20 Then\nb = {?Cut}\nElseIf {line.amount} > 20 Then\nb = 5\nEnd If\nFormula = b", "Basic")]
+    public async Task ASelectionCanUseAnAnswerStoredIndependentlyOfTheParameter(string expression, string syntax = "Crystal")
     {
         var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
-        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number",
-            "WhileReadingRecords; NumberVar b; " + expression)));
+        child = Open(child.SetScript(new("", "Bound", syntax, "Number",
+            syntax == "Basic" ? expression : "WhileReadingRecords; NumberVar b; " + expression)));
         var print = await PrintRows(Select(child, "{line.amount} > 20 And {line.amount} < {@Bound}"),
             [Row("Oslo", 10), Row("Rome", 40)]);
         Assert.Equal("Alpha Beta", Text(print));

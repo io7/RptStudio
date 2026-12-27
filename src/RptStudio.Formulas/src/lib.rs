@@ -737,6 +737,13 @@ fn mark_declarations(ast: &mut Node) {
     let NodeKind::Seq(statements) = &mut ast.kind else {
         return;
     };
+    // Basic wraps its statements and the final read of Formula in an outer sequence.
+    // Visit the original sequences before adding any diagnostic markers.
+    for statement in statements.iter_mut() {
+        if matches!(statement.kind, NodeKind::Seq(_)) {
+            mark_declarations(statement);
+        }
+    }
     for statement in statements.iter_mut().rev().skip(1) {
         if let NodeKind::Declare {
             scope, init: None, ..
