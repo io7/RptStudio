@@ -598,11 +598,11 @@ internal static class PrintConditionalFormats
                                 if (style.Element(ns + "Format")?.Value is { Length: > 0 } format && format != "html" && value.Value.StartsWith('='))
                                     fallback = $"IIF(IsNothing({fallback}), \"\", Format({fallback}, {(format[0] == '=' ? format[1..] : "\"" + format.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"")}))";
                                 // An unanswered rule on a real row still prints the field value.
-                                if (scope == "Report" && EmptyBandValues.TryGetValue(column, out var empty) &&
-                                    value.Ancestors(ns + "Table").FirstOrDefault() is { } table)
+                                if (scope == "Report" && EmptyBandValues.TryGetValue(column, out var empty))
                                 {
-                                    string? rows = table.Element(ns + "Filters") == null
-                                        ? table.Element(ns + "DataSetName")?.Value : (string?)table.Attribute("Name");
+                                    var table = value.Ancestors(ns + "Table").FirstOrDefault();
+                                    string? rows = table?.Element(ns + "Filters") == null
+                                        ? table?.Element(ns + "DataSetName")?.Value ?? "DataSet1" : (string?)table.Attribute("Name");
                                     fallback = $"IIf(CountRows(\"{rows}\") = 0, {empty}, {fallback})";
                                 }
                                 value.Value = $"=IIF(Not IsNothing(Fields!{column}.Value), Fields!{column}.Value, {fallback})";
@@ -1890,10 +1890,14 @@ internal static class PrintConditionalFormats
         // Bind synthetic columns onto model objects (apply colors first, then style tokens).
         foreach (var (obj, rule, _, primary, _) in objectColumns)
         {
+            // Highlighting wraps its own fallback in quotes. Preserve the original column
+            // reference in that channel so the converter never nests string literals.
             if (rule.Property == "FontColor")
-                obj.Format = obj.Format with { ForeColor = mainReport ? plan.BandValue(primary) : $"=Fields!{primary}.Value" };
+                obj.Format = obj.Format with { ForeColor = mainReport && obj.Format.Conditions?.Any(c => c.FontColor != null) != true
+                    ? plan.BandValue(primary) : $"=Fields!{primary}.Value" };
             else if (rule.Property == "BackColor" && !PrintObjectLooks.PrintsInPlace(obj))
-                obj.Format = obj.Format with { BackColor = mainReport ? plan.BandValue(primary) : $"=Fields!{primary}.Value" };
+                obj.Format = obj.Format with { BackColor = mainReport && obj.Format.Conditions?.Any(c => c.BackColor != null) != true
+                    ? plan.BandValue(primary) : $"=Fields!{primary}.Value" };
         }
         foreach (var group in objectColumns.GroupBy(c => c.Obj))
         {

@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
+using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -146,6 +147,40 @@ public sealed partial class ObjectLookPrintTests
             payload[options.StreamOffset + 8 + 4] ^= 1;
             return ContentsCodec.Encode(payload, stored);
         });
+
+    [Fact]
+    public async Task EmptySelectionKeepsTheDisplayStringOfAStandalonePageFooter()
+    {
+        var doc = CrewReport.Open(FramedParent.Value.SetScript(new("", "Fixed", "Crystal", "Number", "12")));
+        doc = CrewReport.Place(doc, "Page footer", "Heading", "@Fixed", "Formula", 0);
+        doc = Format(doc, "Heading", Formula("DisplayString", "\"fixed\""));
+        doc = CrewReport.Open(doc.InsertGroup(new("", "sales.city", "Ascending")));
+        doc = CrewReport.Select(doc, "Sum({sales.amount}, {sales.city}) < 0", "Group selection");
+        var (pdf, warnings) = await PrintFramed(doc);
+        Assert.Empty(warnings);
+        Assert.Equal("fixed", Assert.Single(Lines(pdf)).Text);
+    }
+
+    [Fact]
+    public async Task SelectionWithRecordsKeepsAnExistingHighlight()
+    {
+        var doc = CrewReport.Place(FramedParent.Value, "Report header", "Heading", "sales.amount", null, 0);
+        doc = CrewReport.Select(Format(doc, "Heading", Formula("BackColor", "crYellow")), "{sales.amount} > 0");
+        using var stream = new MemoryStream(doc.SaveDesign(new()));
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(stream).Report!;
+        report.RecordSelectionFormula = doc.Layout.Selections.Record;
+        var field = report.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Heading");
+        field.Format = field.Format with { Conditions = [new(ConditionalOperator.GreaterThan, 0, null, "#0000FF")] };
+        var originals = new Dictionary<DataRow, JsonElement>();
+        var data = PrintData.Read(JsonSerializer.SerializeToElement(new[] {
+            new Dictionary<string, object> { ["sales.city"] = "R1", ["sales.amount"] = 1 }
+        }), report, originals);
+        var clock = PrintClock.Read();
+        var plan = PrintConditionalFormats.Apply(report, doc.Layout, data, originals, clock);
+        var printed = await ModelPrinter.RenderAsync(report, data, new HashSet<string>(), plan, clock, doc.Layout);
+        Assert.Empty(printed.Warnings);
+        Assert.Contains(Inks(printed.Pdf), i => i.Fill == "0000FF");
+    }
 
     [Fact]
     public void SelectionWithRecordsKeepsRoomForTheFinalFormatColumn()
