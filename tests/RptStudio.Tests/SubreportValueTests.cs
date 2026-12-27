@@ -860,6 +860,18 @@ public sealed class SubreportValueTests
     }
 
     [Theory]
+    [InlineData("{line.city} = \"Bergen\" And {line.amount} < {@Bound}", "WhileReadingRecords; {?Cut} * 2")]
+    [InlineData("{line.city} = {?Word} And {line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; If {line.city} = \"Rome\" Then {?Cut} Else 0")]
+    public async Task SelectionIgnoresParametersReadOnlyForExcludedRows(string selection, string expression)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        var print = await PrintRows(Select(child, selection), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
     [InlineData("Pm-parent.amount")]
     [InlineData("Cut.amount")]
     public async Task AnUnqualifiedColumnIsNoAnswerForADottedParameter(string name)

@@ -61,7 +61,7 @@ internal static class PrintGroupSelection
             {
                 if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
-                var (rows, events) = Reading == null ? (Source, null) :
+                var (rows, pass) = Reading == null ? (Source, null) :
                     await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 if (MissingInFormula != null && rows.Rows.Count > 0 &&
@@ -78,7 +78,7 @@ internal static class PrintGroupSelection
                     try
                     {
                         var message = asked == null ? MissingInFormula.Values.First() :
-                            PrintSubreportParameters.MissingSelectionMessage(Definition, asked, rows, native, Clock, MissingInFormula, Reading, events);
+                            PrintSubreportParameters.MissingSelectionMessage(Definition, asked, rows, native, Clock, MissingInFormula, pass);
                         if (message != null) ReportMissing(message);
                     }
                     catch (Exception error) when (FormulaEngine.ReachedLimit(error))

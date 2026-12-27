@@ -440,7 +440,7 @@ internal static class PrintSubreportParameters
     // missing. An unrelated error stays the same and does not implicate a parameter.
     internal static string? MissingSelectionMessage(ReportDefinition report, ReportLayout layout, DataTable rows,
         IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing,
-        ReadTimeFormulas? reading, List<FormulaEngine.PrintEvent>? events)
+        ReadTimeFormulas.ReadPass? pass)
     {
         // HasValue tests for the absence of an answer. It must still return False during
         // the check without that declaration, including in scripts with local variables.
@@ -470,12 +470,43 @@ internal static class PrintSubreportParameters
             return layout.Inputs?.Bind(raw, parameters) ?? raw;
         }
         var eligible = Enumerable.Range(0, rows.Rows.Count).Where(i => linked(rows.Rows[i]));
+        var called = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
+        {
+            JsonElement[] inputs = [.. batch.Select(r => r.Values)];
+            string?[] Errors(string[] declared, IReadOnlyDictionary<string, ReportFormula> definitions) =>
+                FormulaEngine.EvaluateRows(inputs, definitions, [new("keep", selection)],
+                    clock, true, declared, layout.Functions, selections: layout.Selections, inputs: layout.Inputs).Select(r => r["keep"].Error).ToArray();
+            var original = Errors(names, formulas);
+            foreach (var (name, message) in missing)
+            {
+                var without = Errors([.. names.Except([name], StringComparer.OrdinalIgnoreCase)], formulas);
+                if (without.Where((error, index) => error != null && error != original[index]).Any()) return message;
+            }
+
+            // Only a call the row evaluator could not resolve needs the state of the read pass.
+            // Omitting the definition leaves the result unchanged on a short-circuited branch.
+            if (pass == null || original.All(e => e == null)) continue;
+            foreach (var script in pass.Scripts.Where(s => references.Contains("@" + s.Name)))
+            {
+                var rest = new Dictionary<string, ReportFormula>(formulas, StringComparer.OrdinalIgnoreCase);
+                rest.Remove(script.Name);
+                var without = Errors(names, rest);
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    if (original[i] == null || original[i] == without[i]) continue;
+                    if (!called.TryGetValue(script.Name, out var records)) called.Add(script.Name, records = []);
+                    records.Add(batch[i].Row);
+                }
+            }
+        }
         // The row evaluator has no variable state. For a formula that ran during the read pass
         // use that opening's event order, including earlier writes and EvaluateAfter. The probe
         // has its own state and removes only null inputs of formulas the selection references.
-        if (reading != null && events is { Count: > 0 } && eligible.Any())
+        if (pass != null && called.Count > 0)
         {
-            var scripts = reading.Scripts.Select(s => s with { Formula = Guarded(s.Formula) }).ToArray();
+            var events = pass.Events;
+            var scripts = pass.Scripts.Select(s => s with { Formula = Guarded(s.Formula) }).ToArray();
             foreach (var (name, message) in missing)
             {
                 string key = "?" + name;
@@ -484,8 +515,8 @@ internal static class PrintSubreportParameters
                 for (int i = 0; i < events.Count; i++)
                 {
                     var item = events[i];
-                    if (!references.Contains("@" + scripts[item.Script].Name) ||
-                        !item.Values.TryGetValue(key, out var value) || value is not (null or JsonElement { ValueKind: JsonValueKind.Null })) continue;
+                    if (!item.Values.TryGetValue(key, out var value) || value is not (null or JsonElement { ValueKind: JsonValueKind.Null })) continue;
+                    if (!called.TryGetValue(scripts[item.Script].Name, out var records) || pass.RowOf(i) is int row && !records.Contains(row)) continue;
                     var inputs = new Dictionary<string, object?>(item.Values, StringComparer.OrdinalIgnoreCase);
                     inputs.Remove(key);
                     probe[i] = item with { Values = inputs };
@@ -499,18 +530,6 @@ internal static class PrintSubreportParameters
                     failed = true;
                 });
                 if (failed) return message;
-            }
-        }
-        foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
-        {
-            JsonElement[] inputs = [.. batch.Select(r => r.Values)];
-            string?[] Errors(string[] declared) => FormulaEngine.EvaluateRows(inputs, formulas, [new("keep", selection)],
-                clock, true, declared, layout.Functions, selections: layout.Selections, inputs: layout.Inputs).Select(r => r["keep"].Error).ToArray();
-            var original = Errors(names);
-            foreach (var (name, message) in missing)
-            {
-                var without = Errors([.. names.Except([name], StringComparer.OrdinalIgnoreCase)]);
-                if (without.Where((error, index) => error != null && error != original[index]).Any()) return message;
             }
         }
         return null;

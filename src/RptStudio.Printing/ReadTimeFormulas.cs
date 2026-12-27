@@ -174,9 +174,9 @@ internal sealed class ReadTimeFormulas
                     // Parent-linked parameter values are supplied when the renderer opens the child.
                     if (!ReadsPerChildInvocation(report, definition))
                     {
-                        var events = await SubreportMessages.RunAsync(subreport, () => plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, clock));
-                        if (definition == report) plan.Invocations[0] = events;
-                        else plan.fixedTables.Add(table, events);
+                        var pass = await SubreportMessages.RunAsync(subreport, () => plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, clock));
+                        if (definition == report) plan.Invocations[0] = pass.Events;
+                        else plan.fixedTables.Add(table, pass);
                     }
                 }
                 plans.Add(scope, plan);
@@ -187,21 +187,33 @@ internal sealed class ReadTimeFormulas
     }
 
     private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
+    private readonly Dictionary<DataTable, ReadPass> fixedTables = [];
+
+    // The read pass can sort or filter the rows. The event order is the same as in BindResults.
+    internal sealed record ReadPass(IReadOnlyList<FormulaEngine.PrintScript> Scripts, List<FormulaEngine.PrintEvent> Events,
+        DataRow[] Rows, int Initial)
+    {
+        internal int? RowOf(int index)
+        {
+            if (index < Initial) return null;
+            var row = Rows[(index - Initial) / (Scripts.Count - Initial)];
+            return row.Table.Rows.IndexOf(row);
+        }
+    }
 
     // The layout from before the read pass, with the prompts.
     internal ReportLayout Source => source;
 
-    internal async Task<(DataTable Rows, List<FormulaEngine.PrintEvent> Events)> ChildRowsAsync(DataTable input,
+    internal async Task<(DataTable Rows, ReadPass Pass)> ChildRowsAsync(DataTable input,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
     {
-        if (fixedTables.TryGetValue(input, out var fixedEvents))
+        if (fixedTables.TryGetValue(input, out var fixedPass))
         {
-            if (ReplayAtPrint && instance > 0) Invocations[instance] = fixedEvents;
-            return (input, fixedEvents);
+            if (ReplayAtPrint && instance > 0) Invocations[instance] = fixedPass.Events;
+            return (input, fixedPass);
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
+        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
         // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
         var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
         foreach (var field in fields)
@@ -210,11 +222,11 @@ internal sealed class ReadTimeFormulas
                     if (!table.Rows[i].IsNull(given) || origin != null && (!sparse.TryGetValue(origin.Rows[i], out var row) ||
                         row.EnumerateObject().Any(p => p.Name.Equals(given.ColumnName, StringComparison.OrdinalIgnoreCase))))
                         table.Rows[i][Columns[given.ColumnName]] = table.Rows[i][given];
-        if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
-        return (table, events);
+        if (ReplayAtPrint && instance > 0) Invocations[instance] = pass.Events;
+        return (table, pass);
     }
 
-    private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
+    private async Task<ReadPass> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
         IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null)
     {
         var parameters = Parameters(source.Inputs, fields, supplied, ranges);
@@ -241,7 +253,7 @@ internal sealed class ReadTimeFormulas
         ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
         var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
-        return events;
+        return new(Scripts, events, rows, initialResults.Count);
     }
 
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)
