@@ -88,6 +88,22 @@ public sealed partial class ObjectLookPrintTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FormulaFillWithoutRecordColumnsKeepsTheSharedSectionColor(bool stored)
+    {
+        var doc = FramedParent.Value;
+        doc = CrewReport.Open(doc.SetObjectFormat(new(new("", Section: CrewReport.Section(doc, "Details")),
+            [new("SectionBackColor", "#FFFF00")])));
+        if (stored) doc = Format(doc, "City", new PropertyEdit("BackColor", "#FF0000"));
+        var (pdf, warnings) = await PrintFramed(Format(doc, "City",
+            Formula("BackColor", "If RecordNumber < 3 Then crNoColor Else crWhite")));
+        Assert.Empty(warnings);
+        Assert.Equal(["FFFF00", "FFFF00", "FFFFFF", "FFFFFF"],
+            Inks(pdf).Where(i => i.Fill != null).OrderBy(i => i.Top).Select(i => i.Fill));
+    }
+
+    [Theory]
     [InlineData("Report header")]
     [InlineData("Page header")]
     [InlineData("Page footer")]

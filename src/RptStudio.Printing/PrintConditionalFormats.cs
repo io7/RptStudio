@@ -1236,7 +1236,9 @@ internal static class PrintConditionalFormats
         }
         PlacedFieldBindings.RegisterFormatInputs(report, formatInputs, tables, reserve);
 
-        void MarkStaticDetailsShadows()
+        var sectionColumns = new List<(int FileIndex, Section Section, FormatRule Rule, string Key, string Column)>();
+        // Even when every rule waits for print time, these cells need their paint marks.
+        void MarkCellPainting()
         {
             foreach (var obj in staticDetailsShadows)
             {
@@ -1244,11 +1246,19 @@ internal static class PrintConditionalFormats
                 obj.Format = obj.Format with { DropShadow = false };
                 plan.Target(obj).StaticDropShadow = true;
             }
+            foreach (var (obj, rule, key) in placedRules)
+            {
+                if (rule.Property != "BackColor" || obj is not (FieldObject or TextObject) || elementRules.ContainsKey(key)) continue;
+                var band = ruleSites[key].Section;
+                var column = sectionColumns.FirstOrDefault(c => c.Section == band && c.Rule.Property == "SectionBackColor").Column;
+                if (column != null || band.BackColor != null)
+                    plan.Target(obj).SectionFill = column != null ? $"Fields!{column}.Value" : $"\"{band.BackColor}\"";
+            }
         }
         rules.RemoveAll(r => deferred.Contains(r.Id) || unusable.Contains(r.Id));
         var objectTargets = placedRules.Where(t => !deferred.Contains(t.Key) && !unusable.Contains(t.Key) && !elementRules.ContainsKey(t.Key)).ToList();
         elementTargets.RemoveAll(e => e.Keys.Keys.All(deferred.Contains));
-        if (rules.Count == 0 && answerColumns.Count == 0) { MarkStaticDetailsShadows(); return; }
+        if (rules.Count == 0 && answerColumns.Count == 0) { MarkCellPainting(); return; }
         Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions, bool counted = false)
         {
             var raw = mainReport ? JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value)) : OwnAnswers();
@@ -1324,7 +1334,7 @@ internal static class PrintConditionalFormats
                 if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
                 ReplaceSection(report, fileIndex, section.Suppress, null, section.BackColorFormula);
             }
-            MarkStaticDetailsShadows();
+            MarkCellPainting();
             return;
         }
         // Without a record the columns of a suppression are empty, and then the report engine decides it, as it does without this pass.
@@ -1522,7 +1532,6 @@ internal static class PrintConditionalFormats
             }
         }
 
-        var sectionColumns = new List<(int FileIndex, Section Section, FormatRule Rule, string Key, string Column)>();
         foreach (var (fileIndex, section, rule, key) in sectionTargets)
         {
             string col = rule.Property switch
@@ -1915,16 +1924,7 @@ internal static class PrintConditionalFormats
                 { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
             obj.Format = obj.Format with { ForeColor = token };
         }
-        MarkStaticDetailsShadows();
-
-        foreach (var (obj, rule, key) in placedRules)
-        {
-            if (rule.Property != "BackColor" || obj is not (FieldObject or TextObject) || elementRules.ContainsKey(key)) continue;
-            var band = ruleSites[key].Section;
-            var column = sectionColumns.FirstOrDefault(c => c.Section == band && c.Rule.Property == "SectionBackColor").Column;
-            if (column != null || band.BackColor != null)
-                plan.Target(obj).SectionFill = column != null ? $"Fields!{column}.Value" : $"\"{band.BackColor}\"";
-        }
+        MarkCellPainting();
 
         // Selection can discard every input row. In the empty copy the calculated
         // suppression column has no value, but a constant or parameter still applies.
