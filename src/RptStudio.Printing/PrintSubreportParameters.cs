@@ -337,7 +337,7 @@ internal static class PrintSubreportParameters
 
     // The converter lets every row through when a selection parameter is unanswered.
     // Follow the emitted bindings through nested placements, including same-name inheritance.
-    internal static IEnumerable<(string Stem, SubreportObject Placement)> DataPlacements(ReportDefinition report, string mainRdl,
+    internal static IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue)> DataPlacements(ReportDefinition report, string mainRdl,
         IReadOnlyDictionary<string, string> childRdls, IReadOnlyDictionary<string, DataTable> data, SubreportCompanions? companions,
         System.Collections.IDictionary? rootValues)
     {
@@ -349,7 +349,7 @@ internal static class PrintSubreportParameters
         }
         return Visit(report, mainRdl, "Report", MissingRootValue);
 
-        IEnumerable<(string Stem, SubreportObject Placement)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
+        IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
             Func<ParameterField, string?> missingParentValue)
         {
             XDocument? document = null;
@@ -390,11 +390,46 @@ internal static class PrintSubreportParameters
                                 fields.TryGetValue(token.Text[2..^1], out var field) && MissingValue(field) is { } remedy)
                                 throw new ArgumentException(Needs(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName, remedy));
                     }
-                    yield return (stem, sub);
+                    yield return (stem, sub, MissingValue);
                 }
                 foreach (var nested in Visit(child, childRdl, stem, MissingValue))
                     yield return nested;
             }
         }
+    }
+
+    // A formula in the selection can still select records when a branch needs an unanswered parameter.
+    // Check the original formulas before the read pass replaced them with columns. RowsAsync decides
+    // whether the selection actually left the subreport empty.
+    internal static string? MissingFormulaAnswer(SubreportObject placement, string place, ReportLayout? layout,
+        Func<ParameterField, string?> missingValue)
+    {
+        var child = placement.Report!;
+        if (child.RecordSelectionFormula is not { } selection || !selection.Contains("{@", StringComparison.Ordinal)) return null;
+        var fields = child.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        if (fields.Count == 0) return null;
+        string? Remedy(ParameterField field) => placement.ParameterValueOverrides.TryGetValue(field.Name, out var value) && value == null
+            ? Supply(field.Name, place) : missingValue(field);
+        bool Answered(string name) => fields.TryGetValue(name, out var field) && Remedy(field) == null;
+        string Fold(string text) => PrintParameters.FoldOptional(text, fields, Answered, ReportEngineFormulas.ParseForEither);
+
+        var formulas = layout?.Formulas ?? child.Fields.OfType<FormulaField>().GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), null), StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>(FormulaCalls.Fields(Fold(selection), false).Where(n => n.StartsWith('@')));
+        while (pending.TryDequeue(out var name))
+        {
+            if (!seen.Add(name) || !formulas.TryGetValue(name[1..], out var source)) continue;
+            if (source.Basic && source.Text.Contains("HasValue", StringComparison.OrdinalIgnoreCase))
+                source = BasicFormulas.ForConverter(source, readsBranches: false);
+            var text = source.Basic ? source.Text : Fold(source.Text);
+            foreach (var input in FormulaCalls.Fields(text, source.Basic))
+            {
+                if (input.StartsWith('@')) pending.Enqueue(input);
+                if (input.StartsWith('?') && fields.TryGetValue(input[1..], out var field) && Remedy(field) is { } remedy)
+                    return Needs(field.Name, place, remedy);
+            }
+        }
+        return null;
     }
 }

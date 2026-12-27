@@ -21,7 +21,8 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintOrderedFormats? Formats,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null)
+        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null,
+        string? MissingInFormula = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -62,6 +63,10 @@ internal static class PrintGroupSelection
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
+                if (MissingInFormula != null && warnings != null && rows.Rows.Count > 0 &&
+                    (asked == null || rows.Rows.Cast<DataRow>().Any(SubreportAnswers.MayBeLinked(Definition, asked, rows, native))) &&
+                    await SelectionProbe.SelectedIndicesAsync(Rdl, rows, bound).ConfigureAwait(false) is { Count: 0 })
+                    warnings.Add(MissingInFormula);
                 PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, RecordError, AvailableCells, warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.

@@ -778,6 +778,64 @@ public sealed class SubreportValueTests
         Assert.True(openings.TryGet(rows, "one", out _));
     }
 
+    [Theory]
+    [InlineData("{line.amount} < {@Bound}", "{?Cut} * 2")]
+    [InlineData("{@Pass}", "{?Cut} * 2")]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; {?Cut} * 2")]
+    public async Task AnUnansweredParameterInASelectionFormulaNamesThePlacement(string selection, string expression)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        child = Open(child.SetScript(new("", "Pass", "Crystal", "Boolean", "{line.amount} < {@Bound}")));
+        child = Select(child, selection);
+        object[] rows = [Row("Oslo", 10), Row("Rome", 40)];
+        var missing = await PrintRows(child, rows);
+        Assert.Equal("Alpha Beta", Text(missing));
+        Assert.Equal("Subreport Lines: The record selection for 'First' needs 'Cut'. Add a parent link or supply 'Cut' for 'First' in subreportParameters.",
+            Assert.Single(missing.Warnings));
+
+        var supplied = await PrintRows(child, rows, own: new { Cut = 10 });
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(supplied));
+        Assert.Empty(supplied.Warnings);
+        var linked = await PrintRows(child, rows, linked: true);
+        Assert.Equal("Alpha Beta Oslo", Text(linked));
+        Assert.Empty(linked.Warnings);
+        Assert.Empty((await PrintRows(child, [])).Warnings);
+        Assert.Empty((await PrintRows(child, rows, onDemand: true)).Warnings);
+        Assert.Empty((await PrintRows(Select(child, "{line.city} = {?Word} And " + selection), [Row("Bergen", 10)])).Warnings);
+    }
+
+    [Theory]
+    [InlineData("If HasValue({?Cut}) Then {?Cut} Else 15")]
+    [InlineData("If HasValue({?Cut}) Then {?Cut} Else 0", "Alpha Beta")]
+    [InlineData("If HasValue({?Cut}) Then\nFormula = {?Cut}\nElse\nFormula = 0\nEnd If", "Alpha Beta", "Basic")]
+    [InlineData("If HasValue({?Cut}) Then {?Cut} Else If {line.city} StartsWith \"X\" Then 15 Else 0", "Alpha Beta")]
+    [InlineData("15 // {?Cut}")]
+    [InlineData("If {line.amount} > 50 Then {?Cut} Else 15")]
+    [InlineData("If \"{?Cut}\" = \"X\" Then 0 Else 15")]
+    public async Task SelectionIgnoresParametersTheFormulaDoesNotRead(string expression, string expected = "Alpha Oslo Beta Oslo", string syntax = "Crystal")
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", syntax, "Number", expression)));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal(expected, Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
+    [Fact]
+    public async Task ASelectionFormulaNeedsACompatibleAnswer()
+    {
+        var limit = Select(Child(("Bound", "Number", "{?Limit} * 2")), "{line.amount} < {@Bound}");
+        var print = await PrintRows(limit, [Row("Oslo", 10)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+
+        var main = Parameter(Open(ReportDocument.CreateFromTable("main", [new("city", TableColumnType.Text)])),
+            new() { Name = "Limit", Type = "String" });
+        var wrong = await PrintRows(limit, [Row("Oslo", 10)], main: main, answers: new { Limit = "East" });
+        Assert.Contains("The record selection for 'First' needs 'Limit'", Assert.Single(wrong.Warnings));
+    }
+
     // A text is no answer for a number. The report engine stopped there, and the print ended after the first record.
     [Theory]
     [InlineData("Number")]
