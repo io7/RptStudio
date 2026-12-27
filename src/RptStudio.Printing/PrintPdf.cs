@@ -66,6 +66,14 @@ internal static class PrintPdf
         var pairs = new PrintLetterPairs((PdfCanvas)CurrentPage.GetValue(writer)!);
         foreach (PageItem item in items)
         {
+            // The writer uses RGB alone for a text fill. crNoColor has white RGB
+            // and zero alpha, whereas an explicit crWhite must cover ink beneath it.
+            if (item is PageText text && text.SI is { BackgroundColor: { IsEmpty: false, A: 0 } } style)
+            {
+                text.SI = (StyleInfo)style.Clone();
+                text.SI.BackgroundColor = System.Drawing.Color.Empty;
+                if (text is PageTextHtml html) html.Reset();
+            }
             int start = pairs.Position;
             yield return item;
             pairs.Correct(start, item);

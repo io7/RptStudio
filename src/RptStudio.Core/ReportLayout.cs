@@ -103,6 +103,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     /// <summary>"Crystal" or "Basic" when the stored Suppress formula can be edited.</summary>
     public string? SuppressSyntax { get; init; }
     internal ReportFormula? StoredSuppression { get; init; }
+    internal string? ConditionalBorderColor { get; init; }
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
     // SP40 renders a text object's saved run font even when an older file contains font formulas.
     // A turned object does not grow: SAP's user guide says that rotation clears Can Grow.
@@ -359,6 +360,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 CaptionLines = control == null ? null : NativeTextContent.CaptionLines(part, control),
                 CanFormatText = control != null && NativeTextContent.CanEdit(part, control) };
             if (control != null && obj is FieldObject) display = NumberFormat(display, control, obj.Format);
+            // The parser drops a border record with only a color. A side formula can still use it.
+            if (control != null && obj is FieldObject or TextObject && obj.Format.BorderColor == null &&
+                display.StoredFormatRules?.Any(r => r.Property is "LeftLine" or "RightLine" or "TopLine" or "BottomLine") == true &&
+                new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "BorderColor")?.Property.Value is { Length: > 0 } border)
+                display = display with { ConditionalBorderColor = border };
             if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
             if (obj is FieldObject { SummaryFunction: null } && control?.Reference is { Length: > 1 } sourceParameter &&
