@@ -216,6 +216,7 @@ struct Row<'a> {
 struct Reads {
     order: HashMap<String, usize>,
     next: usize,
+    declaring: bool,
 }
 
 impl Reads {
@@ -366,7 +367,9 @@ impl EvalContext for Row<'_> {
             .borrow()
             .get(&name.to_lowercase())
             .cloned();
-        if let Some(reads) = &self.reads {
+        if let Some(reads) = &self.reads
+            && !reads.borrow().declaring
+        {
             let mut reads = reads.borrow_mut();
             let key = format!("{scope:?}:{}", name.to_lowercase());
             if !reads.order.contains_key(&format!("set:{key}")) {
@@ -382,7 +385,9 @@ impl EvalContext for Row<'_> {
             return true;
         }
         if let Some(store) = self.variables(scope, name) {
-            if let Some(reads) = &self.reads {
+            if let Some(reads) = &self.reads
+                && !reads.borrow().declaring
+            {
                 let mut reads = reads.borrow_mut();
                 let next = reads.next;
                 reads
@@ -426,6 +431,12 @@ impl EvalContext for Row<'_> {
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if let Some(reads) = &self.reads
+            && matches!(name, DECLARE_START | DECLARE_END)
+        {
+            reads.borrow_mut().declaring = name == DECLARE_START;
+            return Some(Value::Bool(false));
+        }
         // An empty subreport needs the inputs actually read on this path. A reference
         // in an untaken branch cannot explain why the selection kept no records.
         if let Some(reads) = &self.reads
@@ -716,6 +727,40 @@ fn start_result(ast: &mut Node, kind: Option<ResultKind>, scopes: &HashMap<usize
     parts.insert(0, Node::new(start, span));
 }
 
+const DECLARE_START: &str = "\u{1}declare:start";
+const DECLARE_END: &str = "\u{1}declare:end";
+
+// The VM loads the old value to initialize a persistent variable, even if the
+// next statement replaces it. Ignore those loads only for a declaration whose
+// result is discarded. An initializer or a returned declaration is a real use.
+fn mark_declarations(ast: &mut Node) {
+    let NodeKind::Seq(statements) = &mut ast.kind else {
+        return;
+    };
+    for statement in statements.iter_mut().rev().skip(1) {
+        if let NodeKind::Declare {
+            scope, init: None, ..
+        } = &statement.kind
+            && *scope != VarScope::Local
+        {
+            let marker = |name: &str| {
+                Node::new(
+                    NodeKind::Reference {
+                        kind: RefKind::Field,
+                        name: name.into(),
+                    },
+                    statement.span,
+                )
+            };
+            statement.kind = NodeKind::Seq(vec![
+                marker(DECLARE_START),
+                statement.clone(),
+                marker(DECLARE_END),
+            ]);
+        }
+    }
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
         saved
@@ -753,6 +798,9 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                     .filter(|kind| *kind != ResultKind::Unknown)
                     .or_else(|| result_type(&ast, &lookup).or(named));
                 start_result(&mut ast, kind, &scopes);
+            }
+            if row.reads.is_some() && row.globals.is_some() {
+                mark_declarations(&mut ast);
             }
             Ok(ast)
         });

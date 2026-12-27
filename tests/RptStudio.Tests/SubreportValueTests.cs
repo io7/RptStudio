@@ -890,6 +890,7 @@ public sealed class SubreportValueTests
     [Theory]
     [InlineData("If {line.amount} < 20 Then b := 5; If {line.amount} < 20 Then {?Cut} Else b")]
     [InlineData("If {line.amount} < 20 Then b := {?Cut} Else b := 0; b")]
+    [InlineData("If {line.amount} < 20 Then b := {?Cut} Else If {line.amount} > 20 Then b := 5; b")]
     public async Task ASelectionCanUseAnAnswerStoredIndependentlyOfTheParameter(string expression)
     {
         var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
