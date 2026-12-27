@@ -281,13 +281,13 @@ internal static class PrintConditionalFormats
         // The columns that are empty where a rule has no answer.
         internal HashSet<string> EmptyColumns { get; } = new(StringComparer.Ordinal);
         internal Dictionary<string, string> EmptyBandValues { get; } = new(StringComparer.Ordinal);
-        internal string? SelectedRow { get; set; }
-
         internal string BandValue(string column)
         {
             string field = $"Fields!{column}.Value";
+            // Colors and line styles always have a nonempty value on a real row.
+            // With null conversion a missing value reads as an empty string.
             return EmptyBandValues.TryGetValue(column, out var value)
-                ? $"=IIf(Fields!{SelectedRow}.Value = True, {field}, {value})" : "=" + field;
+                ? $"=IIf(IsNothing({field}) Or {field} = \"\", {value}, {field})" : "=" + field;
         }
         // The columns that hold the value of the record before or after. Previous and Next stay around them in the formula, because a null from these does not end it.
         internal HashSet<string> NeighborColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -598,8 +598,13 @@ internal static class PrintConditionalFormats
                                 if (style.Element(ns + "Format")?.Value is { Length: > 0 } format && format != "html" && value.Value.StartsWith('='))
                                     fallback = $"IIF(IsNothing({fallback}), \"\", Format({fallback}, {(format[0] == '=' ? format[1..] : "\"" + format.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"")}))";
                                 // An unanswered rule on a real row still prints the field value.
-                                if (scope == "Report" && SelectedRow != null && EmptyBandValues.TryGetValue(column, out var empty))
-                                    fallback = $"IIf(Fields!{SelectedRow}.Value = True, {fallback}, {empty})";
+                                if (scope == "Report" && EmptyBandValues.TryGetValue(column, out var empty) &&
+                                    value.Ancestors(ns + "Table").FirstOrDefault() is { } table)
+                                {
+                                    string? rows = table.Element(ns + "Filters") == null
+                                        ? table.Element(ns + "DataSetName")?.Value : (string?)table.Attribute("Name");
+                                    fallback = $"IIf(CountRows(\"{rows}\") = 0, {empty}, {fallback})";
+                                }
                                 value.Value = $"=IIF(Not IsNothing(Fields!{column}.Value), Fields!{column}.Value, {fallback})";
                             }
                         }
@@ -1878,9 +1883,6 @@ internal static class PrintConditionalFormats
                 foreach (var (_, _, _, primary, _) in bands)
                 {
                     if (empty[primary] is not string value) continue;
-                    // A missing column can read as an empty string instead of Nothing
-                    // when the report converts database nulls to defaults.
-                    plan.SelectedRow ??= AddColumn("Boolean", true);
                     plan.EmptyBandValues[primary] = PrintSpecialFields.QuoteLiteral(value);
                 }
             }

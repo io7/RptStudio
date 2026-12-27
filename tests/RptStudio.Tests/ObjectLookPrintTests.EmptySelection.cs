@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
@@ -145,6 +146,27 @@ public sealed partial class ObjectLookPrintTests
             payload[options.StreamOffset + 8 + 4] ^= 1;
             return ContentsCodec.Encode(payload, stored);
         });
+
+    [Fact]
+    public void SelectionWithRecordsKeepsRoomForTheFinalFormatColumn()
+    {
+        var doc = CrewReport.Place(FramedParent.Value, "Report header", "Heading", "sales.city", null, 0);
+        doc = CrewReport.Select(Format(doc, "Heading", Formula("BackColor", "crYellow")), "{sales.amount} > 0");
+        using var stream = new MemoryStream(doc.SaveDesign(new()));
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(stream).Report!;
+        report.RecordSelectionFormula = doc.Layout.Selections.Record;
+        Assert.NotEmpty(report.RecordSelectionFormula);
+        using var rows = new DataTable();
+        rows.Columns.Add("sales.city", typeof(string));
+        rows.Columns.Add("sales.amount", typeof(double));
+        const int count = 10000;
+        while (rows.Columns.Count < PrintData.MaxCells / count - 1) rows.Columns.Add();
+        for (int i = 0; i < count; i++) rows.Rows.Add("One", 1d);
+        var data = new Majorsilence.Crystal.Runtime.RuntimeOverrides { Data = rows };
+        PrintConditionalFormats.Apply(report, doc.Layout, data, null, PrintClock.Read());
+        Assert.Equal(0, PrintData.AvailableCells(data));
+        Assert.Equal("#FFFF00", rows.Rows[count - 1][rows.Columns.Count - 1]);
+    }
 
     [Fact]
     public async Task EmptySelectionWithOnlyAColorAndNullConversion()
