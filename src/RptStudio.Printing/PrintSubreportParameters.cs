@@ -467,7 +467,9 @@ internal static class PrintSubreportParameters
             var row = rows.Rows[index];
             var values = columns.Where(c => !row.IsNull(c.Column!) || c.Name[0] is not ('?' or '@') ||
                     pass?.Plan.Columns.ContainsKey(c.Name) == true)
-                .ToDictionary(c => c.Name, c => row.IsNull(c.Column!) ? null : row[c.Column!]);
+                .ToDictionary(c => c.Name, c => row.IsNull(c.Column!) ? null :
+                    c.Name.StartsWith('@') && row[c.Column!] is DateTime moment && formulas.TryGetValue(c.Name[1..], out var source)
+                        ? PrintOrderedFormats.Moment(moment, source.ResultKind) : row[c.Column!]);
             var raw = JsonSerializer.SerializeToElement(values);
             return layout.Inputs?.Bind(raw, parameters) ?? raw;
         }
@@ -483,7 +485,8 @@ internal static class PrintSubreportParameters
                 foreach (var name in results[i]["keep"].Reads!)
                 {
                     if (name.StartsWith('?') && missing.TryGetValue(name[1..], out var message)) return message;
-                    if (pass?.Plan.Columns.ContainsKey(name) != true) continue;
+                    if (pass == null || !pass.Plan.Columns.TryGetValue(name, out var column) ||
+                        pass.Supplied?.Contains((batch[i].Row, column)) == true) continue;
                     if (!called.TryGetValue(name, out var records)) called.Add(name, records = []);
                     records.Add(batch[i].Row);
                 }

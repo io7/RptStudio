@@ -887,6 +887,42 @@ public sealed class SubreportValueTests
         else Assert.Empty(print.Warnings);
     }
 
+    [Theory]
+    [InlineData("If {line.amount} < 20 Then b := 5; If {line.amount} < 20 Then {?Cut} Else b")]
+    [InlineData("If {line.amount} < 20 Then b := {?Cut} Else b := 0; b")]
+    public async Task ASelectionCanUseAnAnswerStoredIndependentlyOfTheParameter(string expression)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number",
+            "WhileReadingRecords; NumberVar b; " + expression)));
+        var print = await PrintRows(Select(child, "{line.amount} > 20 And {line.amount} < {@Bound}"),
+            [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
+    [Fact]
+    public async Task ASelectionCanUseAnAnswerAfterComparingACalculatedDate()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "StartDay", "Crystal", "Date", "WhileReadingRecords; Date(2026, 1, 1)")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "WhileReadingRecords; {?Cut} * 2")));
+        var print = await PrintRows(Select(child, "Date(2026, 1, 2) >= {@StartDay} And {line.amount} < {@Bound}"), [Row("Oslo", 10)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+    }
+
+    [Fact]
+    public async Task ASelectionCanUseAnAnswerSuppliedForTheFormula()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "WhileReadingRecords; {?Cut} * 2")));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"),
+            [new Dictionary<string, object> { ["line.city"] = "Oslo", ["line.amount"] = 40, ["@Bound"] = 5 }]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
     [Fact]
     public async Task ASelectionCanUseAnAnswerStoredByAnEarlierCalculation()
     {

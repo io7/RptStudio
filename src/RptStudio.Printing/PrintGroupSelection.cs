@@ -62,7 +62,7 @@ internal static class PrintGroupSelection
                 if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var (rows, pass) = Reading == null ? (Source, null) :
-                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
+                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl, MissingInFormula != null).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 if (MissingInFormula != null && rows.Rows.Count > 0 &&
                     (Warnings == null || !MissingInFormula.Values.All(message => Warnings.Contains(SubreportMessages.Add(Subreport, message)))) &&

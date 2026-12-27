@@ -192,6 +192,8 @@ internal sealed class ReadTimeFormulas
     // The read pass can sort or filter the rows. The event order is the same as in BindResults.
     internal sealed record ReadPass(ReadTimeFormulas Plan, List<FormulaEngine.PrintEvent> Events, DataRow[] Rows, int Initial)
     {
+        internal HashSet<(int Row, string Column)>? Supplied { get; set; }
+
         // Only for an empty selection that actually used a calculated column. Replay in
         // isolated state and follow the references the evaluator read, including through
         // other calculated columns. A formula scheduled for every row can be unused.
@@ -215,8 +217,8 @@ internal sealed class ReadTimeFormulas
                     if (input.StartsWith('@')) message ??= dependencies.GetValueOrDefault(input);
                     if (input.StartsWith("get:", StringComparison.Ordinal)) message ??= dependencies.GetValueOrDefault(input[4..]);
                 }
-                // A variable can carry an unanswered input from a previous record into
-                // the selection. An assignment independent of that input clears it.
+                // A null variable can carry an unanswered input from a previous record.
+                // The evaluator reports reads only while the variable is still null.
                 foreach (var output in reads[i].Where(n => n.StartsWith("set:", StringComparison.Ordinal)))
                     dependencies[output[4..]] = message;
                 string name = "@" + scripts[entry.Script].Name;
@@ -234,7 +236,8 @@ internal sealed class ReadTimeFormulas
     internal ReportLayout Source => source;
 
     internal async Task<(DataTable Rows, ReadPass Pass)> ChildRowsAsync(DataTable input,
-        IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
+        IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl,
+        bool checkAnswers)
     {
         if (fixedTables.TryGetValue(input, out var fixedPass))
         {
@@ -250,7 +253,11 @@ internal sealed class ReadTimeFormulas
                 for (int i = 0; i < table.Rows.Count; i++)
                     if (!table.Rows[i].IsNull(given) || origin != null && (!sparse.TryGetValue(origin.Rows[i], out var row) ||
                         row.EnumerateObject().Any(p => p.Name.Equals(given.ColumnName, StringComparison.OrdinalIgnoreCase))))
-                        table.Rows[i][Columns[given.ColumnName]] = table.Rows[i][given];
+                    {
+                        var column = Columns[given.ColumnName];
+                        table.Rows[i][column] = table.Rows[i][given];
+                        if (checkAnswers) (pass.Supplied ??= []).Add((i, column));
+                    }
         if (ReplayAtPrint && instance > 0) Invocations[instance] = pass.Events;
         return (table, pass);
     }

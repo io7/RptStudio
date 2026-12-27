@@ -340,20 +340,23 @@ impl EvalContext for Row<'_> {
     }
 
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
-        // A read after the same script set the variable does not use the previous
-        // record's value. Keep the scope in the key so a shared name stays separate.
-        if let Some(reads) = &self.reads
-            && !matches!(scope, VarScope::Local)
-        {
-            let mut reads = reads.borrow_mut();
-            if !reads.contains(&format!("set:{scope:?}:{name}")) {
-                reads.insert(format!("get:{scope:?}:{name}"));
-            }
-        }
-        self.variables(scope, name)?
+        let value = self
+            .variables(scope, name)?
             .borrow()
             .get(&name.to_lowercase())
-            .cloned()
+            .cloned();
+        // Only a null can carry the missing answer to another record. A script's own
+        // write supersedes the value left by an earlier record.
+        if let Some(reads) = &self.reads
+            && matches!(value, Some(Value::Null))
+        {
+            let mut reads = reads.borrow_mut();
+            let key = format!("{scope:?}:{}", name.to_lowercase());
+            if !reads.contains(&format!("set:{key}")) {
+                reads.insert(format!("get:{key}"));
+            }
+        }
+        value
     }
 
     fn var_set(&self, scope: VarScope, name: &str, value: Value) -> bool {
@@ -363,7 +366,15 @@ impl EvalContext for Row<'_> {
         }
         if let Some(store) = self.variables(scope, name) {
             if let Some(reads) = &self.reads {
-                reads.borrow_mut().insert(format!("set:{scope:?}:{name}"));
+                let mut reads = reads.borrow_mut();
+                let key = format!("{scope:?}:{}", name.to_lowercase());
+                if matches!(value, Value::Null) {
+                    reads.insert(format!("set:{key}"));
+                } else {
+                    // The implicit read made by a declaration does not survive a replacement.
+                    reads.remove(&format!("get:{key}"));
+                    reads.remove(&format!("set:{key}"));
+                }
             }
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
