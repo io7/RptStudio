@@ -280,6 +280,15 @@ internal static class PrintConditionalFormats
         internal Dictionary<ReportDefinition, PrintOrderedFormats> Ordered { get; } = new(ReferenceEqualityComparer.Instance);
         // The columns that are empty where a rule has no answer.
         internal HashSet<string> EmptyColumns { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, string> EmptyBandValues { get; } = new(StringComparer.Ordinal);
+        internal string? SelectedRow { get; set; }
+
+        internal string BandValue(string column)
+        {
+            string field = $"Fields!{column}.Value";
+            return EmptyBandValues.TryGetValue(column, out var value)
+                ? $"=IIf(IsNothing({field}), {value}, {field})" : "=" + field;
+        }
         // The columns that hold the value of the record before or after. Previous and Next stay around them in the formula, because a null from these does not end it.
         internal HashSet<string> NeighborColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -563,7 +572,7 @@ internal static class PrintConditionalFormats
                     foreach (var (key, column) in target.Columns)
                     {
                         if (framed && PrintObjectLooks.FramesSubreport(key)) continue;
-                        string expr = $"=Fields!{column}.Value";
+                        string expr = scope == "Report" ? BandValue(column) : $"=Fields!{column}.Value";
                         if (key == "Suppress")
                         {
                             if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
@@ -588,6 +597,9 @@ internal static class PrintConditionalFormats
                                 string fallback = ValueExpression(value);
                                 if (style.Element(ns + "Format")?.Value is { Length: > 0 } format && format != "html" && value.Value.StartsWith('='))
                                     fallback = $"IIF(IsNothing({fallback}), \"\", Format({fallback}, {(format[0] == '=' ? format[1..] : "\"" + format.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"")}))";
+                                // An unanswered rule on a real row still prints the field value.
+                                if (scope == "Report" && SelectedRow != null && EmptyBandValues.TryGetValue(column, out var empty))
+                                    fallback = $"IIf(IsNothing(Fields!{SelectedRow}.Value), {empty}, {fallback})";
                                 value.Value = $"=IIF(Not IsNothing(Fields!{column}.Value), Fields!{column}.Value, {fallback})";
                             }
                         }
@@ -1851,13 +1863,33 @@ internal static class PrintConditionalFormats
             var answers = WithoutRecord(frameColumns.Select(c => byKey[c.Key]).Distinct().ToList());
             foreach (var (obj, rule, key, _, _) in frameColumns) plan.Looks.SetWithoutRecord(obj, rule.Property, answers.GetValueOrDefault(key));
         }
+        // A selection may leave a header or footer without the row that supplies its
+        // format columns. Evaluate the rules without a record, using the same stored
+        // defaults and color decoding as a real row. Never add this row to the data.
+        if (mainReport && (layout.Selections.Record.Length != 0 || layout.Selections.Group.Length != 0))
+        {
+            var bands = objectColumns.Where(c => c.Obj is FieldObject or TextObject &&
+                ruleSites[c.Key].Section.Type is SectionType.ReportHeader or SectionType.PageHeader or SectionType.PageFooter or SectionType.ReportFooter &&
+                c.Rule.Property is "BackColor" or "FontColor" or "BorderColor" or "LeftLine" or "RightLine" or "TopLine" or "BottomLine" or "DisplayString").ToArray();
+            if (bands.Length > 0)
+            {
+                var empty = tables.First().NewRow();
+                Write(empty, WithoutRecord(bands.Select(c => byKey[c.Key]).Distinct().ToList()));
+                foreach (var (_, rule, _, primary, _) in bands)
+                {
+                    if (empty[primary] is not string value) continue;
+                    plan.EmptyBandValues[primary] = "\"" + value.Replace("\"", "\"\"") + "\"";
+                    if (rule.Property == "DisplayString") plan.SelectedRow ??= AddColumn("Boolean", true);
+                }
+            }
+        }
         // Bind synthetic columns onto model objects (apply colors first, then style tokens).
         foreach (var (obj, rule, _, primary, _) in objectColumns)
         {
             if (rule.Property == "FontColor")
-                obj.Format = obj.Format with { ForeColor = $"=Fields!{primary}.Value" };
+                obj.Format = obj.Format with { ForeColor = mainReport ? plan.BandValue(primary) : $"=Fields!{primary}.Value" };
             else if (rule.Property == "BackColor" && !PrintObjectLooks.PrintsInPlace(obj))
-                obj.Format = obj.Format with { BackColor = $"=Fields!{primary}.Value" };
+                obj.Format = obj.Format with { BackColor = mainReport ? plan.BandValue(primary) : $"=Fields!{primary}.Value" };
         }
         foreach (var group in objectColumns.GroupBy(c => c.Obj))
         {
