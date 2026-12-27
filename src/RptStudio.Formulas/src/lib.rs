@@ -19,7 +19,7 @@ use rpt_formula::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Deserialize)]
 struct Formula {
@@ -202,12 +202,33 @@ struct Row<'a> {
     print_clock: &'a PrintClock,
     modification: Option<&'a SavedReportClock>,
     prefer_inputs: bool,
-    reads: Option<RefCell<BTreeSet<String>>>,
+    reads: Option<RefCell<Reads>>,
     range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
     error: RefCell<Option<RowError>>,
     current: Option<&'a str>,
     culture: Option<&'a culture::Culture>,
+}
+
+// A loop can use the same input many times. Keep the first read and the last write,
+// in evaluation order, so a later input does not affect an earlier assignment.
+#[derive(Default)]
+struct Reads {
+    order: HashMap<String, usize>,
+    next: usize,
+}
+
+impl Reads {
+    fn input(&mut self, name: String) {
+        self.order.entry(name).or_insert(self.next);
+        self.next += 1;
+    }
+
+    fn finish(self) -> Vec<String> {
+        let mut items: Vec<_> = self.order.into_iter().collect();
+        items.sort_unstable_by_key(|(_, index)| *index);
+        items.into_iter().map(|(name, _)| name).collect()
+    }
 }
 
 // Retain a native formula failure across named references. An unsupported operation
@@ -345,15 +366,11 @@ impl EvalContext for Row<'_> {
             .borrow()
             .get(&name.to_lowercase())
             .cloned();
-        // Only a null can carry the missing answer to another record. A script's own
-        // write supersedes the value left by an earlier record.
-        if let Some(reads) = &self.reads
-            && matches!(value, Some(Value::Null))
-        {
+        if let Some(reads) = &self.reads {
             let mut reads = reads.borrow_mut();
             let key = format!("{scope:?}:{}", name.to_lowercase());
-            if !reads.contains(&format!("set:{key}")) {
-                reads.insert(format!("get:{key}"));
+            if !reads.order.contains_key(&format!("set:{key}")) {
+                reads.input(format!("get:{key}"));
             }
         }
         value
@@ -367,14 +384,11 @@ impl EvalContext for Row<'_> {
         if let Some(store) = self.variables(scope, name) {
             if let Some(reads) = &self.reads {
                 let mut reads = reads.borrow_mut();
-                let key = format!("{scope:?}:{}", name.to_lowercase());
-                if matches!(value, Value::Null) {
-                    reads.insert(format!("set:{key}"));
-                } else {
-                    // The implicit read made by a declaration does not survive a replacement.
-                    reads.remove(&format!("get:{key}"));
-                    reads.remove(&format!("set:{key}"));
-                }
+                let next = reads.next;
+                reads
+                    .order
+                    .insert(format!("set:{scope:?}:{}", name.to_lowercase()), next);
+                reads.next += 1;
             }
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
@@ -417,7 +431,7 @@ impl EvalContext for Row<'_> {
         if let Some(reads) = &self.reads
             && matches!(kind, RefKind::Formula | RefKind::Parameter)
         {
-            reads.borrow_mut().insert(format!("{}{name}", sigil(kind)));
+            reads.borrow_mut().input(format!("{}{name}", sigil(kind)));
         }
         if let Some(query) = name.strip_prefix(ranges::QUERY) {
             let argument = self.range_argument.take()?;
@@ -1384,7 +1398,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             };
             let answer = evaluate(&script.formula, &row);
             if let Some(event_reads) = row.reads {
-                reads.push(event_reads.into_inner());
+                reads.push(event_reads.into_inner().finish());
             }
             let result = match row.error.take().map_or(answer, Err) {
                 Ok(value) => {
@@ -1498,7 +1512,7 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
             },
         };
         if let Some(reads) = &row.reads {
-            answer["reads"] = json!(reads.take());
+            answer["reads"] = json!(reads.take().finish());
         }
         results.insert(&rule.id, answer);
     }

@@ -215,12 +215,16 @@ internal sealed class ReadTimeFormulas
                         entry.Values.TryGetValue(input, out var value) && value is null or JsonElement { ValueKind: JsonValueKind.Null })
                         message = reason;
                     if (input.StartsWith('@')) message ??= dependencies.GetValueOrDefault(input);
-                    if (input.StartsWith("get:", StringComparison.Ordinal)) message ??= dependencies.GetValueOrDefault(input[4..]);
+                    if (input.StartsWith("get:", StringComparison.Ordinal))
+                    {
+                        // A declaration also loads the old value. The formula analysis knows
+                        // which variables the script always sets before it uses them.
+                        var variable = input[(input.LastIndexOf(':') + 1)..];
+                        if (Plan.fields[entry.Script].Check.Variables.Any(v => !v.Own && variable.Equals(v.Name, StringComparison.OrdinalIgnoreCase)))
+                            message ??= dependencies.GetValueOrDefault(input[4..]);
+                    }
+                    if (input.StartsWith("set:", StringComparison.Ordinal)) dependencies[input[4..]] = message;
                 }
-                // A null variable can carry an unanswered input from a previous record.
-                // The evaluator reports reads only while the variable is still null.
-                foreach (var output in reads[i].Where(n => n.StartsWith("set:", StringComparison.Ordinal)))
-                    dependencies[output[4..]] = message;
                 string name = "@" + scripts[entry.Script].Name;
                 dependencies[name] = message;
                 if (message == null || !called.TryGetValue(name, out var records)) continue;

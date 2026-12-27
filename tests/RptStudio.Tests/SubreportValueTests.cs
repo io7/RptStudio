@@ -923,20 +923,23 @@ public sealed class SubreportValueTests
         Assert.Empty(print.Warnings);
     }
 
-    [Fact]
-    public async Task ASelectionCanUseAnAnswerStoredByAnEarlierCalculation()
+    [Theory]
+    [InlineData("Number", "NumberVar b; If {line.amount} < 20 Then b := {?Cut}; b", "{line.amount} > 20 And {line.amount} < {@Bound}")]
+    [InlineData("Number", "NumberVar b; Local NumberVar saved; saved := b; If {line.amount} < 20 Then b := {?Cut} Else b := 0; saved", "{line.amount} > 20 And {line.amount} < {@Bound}")]
+    [InlineData("Number", "NumberVar prior; NumberVar current; prior := current; If {line.amount} < 20 Then current := {?Cut} Else current := {line.amount}; prior", "{line.amount} > 20 And {line.amount} < {@Bound}")]
+    [InlineData("Boolean", "BooleanVar ok; If {line.amount} < 20 Then ok := {line.amount} < {?Cut}; ok", "{line.amount} > 20 And {@Bound}")]
+    public async Task ASelectionCanUseAnAnswerStoredByAnEarlierCalculation(string type, string expr, string selection)
     {
         var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
-        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number",
-            "WhileReadingRecords; NumberVar b; If {line.amount} < 20 Then b := {?Cut}; b")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", type, "WhileReadingRecords; " + expr)));
         object[] rows = [Row("Oslo", 10), Row("Rome", 40)];
-        child = Select(child, "{line.amount} > 20 And {line.amount} < {@Bound}");
+        child = Select(child, selection);
         var print = await PrintRows(child, rows);
-        Assert.Equal("Alpha Beta", Text(print));
-        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
         var supplied = await PrintRows(child, rows, own: new { Cut = 100 });
+        Assert.Equal("Alpha Beta", Text(print));
         Assert.Contains("Rome", Text(supplied));
         Assert.Empty(supplied.Warnings);
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
     }
 
     [Theory]
