@@ -190,14 +190,43 @@ internal sealed class ReadTimeFormulas
     private readonly Dictionary<DataTable, ReadPass> fixedTables = [];
 
     // The read pass can sort or filter the rows. The event order is the same as in BindResults.
-    internal sealed record ReadPass(IReadOnlyList<FormulaEngine.PrintScript> Scripts, List<FormulaEngine.PrintEvent> Events,
-        DataRow[] Rows, int Initial)
+    internal sealed record ReadPass(ReadTimeFormulas Plan, List<FormulaEngine.PrintEvent> Events, DataRow[] Rows, int Initial)
     {
-        internal int? RowOf(int index)
+        // Only for an empty selection that actually used a calculated column. Replay in
+        // isolated state and follow the references the evaluator read, including through
+        // other calculated columns. A formula scheduled for every row can be unused.
+        internal string? MissingAnswer(Dictionary<string, HashSet<int>> called, IReadOnlyDictionary<string, string> missing,
+            Func<ReportFormula, ReportFormula> guarded, PrintClock clock)
         {
-            if (index < Initial) return null;
-            var row = Rows[(index - Initial) / (Scripts.Count - Initial)];
-            return row.Table.Rows.IndexOf(row);
+            if (called.Count == 0 || Events.Count == 0) return null;
+            var scripts = Plan.Scripts.Select(s => s with { Formula = guarded(s.Formula) }).ToArray();
+            var reads = new string[Events.Count][];
+            FormulaEngine.EvaluatePrintEvents(scripts, [Plan.Source], Events, clock, reads: reads);
+            var dependencies = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Events.Count; i++)
+            {
+                var entry = Events[i];
+                string? message = null;
+                foreach (var input in reads[i])
+                {
+                    if (input.StartsWith('?') && missing.TryGetValue(input[1..], out var reason) &&
+                        entry.Values.TryGetValue(input, out var value) && value is null or JsonElement { ValueKind: JsonValueKind.Null })
+                        message = reason;
+                    if (input.StartsWith('@')) message ??= dependencies.GetValueOrDefault(input);
+                    if (input.StartsWith("get:", StringComparison.Ordinal)) message ??= dependencies.GetValueOrDefault(input[4..]);
+                }
+                // A variable can carry an unanswered input from a previous record into
+                // the selection. An assignment independent of that input clears it.
+                foreach (var output in reads[i].Where(n => n.StartsWith("set:", StringComparison.Ordinal)))
+                    dependencies[output[4..]] = message;
+                string name = "@" + scripts[entry.Script].Name;
+                dependencies[name] = message;
+                if (message == null || !called.TryGetValue(name, out var records)) continue;
+                if (i < Initial) return message;
+                var row = Rows[(i - Initial) / (scripts.Length - Initial)];
+                if (records.Contains(row.Table.Rows.IndexOf(row))) return message;
+            }
+            return null;
         }
     }
 
@@ -253,7 +282,7 @@ internal sealed class ReadTimeFormulas
         ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
         var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
-        return new(Scripts, events, rows, initialResults.Count);
+        return new(this, events, rows, initialResults.Count);
     }
 
     private DataRow[] Selected(DataRow[] rows, string[] names, IReadOnlyDictionary<string, object?> supplied, IReadOnlySet<string> ranges, PrintClock clock)

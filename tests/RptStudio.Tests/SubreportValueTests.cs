@@ -872,6 +872,52 @@ public sealed class SubreportValueTests
     }
 
     [Theory]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; {@Inner} + n", true)]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; If n > 5 Then {@Inner} Else 0", false)]
+    [InlineData("{@Bound} > 0 And {line.amount} < {@Inner}", "WhileReadingRecords; NumberVar n; n := n + 1; n", true)]
+    [InlineData("{@Bound} > 5 And {line.amount} < {@Inner}", "WhileReadingRecords; NumberVar n; n := n + 1; n", false)]
+    public async Task ASelectionThroughReadFormulasFollowsTheTakenBranch(string selection, string expression, bool needsCut)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Inner", "Crystal", "Number", "WhileReadingRecords; {?Cut} * 2")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        var print = await PrintRows(Select(child, selection), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        if (needsCut) Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+        else Assert.Empty(print.Warnings);
+    }
+
+    [Fact]
+    public async Task ASelectionCanUseAnAnswerStoredByAnEarlierCalculation()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number",
+            "WhileReadingRecords; NumberVar b; If {line.amount} < 20 Then b := {?Cut}; b")));
+        object[] rows = [Row("Oslo", 10), Row("Rome", 40)];
+        child = Select(child, "{line.amount} > 20 And {line.amount} < {@Bound}");
+        var print = await PrintRows(child, rows);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+        var supplied = await PrintRows(child, rows, own: new { Cut = 100 });
+        Assert.Contains("Rome", Text(supplied));
+        Assert.Empty(supplied.Warnings);
+    }
+
+    [Theory]
+    [InlineData("{@Counter} + {?Cut}", true)]
+    [InlineData("If {@Counter} > 5 Then {?Cut} Else 0", false)]
+    public async Task ASelectionFormulaCanUseAPreviouslyCalculatedCounter(string expression, bool needsCut)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Counter", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        if (needsCut) Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+        else Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
     [InlineData("Pm-parent.amount")]
     [InlineData("Cut.amount")]
     public async Task AnUnqualifiedColumnIsNoAnswerForADottedParameter(string name)

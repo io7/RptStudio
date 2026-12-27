@@ -10,11 +10,11 @@ internal static partial class FormulaEngine
     // and event indices are meaningful here. A displayed value loses its original type.
     private sealed record Globals(int Scope, int Instance, JsonElement Variables);
     private sealed record PrintState(JsonElement Shared, Globals[] Globals, Dictionary<int, JsonElement> Values);
-    private sealed record PrintResponse(JsonElement[] Results, PrintState? State);
+    private sealed record PrintResponse(JsonElement[] Results, PrintState? State, string[][]? Reads);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, PrintClock printClock,
-        Action<Exception>? failed = null, Func<int, bool>? useDefaultOnError = null)
+        Action<Exception>? failed = null, Func<int, bool>? useDefaultOnError = null, string[][]? reads = null)
     {
         var results = new JsonElement[events.Count];
         var defaultScopes = printScripts.Where(s => NeedsTypes(s.Formula)).Select(s => s.Scope).ToHashSet();
@@ -111,7 +111,11 @@ internal static partial class FormulaEngine
                 var state = new PrintState(shared, instances.Where(globals.ContainsKey).Select(k => globals[k]).ToArray(), imports);
                 var keep = end == events.Count ? null : batch.Select(e => e.Index).Where(i => lastUse[i] >= end).ToArray();
                 var response = Run(batch, state, keep);
-                for (int i = 0; i < batch.Count; i++) results[batch[i].Index] = response.Results[i];
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    results[batch[i].Index] = response.Results[i];
+                    if (reads != null) reads[batch[i].Index] = response.Reads![i];
+                }
                 if (response.State is not { } next) return;
 
                 shared = next.Shared;
@@ -160,12 +164,13 @@ internal static partial class FormulaEngine
                 printIgnoreCase = scopes.Select(s => s.Inputs?.IgnoreTextCase),
                 printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions),
                 printSelections = scopes.Select(s => s.Selections), events = batch, culture = FormulaCulture.Current,
-                printState, saveValues
+                printState, saveValues, traceReads = reads != null
             }, JsonSerializerOptions.Web);
             if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The print formulas and their inputs exceed 4 MiB."));
             PrintRequestSent.Value?.Invoke(scripts, batch);
             var response = Call(request, root => root.Deserialize<PrintResponse>(JsonSerializerOptions.Web)!);
-            if (response.Results.Length != batch.Count || saveValues != null && response.State == null)
+            if (response.Results.Length != batch.Count || saveValues != null && response.State == null ||
+                reads != null && response.Reads?.Length != batch.Count)
                 throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
             return response;
         }

@@ -19,7 +19,7 @@ use rpt_formula::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Deserialize)]
 struct Formula {
@@ -174,6 +174,8 @@ struct Request {
     now_text: Option<String>,
     #[serde(rename = "preferInputs")]
     prefer_inputs: bool,
+    #[serde(default, rename = "traceReads")]
+    trace_reads: bool,
     #[serde(default)]
     checks: Vec<Formula>,
     #[serde(default)]
@@ -200,6 +202,7 @@ struct Row<'a> {
     print_clock: &'a PrintClock,
     modification: Option<&'a SavedReportClock>,
     prefer_inputs: bool,
+    reads: Option<RefCell<BTreeSet<String>>>,
     range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
     error: RefCell<Option<RowError>>,
@@ -337,6 +340,16 @@ impl EvalContext for Row<'_> {
     }
 
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
+        // A read after the same script set the variable does not use the previous
+        // record's value. Keep the scope in the key so a shared name stays separate.
+        if let Some(reads) = &self.reads
+            && !matches!(scope, VarScope::Local)
+        {
+            let mut reads = reads.borrow_mut();
+            if !reads.contains(&format!("set:{scope:?}:{name}")) {
+                reads.insert(format!("get:{scope:?}:{name}"));
+            }
+        }
         self.variables(scope, name)?
             .borrow()
             .get(&name.to_lowercase())
@@ -349,6 +362,9 @@ impl EvalContext for Row<'_> {
             return true;
         }
         if let Some(store) = self.variables(scope, name) {
+            if let Some(reads) = &self.reads {
+                reads.borrow_mut().insert(format!("set:{scope:?}:{name}"));
+            }
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
         }
@@ -385,6 +401,13 @@ impl EvalContext for Row<'_> {
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        // An empty subreport needs the inputs actually read on this path. A reference
+        // in an untaken branch cannot explain why the selection kept no records.
+        if let Some(reads) = &self.reads
+            && matches!(kind, RefKind::Formula | RefKind::Parameter)
+        {
+            reads.borrow_mut().insert(format!("{}{name}", sigil(kind)));
+        }
         if let Some(query) = name.strip_prefix(ranges::QUERY) {
             let argument = self.range_argument.take()?;
             let text = |a: &str, b: &str| self.compare_text(a, b).unwrap_or_else(|| a.cmp(b));
@@ -1274,6 +1297,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             })
             .collect();
         let mut results = Vec::with_capacity(request.events.len());
+        let mut reads = Vec::new();
         let needed: HashSet<usize> = request
             .events
             .iter()
@@ -1340,6 +1364,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 parameters: &parameters,
                 print_clock: &print_clock,
                 prefer_inputs: true,
+                reads: request.trace_reads.then(RefCell::default),
                 range_argument: RefCell::default(),
                 visiting: RefCell::default(),
                 error: RefCell::default(),
@@ -1347,6 +1372,9 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 culture: request.culture.as_ref(),
             };
             let answer = evaluate(&script.formula, &row);
+            if let Some(event_reads) = row.reads {
+                reads.push(event_reads.into_inner());
+            }
             let result = match row.error.take().map_or(answer, Err) {
                 Ok(value) => {
                     if script.property.is_none() && needed.contains(&index) {
@@ -1372,10 +1400,14 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 }
             }
         }
+        let mut response = json!({"results": results});
         if let Some(keep) = request.save_values {
-            return Ok(json!({"results": results, "state": state.save(&keep)}));
+            response["state"] = json!(state.save(&keep));
         }
-        return Ok(json!({"results": results}));
+        if request.trace_reads {
+            response["reads"] = json!(reads);
+        }
+        return Ok(response);
     }
     let mut results = Vec::with_capacity(request.rows.len());
     if let Some(positions) = &request.record_positions
@@ -1403,6 +1435,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             parameters: &parameters,
             print_clock: &print_clock,
             prefer_inputs: request.prefer_inputs,
+            reads: request.trace_reads.then(RefCell::default),
             range_argument: RefCell::default(),
             visiting: RefCell::default(),
             error: RefCell::default(),
@@ -1438,7 +1471,7 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
     for rule in rules {
         row.current = rule.current.as_deref();
         let evaluated = evaluate(&rule.formula, row);
-        let answer = match (evaluated, row.error.take()) {
+        let mut answer = match (evaluated, row.error.take()) {
             (_, Some(error)) => error.answer(),
             (Err(error), None)
                 if error
@@ -1453,6 +1486,9 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
                 None => json!({"value": result(v)}),
             },
         };
+        if let Some(reads) = &row.reads {
+            answer["reads"] = json!(reads.take());
+        }
         results.insert(&rule.id, answer);
     }
     json!(results)

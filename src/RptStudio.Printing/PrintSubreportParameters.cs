@@ -434,16 +434,12 @@ internal static class PrintSubreportParameters
         return messages.Count == 0 ? null : messages;
     }
 
-    // A branch that no eligible record takes can mention an unanswered parameter. The engine
-    // gives declared parameters without answers a null, but fails on reading an undeclared one.
-    // Removing one declaration at a time identifies the answer actually read, even with several
-    // missing. An unrelated error stays the same and does not implicate a parameter.
+    // Keep only reads on the path taken for an eligible record. A parameter mentioned by a
+    // skipped branch or tested for presence does not explain an empty selection.
     internal static string? MissingSelectionMessage(ReportDefinition report, ReportLayout layout, DataTable rows,
         IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing,
         ReadTimeFormulas.ReadPass? pass)
     {
-        // HasValue tests for the absence of an answer. It must still return False during
-        // the check without that declaration, including in scripts with local variables.
         ReportFormula Guarded(ReportFormula source)
         {
             if (!source.Text.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) return source;
@@ -458,13 +454,19 @@ internal static class PrintSubreportParameters
         string[] names = [.. report.Fields.OfType<ParameterField>().Select(f => f.Name)];
         var references = PrintGroupSelection.Dependencies(selection, formulas, layout.Functions)
             .SelectMany(c => c.References).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var columns = references
-            .Select(name => (Name: name, Column: name[0] is '@' or '?' ? rows.Columns[name] : PrintData.FindColumn(rows, name)))
+        DataColumn? Column(string name)
+        {
+            if (name.StartsWith('@') && pass?.Plan.Columns.TryGetValue(name, out var calculated) == true)
+                return rows.Columns[calculated];
+            return name[0] is '@' or '?' ? rows.Columns[name] : PrintData.FindColumn(rows, name);
+        }
+        var columns = references.Select(name => (Name: name, Column: Column(name)))
             .Where(c => c.Column != null && c.Column.DataType != typeof(byte[])).ToArray();
         JsonElement Inputs(int index)
         {
             var row = rows.Rows[index];
-            var values = columns.Where(c => !row.IsNull(c.Column!) || c.Name[0] is not ('?' or '@'))
+            var values = columns.Where(c => !row.IsNull(c.Column!) || c.Name[0] is not ('?' or '@') ||
+                    pass?.Plan.Columns.ContainsKey(c.Name) == true)
                 .ToDictionary(c => c.Name, c => row.IsNull(c.Column!) ? null : row[c.Column!]);
             var raw = JsonSerializer.SerializeToElement(values);
             return layout.Inputs?.Bind(raw, parameters) ?? raw;
@@ -474,64 +476,19 @@ internal static class PrintSubreportParameters
         foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
         {
             JsonElement[] inputs = [.. batch.Select(r => r.Values)];
-            string?[] Errors(string[] declared, IReadOnlyDictionary<string, ReportFormula> definitions) =>
-                FormulaEngine.EvaluateRows(inputs, definitions, [new("keep", selection)],
-                    clock, true, declared, layout.Functions, selections: layout.Selections, inputs: layout.Inputs).Select(r => r["keep"].Error).ToArray();
-            var original = Errors(names, formulas);
-            foreach (var (name, message) in missing)
+            var results = FormulaEngine.EvaluateRows(inputs, formulas, [new("keep", selection)], clock, true, names,
+                layout.Functions, selections: layout.Selections, inputs: layout.Inputs, traceReads: true);
+            for (int i = 0; i < batch.Count; i++)
             {
-                var without = Errors([.. names.Except([name], StringComparer.OrdinalIgnoreCase)], formulas);
-                if (without.Where((error, index) => error != null && error != original[index]).Any()) return message;
-            }
-
-            // Only a call the row evaluator could not resolve needs the state of the read pass.
-            // Omitting the definition leaves the result unchanged on a short-circuited branch.
-            if (pass == null || original.All(e => e == null)) continue;
-            foreach (var script in pass.Scripts.Where(s => references.Contains("@" + s.Name)))
-            {
-                var rest = new Dictionary<string, ReportFormula>(formulas, StringComparer.OrdinalIgnoreCase);
-                rest.Remove(script.Name);
-                var without = Errors(names, rest);
-                for (int i = 0; i < batch.Count; i++)
+                foreach (var name in results[i]["keep"].Reads!)
                 {
-                    if (original[i] == null || original[i] == without[i]) continue;
-                    if (!called.TryGetValue(script.Name, out var records)) called.Add(script.Name, records = []);
+                    if (name.StartsWith('?') && missing.TryGetValue(name[1..], out var message)) return message;
+                    if (pass?.Plan.Columns.ContainsKey(name) != true) continue;
+                    if (!called.TryGetValue(name, out var records)) called.Add(name, records = []);
                     records.Add(batch[i].Row);
                 }
             }
         }
-        // The row evaluator has no variable state. For a formula that ran during the read pass
-        // use that opening's event order, including earlier writes and EvaluateAfter. The probe
-        // has its own state and removes only null inputs of formulas the selection references.
-        if (pass != null && called.Count > 0)
-        {
-            var events = pass.Events;
-            var scripts = pass.Scripts.Select(s => s with { Formula = Guarded(s.Formula) }).ToArray();
-            foreach (var (name, message) in missing)
-            {
-                string key = "?" + name;
-                var probe = new List<FormulaEngine.PrintEvent>(events);
-                bool changed = false;
-                for (int i = 0; i < events.Count; i++)
-                {
-                    var item = events[i];
-                    if (!item.Values.TryGetValue(key, out var value) || value is not (null or JsonElement { ValueKind: JsonValueKind.Null })) continue;
-                    if (!called.TryGetValue(scripts[item.Script].Name, out var records) || pass.RowOf(i) is int row && !records.Contains(row)) continue;
-                    var inputs = new Dictionary<string, object?>(item.Values, StringComparer.OrdinalIgnoreCase);
-                    inputs.Remove(key);
-                    probe[i] = item with { Values = inputs };
-                    changed = true;
-                }
-                if (!changed) continue;
-                bool failed = false;
-                FormulaEngine.EvaluatePrintEvents(scripts, [layout], probe, clock, error =>
-                {
-                    if (FormulaEngine.ReachedLimit(error)) throw error;
-                    failed = true;
-                });
-                if (failed) return message;
-            }
-        }
-        return null;
+        return pass?.MissingAnswer(called, missing, Guarded, clock);
     }
 }
