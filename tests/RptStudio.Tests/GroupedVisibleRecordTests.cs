@@ -231,6 +231,24 @@ public sealed class GroupedVisibleRecordTests
         Assert.Equal(expected, await ChildPages(grow, property, formula, "AABBCC", keep: false, hideDetails: false));
     }
 
+    // The child echoes the parent's name in its header. The page boundaries
+    // are the same as for the unlinked placements above.
+    private const string ChildA = "ReportStart MainA LineA LineB|LineC LineD|LineE LineF FooterAnchor";
+    private const string ChildB = "ReportStart MainB LineA LineB|LineC LineD|LineE LineF FooterAnchor";
+    private const string ChildC = "ReportStart MainC LineA LineB|LineC LineD|LineE LineF FooterAnchor";
+    private const string ChildD = "ReportStart MainD LineA LineB|LineC LineD|LineE LineF FooterAnchor";
+
+    [Theory]
+    [InlineData("NewPageBefore", null, "|MainA " + ChildA + "|MainB " + ChildB + "|MainC " + ChildC + "|MainD " + ChildD)]
+    [InlineData("NewPageAfter", null, "MainA|" + ChildA + "|MainB " + ChildB + "|MainC " + ChildC + "|MainD " + ChildD + "|")]
+    [InlineData("NewPageBefore", "Not OnFirstRecord", "MainA|" + ChildA + "|MainB " + ChildB)]
+    [InlineData("NewPageAfter", "Not OnLastRecord", "MainA|" + ChildA + "|MainB " + ChildB)]
+    [InlineData("NewPageAfter", "True", "MainA|" + ChildA + "|MainB " + ChildB + "|")]
+    public async Task EachGrowingChildPrintsItsParentParameterAcrossDetailBreaks(string property, string? formula, string expected)
+    {
+        Assert.Equal(expected, await ChildPages(true, property, formula, "AABBCC", keep: false, hideDetails: false, linked: true));
+    }
+
     [Theory]
     [InlineData(false, "AAABBBCCC", "MainA|ReportStart LineA LineB LineC LineD|LineE LineF|LineG LineH LineI FooterAnchor MainB|ReportStart LineA LineB LineC LineD|LineE LineF|LineG LineH LineI FooterAnchor")]
     [InlineData(true, "AAAABBBCCCC", "MainA|ReportStart LineA LineC LineD LineE|LineF LineG|LineH LineJ LineK FooterAnchor MainB|ReportStart LineA LineC LineD LineE|LineF LineG|LineH LineJ LineK FooterAnchor")]
@@ -239,7 +257,7 @@ public sealed class GroupedVisibleRecordTests
         Assert.Equal(expected, await ChildPages(true, null, null, tiers, keep: true, hideDetails));
     }
 
-    private static async Task<string?> ChildPages(bool grow, string? property, string? formula, string tiers, bool keep, bool hideDetails)
+    private static async Task<string?> ChildPages(bool grow, string? property, string? formula, string tiers, bool keep, bool hideDetails, bool linked = false)
     {
         var parent = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         var child = ReportDocument.Open(parent.InsertGroup(new("", "customer.tier", "Ascending")));
@@ -252,8 +270,19 @@ public sealed class GroupedVisibleRecordTests
             child = ReportDocument.Open(child.SetObjectFormat(new(new("", Section: childDetail),
                 [new("SectionSuppress", Formula: "{customer.name} = \"LineB\" Or {customer.name} = \"LineI\"", Syntax: "Crystal")])));
         }
+        if (linked)
+        {
+            child = CrewReport.Parameter(child, new() { Name = "Pick", Type = "String" });
+            child = CrewReport.Place(child, "Report header", "ParentName", "?Pick", "Parameter", 5200);
+        }
         var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
             { Report = SetPaging(child.SaveDesign(new()), keep ? (short)4 : (short)2, 0, keep ? 0 : null), ReportName = "GroupedChild.rpt" });
+        if (linked)
+        {
+            var document = ReportDocument.Open(report);
+            var placement = document.Layout.Sections[detail].Objects.Single(o => o.Name == "GroupedChild");
+            report = document.SetSubreportLink(new(placement.Id, "Pick", "customer.name", "Add"));
+        }
         bool checkbox = property != null && formula == null;
         if (property != null)
             report = ReportDocument.Open(report).SetObjectFormat(new(new("", Section: detail),
