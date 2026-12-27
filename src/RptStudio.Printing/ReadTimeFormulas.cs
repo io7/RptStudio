@@ -192,12 +192,13 @@ internal sealed class ReadTimeFormulas
     // The layout from before the read pass, with the prompts.
     internal ReportLayout Source => source;
 
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
+    internal async Task<(DataTable Rows, List<FormulaEngine.PrintEvent> Events)> ChildRowsAsync(DataTable input,
+        IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
             if (ReplayAtPrint && instance > 0) Invocations[instance] = fixedEvents;
-            return input;
+            return (input, fixedEvents);
         }
         var table = input.Copy();
         var events = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
@@ -210,7 +211,7 @@ internal sealed class ReadTimeFormulas
                         row.EnumerateObject().Any(p => p.Name.Equals(given.ColumnName, StringComparison.OrdinalIgnoreCase))))
                         table.Rows[i][Columns[given.ColumnName]] = table.Rows[i][given];
         if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
-        return table;
+        return (table, events);
     }
 
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,

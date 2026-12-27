@@ -812,6 +812,7 @@ public sealed class SubreportValueTests
     [InlineData("{line.amount} < {@Bound}", "{?Cut} * 2")]
     [InlineData("{@Pass}", "{?Cut} * 2")]
     [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; {?Cut} * 2")]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; {?Cut} * 2 + n")]
     public async Task AnUnansweredParameterInASelectionFormulaNamesThePlacement(string selection, string expression)
     {
         var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
@@ -844,6 +845,7 @@ public sealed class SubreportValueTests
     [InlineData("If HasValue({?Cut}) Then {?Cut} Else If {line.city} StartsWith \"X\" Then 15 Else 0", "Alpha Beta")]
     [InlineData("15 // {?Cut}")]
     [InlineData("If {line.amount} > 50 Then {?Cut} Else 15")]
+    [InlineData("WhileReadingRecords; NumberVar n; n := n + 1; If n > 5 Then {?Cut} Else 0", "Alpha Beta")]
     [InlineData("If \"{?Cut}\" = \"X\" Then 0 Else 15")]
     public async Task SelectionIgnoresParametersTheFormulaDoesNotRead(string expression, string expected = "Alpha Oslo Beta Oslo", string syntax = "Crystal")
     {

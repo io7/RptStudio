@@ -439,7 +439,8 @@ internal static class PrintSubreportParameters
     // Removing one declaration at a time identifies the answer actually read, even with several
     // missing. An unrelated error stays the same and does not implicate a parameter.
     internal static string? MissingSelectionMessage(ReportDefinition report, ReportLayout layout, DataTable rows,
-        IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing)
+        IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing,
+        ReadTimeFormulas? reading, List<FormulaEngine.PrintEvent>? events)
     {
         // HasValue tests for the absence of an answer. It must still return False during
         // the check without that declaration, including in scripts with local variables.
@@ -455,8 +456,9 @@ internal static class PrintSubreportParameters
         var linked = SubreportAnswers.MayBeLinked(report, layout, rows, answers);
         var parameters = SubreportAnswers.Bind(report, layout, answers);
         string[] names = [.. report.Fields.OfType<ParameterField>().Select(f => f.Name)];
-        var columns = PrintGroupSelection.Dependencies(selection, formulas, layout.Functions)
-            .SelectMany(c => c.References).Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase)
+        var references = PrintGroupSelection.Dependencies(selection, formulas, layout.Functions)
+            .SelectMany(c => c.References).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var columns = references
             .Select(name => (Name: name, Column: name[0] is '@' or '?' ? rows.Columns[name] : PrintData.FindColumn(rows, name)))
             .Where(c => c.Column != null && c.Column.DataType != typeof(byte[])).ToArray();
         JsonElement Inputs(int index)
@@ -468,6 +470,37 @@ internal static class PrintSubreportParameters
             return layout.Inputs?.Bind(raw, parameters) ?? raw;
         }
         var eligible = Enumerable.Range(0, rows.Rows.Count).Where(i => linked(rows.Rows[i]));
+        // The row evaluator has no variable state. For a formula that ran during the read pass
+        // use that opening's event order, including earlier writes and EvaluateAfter. The probe
+        // has its own state and removes only null inputs of formulas the selection references.
+        if (reading != null && events is { Count: > 0 } && eligible.Any())
+        {
+            var scripts = reading.Scripts.Select(s => s with { Formula = Guarded(s.Formula) }).ToArray();
+            foreach (var (name, message) in missing)
+            {
+                string key = "?" + name;
+                var probe = new List<FormulaEngine.PrintEvent>(events);
+                bool changed = false;
+                for (int i = 0; i < events.Count; i++)
+                {
+                    var item = events[i];
+                    if (!references.Contains("@" + scripts[item.Script].Name) ||
+                        !item.Values.TryGetValue(key, out var value) || value is not (null or JsonElement { ValueKind: JsonValueKind.Null })) continue;
+                    var inputs = new Dictionary<string, object?>(item.Values, StringComparer.OrdinalIgnoreCase);
+                    inputs.Remove(key);
+                    probe[i] = item with { Values = inputs };
+                    changed = true;
+                }
+                if (!changed) continue;
+                bool failed = false;
+                FormulaEngine.EvaluatePrintEvents(scripts, [layout], probe, clock, error =>
+                {
+                    if (FormulaEngine.ReachedLimit(error)) throw error;
+                    failed = true;
+                });
+                if (failed) return message;
+            }
+        }
         foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
         {
             JsonElement[] inputs = [.. batch.Select(r => r.Values)];
