@@ -355,7 +355,9 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             // and the child's first page fit together there. On an occupied page,
             // Crystal can keep the child by moving it below those fields.
             var fresh = new XElement(tail);
-            foreach (var id in fresh.Descendants().Attributes("Name")) id.Value = name();
+            // Only the copied report items need new identities. Parameter names
+            // still have to match the definitions in the child report.
+            foreach (var id in fresh.Descendants(ns + "ReportItems").Elements().Attributes("Name")) id.Value = name();
             fresh.Descendants(ns + "Rectangle").First().SetElementValue(ns + "KeepTogether", false);
             Hide(tail, freshDetail);
             Hide(fresh, $"Not ({freshDetail})");
