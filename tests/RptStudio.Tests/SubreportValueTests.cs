@@ -307,14 +307,16 @@ public sealed class SubreportValueTests
         Assert.Equal(fills, Fills(print));
     }
 
-    [Fact]
-    public async Task TheColorOfAPrintedFormulaUsesItsValueOnce()
+    [Theory]
+    [InlineData("WhilePrintingRecords; NumberVar", "Alpha Oslo Visit1 Rome Visit2* Beta Oslo Visit1 Rome Visit2*")]
+    [InlineData("Shared NumberVar", "Alpha Oslo Visit1 Rome Visit2* Beta Oslo Visit3* Rome Visit4")]
+    public async Task TheColorOfAPrintedFormulaUsesItsValueOnce(string declaration, string expected)
     {
-        var child = Place(Child(("Count", "String", "WhilePrintingRecords; NumberVar n; n := n + 1; \"Visit\" & ToText(n, 0)")),
+        var child = Place(Child(("Count", "String", declaration + " n; n := n + 1; \"Visit\" & ToText(n, 0)")),
             "Details", "Counter", "@Count", "Formula", 4000);
         child = Format(child, "Counter", "FontColor", "If {@Count} = \"Visit2\" Or {@Count} = \"Visit3\" Then crRed Else crBlue");
         var print = await Print(child, "linked", [("Oslo", 10), ("Rome", 20)]);
-        Assert.Equal("Alpha Oslo Visit1 Rome Visit2* Beta Oslo Visit1 Rome Visit2*", Text(print));
+        Assert.Equal(expected, Text(print));
         Assert.Empty(print.Warnings);
     }
 

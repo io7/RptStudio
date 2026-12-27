@@ -23,6 +23,7 @@ public sealed class ComputedOperandTests
 
     [Theory]
     [InlineData("NumberVar", "FontColor", "Crystal", "If {@Answer} > 0 Then crRed Else crBlack")]
+    [InlineData("Local NumberVar", "FontColor", "Crystal", "If {@Answer} > 0 Then crRed Else crBlack")]
     [InlineData("Shared NumberVar", "BackColor", "Crystal", "If {@Answer} > 0 Then crRed Else crBlack")]
     [InlineData("NumberVar", "FontColor", "Basic", "If {@Answer} > 0 Then\nFormula = crRed\nElse\nFormula = crBlack\nEnd If")]
     public async Task AColorReadingThePrintedValueKeepsItsDivisionError(string declaration, string property, string syntax, string rule)
@@ -30,6 +31,16 @@ public sealed class ComputedOperandTests
         var doc = ColoredAnswer(declaration + " d := {Crew.Low}; {Crew.Units} / d", rule, property, syntax);
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc));
         Assert.Equal("@Answer: " + Zero, error.Message);
+    }
+
+    [Fact]
+    public async Task AColorReadingItsOwnSummaryKeepsTheTotal()
+    {
+        var doc = ColoredAnswer("Sum({Crew.Units})", "If {@Answer} > 0 Then crRed Else crBlack");
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data());
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var red = pdf.GetPage(1).GetWords().Where(w => w.Letters[0].Color.ToRGBValues() is (1, 0, 0));
+        Assert.Equal(Enumerable.Repeat("63.00", 6), red.Select(w => w.Text.Replace(',', '.')));
     }
 
     [Fact]

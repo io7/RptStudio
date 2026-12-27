@@ -995,7 +995,13 @@ internal static class PrintConditionalFormats
             var expression = rule.Expression;
             if (rule.Property is not ("FontColor" or "BackColor") || obj is not FieldObject { SummaryFunction: null } ||
                 field is not ['@', _, ..] || !FormulaReferences.Mentions(expression.Text, expression.Basic, field) ||
-                !Calls().CanCall(field[1..])) return false;
+                !layout.Formulas.TryGetValue(field[1..], out var source)) return false;
+
+            // A shared variable can run at print time without an explicit timing directive.
+            // A summary or running total still needs the ordered pass that supplies its value.
+            var dependencies = PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).ToArray();
+            if (dependencies.Any(PrintedTotals.ReadsTotal) ||
+                !dependencies.Any(c => c.Variables.Count > 0 || c.Identifiers.Contains("whileprintingrecords"))) return false;
 
             var check = FormulaEngine.CheckFormulas([expression], functions: layout.Functions)[0];
             bool Own(string name) => field.Equals(name, StringComparison.OrdinalIgnoreCase);
