@@ -117,7 +117,9 @@ internal sealed partial class PrintPaintOrder(PageLayout paper)
         // Page bands that read a field can be rows of the details table. Only their
         // outer backdrop spans the printable width. The objects keep their positions.
         var pageFills = new HashSet<XElement>();
-        if (mainReport && doc.Root.Element(ns + "Body")?.Element(ns + "ReportItems")?.Elements(ns + "Table")
+        // In a multi-column layout each column repeats its own band at its own height.
+        if (mainReport && doc.Root.Element(ns + "Body") is { } body && (int?)body.Element(ns + "Columns") is not > 1 &&
+            body.Element(ns + "ReportItems")?.Elements(ns + "Table")
             .FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1") is { } table)
         {
             IEnumerable<XElement> Rows(string band) => table.Element(ns + band)?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [];

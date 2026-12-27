@@ -1,5 +1,7 @@
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
+using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Tests;
 
@@ -72,6 +74,52 @@ public sealed partial class ObjectLookPrintTests
             int counter = special == "Page Number" ? page : pages;
             Assert.Contains(lines, l => l.Page == page && l.Text == "CurrentFieldValue" + counter);
         }
+    }
+
+    [Theory]
+    [InlineData("Page Number")]
+    [InlineData("Total Page Count")]
+    public async Task PageSpecialUsesTheOlderSingleOrdinalPlacement(string special)
+    {
+        var field = CrewReport.Place(FramedParent.Value, "Page footer", "Counter", special, "Special", 0);
+        var doc = Format(field, "Counter", Formula("DisplayString", "\"p\" + ToText(CurrentFieldValue, 0)"));
+        var older = NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var placed = TslvReader.ReadAll(payload).Single(r => r.Tag == 159 && r.ParseChildren()[0].ReadMutf8String(16, out _) == "Counter");
+            // The older placement ends after the first seven bytes of the twelve-byte reference.
+            return ContentsCodec.Encode(NativeFieldPool.Splice(payload, [(placed.StreamOffset, placed.StreamOffset + 8 + placed.Data.Length,
+                Frame(159, placed.Data[..^5]))]), stored);
+        });
+        var (pdf, warnings) = await PrintFramed(ReportDocument.Open(older));
+        Assert.Empty(warnings);
+        Assert.Contains(Lines(pdf), l => l.Text == "p1");
+    }
+
+    [Fact]
+    public async Task FieldBoundPageBandKeepsRepeatedColumnBackgroundsSeparate()
+    {
+        var doc = CrewReport.Place(FramedParent.Value, "Page header", "Heading", "sales.city", null, 0);
+        doc = CrewReport.Open(doc.SetObjectFormat(new(new("", Section: CrewReport.Section(doc, "Page header")),
+            [new("SectionBackColor", "#FFFF00")])));
+        // Print down one column before starting the next. Each column repeats its own header.
+        var columns = NativeReportFixture.ReplaceContents(doc.SaveDesign(new()), "", stored =>
+        {
+            var payload = ContentsCodec.Decode(stored);
+            var records = TslvReader.ReadAll(payload);
+            var layout = records.FirstOrDefault(r => r.Tag == 108);
+            int start = layout?.StreamOffset ?? records[1].StreamOffset;
+            int end = layout == null ? start : start + 8 + layout.Data.Length;
+            var data = Frame(108, [.. Int32(0), .. Int32(0), .. Int32(5000), .. Int32(500), .. Int32(400), .. Int32(0), 1]);
+            return ContentsCodec.Encode([.. payload[..start], .. data, .. payload[end..]], stored);
+        });
+        var (pdf, warnings) = await PrintFramed(ReportDocument.Open(columns), records: 70);
+        Assert.Empty(warnings);
+        var fills = Inks(pdf).Where(i => i.Fill == "FFFF00" && i.Page == 1).ToArray();
+        Assert.Contains(Lines(pdf), l => l.Page == 1 && l.X > 250);
+        Assert.Equal(2, fills.Length);
+        Assert.True(fills.Min(i => i.Right) <= fills.Max(i => i.Left));
+        Assert.All(fills, i => Assert.True(i.Right - i.Left <= 250, i.ToString()));
     }
 
     [Theory]
