@@ -442,7 +442,7 @@ internal sealed partial class PrintOrderedFormats
         : kind == 2 && answer.Value.ValueKind == JsonValueKind.Number ? new { currency = answer.Value } : answer.Value;
 
     // The kinds are the formula engine's: 1 number, 2 currency, 3 Boolean, 4 date, 5 time, 6 date and time, 7 text.
-    private static object Moment(DateTime moment, int kind) =>
+    internal static object Moment(DateTime moment, int kind) =>
         new { date = moment.ToString(kind switch { 4 => "yyyy-MM-dd", 5 => "HH:mm:ss", _ => "yyyy-MM-dd HH:mm:ss" }, CultureInfo.InvariantCulture) };
 
     /// <summary>The value of a total as a text that tells its type. The report engine calls this.</summary>

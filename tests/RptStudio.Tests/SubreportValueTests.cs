@@ -255,6 +255,7 @@ public sealed class SubreportValueTests
         { "formula", "@Part" },
         { "read formula", "@Read" },
         { "print formula", "@Print" },
+        { "print formula with its own color rule", "@Print" },
         { "section suppress", "Details Section suppress on row 1 ({line.amount} / ({?Limit} - 15) < -99)" },
         { "section color", "Details Section background color on row 1 (If {line.amount} / ({?Limit} - 15) < -99 Then crRed Else crYellow)" },
         { "color", "City Font color on row 1 (If {line.amount} / ({?Limit} - 15) < -99 Then crRed Else crBlue)" },
@@ -279,6 +280,8 @@ public sealed class SubreportValueTests
             "formula" => Place(doc, "Details", "Shown", "@Part", "Formula", 4000),
             "read formula" => Place(doc, "Details", "Shown", "@Read", "Formula", 4000),
             "print formula" => Place(doc, "Details", "Shown", "@Print", "Formula", 4000),
+            "print formula with its own color rule" => Format(Place(doc, "Details", "Shown", "@Print", "Formula", 4000),
+                "Shown", "FontColor", "If {@Print} > 0 Then crRed Else crBlue"),
             "section suppress" => Band(doc, "Details", "SectionSuppress", part + " < -99"),
             "section color" => Band(doc, "Details", "SectionBackColor", "If " + part + " < -99 Then crRed Else crYellow"),
             "color" => Format(doc, "City", "FontColor", "If " + part + " < -99 Then crRed Else crBlue"),
@@ -288,6 +291,33 @@ public sealed class SubreportValueTests
         Assert.Equal($"Subreport Lines: {formula}: Division by zero.", error.Message);
         // With the main report's 1 as its own value, nothing divides by zero.
         await Print(doc, "alone", own: new { Word = "Rome", Limit = 1 });
+    }
+
+    [Theory]
+    [InlineData(true, "YR")]
+    [InlineData(false, "Y")]
+    public async Task AColorReadingItsOwnPrintedFormulaRespectsNulls(bool defaults, string fills)
+    {
+        var doc = Place(Child(("Part", "Number", "WhilePrintingRecords; {line.amount}")), "Details", "Shown", "@Part", "Formula", 4000);
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Shown").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("BackColor", Formula: "If {@Part} = 0 Then crRed Else crYellow",
+            Syntax: "Crystal") { DefaultValuesForNulls = defaults }])));
+        var data = JsonSerializer.SerializeToElement(new { rows = new[] { Row("Oslo", 5), Row("Rome", null) }, parameters = Home });
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data);
+        Assert.Equal(fills, Fills(print));
+    }
+
+    [Theory]
+    [InlineData("WhilePrintingRecords; NumberVar", "Alpha Oslo Visit1 Rome Visit2* Beta Oslo Visit1 Rome Visit2*")]
+    [InlineData("Shared NumberVar", "Alpha Oslo Visit1 Rome Visit2* Beta Oslo Visit3* Rome Visit4")]
+    public async Task TheColorOfAPrintedFormulaUsesItsValueOnce(string declaration, string expected)
+    {
+        var child = Place(Child(("Count", "String", declaration + " n; n := n + 1; \"Visit\" & ToText(n, 0)")),
+            "Details", "Counter", "@Count", "Formula", 4000);
+        child = Format(child, "Counter", "FontColor", "If {@Count} = \"Visit2\" Or {@Count} = \"Visit3\" Then crRed Else crBlue");
+        var print = await Print(child, "linked", [("Oslo", 10), ("Rome", 20)]);
+        Assert.Equal(expected, Text(print));
+        Assert.Empty(print.Warnings);
     }
 
     private static ReportDocument Change(ReportDocument doc, string name, string text, string type = "Number")
@@ -776,6 +806,216 @@ public sealed class SubreportValueTests
         openings = new();
         foreach (string key in new[] { "one", "two" }) openings.Add(rows, key, [.. Enumerable.Range(0, 10_000)]);
         Assert.True(openings.TryGet(rows, "one", out _));
+    }
+
+    [Theory]
+    [InlineData("{line.amount} < {@Bound}", "{?Cut} * 2")]
+    [InlineData("{@Pass}", "{?Cut} * 2")]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; {?Cut} * 2")]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; {?Cut} * 2 + n")]
+    public async Task AnUnansweredParameterInASelectionFormulaNamesThePlacement(string selection, string expression)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        child = Open(child.SetScript(new("", "Pass", "Crystal", "Boolean", "{line.amount} < {@Bound}")));
+        child = Select(child, selection);
+        object[] rows = [Row("Oslo", 10), Row("Rome", 40)];
+        var missing = await PrintRows(child, rows);
+        Assert.Equal("Alpha Beta", Text(missing));
+        Assert.Equal("Subreport Lines: The record selection for 'First' needs 'Cut'. Add a parent link or supply 'Cut' for 'First' in subreportParameters.",
+            Assert.Single(missing.Warnings));
+
+        var supplied = await PrintRows(child, rows, own: new { Cut = 10 });
+        Assert.Equal("Alpha Oslo Beta Oslo", Text(supplied));
+        Assert.Empty(supplied.Warnings);
+        var linked = await PrintRows(child, rows, linked: true);
+        Assert.Equal("Alpha Beta Oslo", Text(linked));
+        Assert.Empty(linked.Warnings);
+        Assert.Empty((await PrintRows(child, [])).Warnings);
+        Assert.Empty((await PrintRows(child, rows, onDemand: true)).Warnings);
+        Assert.Empty((await PrintRows(Select(child, "{line.city} = {?Word} And " + selection), [Row("Bergen", 10)])).Warnings);
+    }
+
+    [Theory]
+    [InlineData("If HasValue({?Cut}) Then {?Cut} Else 15")]
+    [InlineData("If HasValue({?Cut}) Then {?Cut} Else 0", "Alpha Beta")]
+    [InlineData("Local NumberVar v; If HasValue({?Cut}) Then {?Cut} Else 0", "Alpha Beta")]
+    [InlineData("Dim v As Number\nIf HasValue({?Cut}) Then\nFormula = {?Cut}\nElse\nFormula = 0\nEnd If", "Alpha Beta", "Basic")]
+    [InlineData("If HasValue({?Cut}) Then\nFormula = {?Cut}\nElse\nFormula = 0\nEnd If", "Alpha Beta", "Basic")]
+    [InlineData("If HasValue({?Cut}) Then {?Cut} Else If {line.city} StartsWith \"X\" Then 15 Else 0", "Alpha Beta")]
+    [InlineData("15 // {?Cut}")]
+    [InlineData("If {line.amount} > 50 Then {?Cut} Else 15")]
+    [InlineData("WhileReadingRecords; NumberVar n; n := n + 1; If n > 5 Then {?Cut} Else 0", "Alpha Beta")]
+    [InlineData("If \"{?Cut}\" = \"X\" Then 0 Else 15")]
+    public async Task SelectionIgnoresParametersTheFormulaDoesNotRead(string expression, string expected = "Alpha Oslo Beta Oslo", string syntax = "Crystal")
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", syntax, "Number", expression)));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal(expected, Text(print));
+        Assert.Empty(print.Warnings);
+        var empty = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(empty));
+        Assert.Empty(empty.Warnings);
+    }
+
+    [Theory]
+    [InlineData("{line.city} = \"Bergen\" And {line.amount} < {@Bound}", "WhileReadingRecords; {?Cut} * 2")]
+    [InlineData("{line.city} = {?Word} And {line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; If {line.city} = \"Rome\" Then {?Cut} Else 0")]
+    public async Task SelectionIgnoresParametersReadOnlyForExcludedRows(string selection, string expression)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        var print = await PrintRows(Select(child, selection), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; {@Inner} + n", true)]
+    [InlineData("{line.amount} < {@Bound}", "WhileReadingRecords; NumberVar n; n := n + 1; If n > 5 Then {@Inner} Else 0", false)]
+    [InlineData("{@Bound} > 0 And {line.amount} < {@Inner}", "WhileReadingRecords; NumberVar n; n := n + 1; n", true)]
+    [InlineData("{@Bound} > 5 And {line.amount} < {@Inner}", "WhileReadingRecords; NumberVar n; n := n + 1; n", false)]
+    public async Task ASelectionThroughReadFormulasFollowsTheTakenBranch(string selection, string expression, bool needsCut)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Inner", "Crystal", "Number", "WhileReadingRecords; {?Cut} * 2")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        var print = await PrintRows(Select(child, selection), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        if (needsCut) Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+        else Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
+    [InlineData("If {line.amount} < 20 Then b := 5; If {line.amount} < 20 Then {?Cut} Else b")]
+    [InlineData("If {line.amount} < 20 Then b := {?Cut} Else b := 0; b")]
+    [InlineData("If {line.amount} < 20 Then b := {?Cut} Else If {line.amount} > 20 Then b := 5; b")]
+    [InlineData("WhileReadingRecords\nGlobal b As Number\nIf {line.amount} < 20 Then\nb = {?Cut}\nElseIf {line.amount} > 20 Then\nb = 5\nEnd If\nFormula = b", "Basic")]
+    public async Task ASelectionCanUseAnAnswerStoredIndependentlyOfTheParameter(string expression, string syntax = "Crystal")
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", syntax, "Number",
+            syntax == "Basic" ? expression : "WhileReadingRecords; NumberVar b; " + expression)));
+        var print = await PrintRows(Select(child, "{line.amount} > 20 And {line.amount} < {@Bound}"),
+            [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
+    [Fact]
+    public async Task ASelectionCanUseAnAnswerAfterComparingACalculatedDate()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "StartDay", "Crystal", "Date", "WhileReadingRecords; Date(2026, 1, 1)")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "WhileReadingRecords; {?Cut} * 2")));
+        var print = await PrintRows(Select(child, "Date(2026, 1, 2) >= {@StartDay} And {line.amount} < {@Bound}"), [Row("Oslo", 10)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+    }
+
+    [Fact]
+    public async Task ASelectionCanUseAnAnswerSuppliedForTheFormula()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "WhileReadingRecords; {?Cut} * 2")));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"),
+            [new Dictionary<string, object> { ["line.city"] = "Oslo", ["line.amount"] = 40, ["@Bound"] = 5 }]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Number", "NumberVar b; If {line.amount} < 20 Then b := {?Cut}; b", "{line.amount} > 20 And {line.amount} < {@Bound}")]
+    [InlineData("Number", "NumberVar b; Local NumberVar saved; saved := b; If {line.amount} < 20 Then b := {?Cut} Else b := 0; saved", "{line.amount} > 20 And {line.amount} < {@Bound}")]
+    [InlineData("Number", "NumberVar prior; NumberVar current; prior := current; If {line.amount} < 20 Then current := {?Cut} Else current := {line.amount}; prior", "{line.amount} > 20 And {line.amount} < {@Bound}")]
+    [InlineData("Boolean", "BooleanVar ok; If {line.amount} < 20 Then ok := {line.amount} < {?Cut}; ok", "{line.amount} > 20 And {@Bound}")]
+    public async Task ASelectionCanUseAnAnswerStoredByAnEarlierCalculation(string type, string expr, string selection)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", type, "WhileReadingRecords; " + expr)));
+        object[] rows = [Row("Oslo", 10), Row("Rome", 40)];
+        child = Select(child, selection);
+        var print = await PrintRows(child, rows);
+        var supplied = await PrintRows(child, rows, own: new { Cut = 100 });
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains("Rome", Text(supplied));
+        Assert.Empty(supplied.Warnings);
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+    }
+
+    [Theory]
+    [InlineData("{@Counter} + {?Cut}", true)]
+    [InlineData("If {@Counter} > 5 Then {?Cut} Else 0", false)]
+    public async Task ASelectionFormulaCanUseAPreviouslyCalculatedCounter(string expression, bool needsCut)
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Counter", "Crystal", "Number", "WhileReadingRecords; NumberVar n; n := n + 1; n")));
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", expression)));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Oslo", 10), Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        if (needsCut) Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+        else Assert.Empty(print.Warnings);
+    }
+
+    [Theory]
+    [InlineData("Pm-parent.amount")]
+    [InlineData("Cut.amount")]
+    public async Task AnUnqualifiedColumnIsNoAnswerForADottedParameter(string name)
+    {
+        var child = Parameter(Child(), new() { Name = name, Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "{?" + name + "} * 2")));
+        var main = Open(ReportDocument.CreateFromTable("main", [new("city", TableColumnType.Text)]));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"),
+            [new Dictionary<string, object> { ["city"] = "Rome", ["amount"] = 40 }], main: main, answers: new { });
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains(name, Assert.Single(print.Warnings));
+    }
+
+    [Fact]
+    public async Task ABlankSectionStillReportsAMissingSelectionAnswer()
+    {
+        var child = Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "{?Cut} * 2")));
+        var main = Place(Table("main"), "Report header", "Name", "main.city", null, 0);
+        int details = Section(main, "Details");
+        main = Open(main.InsertControl(new("", details, "Subreport", "First", new(0, 0, 11000, 600))
+            { ReportName = "Lines", Report = Select(child, "{line.amount} < {@Bound}").SaveDesign(new()) }));
+        main = Open(main.SetObjectFormat(new(new("", Section: details), [new("SuppressBlankSection", "true")])));
+        var sub = main.Layout.Sections[details].Objects.Single(o => o.Name == "First");
+        var file = main.SetObjectFormat(new(new("", sub.FormatIndex!.Value) { FormatDialog = true }, [new("SuppressBlankSubreport", "true")]));
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["main.city"] = "Alpha", ["main.amount"] = 1, ["main.word"] = "Oslo" } },
+            parameters = Home, subreports = new { Lines = new[] { Row("Rome", 40) } }
+        });
+        var print = await PrintedReport.RenderAsync(file, data);
+        Assert.Contains("needs 'Cut'", Assert.Single(print.Warnings));
+    }
+
+    [Fact]
+    public async Task TheSelectionNamesOnlyTheAnswerThatItReads()
+    {
+        var child = Parameter(Parameter(Child(), new() { Name = "Cut", Type = "Number", Optional = true }),
+            new() { Name = "Other", Type = "Number", Optional = true });
+        child = Open(child.SetScript(new("", "Bound", "Crystal", "Number", "If {line.amount} > 50 Then {?Cut} Else {?Other}")));
+        var print = await PrintRows(Select(child, "{line.amount} < {@Bound}"), [Row("Rome", 40)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Contains("The record selection for 'First' needs 'Other'", Assert.Single(print.Warnings));
+    }
+
+    [Fact]
+    public async Task ASelectionFormulaNeedsACompatibleAnswer()
+    {
+        var limit = Select(Child(("Bound", "Number", "{?Limit} * 2")), "{line.amount} < {@Bound}");
+        var print = await PrintRows(limit, [Row("Oslo", 10)]);
+        Assert.Equal("Alpha Beta", Text(print));
+        Assert.Empty(print.Warnings);
+
+        var main = Parameter(Open(ReportDocument.CreateFromTable("main", [new("city", TableColumnType.Text)])),
+            new() { Name = "Limit", Type = "String" });
+        var wrong = await PrintRows(limit, [Row("Oslo", 10)], main: main, answers: new { Limit = "East" });
+        Assert.Contains("The record selection for 'First' needs 'Limit'", Assert.Single(wrong.Warnings));
     }
 
     // A text is no answer for a number. The report engine stopped there, and the print ended after the first record.

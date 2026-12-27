@@ -21,7 +21,8 @@ internal static class PrintGroupSelection
         IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintOrderedFormats? Formats,
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
-        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null)
+        PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null,
+        IReadOnlyDictionary<string, string>? MissingInFormula = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -60,8 +61,31 @@ internal static class PrintGroupSelection
             {
                 if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
-                var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl).ConfigureAwait(false);
+                var (rows, pass) = Reading == null ? (Source, null) :
+                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl, MissingInFormula != null).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
+                if (MissingInFormula != null && rows.Rows.Count > 0 &&
+                    (Warnings == null || !MissingInFormula.Values.All(message => Warnings.Contains(SubreportMessages.Add(Subreport, message)))) &&
+                    await SelectionProbe.SelectedIndicesAsync(Rdl, rows, bound).ConfigureAwait(false) is { Count: 0 })
+                {
+                    // A blank-section probe only asks whether to open this child when the parent
+                    // prints. A diagnostic makes it present, just like a directly missing answer.
+                    void ReportMissing(string message)
+                    {
+                        if (warnings == null) RecordError?.Invoke(message);
+                        else warnings.Add(message);
+                    }
+                    try
+                    {
+                        var message = asked == null ? MissingInFormula.Values.First() :
+                            PrintSubreportParameters.MissingSelectionMessage(Definition, asked, rows, native, Clock, MissingInFormula, pass);
+                        if (message != null) ReportMissing(message);
+                    }
+                    catch (Exception error) when (FormulaEngine.ReachedLimit(error))
+                    {
+                        ReportMissing($"The record selection returned no rows. Print preview could not check for missing answers. {error.Message}");
+                    }
+                }
                 PrintCrossTabFormats.Open(Definition, Layout, asked, native, Subreport, Reading == null ? null : rows);
                 var prepared = await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, RecordError, AvailableCells, warnings, Cut, Counts).ConfigureAwait(false);
                 // The instance's running totals start from nothing and read only the records it prints.

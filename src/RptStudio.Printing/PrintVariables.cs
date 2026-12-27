@@ -740,7 +740,8 @@ internal sealed partial class PrintVariables
                     formula.Check.Identifiers.Any(id => id == "currentfieldvalue" || FormulaDependencies.IsRecordIdentifier(id) ||
                         FormulaDependencies.RequiresPrintPass(id))))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
-                string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
+                string? current = formula.Condition?.ReadsPrintedFormula == true || formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase)
+                    ? formula.Condition?.Field : null;
                 if (formula.Condition?.DisplayFormat is { } displayTarget)
                 {
                     if (PrintDisplayFormats.IsFormatProperty(formula.Condition.Property))

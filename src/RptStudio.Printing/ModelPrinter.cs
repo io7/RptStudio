@@ -251,7 +251,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
-            foreach (var (stem, placement) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions, parms))
+            foreach (var (stem, placement, missingValue) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions, parms))
             {
                 var child = placement.Report!;
                 string prefix = SubreportMessages.Prefix(placement);
@@ -284,12 +284,15 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (totals != null) childTotalStems[stem] = totals;
                 // Two places of one subreport can have different values of their own, and their cells print after both are prepared here.
                 bool cells = PrintCrossTabFormats.ReadsParameter(childLayout) && child.Fields.OfType<ParameterField>().Any();
-                string? missing = subreportData[stem].Rows.Count == 0 ? null : PrintSubreportParameters.MissingAnswer(placement, companions?.PlacementName(stem) ?? placement.SubreportName);
-                if (missing != null || subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (ordered != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                string place = companions?.PlacementName(stem) ?? placement.SubreportName;
+                string? missing = subreportData[stem].Rows.Count == 0 ? null : PrintSubreportParameters.MissingAnswer(placement, place);
+                var indirect = subreportData[stem].Rows.Count == 0 ? null :
+                    PrintSubreportParameters.MissingFormulaAnswers(placement, place, readPass?.Source ?? childLayout, missingValue);
+                if (missing != null || indirect != null || subreportData[stem].HasErrors || readPass != null || opening != null || cells || staticValues == null && (ordered != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) || totals != null || child.Groups.Any(g => g.TopN != null || RdlConverter.GroupsByRun(child, g))) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, childRdl, subreportData[stem], childValues, printClock, childLayout, ordered, availableCells, readPass, message => RecordError(SubreportMessages.Add(prefix, message)),
-                        totals, warnings, cut, opening, childCounts, prefix, missing);
+                        totals, warnings, cut, opening, childCounts, prefix, missing, indirect);
                     continue;
                 }
                 PrintCrossTabFormats.Open(child, childLayout, readPass?.Source, childValues, prefix);

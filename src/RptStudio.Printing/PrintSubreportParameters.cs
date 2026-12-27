@@ -337,7 +337,7 @@ internal static class PrintSubreportParameters
 
     // The converter lets every row through when a selection parameter is unanswered.
     // Follow the emitted bindings through nested placements, including same-name inheritance.
-    internal static IEnumerable<(string Stem, SubreportObject Placement)> DataPlacements(ReportDefinition report, string mainRdl,
+    internal static IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue)> DataPlacements(ReportDefinition report, string mainRdl,
         IReadOnlyDictionary<string, string> childRdls, IReadOnlyDictionary<string, DataTable> data, SubreportCompanions? companions,
         System.Collections.IDictionary? rootValues)
     {
@@ -349,7 +349,7 @@ internal static class PrintSubreportParameters
         }
         return Visit(report, mainRdl, "Report", MissingRootValue);
 
-        IEnumerable<(string Stem, SubreportObject Placement)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
+        IEnumerable<(string Stem, SubreportObject Placement, Func<ParameterField, string?> MissingValue)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
             Func<ParameterField, string?> missingParentValue)
         {
             XDocument? document = null;
@@ -390,11 +390,108 @@ internal static class PrintSubreportParameters
                                 fields.TryGetValue(token.Text[2..^1], out var field) && MissingValue(field) is { } remedy)
                                 throw new ArgumentException(Needs(field.Name, companions?.PlacementName(stem) ?? sub.SubreportName, remedy));
                     }
-                    yield return (stem, sub);
+                    yield return (stem, sub, MissingValue);
                 }
                 foreach (var nested in Visit(child, childRdl, stem, MissingValue))
                     yield return nested;
             }
         }
+    }
+
+    // A formula in the selection can still select records when a branch needs an unanswered parameter.
+    // Check the original formulas before the read pass replaced them with columns. RowsAsync decides
+    // whether the selection actually left the subreport empty.
+    internal static IReadOnlyDictionary<string, string>? MissingFormulaAnswers(SubreportObject placement, string place, ReportLayout? layout,
+        Func<ParameterField, string?> missingValue)
+    {
+        var child = placement.Report!;
+        if (child.RecordSelectionFormula is not { } selection || !selection.Contains("{@", StringComparison.Ordinal)) return null;
+        var fields = child.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        if (fields.Count == 0) return null;
+        string? Remedy(ParameterField field) => placement.ParameterValueOverrides.TryGetValue(field.Name, out var value) && value == null
+            ? Supply(field.Name, place) : missingValue(field);
+        bool Answered(string name) => fields.TryGetValue(name, out var field) && Remedy(field) == null;
+        string Fold(string text) => PrintParameters.FoldOptional(text, fields, Answered);
+
+        var formulas = layout?.Formulas ?? child.Fields.OfType<FormulaField>().GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => ReportEngineFormulas.ForFormulaEngine(g.First(), null), StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>(FormulaCalls.Fields(Fold(selection), false).Where(n => n.StartsWith('@')));
+        var messages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        while (pending.TryDequeue(out var name))
+        {
+            if (!seen.Add(name) || !formulas.TryGetValue(name[1..], out var source)) continue;
+            if (source.Basic && source.Text.Contains("HasValue", StringComparison.OrdinalIgnoreCase))
+                source = BasicFormulas.ForConverter(source, readsBranches: false);
+            var text = source.Basic ? source.Text : Fold(source.Text);
+            foreach (var input in FormulaCalls.Fields(text, source.Basic))
+            {
+                if (input.StartsWith('@')) pending.Enqueue(input);
+                if (input.StartsWith('?') && fields.TryGetValue(input[1..], out var field) && Remedy(field) is { } remedy)
+                    messages.TryAdd(field.Name, Needs(field.Name, place, remedy));
+            }
+        }
+        return messages.Count == 0 ? null : messages;
+    }
+
+    // Keep only reads on the path taken for an eligible record. A parameter mentioned by a
+    // skipped branch or tested for presence does not explain an empty selection.
+    internal static string? MissingSelectionMessage(ReportDefinition report, ReportLayout layout, DataTable rows,
+        IReadOnlyDictionary<string, object?> answers, PrintClock clock, IReadOnlyDictionary<string, string> missing,
+        ReadTimeFormulas.ReadPass? pass)
+    {
+        ReportFormula Guarded(ReportFormula source)
+        {
+            if (!source.Text.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) return source;
+            return source with { Text = FormulaCalls.Replace(source.Text, source.Basic, call =>
+                call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase) && call.Arguments is [var argument] &&
+                FormulaCalls.Field(argument) is ['?', .. var name] && missing.ContainsKey(name) ? "(False)" : null) };
+        }
+        var selection = Guarded(new(PrintScripts.RecordSelection(layout) ?? report.RecordSelectionFormula!));
+        var formulas = layout.Formulas.ToDictionary(f => f.Key, f => Guarded(f.Value), StringComparer.OrdinalIgnoreCase);
+        var linked = SubreportAnswers.MayBeLinked(report, layout, rows, answers);
+        var parameters = SubreportAnswers.Bind(report, layout, answers);
+        string[] names = [.. report.Fields.OfType<ParameterField>().Select(f => f.Name)];
+        var references = PrintGroupSelection.Dependencies(selection, formulas, layout.Functions)
+            .SelectMany(c => c.References).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        DataColumn? Column(string name)
+        {
+            if (name.StartsWith('@') && pass?.Plan.Columns.TryGetValue(name, out var calculated) == true)
+                return rows.Columns[calculated];
+            return name[0] is '@' or '?' ? rows.Columns[name] : PrintData.FindColumn(rows, name);
+        }
+        var columns = references.Select(name => (Name: name, Column: Column(name)))
+            .Where(c => c.Column != null && c.Column.DataType != typeof(byte[])).ToArray();
+        JsonElement Inputs(int index)
+        {
+            var row = rows.Rows[index];
+            var values = columns.Where(c => !row.IsNull(c.Column!) || c.Name[0] is not ('?' or '@') ||
+                    pass?.Plan.Columns.ContainsKey(c.Name) == true)
+                .ToDictionary(c => c.Name, c => row.IsNull(c.Column!) ? null :
+                    c.Name.StartsWith('@') && row[c.Column!] is DateTime moment && formulas.TryGetValue(c.Name[1..], out var source)
+                        ? PrintOrderedFormats.Moment(moment, source.ResultKind) : row[c.Column!]);
+            var raw = JsonSerializer.SerializeToElement(values);
+            return layout.Inputs?.Bind(raw, parameters) ?? raw;
+        }
+        var eligible = Enumerable.Range(0, rows.Rows.Count).Where(i => linked(rows.Rows[i]));
+        var called = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var batch in SubreportAnswers.Batches(eligible, Inputs))
+        {
+            JsonElement[] inputs = [.. batch.Select(r => r.Values)];
+            var results = FormulaEngine.EvaluateRows(inputs, formulas, [new("keep", selection)], clock, true, names,
+                layout.Functions, selections: layout.Selections, inputs: layout.Inputs, traceReads: true);
+            for (int i = 0; i < batch.Count; i++)
+            {
+                foreach (var name in results[i]["keep"].Reads!)
+                {
+                    if (name.StartsWith('?') && missing.TryGetValue(name[1..], out var message)) return message;
+                    if (pass == null || !pass.Plan.Columns.TryGetValue(name, out var column) ||
+                        pass.Supplied?.Contains((batch[i].Row, column)) == true) continue;
+                    if (!called.TryGetValue(name, out var records)) called.Add(name, records = []);
+                    records.Add(batch[i].Row);
+                }
+            }
+        }
+        return pass?.MissingAnswer(called, missing, Guarded, clock);
     }
 }

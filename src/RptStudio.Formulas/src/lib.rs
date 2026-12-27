@@ -174,6 +174,8 @@ struct Request {
     now_text: Option<String>,
     #[serde(rename = "preferInputs")]
     prefer_inputs: bool,
+    #[serde(default, rename = "traceReads")]
+    trace_reads: bool,
     #[serde(default)]
     checks: Vec<Formula>,
     #[serde(default)]
@@ -200,11 +202,34 @@ struct Row<'a> {
     print_clock: &'a PrintClock,
     modification: Option<&'a SavedReportClock>,
     prefer_inputs: bool,
+    reads: Option<RefCell<Reads>>,
     range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
     error: RefCell<Option<RowError>>,
     current: Option<&'a str>,
     culture: Option<&'a culture::Culture>,
+}
+
+// A loop can use the same input many times. Keep the first read and the last write,
+// in evaluation order, so a later input does not affect an earlier assignment.
+#[derive(Default)]
+struct Reads {
+    order: HashMap<String, usize>,
+    next: usize,
+    declaring: bool,
+}
+
+impl Reads {
+    fn input(&mut self, name: String) {
+        self.order.entry(name).or_insert(self.next);
+        self.next += 1;
+    }
+
+    fn finish(self) -> Vec<String> {
+        let mut items: Vec<_> = self.order.into_iter().collect();
+        items.sort_unstable_by_key(|(_, index)| *index);
+        items.into_iter().map(|(name, _)| name).collect()
+    }
 }
 
 // Retain a native formula failure across named references. An unsupported operation
@@ -337,10 +362,21 @@ impl EvalContext for Row<'_> {
     }
 
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
-        self.variables(scope, name)?
+        let value = self
+            .variables(scope, name)?
             .borrow()
             .get(&name.to_lowercase())
-            .cloned()
+            .cloned();
+        if let Some(reads) = &self.reads
+            && !reads.borrow().declaring
+        {
+            let mut reads = reads.borrow_mut();
+            let key = format!("{scope:?}:{}", name.to_lowercase());
+            if !reads.order.contains_key(&format!("set:{key}")) {
+                reads.input(format!("get:{key}"));
+            }
+        }
+        value
     }
 
     fn var_set(&self, scope: VarScope, name: &str, value: Value) -> bool {
@@ -349,6 +385,16 @@ impl EvalContext for Row<'_> {
             return true;
         }
         if let Some(store) = self.variables(scope, name) {
+            if let Some(reads) = &self.reads
+                && !reads.borrow().declaring
+            {
+                let mut reads = reads.borrow_mut();
+                let next = reads.next;
+                reads
+                    .order
+                    .insert(format!("set:{scope:?}:{}", name.to_lowercase()), next);
+                reads.next += 1;
+            }
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
         }
@@ -385,6 +431,19 @@ impl EvalContext for Row<'_> {
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if let Some(reads) = &self.reads
+            && matches!(name, DECLARE_START | DECLARE_END)
+        {
+            reads.borrow_mut().declaring = name == DECLARE_START;
+            return Some(Value::Bool(false));
+        }
+        // An empty subreport needs the inputs actually read on this path. A reference
+        // in an untaken branch cannot explain why the selection kept no records.
+        if let Some(reads) = &self.reads
+            && matches!(kind, RefKind::Formula | RefKind::Parameter)
+        {
+            reads.borrow_mut().input(format!("{}{name}", sigil(kind)));
+        }
         if let Some(query) = name.strip_prefix(ranges::QUERY) {
             let argument = self.range_argument.take()?;
             let text = |a: &str, b: &str| self.compare_text(a, b).unwrap_or_else(|| a.cmp(b));
@@ -668,6 +727,47 @@ fn start_result(ast: &mut Node, kind: Option<ResultKind>, scopes: &HashMap<usize
     parts.insert(0, Node::new(start, span));
 }
 
+const DECLARE_START: &str = "\u{1}declare:start";
+const DECLARE_END: &str = "\u{1}declare:end";
+
+// The VM loads the old value to initialize a persistent variable, even if the
+// next statement replaces it. Ignore those loads only for a declaration whose
+// result is discarded. An initializer or a returned declaration is a real use.
+fn mark_declarations(ast: &mut Node) {
+    let NodeKind::Seq(statements) = &mut ast.kind else {
+        return;
+    };
+    // Basic wraps its statements and the final read of Formula in an outer sequence.
+    // Visit the original sequences before adding any diagnostic markers.
+    for statement in statements.iter_mut() {
+        if matches!(statement.kind, NodeKind::Seq(_)) {
+            mark_declarations(statement);
+        }
+    }
+    for statement in statements.iter_mut().rev().skip(1) {
+        if let NodeKind::Declare {
+            scope, init: None, ..
+        } = &statement.kind
+            && *scope != VarScope::Local
+        {
+            let marker = |name: &str| {
+                Node::new(
+                    NodeKind::Reference {
+                        kind: RefKind::Field,
+                        name: name.into(),
+                    },
+                    statement.span,
+                )
+            };
+            statement.kind = NodeKind::Seq(vec![
+                marker(DECLARE_START),
+                statement.clone(),
+                marker(DECLARE_END),
+            ]);
+        }
+    }
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
         saved
@@ -705,6 +805,9 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                     .filter(|kind| *kind != ResultKind::Unknown)
                     .or_else(|| result_type(&ast, &lookup).or(named));
                 start_result(&mut ast, kind, &scopes);
+            }
+            if row.reads.is_some() && row.globals.is_some() {
+                mark_declarations(&mut ast);
             }
             Ok(ast)
         });
@@ -1274,6 +1377,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             })
             .collect();
         let mut results = Vec::with_capacity(request.events.len());
+        let mut reads = Vec::new();
         let needed: HashSet<usize> = request
             .events
             .iter()
@@ -1340,6 +1444,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 parameters: &parameters,
                 print_clock: &print_clock,
                 prefer_inputs: true,
+                reads: request.trace_reads.then(RefCell::default),
                 range_argument: RefCell::default(),
                 visiting: RefCell::default(),
                 error: RefCell::default(),
@@ -1347,6 +1452,9 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 culture: request.culture.as_ref(),
             };
             let answer = evaluate(&script.formula, &row);
+            if let Some(event_reads) = row.reads {
+                reads.push(event_reads.into_inner().finish());
+            }
             let result = match row.error.take().map_or(answer, Err) {
                 Ok(value) => {
                     if script.property.is_none() && needed.contains(&index) {
@@ -1372,10 +1480,14 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 }
             }
         }
+        let mut response = json!({"results": results});
         if let Some(keep) = request.save_values {
-            return Ok(json!({"results": results, "state": state.save(&keep)}));
+            response["state"] = json!(state.save(&keep));
         }
-        return Ok(json!({"results": results}));
+        if request.trace_reads {
+            response["reads"] = json!(reads);
+        }
+        return Ok(response);
     }
     let mut results = Vec::with_capacity(request.rows.len());
     if let Some(positions) = &request.record_positions
@@ -1403,6 +1515,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             parameters: &parameters,
             print_clock: &print_clock,
             prefer_inputs: request.prefer_inputs,
+            reads: request.trace_reads.then(RefCell::default),
             range_argument: RefCell::default(),
             visiting: RefCell::default(),
             error: RefCell::default(),
@@ -1438,7 +1551,7 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
     for rule in rules {
         row.current = rule.current.as_deref();
         let evaluated = evaluate(&rule.formula, row);
-        let answer = match (evaluated, row.error.take()) {
+        let mut answer = match (evaluated, row.error.take()) {
             (_, Some(error)) => error.answer(),
             (Err(error), None)
                 if error
@@ -1453,6 +1566,9 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
                 None => json!({"value": result(v)}),
             },
         };
+        if let Some(reads) = &row.reads {
+            answer["reads"] = json!(reads.take().finish());
+        }
         results.insert(&rule.id, answer);
     }
     json!(results)
