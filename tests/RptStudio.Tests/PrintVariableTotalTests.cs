@@ -142,6 +142,31 @@ public sealed class PrintVariableTotalTests
     }
 
     [Fact]
+    public async Task ATotalStillReportsDivisionByZeroBesideAHelperWithItsOwnVariable()
+    {
+        var doc = Open(New.SetScript(new("", "Other", "Crystal", "Number", "NumberVar t := 5; {Crew.Units} * t")));
+        doc = Place(doc, "Details", "OtherField", "@Other", "Formula", 3000);
+        doc = Open(doc.SetScript(new("", "Fee", "Crystal", "Number", "NumberVar t := 5; t")));
+        doc = Formula(doc, "Number", "Sum({Crew.Units}) / Sum({Crew.Low}) + {@Fee}");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, null));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATotalStillReportsDivisionByZeroBesideASeparateVariableField(bool counter)
+    {
+        var doc = Open(New.SetScript(new("", "Other", "Crystal", "Number", "NumberVar t := 5; {Crew.Units} * t")));
+        doc = Place(doc, "Details", "OtherField", "@Other", "Formula", 3000);
+        doc = Open(doc.SetScript(new("", "Fee", "Crystal", "Number", counter ? "NumberVar n; n := n + 1; n" : "NumberVar t := 5; t")));
+        doc = Place(doc, "Details", "FeeField", "@Fee", "Formula", 0);
+        doc = Formula(doc, "Number", "{@Fee} + Sum({Crew.Units}) / ({Crew.Units} - 1)");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, null));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Fact]
     public async Task AColorDoesNotHideADivisionByZeroInAFieldWithATotal()
     {
         var doc = Formula(New, "Number", Count + Sum + " / (n - 2)");
