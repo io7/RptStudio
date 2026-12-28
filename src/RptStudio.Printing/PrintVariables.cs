@@ -299,10 +299,12 @@ internal sealed partial class PrintVariables
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
-                // Keep a standalone balance on its running-value expression when the converter supplied it.
-                UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
-                    !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
-                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")))
+                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")) ||
+            // Two fields can reuse a name but each assign it before reading it. Only a
+            // carried value needs print order, and a converted balance already has it.
+            group.Any(f => UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
+                !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) &&
+            group.Any(f => f.Check.Variables.Any(v => !v.Own && v.Scope == 1 && v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase))))
             .Select(group => group.Key).ToHashSet();
         var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();
         foreach (var formula in candidates)

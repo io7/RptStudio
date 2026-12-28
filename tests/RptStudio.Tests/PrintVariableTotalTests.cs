@@ -55,6 +55,26 @@ public sealed class PrintVariableTotalTests
     }
 
     [Fact]
+    public async Task ATextThatSetsItsOwnVariableCanGrowBesideAnotherFieldUsingTheName()
+    {
+        var doc = Open(New.SetScript(new("", "Other", "Crystal", "Number", "NumberVar t := 5; {Crew.Units} * t")));
+        doc = Place(doc, "Details", "OtherField", "@Other", "Formula", 3000);
+        doc = Formula(doc, "String", "NumberVar t := Sum({Crew.Units}); ToText(t * 2, 0)");
+        int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", field), [new("CanGrow", "true")])));
+        Assert.Equal("5.00 126 10.00 126 20.00 126 40.00 126 80.00 126 160.00 126", await Print(doc, null));
+    }
+
+    [Fact]
+    public async Task ASecondFieldCanUseTheTotalAssignedByTheFirst()
+    {
+        var doc = Open(New.SetScript(new("", "First", "Crystal", "Number", "NumberVar t := Sum({Crew.Units}); t")));
+        doc = Place(doc, "Details", "FirstField", "@First", "Formula", 3000);
+        doc = Formula(doc, "Number", "NumberVar t; t + {Crew.Units}");
+        Assert.Equal("63.00 64.00 63.00 65.00 63.00 67.00 63.00 71.00 63.00 79.00 63.00 95.00", await Print(doc, null));
+    }
+
+    [Fact]
     public async Task AnAmountStillHasItsCurrencyBesideASeparateVariableField()
     {
         var doc = Open(New.SetScript(new("", "Rates", "Crystal", "String", "NumberVar Array r := [2, 3]; \"\"")));
