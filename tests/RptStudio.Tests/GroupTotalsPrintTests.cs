@@ -117,6 +117,23 @@ public sealed class GroupTotalsPrintTests
 
     // Each region starts with its maximum, then adds the totals of the ids that print.
     [Fact]
+    public async Task AStandaloneBalanceAddsOnlyThePrintedGroupMaxima()
+    {
+        byte[] report = Whole(Summaries("Sum"), "Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Maximum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "Balance");
+        Assert.Equal("North 2 25.00 20 3 40.00 60 75.00 South 4 50.00 110 53.00 135.00", await Text(Selected(report)));
+    }
+
+    [Fact]
+    public async Task AStandaloneBalanceCanGrowInTheGroupFooter()
+    {
+        var doc = ReportDocument.Open(Whole(Summaries("Sum"), "Group footer 0",
+            "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "Balance"));
+        int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Balance1").FormatIndex!.Value;
+        var report = doc.SetObjectFormat(new(new("", field), [new("CanGrow", "true")]));
+        Assert.Equal("North 1 10.00 2 25.00 3 40.00 75.00 75 South 4 50.00 5 3.00 53.00 128 West 6 7.00 7.00 135 135.00", await Text(report));
+    }
+
+    [Fact]
     public async Task ABalanceCanStartWithAnotherTotal()
     {
         byte[] report = Whole(Summaries("Sum"), "Group header 0", "WhilePrintingRecords; Global NumberVar bal; bal := Maximum({ledger.amount}, {ledger.region}); ''", "Start");
