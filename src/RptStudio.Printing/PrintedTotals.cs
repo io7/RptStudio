@@ -63,13 +63,7 @@ internal static partial class PrintedTotals
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
-        var calls = names.Select(name => (Name: name, Read: Read(name))).ToArray();
-        // A counter can be declared by a helper of a print-time formula, or reset by a
-        // different field in the report header. Both uses need the same printed order.
-        var printGlobals = calls.Where(f => f.Read.Any(n => checks[n].Identifiers.Contains("whileprintingrecords")))
-            .SelectMany(f => f.Read).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(n => checks[n].Variables)
-            .Where(v => v.Scope == 1).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var totals = calls.Where(f => NeedsPrintedOrder(f.Read) || Prints(f.Name) && WritesAmount(f.Read))
+        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => NeedsPrintedOrder(f.Read) || Prints(f.Name) && WritesAmount(f.Read))
             .Select(f => (f.Name, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
@@ -87,9 +81,11 @@ internal static partial class PrintedTotals
         return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
             { AmountTexts = totals.Where(f => !NeedsPrintedOrder(Read(f.Name))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
 
+        // A field, a caller or a format can bring a variable into the print pass.
+        // Prepare its inputs here and leave the scheduling to PrintVariables.
         bool NeedsPrintedOrder(HashSet<string> read) => read.Select(n => checks[n]).Any(check =>
             check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber") ||
-            check.Variables.Any(v => v.Scope == 0 || v.Scope == 1 && printGlobals.Contains(v.Name)));
+            check.Variables.Any(v => v.Scope is 0 or 1) && !check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords"));
 
         // The report engine writes an amount as a plain number.
         bool WritesAmount(HashSet<string> read) => read.Any(n => WritesText(checks[n])) && read.Any(n => checks[n].Calls.Contains("ccur") || checks[n].References.Any(IsAmount));
@@ -181,8 +177,12 @@ internal static partial class PrintedTotals
         var helpers = layout.SeparatedTotals.ToDictionary(h => h.Value, h => h.Key, StringComparer.OrdinalIgnoreCase);
         formula = formula with { Text = Unbracketed(formula) };
         string? Helper(string total) => helpers.TryGetValue(total, out var helper) ? "{@" + helper + "}" : null;
-        return formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call => Helper(call.Text), Helper) };
+        return formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call => Helper(TotalText(call, formula.Basic)), Helper) };
     }
+
+    // The report engine reads the helper as Crystal. Basic can join lines within the call.
+    private static string TotalText(FormulaCalls.Call call, bool basic) =>
+        basic ? FormulaCalls.WithoutComments(call.Text, basic: true) : call.Text;
 
     /// <summary>Whether a formula can read a summary or a running total.</summary>
     internal static bool MayReadTotal(ReportFormula formula) => formula.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(formula.Text);
@@ -227,7 +227,7 @@ internal static partial class PrintedTotals
     {
         var summaries = check.References.Select(r => r.Summary).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         return FormulaCalls.Replace(formula.Text, formula.Basic,
-            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.TrimStart('(', ' ').StartsWith('{')) ? "{@" + helper(call.Text) + "}" : null,
+            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.TrimStart('(', ' ').StartsWith('{')) ? "{@" + helper(TotalText(call, formula.Basic)) + "}" : null,
             field => field.StartsWith("{#", StringComparison.Ordinal) ? "{@" + helper(field) + "}" : null);
     }
 

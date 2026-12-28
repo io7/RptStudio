@@ -227,7 +227,7 @@ internal sealed partial class PrintVariables
         }
     }
 
-    private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null &&
+    private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null && formula.Check.Variables.Count == 0 &&
         (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
@@ -240,7 +240,11 @@ internal sealed partial class PrintVariables
         formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
-    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } || JoinsForNeighbor(formula) || JoinsForCurrency(formula);
+    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
+        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && UsesVariableTotal(formula);
+
+    private static bool UsesVariableTotal(Formula formula) => formula.Check.Variables.Count > 0 &&
+        formula.Check.References.Any(r => r.Name.StartsWith('@') && PrintedTotals.Is(formula.Scope.Layout, r.Name));
 
     // Summaries and running totals have their own evaluation passes.
     private static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
@@ -257,7 +261,7 @@ internal sealed partial class PrintVariables
     {
         if (formula.Condition is { Title: { Length: > 0 } title, Property: var property })
             return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property is "Suppress" or "SuppressDuplicate" or "DropShadow" ? " Print preview prints without this formula." : " Print preview uses the stored setting.")}";
-        if (formula.Check.Variables.Count > 0 && formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)))
+        if (UsesVariableTotal(formula))
             return $"@{formula.Name}: print preview cannot supply the total to this formula. {reason}";
         if (JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
             return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
@@ -791,6 +795,8 @@ internal sealed partial class PrintVariables
                     {
                         if (before && name.StartsWith('@'))
                             throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
+                        if (inPageBand && name.StartsWith('@') && PrintedTotals.Is(formula.Scope.Layout, name))
+                            throw new NotSupportedException("A page header or footer cannot read a calculated total here.");
                         bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name,
                             allowCalculated: !before && !inPageBand && !summaryNames.Contains(name),
                             callerName: formula.Condition == null ? formula.Name : null));

@@ -23,7 +23,7 @@ public sealed class PrintVariableTotalTests
         Assert.Empty(print.Warnings);
         using var pdf = PdfDocument.Open(print.Pdf);
         var amounts = pdf.GetPage(1).GetWords().Where(w => !w.Text.StartsWith('K')).OrderByDescending(w => w.BoundingBox.Bottom)
-            .Select(w => w.Text.Replace(',', '.') + (w.Letters[0].Color.ToRGBValues() is (1, 0, 0) ? "*" : ""));
+            .Select(w => w.Text.Replace(',', '.').Replace('\u2212', '-') + (w.Letters[0].Color.ToRGBValues() is (1, 0, 0) ? "*" : ""));
         return string.Join(" ", amounts);
     }
 
@@ -81,6 +81,41 @@ public sealed class PrintVariableTotalTests
         var doc = Formula(New, "Number", Count + Sum + " / (n - 2)");
         var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, Color));
         Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Fact]
+    public async Task RecordPositionStartsTheCounterWithoutADirective()
+    {
+        var doc = Formula(New, "Number", "NumberVar n; If OnFirstRecord Then n := 0; n := n + 1; Sum({Crew.Units}) + n");
+        Assert.Equal("64.00 65.00 66.00 67.00* 68.00* 69.00*", await Print(doc, Color));
+    }
+
+    [Fact]
+    public async Task AColorSharesTheCounterWithoutADirective()
+    {
+        var doc = Formula(New, "Number", "NumberVar n; n := n + 1; Sum({Crew.Units}) + n");
+        Assert.Equal("64.00 65.00 66.00 67.00* 68.00* 69.00*", await Print(doc, "NumberVar n; If n > 3 Then crRed Else crBlack"));
+    }
+
+    [Fact]
+    public async Task ASecondCounterCanReadTheFirst()
+    {
+        var doc = Open(New.SetScript(new("", "Reset", "Crystal", "String", "WhilePrintingRecords; NumberVar n := 0; \"\"")));
+        doc = Place(doc, "Report header", "ResetField", "@Reset", "Formula", 0);
+        doc = Open(doc.SetScript(new("", "Increment", "Crystal", "String", "NumberVar n; NumberVar m; n := n + 1; m := n; \"\"")));
+        doc = Place(doc, "Details", "Earlier", "@Increment", "Formula", 0);
+        var answer = Formula(doc, "Number", "NumberVar m; Sum({Crew.Units}) + m");
+        Assert.Equal("64.00 65.00 66.00 67.00 68.00 69.00", await Print(answer, null));
+    }
+
+    [Theory]
+    [InlineData("Sum( _\n{Crew.Units})")]
+    [InlineData("Sum _\n({Crew.Units})")]
+    [InlineData("Sum({Crew.Units} _\r\n)")]
+    public async Task BasicCanJoinLinesWithinTheTotal(string total)
+    {
+        string source = "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = " + total + " + n";
+        Assert.Equal("64.00 65.00 66.00 67.00* 68.00* 69.00*", await Print(Formula(New, "Number", source, "Basic"), Color));
     }
 
     [Fact]
