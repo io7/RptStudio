@@ -711,19 +711,30 @@ public sealed class SubreportValueTests
     [InlineData("First", false, "Number", "no no", "unanswered")]
     [InlineData("Second", true, "Number", "no yes", "answered")]
     [InlineData("First", true, "Number", "yes yes", "inherited")]
+    [InlineData("First", true, "Number", "no yes", "override")]
+    [InlineData("First", false, "Number", "yes no", "replay")]
+    [InlineData("Second", true, "Number", "no yes", "replay")]
     public async Task EachOpeningReadsOnlyItsOwnParameterLink(string linked, bool separate, string type, string expected, string source = "field")
     {
         var child = Parameter(Child(), new() { Name = "Cut", Type = type, Optional = true });
-        const string formula = "WhileReadingRecords; If HasValue({?Cut}) Then \"yes\" Else \"no\"";
+        const string answer = "If HasValue({?Cut}) Then \"yes\" Else \"no\"";
+        var formula = "WhileReadingRecords; " + answer;
+        if (source == "replay")
+        {
+            child = Open(child.SetScript(new("", "Remember", "Crystal", "String", "WhileReadingRecords; StringVar result := (" + answer + "); \"\"")));
+            child = Place(child, "Details", "ReadField", "@Remember", "Formula", 6000);
+            formula = "WhilePrintingRecords; StringVar result; result";
+        }
         child = Place(Open(child.SetScript(new("", "Has", "Crystal", "String", formula))), "Details", "HasField", "@Has", "Formula", 4000);
         byte[] design = child.SaveDesign(new());
         var parent = Table("main");
-        if (source is "answered" or "unanswered")
+        bool parameterLink = source is "answered" or "unanswered" or "override";
+        if (parameterLink)
             parent = Parameter(parent, new() { Name = "ParentCut", Type = "Number" });
-        if (source == "inherited")
+        if (source is "inherited" or "override")
             parent = Parameter(parent, new() { Name = "Cut", Type = "Number", Optional = true });
         string binding = type == "String" ? "main.city" : "main.amount";
-        if (source is "answered" or "unanswered") binding = "?ParentCut";
+        if (parameterLink) binding = "?ParentCut";
         int details = Section(parent, "Details");
         foreach (var (name, top) in new[] { ("First", 0), ("Second", 700) })
         {
@@ -741,18 +752,18 @@ public sealed class SubreportValueTests
         }
         var data = JsonSerializer.SerializeToElement(new
         {
-            rows = new[] { new Dictionary<string, object?> { ["main.city"] = "North", ["main.amount"] = source == "empty field" ? null : 10 } },
+            rows = new[] { new Dictionary<string, object?> { ["main.city"] = "North", ["main.amount"] = source is "empty field" or "replay" ? null : 10 } },
             parameters = source switch
             {
                 "answered" => new { Word = "Oslo", Limit = 1, ParentCut = 0 },
-                "inherited" => new { Word = "Oslo", Limit = 1, Cut = 0 },
+                "inherited" or "override" => new { Word = "Oslo", Limit = 1, Cut = 0 },
                 _ => Home
             },
             subreports = (separate ? new[] { "First", "Second" } : ["Lines"]).ToDictionary(name => name,
                 name => new[] { new Dictionary<string, object> { ["line.city"] = name, ["line.amount"] = 5 } })
         });
         var print = await PrintedReport.RenderAsync(file, data);
-        if (source == "unanswered")
+        if (parameterLink && source != "answered")
             Assert.Contains("'ParentCut' is required and was not supplied", Assert.Single(print.Warnings), StringComparison.Ordinal);
         else Assert.Empty(print.Warnings);
         var words = expected.Split(' ');

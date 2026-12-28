@@ -236,7 +236,7 @@ internal sealed class ReadTimeFormulas
 
     internal async Task<(DataTable Rows, ReadPass Pass)> ChildRowsAsync(DataTable input,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl,
-        bool checkAnswers, IReadOnlySet<string>? fieldLinks)
+        bool checkAnswers, IReadOnlyDictionary<string, bool>? linkedAnswers)
     {
         if (fixedTables.TryGetValue(input, out var fixedPass))
         {
@@ -244,7 +244,7 @@ internal sealed class ReadTimeFormulas
             return (input, fixedPass);
         }
         var table = input.Copy();
-        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, fieldLinks);
+        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, linkedAnswers);
         // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
         var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
         foreach (var field in fields)
@@ -263,9 +263,9 @@ internal sealed class ReadTimeFormulas
 
     private async Task<ReadPass> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
         IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null,
-        IReadOnlySet<string>? fieldLinks = null)
+        IReadOnlyDictionary<string, bool>? linkedAnswers = null)
     {
-        var parameters = Parameters(source.Inputs, fields, supplied, ranges, fieldLinks);
+        var parameters = Parameters(source.Inputs, fields, supplied, ranges, linkedAnswers);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
             .Select(c => c.ColumnName).ToArray();
         var rows = table.Rows.Cast<DataRow>().ToArray();
@@ -407,13 +407,14 @@ internal sealed class ReadTimeFormulas
     // The conversion gives a null the value of its type, which is today for a date. A formula has no value for a parameter that nobody
     // answered. A field link counts even when empty, but only on the placement that owns the link.
     private Dictionary<string, object?> Parameters(FormulaInputs? inputs, List<Field> order,
-        IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges, IReadOnlySet<string>? fieldLinks = null)
+        IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges, IReadOnlyDictionary<string, bool>? linkedAnswers = null)
     {
         var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var supplied = values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || fieldLinks?.Contains(p.Key) == true || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true))
+        var supplied = values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || linkedAnswers?.GetValueOrDefault(p.Key) == true || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true))
             .ToDictionary(StringComparer.OrdinalIgnoreCase);
         var declared = definition.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
-        foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
+        foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue)))
+            if (linkedAnswers?.GetValueOrDefault(parameter.Name, true) != false) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
         var coerced = ParameterCoercion.Coerce(definition, supplied).Values;
         var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in declared)
