@@ -296,6 +296,7 @@ internal sealed partial class PrintVariables
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
+                UsesVariableTotal(f) && !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
                 f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")))
             .Select(group => group.Key).ToHashSet();
         var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();

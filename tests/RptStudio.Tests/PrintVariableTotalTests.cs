@@ -29,6 +29,7 @@ public sealed class PrintVariableTotalTests
 
     [Theory]
     [InlineData(Count + Sum + " + n", null, "64.00 65.00 66.00 67.00 68.00 69.00")]
+    [InlineData("NumberVar n; n := n + 1; " + Sum + " + n", null, "64.00 65.00 66.00 67.00 68.00 69.00")]
     [InlineData(Count + Sum + " + n", Color, "64.00 65.00 66.00 67.00* 68.00* 69.00*")]
     [InlineData(Count + "Previous({Crew.Units}) + " + Sum + " + n", Color, "66.00 68.00* 71.00* 76.00* 85.00*")]
     [InlineData(Count + "n + Count({Crew.Name})", Color, "7.00 8.00 9.00 10.00 11.00 12.00")]
@@ -36,6 +37,17 @@ public sealed class PrintVariableTotalTests
     [InlineData("WhilePrintingRecords; Local NumberVar v := {Crew.Units}; v + " + Sum, Color, "64.00 65.00 67.00* 71.00* 79.00* 95.00*")]
     public async Task ACounterAdvancesOncePerRowBesideATotal(string formula, string? rule, string expected) =>
         Assert.Equal(expected, await Print(Formula(New, "Number", formula), rule));
+
+    [Fact]
+    public async Task AGlobalUsedByAnotherFieldKeepsTheCurrencyOfATotal()
+    {
+        var doc = Open(New.SetScript(new("", "Other", "Crystal", "Number", "NumberVar t := 5; {Crew.Units} * t")));
+        doc = Place(doc, "Details", "OtherField", "@Other", "Formula", 3000);
+        doc = Formula(doc, "String", "NumberVar t := 2; ToText(CCur(Sum({Crew.Units})) * t)");
+        var text = (await Print(doc, null)).Split(' ');
+        Assert.Equal(Enumerable.Repeat("$126.00", 6), text.Where(s => s.StartsWith('$')));
+        Assert.Equal(["5.00", "10.00", "20.00", "40.00", "80.00", "160.00"], text.Where(s => !s.StartsWith('$')));
+    }
 
     [Fact]
     public async Task AColorCanReadAnAmountWrittenAsText()
