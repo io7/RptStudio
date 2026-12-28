@@ -47,8 +47,9 @@ internal static partial class PrintedTotals
 
     private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings)
     {
-        // The second one finds other calls with a field in them too.
-        if (!layout.Formulas.Values.Any(FollowsPrint) && !WritesAmounts(layout) || !layout.Formulas.Values.Any(MayReadTotal))
+        // The quick scan also finds calls that are not summaries.
+        if (!layout.Formulas.Values.Any(MayReadTotal) ||
+            !layout.Formulas.Values.Any(f => FormulaDependencies.MayUsePrintState(f.Text)) && !WritesAmounts(layout))
             return layout;
         // The formula engine finds no summary in Sum(({field})).
         var unwrapped = layout.Formulas.Select(f => (f.Key, Text: Unbracketed(f.Value))).Where(f => f.Text != layout.Formulas[f.Key].Text).ToArray();
@@ -62,8 +63,11 @@ internal static partial class PrintedTotals
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
-        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => f.Read.Any(n => NeedsPrintedOrder(checks[n])) || Prints(f.Name) && WritesAmount(f.Read))
-            .Select(f => (f.Name, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
+        var totals = names.Select(name => (Name: name, Read: Read(name)))
+            .Select(f => (f.Name, f.Read, Variable: f.Read.Any(UsesVariable), Neighbor: f.Read.Any(UsesNeighbor),
+                Amount: WritesAmount(f.Read) && Prints(f.Name)))
+            .Where(f => f.Variable || f.Neighbor || f.Amount)
+            .Select(f => (f.Name, f.Variable, f.Neighbor, f.Amount, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
         var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -75,10 +79,19 @@ internal static partial class PrintedTotals
             if (Apart(report, layout, formulas[name], checks[name], running, helpers, formulas) is { } text) formulas[name] = text;
             else whole.Add(name);
         }
-        foreach (var (name, _) in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)))
+        foreach (var name in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)).Select(f => f.Name))
             warnings.Add($"@{name}: print preview could not separate a total in this formula from the values that follow the printed order. The printed value can be wrong.");
         return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
-            { AmountTexts = totals.Where(f => !Read(f.Name).Any(n => NeedsPrintedOrder(checks[n]))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+        {
+            VariableTotals = totals.Where(f => f.Variable && !f.Read.Any(whole.Contains)).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            AmountTexts = totals.Where(f => f.Amount && !f.Neighbor).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        };
+
+        // A field, a caller or a format can bring a variable into the print pass.
+        // Prepare its inputs here and leave the scheduling to PrintVariables.
+        bool UsesNeighbor(string name) => checks[name].Adjacent.Count > 0 || checks[name].Identifiers.Contains("groupnumber");
+        bool UsesVariable(string name) => checks[name].Variables.Any(v => v.Scope is 0 or 1) &&
+            !checks[name].Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords");
 
         // The report engine writes an amount as a plain number.
         bool WritesAmount(HashSet<string> read) => read.Any(n => WritesText(checks[n])) && read.Any(n => checks[n].Calls.Contains("ccur") || checks[n].References.Any(IsAmount));
@@ -104,7 +117,7 @@ internal static partial class PrintedTotals
 
     private static bool WritesAmounts(ReportLayout layout) => layout.Formulas.Values.Any(f => f.ResultKind == 2 || f.Text.Contains("ccur", StringComparison.OrdinalIgnoreCase)) || layout.Inputs?.Types.Values.Contains(2) == true;
 
-    /// <summary>Whether a formula has its totals apart only to write an amount with its currency.</summary>
+    /// <summary>Whether a formula needs the print pass to write an amount with its currency.</summary>
     internal static bool HoldsCurrency(ReportLayout layout, string name) => layout.AmountTexts.Contains(name);
 
     private static ReportLayout With(ReportLayout layout, Dictionary<string, ReportFormula> formulas, Dictionary<string, string> helpers) =>
@@ -170,8 +183,12 @@ internal static partial class PrintedTotals
         var helpers = layout.SeparatedTotals.ToDictionary(h => h.Value, h => h.Key, StringComparer.OrdinalIgnoreCase);
         formula = formula with { Text = Unbracketed(formula) };
         string? Helper(string total) => helpers.TryGetValue(total, out var helper) ? "{@" + helper + "}" : null;
-        return formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call => Helper(call.Text), Helper) };
+        return formula with { Text = FormulaCalls.Replace(formula.Text, formula.Basic, call => Helper(TotalText(call, formula.Basic)), Helper) };
     }
+
+    // The report engine reads the helper as Crystal. Basic can join lines within the call.
+    private static string TotalText(FormulaCalls.Call call, bool basic) =>
+        basic ? FormulaCalls.WithoutComments(call.Text, basic: true) : call.Text;
 
     /// <summary>Whether a formula can read a summary or a running total.</summary>
     internal static bool MayReadTotal(ReportFormula formula) => formula.Text.Contains("{#", StringComparison.Ordinal) || SummaryCall().IsMatch(formula.Text);
@@ -209,8 +226,6 @@ internal static partial class PrintedTotals
         return found;
     });
 
-    private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber");
-
     internal static bool ReadsTotal(FormulaEngine.Check check) => check.References.Any(r => r.Summary != null || r.Name.StartsWith('#'));
 
     // The formula with a reference in the place of each summary and each running total. Sum([1, {field}]) is no summary.
@@ -218,7 +233,7 @@ internal static partial class PrintedTotals
     {
         var summaries = check.References.Select(r => r.Summary).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         return FormulaCalls.Replace(formula.Text, formula.Basic,
-            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.TrimStart('(', ' ').StartsWith('{')) ? "{@" + helper(call.Text) + "}" : null,
+            call => summaries.Contains(call.Name) && call.Arguments.Any(a => a.TrimStart('(', ' ').StartsWith('{')) ? "{@" + helper(TotalText(call, formula.Basic)) + "}" : null,
             field => field.StartsWith("{#", StringComparison.Ordinal) ? "{@" + helper(field) + "}" : null);
     }
 

@@ -169,9 +169,9 @@ internal sealed partial class PrintVariables
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
-        IReadOnlyDictionary<string, object?>? rangeParameters = null)
+        IReadOnlyDictionary<string, object?>? rangeParameters = null, IReadOnlySet<(string Stem, string Name)>? resolvedBalances = null)
     {
-        var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters);
+        var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, resolvedBalances);
         // The engine evaluates body text while laying out rows. TotalPages is
         // still 1 there, even in a report footer. Page bands already have the
         // final count. Mark the special fields that print it, alone or joined with other text.
@@ -215,13 +215,13 @@ internal sealed partial class PrintVariables
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
-        IReadOnlyDictionary<string, object?>? rangeParameters)
+        IReadOnlyDictionary<string, object?>? rangeParameters, IReadOnlySet<(string Stem, string Name)>? resolvedBalances)
     {
         var refused = new Dictionary<(string Stem, string Name, string? Property), string>();
         while (true)
         {
             int said = warnings.Count, before = refused.Count;
-            var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, refused);
+            var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, resolvedBalances, refused);
             if (plan != null || refused.Count == before) return plan;
             warnings.RemoveRange(said, warnings.Count - said);
         }
@@ -240,7 +240,12 @@ internal sealed partial class PrintVariables
         formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
-    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } || JoinsForNeighbor(formula) || JoinsForCurrency(formula);
+    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
+        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && UsesVariableTotal(formula);
+
+    private static bool UsesVariableTotal(Formula formula) => formula.Check.Variables.Count > 0 &&
+        (formula.Condition == null && formula.Scope.Layout.VariableTotals.Contains(formula.Name) ||
+         formula.Check.References.Any(r => r.Name.StartsWith('@') && PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
     // Summaries and running totals have their own evaluation passes.
     private static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
@@ -257,6 +262,8 @@ internal sealed partial class PrintVariables
     {
         if (formula.Condition is { Title: { Length: > 0 } title, Property: var property })
             return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property is "Suppress" or "SuppressDuplicate" or "DropShadow" ? " Print preview prints without this formula." : " Print preview uses the stored setting.")}";
+        if (UsesVariableTotal(formula))
+            return $"@{formula.Name}: print preview cannot supply the total to this formula. {reason}";
         if (JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
             return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
         return JoinsForCurrency(formula) || PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name) ? $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}"
@@ -268,7 +275,8 @@ internal sealed partial class PrintVariables
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
-        IReadOnlyDictionary<string, object?>? rangeParameters, Dictionary<(string Stem, string Name, string? Property), string> refused)
+        IReadOnlyDictionary<string, object?>? rangeParameters, IReadOnlySet<(string Stem, string Name)>? resolvedBalances,
+        Dictionary<(string Stem, string Name, string? Property), string> refused)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
@@ -291,7 +299,12 @@ internal sealed partial class PrintVariables
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
-                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")))
+                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")) ||
+            // Two fields can reuse a name but each assign it before reading it. Only a
+            // carried value needs print order, and a converted balance already has it.
+            group.Any(f => UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
+                !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) &&
+            group.Any(f => f.Check.Variables.Any(v => !v.Own && v.Scope == 1 && v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase))))
             .Select(group => group.Key).ToHashSet();
         var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();
         foreach (var formula in candidates)
@@ -789,6 +802,8 @@ internal sealed partial class PrintVariables
                     {
                         if (before && name.StartsWith('@'))
                             throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
+                        if (inPageBand && name.StartsWith('@') && PrintedTotals.Is(formula.Scope.Layout, name))
+                            throw new NotSupportedException("A page header or footer cannot read a calculated total here.");
                         bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name,
                             allowCalculated: !before && !inPageBand && !summaryNames.Contains(name),
                             callerName: formula.Condition == null ? formula.Name : null));

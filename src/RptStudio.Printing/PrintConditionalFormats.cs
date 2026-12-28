@@ -1028,6 +1028,10 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        // The report engine supplies separated totals as values. Their definitions
+        // are not calls that the field or its color formula must evaluate.
+        var fieldFormulas = layout.SeparatedTotals.Count == 0 ? layout.Formulas :
+            layout.Formulas.Where(f => !PrintedTotals.Is(layout, f.Key)).ToDictionary(f => f.Key, f => f.Value, StringComparer.OrdinalIgnoreCase);
         // A color rule can read the value of the printed formula at this placement. Keep the
         // reference in the expression so the rule still applies its own treatment of nulls.
         bool ReadsPrintedFormula(ReportObject obj, string? field, FormatRule rule)
@@ -1039,7 +1043,7 @@ internal static class PrintConditionalFormats
 
             // A shared variable can run at print time without an explicit timing directive.
             // A summary or running total still needs the ordered pass that supplies its value.
-            var dependencies = PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).ToArray();
+            var dependencies = PrintGroupSelection.Dependencies(source, fieldFormulas, layout.Functions).ToArray();
             if (dependencies.Any(PrintedTotals.ReadsTotal) ||
                 !dependencies.Any(c => c.Variables.Count > 0 || c.Identifiers.Contains("whileprintingrecords"))) return false;
 

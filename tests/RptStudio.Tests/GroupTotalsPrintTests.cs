@@ -115,22 +115,32 @@ public sealed class GroupTotalsPrintTests
             : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
     }
 
-    // RptStudio cannot calculate a balance that starts with a total: a warning says so, and the field is empty. The rest prints as always.
+    // Each region starts with its maximum, then adds the totals of the ids that print.
     [Fact]
-    public async Task ABalanceThatStartsWithATotalDoesNotStopThePrint()
+    public async Task AStandaloneBalanceAddsOnlyThePrintedGroupMaxima()
+    {
+        byte[] report = Whole(Summaries("Sum"), "Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Maximum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "Balance");
+        Assert.Equal("North 2 25.00 20 3 40.00 60 75.00 South 4 50.00 110 53.00 135.00", await Text(Selected(report)));
+    }
+
+    [Fact]
+    public async Task AStandaloneBalanceCanGrowInTheGroupFooter()
+    {
+        var doc = ReportDocument.Open(Whole(Summaries("Sum"), "Group footer 0",
+            "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "Balance"));
+        int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Balance1").FormatIndex!.Value;
+        var report = doc.SetObjectFormat(new(new("", field), [new("CanGrow", "true")]));
+        Assert.Equal("North 1 10.00 2 25.00 3 40.00 75.00 75 South 4 50.00 5 3.00 53.00 128 West 6 7.00 7.00 135 135.00", await Text(report));
+    }
+
+    [Fact]
+    public async Task ABalanceCanStartWithAnotherTotal()
     {
         byte[] report = Whole(Summaries("Sum"), "Group header 0", "WhilePrintingRecords; Global NumberVar bal; bal := Maximum({ledger.amount}, {ledger.region}); ''", "Start");
         report = Whole(report, "Group footer 1", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.id}); ToText(bal, 0)", "Balance");
-        const string North = "North 2 25.00 3 40.00 75.00";
-        Assert.Equal($"{North} South 4 50.00 53.00 135.00", await Print(Selected(report)));
-        Assert.Equal($"{North} The rest 4 50.00 53.00 135.00", await Print(Rank(Selected(report), 1, others: "The rest")));
-
-        static async Task<string> Print(byte[] file)
-        {
-            var print = await PrintedReport.RenderAsync(file, Rows(Ledger));
-            Assert.Contains(print.Warnings, w => w.StartsWith("Print variables: @Start", StringComparison.Ordinal));
-            return string.Join(' ', PrintedReport.ReadPage(print.Pdf, 1).Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        }
+        const string North = "North 2 25.00 65 3 40.00 105 75.00";
+        Assert.Equal($"{North} South 4 50.00 100 53.00 135.00", await Text(Selected(report)));
+        Assert.Equal($"{North} The rest 4 50.00 100 53.00 135.00", await Text(Rank(Selected(report), 1, others: "The rest")));
     }
 
     // The share of a region in the report, and of an id in its region.

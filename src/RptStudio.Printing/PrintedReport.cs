@@ -65,13 +65,15 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var values = new SpecialFieldValues(read, opened.Summary, reportPath);
         var layout = PlacedSpecialFields.ForPrinting(opened, parsed.Report, mainReport ? values : values.ForSubreport());
         PrintTopN.Restore(parsed.Report, layout);
+        // Determine the scope of each variable while the model and the layout still
+        // have the same formula text. The print pass needs totals for non-local state.
+        layout = PrintOwnVariables.Localize(parsed.Report, layout);
         var totalWarnings = new List<string>();
         layout = PrintedTotals.Separate(parsed.Report, layout, totalWarnings);
         PrintGroupStatistics.NormalizeSources(parsed.Report, layout);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (PrintOlapGrids.Refusal(layout) is { } refusal) throw new InvalidDataException(refusal);
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        layout = PrintOwnVariables.Localize(parsed.Report, layout);
         var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
         var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
         PrintSummaryGroups.Check(parsed.Report, layout);

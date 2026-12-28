@@ -46,6 +46,7 @@ internal sealed partial class PrintDivisions : IDisposable
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        PrintFormulaCalls.Plan? calls = null;
         int next = 0;
         foreach (var sites in placed)
         {
@@ -53,7 +54,7 @@ internal sealed partial class PrintDivisions : IDisposable
             // The formula engine reports the others with their row. It has no value for a subreport's parameter, or for a formula that
             // is calculated while the records of this opening are read.
             if (!read.Any(PrintScripts.NeedsPrintContext) && (main || !read.Any(c => c.References.Any(r => r.Name.StartsWith('?'))) && reading?.WaitsForOpening(layout.Formulas[sites.Key], layout) != true) || read.Any(c => c.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords")) ||
-                !read.Any(c => c.ZeroDivisor) || PrintsAfterLayout(read, sites.Any(s => s.Section.Type == SectionType.PageFooter)) || Condition(sites.Key) is not { } condition) continue;
+                !read.Any(c => c.ZeroDivisor) || PrintsAfterLayout(sites.Key, read, sites.Any(s => s.Section.Type == SectionType.PageFooter)) || Condition(sites.Key) is not { } condition) continue;
             string marker = Add(sites.Key, "String", $"If {condition} Then \"{(subreport + "@" + sites.Key).Replace("\"", "\"\"", StringComparison.Ordinal)}{Message}\" Else \"\"");
             foreach (var (section, _, bounds) in sites.DistinctBy(s => s.Section))
             {
@@ -70,10 +71,26 @@ internal sealed partial class PrintDivisions : IDisposable
         }
 
         // The formula engine evaluates these on the finished pages, where the page count is known. It reports the division.
-        bool PrintsAfterLayout(FormulaEngine.Check[] read, bool inFooter) =>
+        bool PrintsAfterLayout(string name, FormulaEngine.Check[] read, bool inFooter) =>
             read.Any(c => c.Identifiers.Any(id => id is "pagenofm" or "totalpagecount")) ||
             main && read.Any(FormulaDependencies.UsesPage) && (inFooter || read.Any(c => c.Identifiers.Contains("whileprintingrecords") || c.Calls.Any(layout.Functions.ContainsKey))) ||
-            read.Any(c => FormulaDependencies.UsesRecord(c) || c.Variables.Count > 0) && !read.Except(separated).Any(c => c.References.Any(r => r.Summary != null || r.Name.StartsWith('#')));
+            (read.Any(FormulaDependencies.UsesRecord) || UsesPrintVariable(name, read)) &&
+                !read.Except(separated).Any(c => c.References.Any(r => r.Summary != null || r.Name.StartsWith('#')));
+
+        // Separating a total prepares an input. A variable in a separately placed
+        // field, or one assigned before use, need not put this caller in print order.
+        bool UsesPrintVariable(string name, FormulaEngine.Check[] read)
+        {
+            if (!read.Any(c => c.Variables.Count > 0)) return false;
+            if (!layout.VariableTotals.Contains(name)) return true;
+            // Use the same call boundary as PrintVariables. WhilePrintingRecords
+            // alone does not pull the variables of another placed field into this one.
+            calls ??= new PrintFormulaCalls(layout, report.Sections.SelectMany(s => s.Objects)
+                .Select(PrintFormulaCalls.ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase), reading?.Columns)
+                .ForPrinting(placed.Select(p => checks[p.Key]));
+            var caller = calls.Resolve(checks[name])?.Check ?? checks[name];
+            return caller.Variables.Any(v => v.Scope == 0 || !v.Own || caller.Identifiers.Contains("whileprintingrecords"));
+        }
 
         IEnumerable<FormulaEngine.Check> Closure(string name)
         {

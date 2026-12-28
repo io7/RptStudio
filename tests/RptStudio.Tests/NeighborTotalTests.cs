@@ -140,6 +140,7 @@ public sealed class NeighborTotalTests
     // it. The others print as they do without it.
     [Theory]
     [InlineData("ToText({@Place} + {@Row}, 0)", "RecordNumber")]
+    [InlineData("WhilePrintingRecords; NumberVar k; k := k + 1; ToText({@Before} + {@Row} + k, 0)", "RecordNumber")]
     [InlineData("if {ledger.id} = 1 then \"-\" else ToText({@Before} + {@Row}, 0)", "RecordNumber")]
     [InlineData("if {@Change} > 0 then \"up\" else \"no\"", "{ledger.id} * 10")]
     // Its own neighbor beside a total, and an order after a formula without a place.

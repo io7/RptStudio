@@ -15,8 +15,10 @@ internal static class PrintBalances
 {
     private const string Placeholder = "Fields!RptStudioCarriedValue.Value";
 
-    internal static HashSet<(string Stem, string Name)> Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
+    internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved)
+        Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
     {
+        var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
         var displays = new Dictionary<string, (string Name, string Expression)>();
         var undo = new List<Action>();
@@ -24,14 +26,15 @@ internal static class PrintBalances
         try
         {
             Visit(report);
-            if (displays.Count == 0) return unresolved;
+            if (displays.Count == 0) return (resolved, unresolved);
             var (model, children) = PrintFieldNames.ConvertReport(report, () => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             main = Rewrite("Report", main, model);
             foreach (string key in subreports.Keys.ToArray())
                 if (children.TryGetValue(key, out var candidate)) subreports[key] = Rewrite(key, subreports[key], candidate);
         }
         finally { foreach (var restore in undo) restore(); }
-        return unresolved;
+        resolved.ExceptWith(unresolved);
+        return (resolved, unresolved);
 
         void Visit(ReportDefinition definition)
         {
@@ -95,7 +98,10 @@ internal static class PrintBalances
                 }
                 if (aggregate?.StartsWith('=') == true && (aggregate.Contains("RunningValue(", StringComparison.OrdinalIgnoreCase) ||
                     aggregate.Contains("RowNumber(", StringComparison.OrdinalIgnoreCase)) && value != null)
+                {
                     value.Value = display.Expression.Replace(Placeholder, "(" + aggregate[1..] + ")", StringComparison.OrdinalIgnoreCase);
+                    resolved.Add((stem, display.Name));
+                }
                 else unresolved.Add((stem, display.Name));
             }
             return before.ToString(SaveOptions.DisableFormatting);
