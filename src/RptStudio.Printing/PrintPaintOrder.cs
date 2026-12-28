@@ -15,11 +15,12 @@ namespace RptStudio.Printing;
 // 3. Lines (LineObject).
 // 4. Text/fields (with each object's own BackColor, borders and decorations), images and subreport frames.
 // Within each layer, ZIndex (such as Underlay = -1) and original order are preserved.
-internal sealed partial class PrintPaintOrder
+internal sealed partial class PrintPaintOrder(PageLayout paper)
 {
     internal enum Role
     {
         SectionFill,
+        PageFill,
         Box,
         BoxShadow,
     }
@@ -62,7 +63,7 @@ internal sealed partial class PrintPaintOrder
 
     internal void Mark(ReportDefinition report, ref string mainRdl, Dictionary<string, string>? subreportRdls)
     {
-        if (MarkDocument(report, ref mainRdl)) Active = true;
+        if (MarkDocument(report, ref mainRdl, mainReport: true)) Active = true;
         if (subreportRdls is { Count: > 0 })
         {
             var byName = new Dictionary<string, ReportDefinition>(StringComparer.Ordinal);
@@ -102,7 +103,7 @@ internal sealed partial class PrintPaintOrder
         return char.IsDigit(sanitized[0]) ? "_" + sanitized : sanitized;
     }
 
-    private bool MarkDocument(ReportDefinition report, ref string rdl)
+    private bool MarkDocument(ReportDefinition report, ref string rdl, bool mainReport = false)
     {
         bool hasDrawingsOrBackColor = report.Sections.Any(s =>
             !string.IsNullOrEmpty(s.BackColor) || !string.IsNullOrEmpty(s.BackColorFormula) ||
@@ -112,6 +113,22 @@ internal sealed partial class PrintPaintOrder
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         bool tagged = false;
+
+        // Page bands that read a field can be rows of the details table. Only their
+        // outer backdrop spans the printable width. The objects keep their positions.
+        var pageFills = new HashSet<XElement>();
+        // In a multi-column layout each column repeats its own band at its own height.
+        if (mainReport && doc.Root.Element(ns + "Body") is { } body && (int?)body.Element(ns + "Columns") is not > 1 &&
+            body.Element(ns + "ReportItems")?.Elements(ns + "Table")
+            .FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1") is { } table)
+        {
+            IEnumerable<XElement> Rows(string band) => table.Element(ns + band)?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [];
+            int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value, out int footers);
+            foreach (var row in Rows("Header").Concat(Rows("Footer").TakeLast(footers)))
+                if (row.Element(ns + "TableCells")?.Element(ns + "TableCell")?.Element(ns + "ReportItems")?.Elements().FirstOrDefault() is { } wrapper &&
+                    (wrapper.Name == ns + "Rectangle" || wrapper.Name == ns + "Textbox" && string.IsNullOrEmpty(wrapper.Element(ns + "Value")?.Value)))
+                    pageFills.Add(wrapper);
+        }
 
         string Token(Role role)
         {
@@ -124,7 +141,7 @@ internal sealed partial class PrintPaintOrder
 
         void Tag(XElement element, Role role)
         {
-            string token = Token(role);
+            string token = Token(role == Role.SectionFill && pageFills.Contains(element) ? Role.PageFill : role);
             if (element.Element(ns + "ToolTip") == null) element.SetElementValue(ns + "ToolTip", token);
             else PrintItemMarks.Append(element, $"\"{token}\"");
             tagged = true;
@@ -168,7 +185,7 @@ internal sealed partial class PrintPaintOrder
             bool hasBg = rect.Element(ns + "Style")?.Element(ns + "BackgroundColor") != null;
             if (reportItems != null)
             {
-                if (hasBg && !reportItems.Elements(ns + "Subreport").Any())
+                if (hasBg && (pageFills.Contains(rect) || !reportItems.Elements(ns + "Subreport").Any()))
                     Tag(rect, Role.SectionFill);
                 continue;
             }
@@ -346,13 +363,19 @@ internal sealed partial class PrintPaintOrder
         foreach (Page page in pages)
         {
             var items = PageItems(page);
+            foreach (var item in items)
+                if (roles.GetValueOrDefault(item) == Role.PageFill)
+                {
+                    item.X = paper.LeftMarginTwips / 20f;
+                    item.W = (paper.WidthTwips - paper.LeftMarginTwips - paper.RightMarginTwips) / 20f;
+                }
             if (items.Count <= 1) continue;
 
             var entries = new List<(PageItem Item, int Layer, int ZIndex, int Order)>(items.Count);
             int order = 0;
             foreach (var item in items)
             {
-                if (item is PageText text && roles.TryGetValue(item, out var textRole) && textRole == Role.SectionFill)
+                if (item is PageText text && roles.TryGetValue(item, out var textRole) && textRole is Role.SectionFill or Role.PageFill)
                 {
                     // Split the inherited section fill off the Textbox so it paints in Layer 1
                     // behind boxes and lines while the text and any borders remain in Layer 4.
@@ -406,7 +429,7 @@ internal sealed partial class PrintPaintOrder
         if (roles.TryGetValue(item, out var role))
             return role switch
             {
-                Role.SectionFill => 0,
+                Role.SectionFill or Role.PageFill => 0,
                 Role.Box or Role.BoxShadow => 1,
                 _ => 3,
             };

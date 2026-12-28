@@ -23,7 +23,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     internal PrintLinePatterns Patterns { get; } = new();
     internal PrintCrossTabSheets Sheets { get; } = new(paper);
     internal PrintPageBreakOffsets PageBreaks { get; } = new(paper);
-    internal PrintPaintOrder PaintOrder { get; } = new();
+    internal PrintPaintOrder PaintOrder { get; } = new(paper);
 
     public void Dispose()
     {

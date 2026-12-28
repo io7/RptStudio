@@ -975,8 +975,18 @@ internal static class PrintConditionalFormats
                     objectRules = objectRules.Append(new FormatRule("", "SuppressDuplicate", "Suppress if duplicated", "DefaultAttribute", "Crystal"));
                 var objectRuleList = objectRules.ToList();
                 var presentProps = objectRuleList.Select(r => r.Property).ToHashSet(StringComparer.Ordinal);
-                foreach (var rule in objectRuleList)
+                foreach (var stored in objectRuleList)
                 {
+                    var rule = stored;
+                    // Page counters are known only on their final page. Use the same print
+                    // events as a direct PageNumber or TotalPageCount in a format formula.
+                    if (layoutObj.PlacedSpecial?.Source is "Page Number" or "Total Page Count" &&
+                        stored.Formula.Contains("CurrentFieldValue", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string counter = layoutObj.PlacedSpecial.Value.Source == "Page Number" ? "PageNumber" : "TotalPageCount";
+                        rule = stored with { Formula = FormulaCalls.Replace(stored.Formula, stored.Expression.Basic, _ => null,
+                            word: word => word.Equals("CurrentFieldValue", StringComparison.OrdinalIgnoreCase) ? counter : null) };
+                    }
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
                     if (rule.Property == "SuppressDuplicate" && !duplicateField ||
                         !PrintDisplayFormats.SupportsProperty(layoutObj, rule.Property)) continue;

@@ -386,7 +386,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 control is { SpecialFieldSlot: not null, Reference: "Record Number" } &&
                 obj is FieldObject { SummaryFunction: null, FieldName: "Record Number" })
                 display = display with { RecordNumberIndex = modelIndex };
-            if (obj is FieldObject { SummaryFunction: null } && control is { SpecialFieldSlot: not null, Reference: { } placedSpecial })
+            if (obj is FieldObject { SummaryFunction: null } && control?.Reference is { } placedSpecial &&
+                (control.SpecialFieldSlot != null || control.OlderSpecialFieldSlot != null && placedSpecial is "Page Number" or "Total Page Count"))
                 display = display with { PlacedSpecial = (placedSpecial, modelIndex) };
             // The converter prints the older form of the other special fields itself.
             if (obj is FieldObject { SummaryFunction: null } && (control?.SpecialFieldSlot ??
