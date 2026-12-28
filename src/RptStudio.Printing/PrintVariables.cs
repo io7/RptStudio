@@ -169,9 +169,9 @@ internal sealed partial class PrintVariables
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
-        IReadOnlyDictionary<string, object?>? rangeParameters = null)
+        IReadOnlyDictionary<string, object?>? rangeParameters = null, IReadOnlySet<(string Stem, string Name)>? resolvedBalances = null)
     {
-        var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters);
+        var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, resolvedBalances);
         // The engine evaluates body text while laying out rows. TotalPages is
         // still 1 there, even in a report footer. Page bands already have the
         // final count. Mark the special fields that print it, alone or joined with other text.
@@ -215,13 +215,13 @@ internal sealed partial class PrintVariables
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
-        IReadOnlyDictionary<string, object?>? rangeParameters)
+        IReadOnlyDictionary<string, object?>? rangeParameters, IReadOnlySet<(string Stem, string Name)>? resolvedBalances)
     {
         var refused = new Dictionary<(string Stem, string Name, string? Property), string>();
         while (true)
         {
             int said = warnings.Count, before = refused.Count;
-            var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, refused);
+            var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters, resolvedBalances, refused);
             if (plan != null || refused.Count == before) return plan;
             warnings.RemoveRange(said, warnings.Count - said);
         }
@@ -275,7 +275,8 @@ internal sealed partial class PrintVariables
     private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
         IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
-        IReadOnlyDictionary<string, object?>? rangeParameters, Dictionary<(string Stem, string Name, string? Property), string> refused)
+        IReadOnlyDictionary<string, object?>? rangeParameters, IReadOnlySet<(string Stem, string Name)>? resolvedBalances,
+        Dictionary<(string Stem, string Name, string? Property), string> refused)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
@@ -298,9 +299,9 @@ internal sealed partial class PrintVariables
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
-                // A standalone formatted balance already has its running value from PrintBalances.
-                (f.Check.Balance == null || !f.Check.Identifiers.Contains("whileprintingrecords")) &&
-                    UsesVariableTotal(f) && !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
+                // Keep a standalone balance on its running-value expression when the converter supplied it.
+                UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
+                    !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
                 f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")))
             .Select(group => group.Key).ToHashSet();
         var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();
