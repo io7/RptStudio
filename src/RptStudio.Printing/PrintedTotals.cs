@@ -64,9 +64,10 @@ internal static partial class PrintedTotals
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
         var totals = names.Select(name => (Name: name, Read: Read(name)))
-            .Select(f => (f.Name, f.Read, Variable: f.Read.Any(UsesVariable), Neighbor: f.Read.Any(UsesNeighbor)))
-            .Where(f => f.Variable || f.Neighbor || Prints(f.Name) && WritesAmount(f.Read))
-            .Select(f => (f.Name, f.Variable, f.Neighbor, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
+            .Select(f => (f.Name, f.Read, Variable: f.Read.Any(UsesVariable), Neighbor: f.Read.Any(UsesNeighbor),
+                Amount: WritesAmount(f.Read) && Prints(f.Name)))
+            .Where(f => f.Variable || f.Neighbor || f.Amount)
+            .Select(f => (f.Name, f.Variable, f.Neighbor, f.Amount, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
         var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -83,7 +84,7 @@ internal static partial class PrintedTotals
         return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
         {
             VariableTotals = totals.Where(f => f.Variable && !f.Read.Any(whole.Contains)).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            AmountTexts = totals.Where(f => !f.Variable && !f.Neighbor).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            AmountTexts = totals.Where(f => f.Amount && !f.Neighbor).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
         };
 
         // A field, a caller or a format can bring a variable into the print pass.
@@ -116,7 +117,7 @@ internal static partial class PrintedTotals
 
     private static bool WritesAmounts(ReportLayout layout) => layout.Formulas.Values.Any(f => f.ResultKind == 2 || f.Text.Contains("ccur", StringComparison.OrdinalIgnoreCase)) || layout.Inputs?.Types.Values.Contains(2) == true;
 
-    /// <summary>Whether a formula has its totals apart only to write an amount with its currency.</summary>
+    /// <summary>Whether a formula needs the print pass to write an amount with its currency.</summary>
     internal static bool HoldsCurrency(ReportLayout layout, string name) => layout.AmountTexts.Contains(name);
 
     private static ReportLayout With(ReportLayout layout, Dictionary<string, ReportFormula> formulas, Dictionary<string, string> helpers) =>

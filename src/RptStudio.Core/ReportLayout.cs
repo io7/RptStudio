@@ -216,7 +216,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal IReadOnlyDictionary<string, string> SeparatedTotals { get; init; } = new Dictionary<string, string>();
     // A formula can read the total through a separate field that is itself placed in the report.
     internal IReadOnlySet<string> VariableTotals { get; init; } = new HashSet<string>();
-    // The formulas whose totals are apart only because they write an amount, which needs its currency.
+    // Formulas that need the print pass to keep the currency in their text.
     internal IReadOnlySet<string> AmountTexts { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
     internal HashSet<string>? ParentParameters { get; init; }

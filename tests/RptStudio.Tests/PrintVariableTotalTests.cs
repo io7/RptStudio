@@ -55,6 +55,27 @@ public sealed class PrintVariableTotalTests
     }
 
     [Fact]
+    public async Task AnAmountStillHasItsCurrencyBesideASeparateVariableField()
+    {
+        var doc = Open(New.SetScript(new("", "Rates", "Crystal", "String", "NumberVar Array r := [2, 3]; \"\"")));
+        doc = Place(doc, "Details", "RatesField", "@Rates", "Formula", 0);
+        doc = Open(doc.SetScript(new("", "Line", "Crystal", "Number", "NumberVar Array r; {Crew.Units} * r[1]")));
+        doc = Place(doc, "Details", "LineField", "@Line", "Formula", 3000);
+        doc = Formula(doc, "String", "ToText(CCur(Sum({Crew.Units}))) & \"/\" & ToText({@Line}, 0)");
+        Assert.Equal("2.00 $63.00/2 4.00 $63.00/4 8.00 $63.00/8 16.00 $63.00/16 32.00 $63.00/32 64.00 $63.00/64", await Print(doc, null));
+    }
+
+    [Fact]
+    public async Task AnUnavailableSharedFieldBesideAnAmountStillGivesAWarning()
+    {
+        var doc = Open(New.SetScript(new("", "Line", "Crystal", "Number", "Shared NumberVar s; s")));
+        doc = Place(doc, "Details", "LineField", "@Line", "Formula", 3000);
+        doc = Formula(doc, "String", "ToText(CCur(Sum({Crew.Units}))) & \"/\" & ToText({@Line}, 0)");
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data());
+        Assert.Contains(print.Warnings, warning => warning.Contains("@Answer", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ACounterReadsATotalAlsoPlacedOnThePage()
     {
         var doc = Place(Open(New.SetScript(new("", "All", "Crystal", "Number", Sum))), "Details", "AllField", "@All", "Formula", 0);
