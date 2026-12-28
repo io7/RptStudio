@@ -63,7 +63,13 @@ internal static partial class PrintedTotals
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
-        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => f.Read.Any(n => NeedsPrintedOrder(checks[n])) || Prints(f.Name) && WritesAmount(f.Read))
+        var calls = names.Select(name => (Name: name, Read: Read(name))).ToArray();
+        // A counter can be declared by a helper of a print-time formula, or reset by a
+        // different field in the report header. Both uses need the same printed order.
+        var printGlobals = calls.Where(f => f.Read.Any(n => checks[n].Identifiers.Contains("whileprintingrecords")))
+            .SelectMany(f => f.Read).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(n => checks[n].Variables)
+            .Where(v => v.Scope == 1).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var totals = calls.Where(f => NeedsPrintedOrder(f.Read) || Prints(f.Name) && WritesAmount(f.Read))
             .Select(f => (f.Name, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
@@ -79,7 +85,11 @@ internal static partial class PrintedTotals
         foreach (var (name, _) in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)))
             warnings.Add($"@{name}: print preview could not separate a total in this formula from the values that follow the printed order. The printed value can be wrong.");
         return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
-            { AmountTexts = totals.Where(f => !Read(f.Name).Any(n => NeedsPrintedOrder(checks[n]))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+            { AmountTexts = totals.Where(f => !NeedsPrintedOrder(Read(f.Name))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+
+        bool NeedsPrintedOrder(HashSet<string> read) => read.Select(n => checks[n]).Any(check =>
+            check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber") ||
+            check.Variables.Any(v => v.Scope == 0 || v.Scope == 1 && printGlobals.Contains(v.Name)));
 
         // The report engine writes an amount as a plain number.
         bool WritesAmount(HashSet<string> read) => read.Any(n => WritesText(checks[n])) && read.Any(n => checks[n].Calls.Contains("ccur") || checks[n].References.Any(IsAmount));
@@ -209,11 +219,6 @@ internal static partial class PrintedTotals
         }
         return found;
     });
-
-    // A print-time counter runs once at its placement. Its total must already have
-    // a value there, just like a total beside Previous or Next.
-    private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber") ||
-        check.Variables.Count > 0 && (check.Identifiers.Contains("whileprintingrecords") || check.Variables.Any(v => v.Scope == 0));
 
     internal static bool ReadsTotal(FormulaEngine.Check check) => check.References.Any(r => r.Summary != null || r.Name.StartsWith('#'));
 

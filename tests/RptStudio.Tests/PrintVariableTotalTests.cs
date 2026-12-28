@@ -84,6 +84,36 @@ public sealed class PrintVariableTotalTests
     }
 
     [Fact]
+    public async Task APageBandCannotReadACalculatedTotalAsARowField()
+    {
+        var doc = Formula(New, "Number", Count + Sum + " + n", section: "Page footer");
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data());
+        Assert.Contains(print.Warnings, w => w.Contains("@Answer", StringComparison.Ordinal));
+        Assert.DoesNotContain(print.Warnings, w => w.Contains("neighbor", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData(null, "64.00 65.00 66.00 67.00 68.00 69.00")]
+    [InlineData(Color, "64.00 65.00 66.00 67.00* 68.00* 69.00*")]
+    public async Task TheReportHeaderStartsTheCounter(string? color, string expected)
+    {
+        var doc = Open(New.SetScript(new("", "Reset", "Crystal", "String", "WhilePrintingRecords; NumberVar n := 0; \"Reset\"")));
+        doc = Place(doc, "Report header", "ResetField", "@Reset", "Formula", 0);
+        var answer = Formula(doc, "Number", "NumberVar n; n := n + 1; Sum({Crew.Units}) + n");
+        Assert.Equal("Reset " + expected, await Print(answer, color));
+    }
+
+    [Theory]
+    [InlineData(null, "64.00 65.00 66.00 67.00 68.00 69.00")]
+    [InlineData(Color, "64.00 65.00 66.00 67.00* 68.00* 69.00*")]
+    public async Task TheCallerSetsTheTimeForAnUnplacedCounter(string? color, string expected)
+    {
+        var doc = Open(New.SetScript(new("", "Bump", "Crystal", "Number", "NumberVar n; n := n + 1; n")));
+        var answer = Formula(doc, "Number", "WhilePrintingRecords; {@Bump} + Sum({Crew.Units})");
+        Assert.Equal(expected, await Print(answer, color));
+    }
+
+    [Fact]
     public async Task ARunningTotalHasItsValueAtThePrintedRow()
     {
         var doc = Open(New.InsertRunningTotal(new("", "Run", "Crew.Units", "Sum")));

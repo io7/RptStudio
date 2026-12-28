@@ -257,6 +257,8 @@ internal sealed partial class PrintVariables
     {
         if (formula.Condition is { Title: { Length: > 0 } title, Property: var property })
             return $"{title}: {(reason.StartsWith($"@{formula.Name}: ", StringComparison.Ordinal) ? reason[(formula.Name.Length + 3)..] : reason).TrimEnd('.')}.{(property is "Suppress" or "SuppressDuplicate" or "DropShadow" ? " Print preview prints without this formula." : " Print preview uses the stored setting.")}";
+        if (formula.Check.Variables.Count > 0 && formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)))
+            return $"@{formula.Name}: print preview cannot supply the total to this formula. {reason}";
         if (JoinsForNeighbor(formula) && !PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name))
             return $"@{formula.Name}: print preview cannot give this formula the printed neighbor. {reason}";
         return JoinsForCurrency(formula) || PrintedTotals.HoldsCurrency(formula.Scope.Layout, formula.Name) ? $"@{formula.Name}: print preview cannot write the currency of this formula. {reason}"
