@@ -1350,12 +1350,8 @@ internal static class PrintConditionalFormats
                         ReplaceSection(report, fileIndex, band.Suppress, band.SuppressFormula, FormulaCalls.Replace(color, false, _ => null, field => IsBoolean(field[1..^1]) ? $"({field} = True)" : null));
             foreach (var (fileIndex, section, rule, key) in sectionTargets)
             {
-                if (rule.Property != "SectionSuppress") continue;
-                // Without a column of answers, the report engine compiles the section condition itself.
-                var band = report.Sections[fileIndex];
-                if (band.SuppressFormula is { } condition && PrintTimeFunctions.HasDateLiteral(condition, false))
-                    ReplaceSection(report, fileIndex, band.Suppress, ReportEngineFormulas.Write(condition, layout.Inputs), band.BackColorFormula);
-                if (section.Type is not (SectionType.PageHeader or SectionType.PageFooter) ||
+                if (rule.Property != "SectionSuppress" ||
+                    section.Type is not (SectionType.PageHeader or SectionType.PageFooter) ||
                     section.HeightTwips <= 0 || rendererSuppression.Contains(key))
                     continue;
                 if (string.IsNullOrWhiteSpace(rule.Formula) ||
@@ -1368,6 +1364,22 @@ internal static class PrintConditionalFormats
                 string warning = $"{ruleSites[key].Name} suppress condition was skipped. Print preview could not evaluate the formula.";
                 if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
                 ReplaceSection(report, fileIndex, section.Suppress, null, section.BackColorFormula);
+            }
+            // No row supplied a column of answers. The report engine still compiles the
+            // section formulas, and a header can still use the result.
+            string? WithDates(string? formula)
+            {
+                if (formula == null || !PrintTimeFunctions.HasDateLiteral(formula, false)) return formula;
+                return ReportEngineFormulas.Write(formula, layout.Inputs);
+            }
+            foreach (int index in sectionTargets.Select(t => t.FileIndex).Distinct())
+            {
+                var band = report.Sections[index];
+                string? suppress = WithDates(band.SuppressFormula), color = WithDates(band.BackColorFormula);
+                string? before = WithDates(band.NewPageBeforeFormula), after = WithDates(band.NewPageAfterFormula);
+                if (suppress != band.SuppressFormula || color != band.BackColorFormula ||
+                    before != band.NewPageBeforeFormula || after != band.NewPageAfterFormula)
+                    ReplaceSection(report, index, band.Suppress, suppress, color, before, after);
             }
             MarkCellPainting();
             return;
