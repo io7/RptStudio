@@ -63,8 +63,10 @@ internal static partial class PrintedTotals
         var checks = names.Zip(FormulaEngine.CheckFormulas(layout.Formulas.Values.ToArray(), layout.Inputs?.Types, layout.Functions))
             .ToDictionary(p => p.First, p => p.Second, StringComparer.OrdinalIgnoreCase);
         // The formulas with a total that each of these names or has itself.
-        var totals = names.Select(name => (Name: name, Read: Read(name))).Where(f => NeedsPrintedOrder(f.Read) || Prints(f.Name) && WritesAmount(f.Read))
-            .Select(f => (f.Name, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
+        var totals = names.Select(name => (Name: name, Read: Read(name)))
+            .Select(f => (f.Name, f.Read, Variable: f.Read.Any(UsesVariable), Neighbor: f.Read.Any(UsesNeighbor)))
+            .Where(f => f.Variable || f.Neighbor || Prints(f.Name) && WritesAmount(f.Read))
+            .Select(f => (f.Name, f.Variable, f.Neighbor, Read: f.Read.Where(n => ReadsTotal(checks[n])).ToArray())).Where(f => f.Read.Length > 0).ToArray();
         if (totals.Length == 0) return layout;
 
         var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -76,16 +78,19 @@ internal static partial class PrintedTotals
             if (Apart(report, layout, formulas[name], checks[name], running, helpers, formulas) is { } text) formulas[name] = text;
             else whole.Add(name);
         }
-        foreach (var (name, _) in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)))
+        foreach (var name in totals.Where(f => f.Read.Any(whole.Contains) && Prints(f.Name)).Select(f => f.Name))
             warnings.Add($"@{name}: print preview could not separate a total in this formula from the values that follow the printed order. The printed value can be wrong.");
         return helpers.Count == 0 ? layout : With(layout, formulas, helpers) with
-            { AmountTexts = totals.Where(f => !NeedsPrintedOrder(Read(f.Name))).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+        {
+            VariableTotals = totals.Where(f => f.Variable && !f.Read.Any(whole.Contains)).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            AmountTexts = totals.Where(f => !f.Variable && !f.Neighbor).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        };
 
         // A field, a caller or a format can bring a variable into the print pass.
         // Prepare its inputs here and leave the scheduling to PrintVariables.
-        bool NeedsPrintedOrder(HashSet<string> read) => read.Select(n => checks[n]).Any(check =>
-            check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber") ||
-            check.Variables.Any(v => v.Scope is 0 or 1) && !check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords"));
+        bool UsesNeighbor(string name) => checks[name].Adjacent.Count > 0 || checks[name].Identifiers.Contains("groupnumber");
+        bool UsesVariable(string name) => checks[name].Variables.Any(v => v.Scope is 0 or 1) &&
+            !checks[name].Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords");
 
         // The report engine writes an amount as a plain number.
         bool WritesAmount(HashSet<string> read) => read.Any(n => WritesText(checks[n])) && read.Any(n => checks[n].Calls.Contains("ccur") || checks[n].References.Any(IsAmount));

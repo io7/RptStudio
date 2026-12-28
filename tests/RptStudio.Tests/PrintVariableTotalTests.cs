@@ -38,15 +38,28 @@ public sealed class PrintVariableTotalTests
     public async Task ACounterAdvancesOncePerRowBesideATotal(string formula, string? rule, string expected) =>
         Assert.Equal(expected, await Print(Formula(New, "Number", formula), rule));
 
-    [Fact]
-    public async Task AGlobalUsedByAnotherFieldKeepsTheCurrencyOfATotal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGlobalUsedByAnotherFieldKeepsTheCurrencyOfATotal(bool placed)
     {
         var doc = Open(New.SetScript(new("", "Other", "Crystal", "Number", "NumberVar t := 5; {Crew.Units} * t")));
         doc = Place(doc, "Details", "OtherField", "@Other", "Formula", 3000);
-        doc = Formula(doc, "String", "NumberVar t := 2; ToText(CCur(Sum({Crew.Units})) * t)");
+        if (placed)
+            doc = Place(Open(doc.SetScript(new("", "All", "Crystal", "Number", Sum))), "Details", "AllField", "@All", "Formula", 0);
+        doc = Formula(doc, "String", "NumberVar t := 2; ToText(CCur(" + (placed ? "{@All}" : Sum) + ") * t)");
         var text = (await Print(doc, null)).Split(' ');
         Assert.Equal(Enumerable.Repeat("$126.00", 6), text.Where(s => s.StartsWith('$')));
-        Assert.Equal(["5.00", "10.00", "20.00", "40.00", "80.00", "160.00"], text.Where(s => !s.StartsWith('$')));
+        Assert.Equal(placed ? 6 : 0, text.Count(s => s == "63.00"));
+        Assert.Equal(["5.00", "10.00", "20.00", "40.00", "80.00", "160.00"], text.Where(s => !s.StartsWith('$') && s != "63.00"));
+    }
+
+    [Fact]
+    public async Task ACounterReadsATotalAlsoPlacedOnThePage()
+    {
+        var doc = Place(Open(New.SetScript(new("", "All", "Crystal", "Number", Sum))), "Details", "AllField", "@All", "Formula", 0);
+        doc = Formula(doc, "Number", "NumberVar n; n := n + 1; {@All} + n");
+        Assert.Equal("63.00 64.00 63.00 65.00 63.00 66.00 63.00 67.00 63.00 68.00 63.00 69.00", await Print(doc, null));
     }
 
     [Fact]
