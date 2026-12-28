@@ -46,6 +46,7 @@ internal sealed partial class PrintDivisions : IDisposable
         var separated = checks.Where(p => PrintedTotals.Is(layout, p.Key)).Select(p => p.Value).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conditions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        PrintFormulaCalls.Plan? calls = null;
         int next = 0;
         foreach (var sites in placed)
         {
@@ -82,8 +83,13 @@ internal sealed partial class PrintDivisions : IDisposable
         {
             if (!read.Any(c => c.Variables.Count > 0)) return false;
             if (!layout.VariableTotals.Contains(name)) return true;
-            var own = checks[name];
-            return own.Identifiers.Contains("whileprintingrecords") || own.Variables.Any(v => v.Scope == 0 || !v.Own);
+            // Use the same call boundary as PrintVariables. WhilePrintingRecords
+            // alone does not pull the variables of another placed field into this one.
+            calls ??= new PrintFormulaCalls(layout, report.Sections.SelectMany(s => s.Objects)
+                .Select(PrintFormulaCalls.ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase), reading?.Columns)
+                .ForPrinting(placed.Select(p => checks[p.Key]));
+            var caller = calls.Resolve(checks[name])?.Check ?? checks[name];
+            return caller.Variables.Any(v => v.Scope == 0 || !v.Own || caller.Identifiers.Contains("whileprintingrecords"));
         }
 
         IEnumerable<FormulaEngine.Check> Closure(string name)

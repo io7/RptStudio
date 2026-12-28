@@ -153,15 +153,17 @@ public sealed class PrintVariableTotalTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ATotalStillReportsDivisionByZeroBesideASeparateVariableField(bool counter)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ATotalStillReportsDivisionByZeroBesideASeparateVariableField(bool counter, bool directive)
     {
         var doc = Open(New.SetScript(new("", "Other", "Crystal", "Number", "NumberVar t := 5; {Crew.Units} * t")));
         doc = Place(doc, "Details", "OtherField", "@Other", "Formula", 3000);
         doc = Open(doc.SetScript(new("", "Fee", "Crystal", "Number", counter ? "NumberVar n; n := n + 1; n" : "NumberVar t := 5; t")));
         doc = Place(doc, "Details", "FeeField", "@Fee", "Formula", 0);
-        doc = Formula(doc, "Number", "{@Fee} + Sum({Crew.Units}) / ({Crew.Units} - 1)");
+        doc = Formula(doc, "Number", (directive ? "WhilePrintingRecords; " : "") + "{@Fee} + Sum({Crew.Units}) / ({Crew.Units} - 1)");
         var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, null));
         Assert.Equal("@Answer: Division by zero.", error.Message);
     }
