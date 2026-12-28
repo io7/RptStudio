@@ -150,6 +150,11 @@ public sealed class TimeValueTests
     [InlineData("NewPageBefore", "Date(2026, 1, {Line.Day}) > #1/2/2026#", "Crystal")]
     [InlineData("NewPageAfter", "Time({Line.Day}, 0, 0) + 60 > #2:30 AM#", "Crystal")]
     [InlineData("SectionSuppress", "Formula = CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("NewPageBefore", "' After 2 January\nFormula = CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("NewPageAfter", "' After 2 January\nFormula = CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("NewPageBefore", "Formula = {Line.Key} > \"A\" And CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("SectionBackColor", "If CTime({Line.Day}, 0, 0) + 60 > #2:30 AM# Then\nFormula = crRed\nElse\nFormula = crWhite\nEnd If", "Basic")]
+    [InlineData("SectionBackColor", "' After 2 January\nFormula = IIf(CDate(2026, 1, {Line.Day}) > #1/2/2026#, crRed, crWhite)", "Basic")]
     public async Task DatesInSectionRulesAllowAnEmptyLinkedSubreport(string property, string formula, string syntax)
     {
         var child = Lines();
