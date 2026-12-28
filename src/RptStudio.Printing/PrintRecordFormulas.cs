@@ -86,6 +86,10 @@ internal static class PrintRecordFormulas
             // A division among constants fails without a record too.
             scripts.UnionWith(names.Divided.Where(name => layout.Formulas.TryGetValue(name, out var formula) && PrintScripts.RecordIndependent(formula, layout)));
             PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors, subreport: subreport);
+            // No row supplied a Boolean column for the selection. Its helper still has
+            // the original date literals, which the report engine cannot compile.
+            foreach (var helper in helpers)
+                helper.FormulaText = PrintTimeFunctions.WithDates(helper.FormulaText);
             // The report engine compiles each formula, also for no record, and one that it cannot compile stops a subreport.
             var unknown = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !ReportEngineFormulas.Compiles(new(f.FormulaText, f.Syntax == FormulaSyntax.Basic))).ToArray();
             foreach (var formula in unknown.Intersect(helpers)) (formula.FormulaText, formula.Syntax) = ("True", FormulaSyntax.Crystal);

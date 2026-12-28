@@ -129,6 +129,38 @@ public sealed class TimeValueTests
         Assert.Equal(selected, await KeysInSubreport(Select(Clocks(), condition.Replace("{@At}", Column, StringComparison.Ordinal)), ClockRows()));
     }
 
+    [Theory]
+    [InlineData("Date(2026, 1, {Line.Day}) > #1/2/2026#", false)]
+    [InlineData("Date(2026, 1, {Line.Day}) > #1/2/2026#", true)]
+    [InlineData("Time({Line.Day}, 0, 0) + 60 > #2:30 AM#", false)]
+    [InlineData("Time({Line.Day}, 0, 0) + 60 > #2:30 AM#", true)]
+    [InlineData("DateTime(2026, 1, {Line.Day}, 9, 0, 0) > #1/2/2026 10:30 AM#", false)]
+    [InlineData("DateTime(2026, 1, {Line.Day}, 9, 0, 0) > #1/2/2026 10:30 AM#", true)]
+    public async Task DatesInASubreportConditionAllowAnEmptyTable(string condition, bool suppress)
+    {
+        var child = Open(ReportDocument.CreateFromTable("Line", [new("Day", TableColumnType.Number), new("Key", TableColumnType.Text)]));
+        child = Place(child, "Details", "KeyField", "Line.Key", null, 0);
+        if (suppress) child = Hide(child, condition);
+        else child = Select(child, condition);
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Title", TableColumnType.Text)]));
+        main = Place(main, "Report footer", "End", "Main.Title", null, 0);
+        main = Open(main.InsertControl(new("", Section(main, "Details"), "Subreport", "Lines", new(0, 0, 11000, 3000))
+            { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+
+        foreach (int count in new[] { 0, 3 })
+        {
+            var lines = Enumerable.Range(1, count).Select(day => new Dictionary<string, object> { ["Line.Day"] = day, ["Line.Key"] = "K" + day });
+            var (text, warnings) = await Print(main, new
+            {
+                rows = new[] { new Dictionary<string, object> { ["Main.Title"] = "Finished" } },
+                subreports = new { Lines = lines }
+            });
+            Assert.Empty(warnings);
+            string populated = suppress ? "K1 K2 Finished" : "K3 Finished";
+            Assert.Equal(count == 0 ? "Finished" : populated, text.ReplaceLineEndings(" "));
+        }
+    }
+
     // Finnish writes a time with dots. The comparison does not read that text.
     [Theory]
     [InlineData("fi-FI")]
