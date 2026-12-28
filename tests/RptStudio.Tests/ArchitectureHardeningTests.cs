@@ -58,6 +58,43 @@ public sealed class ArchitectureHardeningTests
         Assert.Equal("True", SecondPlacement(new ParameterField { Name = "Other", DataType = "String" }));
     }
 
+    [Theory]
+    [InlineData("main.amount", "Mid", true)]
+    [InlineData("main.amount", "Cut", true)]
+    [InlineData("?Unanswered", "Mid", false)]
+    public void LinkedAnswersFollowTheParentBindingThroughTheModel(string source, string middle, bool expected)
+    {
+        var inner = new SubreportObject
+        {
+            SubreportName = "Inner",
+            Report = new ReportDefinition
+            {
+                Fields = [new ParameterField { Name = "Cut", DataType = "Float64", DefaultValue = middle == "Cut" ? null : "5" }],
+                RecordSelectionFormula = "Not HasValue({?Cut}) Or {t.value} = {?Cut}"
+            }
+        };
+        if (middle != "Cut") inner.Links["Cut"] = "?" + middle;
+        var outer = new SubreportObject
+        {
+            SubreportName = "Outer",
+            Report = new ReportDefinition
+            {
+                Fields = [new ParameterField { Name = middle, DataType = "Float64" }],
+                Sections = [new Section { Type = SectionType.Details, Objects = { inner } }]
+            }
+        };
+        outer.Links[middle] = source;
+        var report = new ReportDefinition
+        {
+            Fields = [new ParameterField { Name = "Unanswered", DataType = "Float64" }],
+            Sections = [new Section { Type = SectionType.Details, Objects = { outer } }]
+        };
+        var answers = PrintParameters.RewriteSubreportOptionalParameters(report, new RuntimeOverrides(), new HashSet<string>());
+        Assert.Equal(expected, answers[outer][middle]);
+        Assert.Equal(expected, answers[inner]["Cut"]);
+        Assert.Equal(expected, inner.Report.RecordSelectionFormula!.Contains("{t.value}", StringComparison.Ordinal));
+    }
+
     private static string? SecondPlacement(ParameterField ofMain)
     {
         var sharedChild = new ReportDefinition

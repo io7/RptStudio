@@ -305,9 +305,10 @@ internal static class PrintParameters
     internal static bool IsBoundFunction(string name) =>
         name is "haslowerbound" or "hasupperbound" or "includeslowerbound" or "includesupperbound";
 
-    internal static void RewriteSubreportOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
+    internal static Dictionary<SubreportObject, IReadOnlyDictionary<string, bool>> RewriteSubreportOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
         IReadOnlySet<string> rangeNames, Func<ReportDefinition, IReadOnlyDictionary<string, NativeParameterPrompt>?>? prompts = null)
     {
+        var answers = new Dictionary<SubreportObject, IReadOnlyDictionary<string, bool>>();
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         object? Answer(string name) => overrides.Parameters.GetValueOrDefault(name) ??
             (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue) ? field.DefaultValue : null);
@@ -319,11 +320,13 @@ internal static class PrintParameters
                 if (Answer(field.Name) is { } answer && !SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), answer))
                     sub.ParameterValueOverrides.TryAdd(field.Name, SubreportAnswers.Own(field, own?.GetValueOrDefault(field.Name), null));
             RewriteChild(report, sub, name => rangeNames.Contains(name) || Answer(name) != null,
-                field => SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), Answer(field.Name)));
+                field => SubreportAnswers.Inherits(field, own?.GetValueOrDefault(field.Name), Answer(field.Name)), answers);
         }
+        return answers;
     }
 
-    private static void RewriteChild(ReportDefinition parent, SubreportObject sub, Func<string, bool> parentAnswered, Func<ParameterField, bool> inherited)
+    private static void RewriteChild(ReportDefinition parent, SubreportObject sub, Func<string, bool> parentAnswered, Func<ParameterField, bool> inherited,
+        Dictionary<SubreportObject, IReadOnlyDictionary<string, bool>>? answers)
     {
         var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         // A parameter without a link has the answer of the same one in the report that holds the subreport.
@@ -334,7 +337,10 @@ internal static class PrintParameters
             linked[child.TrimStart('?')] = !source.StartsWith('?') || parentAnswered(source[1..]);
         foreach (var (child, value) in sub.ParameterValueOverrides)
             linked[child.TrimStart('?')] = value != null;
-        RewriteOptionalParameters(sub.Report!, new RuntimeOverrides(), new Dictionary<string, List<ParameterInterval>>(), linked, recurseSubreports: true);
+        // The read pass uses the same answers as the selection and formatted fields.
+        // A field link counts even for a null row value. A missing parent answer does not.
+        if (answers != null) answers[sub] = linked;
+        RewriteOptionalParameters(sub.Report!, new RuntimeOverrides(), new Dictionary<string, List<ParameterInterval>>(), linked, answers: answers);
     }
 
     // Evaluate HasValue({?param}) against the actual parameter set and prune unreachable branches
@@ -342,7 +348,7 @@ internal static class PrintParameters
     // IsNothing(Parameters!Optional.Value) OrElse (...) and bypass unrelated required predicates.
     internal static void RewriteOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
         IReadOnlyDictionary<string, List<ParameterInterval>> ranges, IReadOnlyDictionary<string, bool>? linkedParameters = null,
-        bool recurseSubreports = true)
+        bool recurseSubreports = true, Dictionary<SubreportObject, IReadOnlyDictionary<string, bool>>? answers = null)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         bool IsAnswered(string name)
@@ -366,7 +372,7 @@ internal static class PrintParameters
             obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
         if (!recurseSubreports) return;
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
-            RewriteChild(report, sub, IsAnswered, field => IsAnswered(field.Name));
+            RewriteChild(report, sub, IsAnswered, field => IsAnswered(field.Name), answers);
     }
 
     /// <summary>Where the text of a part of a formula starts and ends.</summary>

@@ -22,7 +22,7 @@ internal static class PrintGroupSelection
         long AvailableCells, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null,
         PrintRunningTotals? RunningTotals = null, List<string>? Warnings = null, string? Cut = null,
         PrintRecordFormulas.Opening? Opening = null, PrintAllRecords? Counts = null, string Subreport = "", string? Missing = null,
-        IReadOnlyDictionary<string, string>? MissingInFormula = null)
+        IReadOnlyDictionary<string, string>? MissingInFormula = null, IReadOnlyDictionary<string, bool>? LinkedAnswers = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -62,7 +62,7 @@ internal static class PrintGroupSelection
                 if (Missing != null) throw new ArgumentException(Missing);
                 if (asked != null && unanswered.Count > 0) RequireLists(asked);
                 var (rows, pass) = Reading == null ? (Source, null) :
-                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl, MissingInFormula != null).ConfigureAwait(false);
+                    await Reading.ChildRowsAsync(Source, native, kept, Clock, invocation, Rdl, MissingInFormula != null, LinkedAnswers).ConfigureAwait(false);
                 if (Opening != null) rows = Opening(Source, rows, native);
                 if (MissingInFormula != null && rows.Rows.Count > 0 &&
                     (Warnings == null || !MissingInFormula.Values.All(message => Warnings.Contains(SubreportMessages.Add(Subreport, message)))) &&
