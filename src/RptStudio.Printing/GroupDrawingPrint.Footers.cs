@@ -147,7 +147,7 @@ internal sealed partial class GroupDrawingPrint
             if (toPageFooter ? !pageFooterPrinted : groupEnd == null) continue;
             // The report header prints in the body above the table, the group header as one band.
             var items = start.Type == SectionType.ReportHeader ? body : groupBand?.Element(ns + "ReportItems");
-            var placement = Placement(shape, 0);
+            var placement = Placement(shape, 0, start.Type == SectionType.GroupHeader ? table : null);
             var source = Only(items?.Elements().Where(e => e.Name.LocalName is "Line" or "Rectangle" && e.Element(ns + "ReportItems") == null
                 && (e.Name.LocalName, Twips(e, "Left"), Twips(e, "Top"), Twips(e, "Width"), Twips(e, "Height")) == placement));
             if (source == null || source.Element(ns + "ToolTip") != null || source.Element(ns + "ZIndex") != null

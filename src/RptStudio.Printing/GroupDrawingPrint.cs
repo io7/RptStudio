@@ -387,7 +387,8 @@ internal sealed partial class GroupDrawingPrint
                 startBand = PositionedRow(PrintVisibleRecords.CountedBandRow(tableGroup.Element(ns + "Header"), ns), ns);
             if (split && headerRows.Length != level.HeaderRows) continue;
             var rowSources = split ? headerRows.Select(r => Sources(PositionedRow(r, ns), ns)).ToArray() : null;
-            var details = tableGroup.Parent?.Parent?.Element(ns + "Details");
+            var table = tableGroup.Parent?.Parent;
+            var details = table?.Element(ns + "Details");
             bool lastRow = level.Footer.Suppress;
             int endHeight = level.End.HeightTwips;
             bool wrap = false;
@@ -445,7 +446,7 @@ internal sealed partial class GroupDrawingPrint
                     SpanKind.InnerHeaderToFooter => innerSources!,
                     _ => rowSources?[startRow] ?? sources,
                 };
-                var source = Only(bandSources[Placement(shape, clipWidth)]);
+                var source = Only(bandSources[Placement(shape, clipWidth, table)]);
                 if (source == null || source.Element(ns + "ToolTip") != null || source.Element(ns + "ZIndex") != null)
                     continue;
                 XElement[] shadow = [];
@@ -575,7 +576,7 @@ internal sealed partial class GroupDrawingPrint
             doc.Root.Element(ns + "PageFooter") is not { } footer || Unsized(footer) ||
             Twips(footer, "Height") != box.EndSection!.HeightTwips) return false;
 
-        var item = Only(Sources(band, ns)[Placement(box, 0)]);
+        var item = Only(Sources(band, ns)[Placement(box, 0, table)]);
         if (item == null || formatted.Contains((string?)item.Attribute("Name") ?? "") ||
             item.Element(ns + "ToolTip") != null || item.Element(ns + "Visibility") != null ||
             item.Element(ns + "ZIndex") != null || !string.Equals(item.Element(ns + "Style")?.Element(ns + "BackgroundColor")?.Value,
@@ -663,12 +664,15 @@ internal sealed partial class GroupDrawingPrint
         NativeShapeModel.IsDiagonalInSap(s) && s.Bounds.Width >= s.Bounds.Height
             ? Math.Max(5, s.Format.BorderWidthTwips) / 2m : 0;
 
-    private static (string, decimal?, decimal?, decimal?, decimal?) Placement(ShapeObject s, int clipWidth)
+    private static (string, decimal?, decimal?, decimal?, decimal?) Placement(ShapeObject s, int clipWidth, XElement? table = null)
     {
+        // Free-form rows store the left edge relative to the table. The source design,
+        // clipping boundary and objects in the report body use the report's origin.
+        decimal left = table == null ? s.Bounds.Left : Math.Max(0, s.Bounds.Left - (Twips(table, "Left") ?? 0));
         int width = ClippedWidth(s, clipWidth);
         if (NativeShapeModel.IsDiagonalInSap(s) && width >= s.Bounds.Height)
-            return ("Line", s.Bounds.Left, s.Bounds.Top + StartShiftTwips(s), width, 0);
-        return (s is LineObject ? "Line" : "Rectangle", s.Bounds.Left, s.Bounds.Top,
+            return ("Line", left, s.Bounds.Top + StartShiftTwips(s), width, 0);
+        return (s is LineObject ? "Line" : "Rectangle", left, s.Bounds.Top,
             s is LineObject && s.Bounds.Height > width ? 0 : width, s.Bounds.Height);
     }
 

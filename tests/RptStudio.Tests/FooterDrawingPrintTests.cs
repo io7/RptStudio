@@ -81,6 +81,18 @@ public sealed class FooterDrawingPrintTests
     }
 
     [Fact]
+    public async Task OnlyTheGroupLineStartsInsideTheIndentedTable()
+    {
+        var report = Design(d => [d.Line(Red, d.ReportHeader, 4800, d.ReportFooter), d.Line(Green, d.GroupHeader, 6000, d.ReportFooter)]);
+        foreach (var item in report.Sections.Where(s => s.Type != SectionType.ReportHeader).SelectMany(s => s.Objects))
+            item.Bounds = item.Bounds with { Left = item.Bounds.Left + 600 };
+        using var pdf = await Print(report);
+        var page = Assert.Single(pdf.GetPages());
+        AssertLines(page, Red, 276, (37.1, 187.1));
+        AssertLines(page, Green, 366, (84.1, 187.1));
+    }
+
+    [Fact]
     public async Task AGroupHeaderLineToThePageFooterPrintsOnceFromTheFirstGroup()
     {
         // SP40 case S4-head-x20 (review of PR #141 at f71025b, print-regression/sp40/S4-head-x20):

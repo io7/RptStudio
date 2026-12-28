@@ -51,6 +51,43 @@ public sealed class GroupDrawingPrintTests
     }
 
     [Theory]
+    [InlineData("GroupDrawings.rpt", 3, 445)]
+    [InlineData("GroupDrawingsSpan.rpt", 8, 600)]
+    [InlineData("GroupDrawings.rpt", 122, 360)]
+    public async Task IndentingTheTableMovesEachPieceOfTheGroupDrawingSideways(string fixture, int count, int indent)
+    {
+        var source = Fixture(fixture);
+        // Use an upright guide in both designs. Moving a legacy horizontal guide
+        // with a footer destination changes its direction when the file is saved.
+        if (fixture == "GroupDrawings.rpt")
+            source = SpanningDrawingRecordTests.SetTail(source, "GroupGuide", 4, 720, 180, word: 0);
+        var doc = ReportDocument.Open(source);
+        var edits = new DesignChanges();
+        foreach (var item in doc.Layout.Sections.SelectMany(s => s.Objects))
+            edits.Bounds[item.Id] = item.Bounds with { Left = item.Bounds.Left + indent };
+
+        var rows = CustomerGroups(count);
+        using var original = PdfDocument.Open((await PrintedReport.RenderAsync(source, rows)).Pdf);
+        using var moved = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(edits), rows)).Pdf);
+        Assert.Equal(original.NumberOfPages, moved.NumberOfPages);
+        foreach (var page in original.GetPages())
+        {
+            var shifted = moved.GetPage(page.Number);
+            Assert.Equal(page.Letters.Select(l => (l.Value, l.StartBaseLine.Y)), shifted.Letters.Select(l => (l.Value, l.StartBaseLine.Y)));
+            Assert.NotEmpty(Paths(page, Frame));
+            foreach (var color in new[] { Frame, Guide })
+            {
+                var expected = Paths(page, color);
+                var actual = Paths(shifted, color);
+                Assert.Equal(expected.Length, actual.Length);
+                foreach (var edge in expected)
+                    Assert.Contains(actual, p => Near(p.Left, edge.Left + indent / 20d) && Near(p.Right, edge.Right + indent / 20d)
+                        && Near(p.Top, edge.Top) && Near(p.Bottom, edge.Bottom));
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(0, 720)]  // An upright guide reaches the footer.
     [InlineData(1, 1440)] // Conflicting width and right. Preserve the previous print pending SP40 evidence.
     public async Task UprightGuidesAndGuidesWithConflictingWidthsStillFollowTheGroupFooter(int word, int right)
