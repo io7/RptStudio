@@ -1376,7 +1376,9 @@ internal static class PrintConditionalFormats
                     bool basic = layout.BasicConditions.Contains(formula);
                     if (property != "SectionSuppress") basic = targets.Any(t => t.Rule.Property == property && t.Rule.Expression.Basic);
                     if (!PrintTimeFunctions.HasDateLiteral(formula, basic)) return formula;
-                    var source = BasicFormulas.ForConverter(new(formula, basic), property == "SectionBackColor" ? "Number" : "Boolean", readsBranches: false);
+                    // The converter emits color names as strings. A numeric branch would try to convert "Red" to a double.
+                    string type = property == "SectionBackColor" ? "String" : "Boolean";
+                    var source = BasicFormulas.ForConverter(new(formula, basic), type, readsBranches: false);
                     if (source.Basic) return ReportEngineFormulas.WriteBasic(source.Text, layout.Inputs);
                     return ReportEngineFormulas.Write(source.Text, layout.Inputs);
                 }
