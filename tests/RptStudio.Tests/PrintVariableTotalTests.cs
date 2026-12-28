@@ -1,0 +1,92 @@
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+public sealed class PrintVariableTotalTests
+{
+    private const string Count = "WhilePrintingRecords; NumberVar n; n := n + 1; ";
+    private const string Sum = "Sum({Crew.Units})";
+    private const string Color = "If {@Answer} > 66 Then crRed Else crBlack";
+
+    private static async Task<string> Print(ReportDocument doc, string? rule)
+    {
+        if (rule != null)
+        {
+            int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+            doc = Open(doc.SetObjectFormat(new(new("", field), [new("FontColor", Formula: rule, Syntax: "Crystal")])));
+        }
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data());
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var amounts = pdf.GetPage(1).GetWords().Where(w => !w.Text.StartsWith('K')).OrderByDescending(w => w.BoundingBox.Bottom)
+            .Select(w => w.Text.Replace(',', '.') + (w.Letters[0].Color.ToRGBValues() is (1, 0, 0) ? "*" : ""));
+        return string.Join(" ", amounts);
+    }
+
+    [Theory]
+    [InlineData(Count + Sum + " + n", null, "64.00 65.00 66.00 67.00 68.00 69.00")]
+    [InlineData(Count + Sum + " + n", Color, "64.00 65.00 66.00 67.00* 68.00* 69.00*")]
+    [InlineData(Count + "Previous({Crew.Units}) + " + Sum + " + n", Color, "66.00 68.00* 71.00* 76.00* 85.00*")]
+    [InlineData(Count + "n + Count({Crew.Name})", Color, "7.00 8.00 9.00 10.00 11.00 12.00")]
+    [InlineData("Shared NumberVar n; n := n + 1; n + " + Sum, Color, "64.00 65.00 66.00 67.00* 68.00* 69.00*")]
+    [InlineData("WhilePrintingRecords; Local NumberVar v := {Crew.Units}; v + " + Sum, Color, "64.00 65.00 67.00* 71.00* 79.00* 95.00*")]
+    public async Task ACounterAdvancesOncePerRowBesideATotal(string formula, string? rule, string expected) =>
+        Assert.Equal(expected, await Print(Formula(New, "Number", formula), rule));
+
+    [Fact]
+    public async Task AColorCanReadAnAmountWrittenAsText()
+    {
+        var doc = Formula(New, "String", "WhilePrintingRecords; Shared NumberVar n; n := n + 1; ToText(CCur(Sum({Crew.Units})) + n)");
+        Assert.Equal("$64.00* $65.00* $66.00* $67.00* $68.00* $69.00*", await Print(doc, "If {@Answer} <> \"\" Then crRed Else crBlack"));
+    }
+
+    [Fact]
+    public async Task AFormulaReadsTheTotalOfAnotherFormula()
+    {
+        var doc = Open(New.SetScript(new("", "All", "Crystal", "Number", Sum)));
+        Assert.Equal("64.00 65.00 66.00 67.00* 68.00* 69.00*", await Print(Formula(doc, "Number", Count + "{@All} + n"), Color));
+    }
+
+    [Fact]
+    public async Task BasicSeesOneCounterValuePerPrintedRow()
+    {
+        const string source = "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = Sum({Crew.Units}) + n";
+        Assert.Equal("64.00 65.00 66.00 67.00* 68.00* 69.00*", await Print(Formula(New, "Number", source, "Basic"), Color));
+    }
+
+    [Fact]
+    public async Task ACounterAndItsColorSeeOnlyTheSelectedRows()
+    {
+        var doc = Select(New, "{Crew.Units} >= 8");
+        Assert.Equal("57.00 58.00 59.00*", await Print(Formula(doc, "Number", Count + Sum + " + n"),
+            "If {@Answer} > 58 Then crRed Else crBlack"));
+    }
+
+    [Fact]
+    public async Task AGroupTotalUsesTheGroupOfThePrintedRow()
+    {
+        var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
+        // Low groups the units as (1, 8), (2, 16), (4, 32).
+        var answer = Formula(doc, "Number", Count + "Sum({Crew.Units}, {Crew.Low}) + n");
+        Assert.Equal("-1 10.00 11.00 0 21.00* 22.00* 1 41.00* 42.00*", await Print(answer, "If {@Answer} > 20 Then crRed Else crBlack"));
+    }
+
+    [Fact]
+    public async Task AColorDoesNotHideADivisionByZeroInAFieldWithATotal()
+    {
+        var doc = Formula(New, "Number", Count + Sum + " / (n - 2)");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Print(doc, Color));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Fact]
+    public async Task ARunningTotalHasItsValueAtThePrintedRow()
+    {
+        var doc = Open(New.InsertRunningTotal(new("", "Run", "Crew.Units", "Sum")));
+        Assert.Equal("2.00 5.00 10.00 19.00 36.00 69.00*", await Print(Formula(doc, "Number", Count + "{#Run} + n"), Color));
+    }
+}

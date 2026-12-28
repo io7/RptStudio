@@ -47,8 +47,9 @@ internal static partial class PrintedTotals
 
     private static ReportLayout SeparateOne(ReportDefinition report, ReportLayout layout, List<string> warnings)
     {
-        // The second one finds other calls with a field in them too.
-        if (!layout.Formulas.Values.Any(FollowsPrint) && !WritesAmounts(layout) || !layout.Formulas.Values.Any(MayReadTotal))
+        // The quick scan also finds calls that are not summaries.
+        if (!layout.Formulas.Values.Any(MayReadTotal) ||
+            !layout.Formulas.Values.Any(f => FormulaDependencies.MayUsePrintState(f.Text)) && !WritesAmounts(layout))
             return layout;
         // The formula engine finds no summary in Sum(({field})).
         var unwrapped = layout.Formulas.Select(f => (f.Key, Text: Unbracketed(f.Value))).Where(f => f.Text != layout.Formulas[f.Key].Text).ToArray();
@@ -209,7 +210,10 @@ internal static partial class PrintedTotals
         return found;
     });
 
-    private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber");
+    // A print-time counter runs once at its placement. Its total must already have
+    // a value there, just like a total beside Previous or Next.
+    private static bool NeedsPrintedOrder(FormulaEngine.Check check) => check.Adjacent.Count > 0 || check.Identifiers.Contains("groupnumber") ||
+        check.Variables.Count > 0 && (check.Identifiers.Contains("whileprintingrecords") || check.Variables.Any(v => v.Scope == 0));
 
     internal static bool ReadsTotal(FormulaEngine.Check check) => check.References.Any(r => r.Summary != null || r.Name.StartsWith('#'));
 
