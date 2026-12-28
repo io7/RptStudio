@@ -1365,6 +1365,34 @@ internal static class PrintConditionalFormats
                 if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
                 ReplaceSection(report, fileIndex, section.Suppress, null, section.BackColorFormula);
             }
+            // No row supplied a column of answers. The report engine still compiles the
+            // section formulas, and a header can still use the result.
+            foreach (var targets in sectionTargets.GroupBy(t => t.FileIndex))
+            {
+                string? WithDates(string? formula, string property)
+                {
+                    if (formula == null || !formula.Contains('#')) return formula;
+                    // PrintScripts has already restated simple Basic suppressions in Crystal syntax.
+                    bool basic = layout.BasicConditions.Contains(formula);
+                    if (property != "SectionSuppress") basic = targets.Any(t => t.Rule.Property == property && t.Rule.Expression.Basic);
+                    if (!PrintTimeFunctions.HasDateLiteral(formula, basic)) return formula;
+                    // The converter emits color names as strings. A numeric branch would try to convert "Red" to a double.
+                    string type = property == "SectionBackColor" ? "String" : "Boolean";
+                    var source = BasicFormulas.ForConverter(new(formula, basic), type, readsBranches: false);
+                    if (source.Basic) return ReportEngineFormulas.WriteBasic(source.Text, layout.Inputs);
+                    return ReportEngineFormulas.Write(source.Text, layout.Inputs);
+                }
+
+                int index = targets.Key;
+                var band = report.Sections[index];
+                string? suppress = WithDates(band.SuppressFormula, "SectionSuppress");
+                string? color = WithDates(band.BackColorFormula, "SectionBackColor");
+                string? before = WithDates(band.NewPageBeforeFormula, "NewPageBefore");
+                string? after = WithDates(band.NewPageAfterFormula, "NewPageAfter");
+                if (suppress != band.SuppressFormula || color != band.BackColorFormula ||
+                    before != band.NewPageBeforeFormula || after != band.NewPageAfterFormula)
+                    ReplaceSection(report, index, band.Suppress, suppress, color, before, after);
+            }
             MarkCellPainting();
             return;
         }

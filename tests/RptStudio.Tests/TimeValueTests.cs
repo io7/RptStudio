@@ -129,6 +129,98 @@ public sealed class TimeValueTests
         Assert.Equal(selected, await KeysInSubreport(Select(Clocks(), condition.Replace("{@At}", Column, StringComparison.Ordinal)), ClockRows()));
     }
 
+    [Theory]
+    [InlineData("Date(2026, 1, {Line.Day}) > #1/2/2026#", false)]
+    [InlineData("Date(2026, 1, {Line.Day}) > #1/2/2026#", true)]
+    [InlineData("Time({Line.Day}, 0, 0) + 60 > #2:30 AM#", false)]
+    [InlineData("Time({Line.Day}, 0, 0) + 60 > #2:30 AM#", true)]
+    [InlineData("DateTime(2026, 1, {Line.Day}, 9, 0, 0) > #1/2/2026 10:30 AM#", false)]
+    [InlineData("DateTime(2026, 1, {Line.Day}, 9, 0, 0) > #1/2/2026 10:30 AM#", true)]
+    public async Task DatesInASubreportConditionAllowAnEmptyTable(string condition, bool suppress)
+    {
+        var child = Lines();
+        if (suppress) child = Hide(child, condition);
+        else child = Select(child, condition);
+        Assert.Equal("Finished", await PrintedLines(child, 0));
+        Assert.Equal(suppress ? "K1 K2 Finished" : "K3 Finished", await PrintedLines(child, 3));
+    }
+
+    [Theory]
+    [InlineData("SectionBackColor", "If Date(2026, 1, {Line.Day}) > #1/2/2026# Then crRed Else crWhite", "Crystal")]
+    [InlineData("NewPageBefore", "Date(2026, 1, {Line.Day}) > #1/2/2026#", "Crystal")]
+    [InlineData("NewPageAfter", "Time({Line.Day}, 0, 0) + 60 > #2:30 AM#", "Crystal")]
+    [InlineData("SectionSuppress", "Formula = CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("NewPageBefore", "' After 2 January\nFormula = CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("NewPageAfter", "' After 2 January\nFormula = CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("NewPageBefore", "Formula = {Line.Key} > \"A\" And CDate(2026, 1, {Line.Day}) > #1/2/2026#", "Basic")]
+    [InlineData("SectionBackColor", "If CTime({Line.Day}, 0, 0) + 60 > #2:30 AM# Then\nFormula = crRed\nElse\nFormula = crWhite\nEnd If", "Basic")]
+    [InlineData("SectionBackColor", "' After 2 January\nFormula = IIf(CDate(2026, 1, {Line.Day}) > #1/2/2026#, crRed, crWhite)", "Basic")]
+    public async Task DatesInSectionRulesAllowAnEmptyLinkedSubreport(string property, string formula, string syntax)
+    {
+        var child = Lines();
+        child = Open(child.SetObjectFormat(new(new("", Section: Section(child, "Details")), [new(property, Formula: formula, Syntax: syntax)])));
+        Assert.Equal("Finished", await PrintedLines(child, 0, linked: true));
+    }
+
+    [Theory]
+    [InlineData("#1/2/2026# > #1/1/2026#", "Finished")]
+    [InlineData("Date(2026, 1, {Line.Day}) > #1/2/2026#", "Marker Finished")]
+    public async Task AnEmptySubreportCanStillHideItsHeader(string condition, string expected)
+    {
+        var child = Formula(Lines(), "String", "\"Marker\"", section: "Report header");
+        child = Open(child.SetObjectFormat(new(new("", Section: Section(child, "Report header")),
+            [new("SectionSuppress", Formula: condition, Syntax: "Crystal")])));
+        Assert.Equal(expected, await PrintedLines(child, 0));
+    }
+
+    [Theory]
+    [InlineData("Formula = crWhite\nIf #1/2/2026# > #1/1/2026# Then\nFormula = crRed\nEnd If")]
+    [InlineData("If #1/2/2026# > #1/1/2026# Then ' cutoff\nFormula = crRed\nElse\nFormula = crWhite\nEnd If")]
+    [InlineData("If #1/2/2026# > #1/1/2026# Then\nFormula = crRed\nEnd If")]
+    public async Task AnEmptySubreportKeepsItsHeaderColor(string formula)
+    {
+        var child = Formula(Lines(), "String", "\"Marker\"", section: "Report header");
+        child = Open(child.SetObjectFormat(new(new("", Section: Section(child, "Report header")),
+            [new("SectionBackColor", Formula: formula, Syntax: "Basic")])));
+        var (file, input) = LineReport(child, 0);
+        var print = await PrintedReport.RenderAsync(file, input);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Contains(pdf.GetPages().SelectMany(page => page.Paths), p => p.IsFilled && p.FillColor!.ToRGBValues() is (1, 0, 0));
+    }
+
+    private static ReportDocument Lines()
+    {
+        var child = Open(ReportDocument.CreateFromTable("Line", [new("Day", TableColumnType.Number), new("Key", TableColumnType.Text)]));
+        return Place(child, "Details", "KeyField", "Line.Key", null, 0);
+    }
+
+    private static async Task<string> PrintedLines(ReportDocument child, int count, bool linked = false)
+    {
+        var (file, input) = LineReport(child, count, linked);
+        var (text, warnings) = await PrintAsync(file, input);
+        Assert.Empty(warnings);
+        return text.ReplaceLineEndings(" ");
+    }
+
+    private static (byte[] File, JsonElement Input) LineReport(ReportDocument child, int count, bool linked = false)
+    {
+        var main = Open(ReportDocument.CreateFromTable("Main", [new("Title", TableColumnType.Text), new("Id", TableColumnType.Number)]));
+        main = Place(main, "Report footer", "End", "Main.Title", null, 0);
+        if (linked) child = Parameter(child, new() { Name = "Limit", Type = "Number" });
+        int details = Section(main, "Details");
+        main = Open(main.InsertControl(new("", details, "Subreport", "Lines", new(0, 0, 11000, 3000))
+            { ReportName = "Lines.rpt", Report = child.SaveDesign(new()) }));
+        if (linked) main = Open(main.SetSubreportLink(new(main.Layout.Sections[details].Objects.Single(o => o.Name == "Lines").Id, "Limit", "Main.Id", "Add")));
+        var lines = Enumerable.Range(1, count).Select(day => new Dictionary<string, object> { ["Line.Day"] = day, ["Line.Key"] = "K" + day });
+        var input = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new Dictionary<string, object> { ["Main.Title"] = "Finished", ["Main.Id"] = 1 } },
+            subreports = new { Lines = lines }
+        });
+        return (main.SaveDesign(new()), input);
+    }
+
     // Finnish writes a time with dots. The comparison does not read that text.
     [Theory]
     [InlineData("fi-FI")]
