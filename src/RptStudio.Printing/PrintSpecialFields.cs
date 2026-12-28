@@ -253,6 +253,8 @@ internal sealed class PrintSpecialFields : IDisposable
         foreach (var (report, field) in fields) report.Fields.Remove(field);
     }
 
+    internal static string QuoteLiteral(string text) => Literal(null, text);
+
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "QuoteLiteral")]
     private static extern string Literal(RdlConverter? _, string text);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SpecialFieldExpression")]
