@@ -29,8 +29,6 @@ internal sealed class ReadTimeFormulas
     private readonly IReadOnlySet<DataTable> tables;
     private readonly IReadOnlyDictionary<DataRow, JsonElement> sparse;
     private readonly string? orderRdl;
-    // The parameters that a parent report links to a subreport.
-    private IReadOnlySet<string> Links { get; init; } = new HashSet<string>();
     // A record selection that the report engine cannot apply.
     private readonly Field? selection;
     private readonly ReportDefinition? orderModel;
@@ -161,10 +159,7 @@ internal sealed class ReadTimeFormulas
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
                 var scopeRanges = definition == report ? ranges : EmptyRanges;
-                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals, clock)
-                {
-                    Links = PrintData.Descendants(report).Where(s => placements.Contains(s.Report)).SelectMany(s => s.Links.Keys).ToHashSet(StringComparer.OrdinalIgnoreCase)
-                };
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges, ReadsPerChildInvocation(report, definition), tables, originals, clock);
                 available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
                 if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
                 scope = plan.DefineColumns(placements, tables, definition == report);
@@ -241,7 +236,7 @@ internal sealed class ReadTimeFormulas
 
     internal async Task<(DataTable Rows, ReadPass Pass)> ChildRowsAsync(DataTable input,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlySet<string> ranges, PrintClock clock, int instance, string rdl,
-        bool checkAnswers)
+        bool checkAnswers, IReadOnlySet<string>? fieldLinks)
     {
         if (fixedTables.TryGetValue(input, out var fixedPass))
         {
@@ -249,7 +244,7 @@ internal sealed class ReadTimeFormulas
             return (input, fixedPass);
         }
         var table = input.Copy();
-        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl);
+        var pass = await EvaluateAsync(table, parameters, ranges, null, clock, rdl, fieldLinks);
         // A row can give the value of a formula itself, also no value. The records can be a copy with more column names.
         var origin = tables.Contains(input) ? input : tables.Count == 1 ? tables.Single() : null;
         foreach (var field in fields)
@@ -267,9 +262,10 @@ internal sealed class ReadTimeFormulas
     }
 
     private async Task<ReadPass> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
-        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null)
+        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock, string? printedRdl = null,
+        IReadOnlySet<string>? fieldLinks = null)
     {
-        var parameters = Parameters(source.Inputs, fields, supplied, ranges);
+        var parameters = Parameters(source.Inputs, fields, supplied, ranges, fieldLinks);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
             .Select(c => c.ColumnName).ToArray();
         var rows = table.Rows.Cast<DataRow>().ToArray();
@@ -409,12 +405,12 @@ internal sealed class ReadTimeFormulas
     }
 
     // The conversion gives a null the value of its type, which is today for a date. A formula has no value for a parameter that nobody
-    // answered. A link has an answer, also when it is empty, and a list without an answer is empty.
+    // answered. A field link counts even when empty, but only on the placement that owns the link.
     private Dictionary<string, object?> Parameters(FormulaInputs? inputs, List<Field> order,
-        IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges)
+        IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges, IReadOnlySet<string>? fieldLinks = null)
     {
         var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var supplied = values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || Links.Contains(p.Key) || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true))
+        var supplied = values.Where(p => !ranges.Contains(p.Key) && (p.Value != null || fieldLinks?.Contains(p.Key) == true || inputs?.Prompts.GetValueOrDefault(p.Key)?.Multiple == true))
             .ToDictionary(StringComparer.OrdinalIgnoreCase);
         var declared = definition.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
         foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
