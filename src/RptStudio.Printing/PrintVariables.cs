@@ -227,7 +227,7 @@ internal sealed partial class PrintVariables
         }
     }
 
-    private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null && formula.Check.Variables.Count == 0 &&
+    private static bool JoinsForNeighbor(Formula formula) => formula.CallError == null &&
         (formula.Helpers.Any(h => PrintedTotals.FollowPrint(formula.Scope.Layout).Contains(h.Name)) ||
          formula.Check.References.Any(r => PrintedTotals.Is(formula.Scope.Layout, r.Name)));
 
@@ -240,8 +240,7 @@ internal sealed partial class PrintVariables
         formula.Check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(formula.Check);
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
-    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
-        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && UsesVariableTotal(formula);
+    private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } || JoinsForNeighbor(formula) || JoinsForCurrency(formula);
 
     private static bool UsesVariableTotal(Formula formula) => formula.Check.Variables.Count > 0 &&
         formula.Check.References.Any(r => r.Name.StartsWith('@') && PrintedTotals.Is(formula.Scope.Layout, r.Name));
