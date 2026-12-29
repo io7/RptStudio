@@ -299,6 +299,12 @@ internal sealed partial class PrintVariables
         Collect(new("Report", report, layout));
         for (int i = 0; i < candidates.Count; i++)
             if (refused.TryGetValue(Key(candidates[i]), out var reason)) candidates[i] = candidates[i] with { CallError = reason };
+            else if (candidates[i] is { CallError: null } field && field.Check.Identifiers.Contains("inrepeatedgroupheader") &&
+                !field.Check.Declared.Contains("inrepeatedgroupheader", StringComparer.OrdinalIgnoreCase) &&
+                !field.Check.Variables.Any(v => v.Name.Equals("inrepeatedgroupheader", StringComparison.OrdinalIgnoreCase)) &&
+                !field.Scope.Layout.Functions.ContainsKey("InRepeatedGroupHeader"))
+                // An unavailable header flag would abort the entire batch of print events.
+                candidates[i] = field with { CallError = LeftOut(field, "Print preview cannot evaluate InRepeatedGroupHeader.") };
             else if (candidates[i] is { CallError: null, Scope.Stem: not "Report" } inChild && FormulaDependencies.UsesPage(inChild.Check))
                 // The page of a subreport is not known here. This formula would stop all the others.
                 candidates[i] = inChild with { CallError = LeftOut(inChild, $"@{inChild.Name}: a formula in a subreport cannot read the page here") };
@@ -669,6 +675,23 @@ internal sealed partial class PrintVariables
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
                 : ValueCells();
             var positions = matches.ToArray();
+            if (positions.Length == 0 && formula.Condition == null && formula.Tab == null &&
+                formula.Check.Variables.Count > 0 && formula.Check.Variables.All(v => v.Scope == 1 && !v.Assigned))
+            {
+                // The converter can replace the field reference by its own total. It has
+                // no access to an opening value from the read pass, so in that case use
+                // the actual print variable in this same cell.
+                var names = definition.Sections.Where(s => s.Type is SectionType.GroupFooter or SectionType.ReportFooter)
+                    .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(o => o.FieldName.Equals("@" + name, StringComparison.OrdinalIgnoreCase))
+                    .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToArray();
+                var totals = cells.Where(b => names.Contains((string?)b.Attribute("Name")) &&
+                    b.Element(ns + "Value") is { } total && PrintTopN.Calls(total.Value).Any()).ToArray();
+                if (totals.Length > 0 && totals.Length == names.Length)
+                {
+                    if (!formula.Check.Variables.Any(v => reading?.GetValueOrDefault(formula.Scope.Layout)?.UsesGlobal(v.Name) == true)) continue;
+                    positions = totals;
+                }
+            }
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.DisplayFormat == null &&
@@ -698,7 +721,12 @@ internal sealed partial class PrintVariables
                     StringComparison.OrdinalIgnoreCase))?.Element(ns + "Value")?.Value;
                 var inlined = computed?.StartsWith('=') == true ? "=(" + computed[1..] + ")" : null;
                 var names = placements.Where(o => o.Name.Length > 0).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet();
+                // A list ending in Chr(10) is displayed without the last break. The
+                // converter wraps the field in IIf(Right(...)) at that placement.
+                string? trimmed = value.StartsWith("=Fields!", StringComparison.Ordinal) && formula.Check.Variables.Count > 0
+                    ? "=IIf(Right(" + value[1..] + ", " : null;
                 return cells.Where(b => string.Equals(b.Element(ns + "Value")?.Value, value, StringComparison.OrdinalIgnoreCase) ||
+                    trimmed != null && b.Element(ns + "Value")?.Value.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase) == true ||
                     inlined != null && names.Contains((string?)b.Attribute("Name") ?? "") && b.Element(ns + "Value")?.Value == inlined ||
                     sites.Any(site => site.Name == (string?)b.Attribute("Name") && string.Equals(site.OriginalValue, value, StringComparison.OrdinalIgnoreCase)));
             }

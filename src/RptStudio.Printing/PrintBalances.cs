@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -11,9 +12,12 @@ namespace RptStudio.Printing;
 // A wrapped running total still needs the renderer’s sorted, filtered and grouped record order.
 // Let the converter resolve the numeric counter in a second, temporary conversion and use that
 // expression inside the author's display formula. The original RDL retains all placement and style.
-internal static class PrintBalances
+internal static partial class PrintBalances
 {
     private const string Placeholder = "Fields!RptStudioCarriedValue.Value";
+
+    [GeneratedRegex(@"^\s*(?:global\s+)?(?:number|currency)var\s+(\w+)\s*(?:;\s*\1\s*)?:=\s*0+(?:\.0+)?\s*(?:;\s*\1\s*)?;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ZeroReset();
 
     internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved)
         Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
@@ -59,6 +63,7 @@ internal static class PrintBalances
                 bool implicitPrint = writers[i] is { } writer && carried.Contains(writer.Name);
                 if (!implicitPrint && balance == null) continue;
                 var field = fields[i];
+                var placed = placements[field.Name.TrimStart('@')].ToArray();
                 // Feed both the accumulator and its reset to the converter. Only the temporary
                 // copy needs a directive for hidden rows and duplicate placements to count once.
                 string directive = !implicitPrint ? "" : field.Syntax == FormulaSyntax.Basic ? "WhilePrintingRecords\r\n" : "WhilePrintingRecords; ";
@@ -66,10 +71,12 @@ internal static class PrintBalances
                 {
                     string reset = field.FormulaText;
                     undo.Add(() => field.FormulaText = reset);
-                    field.FormulaText = directive + reset;
+                    // Starting at zero in the report header is already the default.
+                    // A running value only needs a reset when a new group begins.
+                    field.FormulaText = placed.Length > 0 && ZeroReset().IsMatch(reset) && placed.All(o =>
+                        definition.Sections.Any(s => s.Type == SectionType.ReportHeader && s.Objects.Contains(o))) ? "0" : directive + reset;
                     continue;
                 }
-                var placed = placements[field.Name.TrimStart('@')].ToArray();
                 if (placed.Length == 0) continue;
                 var expression = balance == null ? "=" + Placeholder : QuotedText.Restore(RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
                     FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType })));
