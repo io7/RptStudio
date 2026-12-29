@@ -139,7 +139,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
         compilation.Placements = SubreportCompilation.PlacementsOf(printModel);
-        var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides);
+        var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides, companions);
         if (scopes != null)
             foreach (var (definition, scope) in scopes)
             {
@@ -196,7 +196,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                         if (placements.Length == 0 || placements.Any(p => !p.OnDemand))
                             ConvertedSelection.Bind(definition, scope.Layout, scope.Tables.Any(t => t.Rows.Count > 0),
                                 scope.Layout.Scripts.Any(s => s.Kind == "Saved data selection" && s.Text.Length > 0) ? null : scope.Layout.Selections.Record,
-                                placements.FirstOrDefault()?.SubreportName);
+                                placements.Length == 0 ? null : (companions?.Source(placements[0]) ?? placements[0]).SubreportName);
                         statistics.Mark(definition, scope.Layout, ref formats, warnings);
                         fields.Mark(definition, scope.Layout, ref formats);
                         specials.Mark(definition, scope.Layout, printClock.Moment);

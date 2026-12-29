@@ -117,7 +117,7 @@ internal static class PrintData
     }
 
     internal static Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)> Scopes(
-        ReportDefinition report, ReportLayout layout, RuntimeOverrides data)
+        ReportDefinition report, ReportLayout layout, RuntimeOverrides data, SubreportCompanions? companions = null)
     {
         var scopes = new Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)>();
         var visited = new HashSet<(ReportDefinition Report, DataTable? Rows)>();
@@ -140,7 +140,8 @@ internal static class PrintData
                 string childPath = ChildScope(path, sub);
                 var child = scope.Subreports.FirstOrDefault(s => s.Id == childPath);
                 if (child == null || sub.Report == null) continue;
-                string? name = data.SubreportData.Keys.FirstOrDefault(key => Matches(sub, childPath, key));
+                var source = companions?.Source(sub) ?? sub;
+                string? name = data.SubreportData.Keys.FirstOrDefault(key => Matches(source, childPath, key));
                 Collect(sub.Report, child.Layout, childPath, name == null ? null : data.SubreportData[name]);
             }
         }

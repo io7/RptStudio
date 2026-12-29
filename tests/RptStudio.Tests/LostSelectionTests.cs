@@ -683,6 +683,28 @@ public sealed class LostSelectionTests
         Assert.Contains(names, error.Message);
     }
 
+    [Theory]
+    [InlineData("Lines")]
+    [InlineData("Delivery.rpt")]
+    public async Task ASelectionStillProtectsNamedRowsWhenAnotherSubreportUsesAScope(string name)
+    {
+        var child = Stored(Plain.Value, "InRepeatedGroupHeader Or {?Off}");
+        var doc = Open(ReportDocument.CreateFromTable("main", [new("id", TableColumnType.Number)]));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Lines", new(0, 0, 9000, 600))
+            { ReportName = "Delivery.rpt", Report = child.SaveDesign(new()) }));
+        doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Subreport", "Other", new(0, 600, 9000, 600))
+            { ReportName = "Other.rpt", Report = Plain.Value.SaveDesign(new()) }));
+        var data = new
+        {
+            rows = new[] { new Dictionary<string, object> { ["main.id"] = 1 } },
+            subreports = new Dictionary<string, object> { [name] = Sales, [doc.Layout.Subreports.Last().Id] = Sales },
+            subreportParameters = new { Lines = Answers, Other = Answers }
+        };
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => Print(doc, data));
+        Assert.StartsWith("RptStudio cannot apply this record selection in subreport Lines", error.Message);
+        Assert.Contains("InRepeatedGroupHeader", error.Message);
+    }
+
     // A report without records has nothing to select, so it prints.
     [Fact]
     public async Task AReportWithoutRecordsPrints() =>
