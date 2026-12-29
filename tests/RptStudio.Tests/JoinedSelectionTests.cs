@@ -45,6 +45,7 @@ public sealed class JoinedSelectionTests
         var child = Parameter(Table("line"), new() { Name = "Word", Type = "String" });
         if (selection.Contains("{@Key}")) child = Open(child.SetScript(new("", "Key", "Crystal", "String", "{line.amount} & \"\"")));
         child = Select(child, selection);
+        child = Formula(child, "String", "WhileReadingRecords; ToText({line.amount}, 0)");
         var parent = Open(Table("orders").SetScript(new("", "Key", "Crystal", "String", "{orders.amount} & \"\"")));
         int details = Section(parent, "Details");
         parent = Open(parent.InsertControl(new("", details, "Subreport", "Items", new(0, 300, 11000, 600))
@@ -59,6 +60,6 @@ public sealed class JoinedSelectionTests
 
         var (text, warnings) = await PrintAsync(linked, data);
         Assert.Empty(warnings);
-        Assert.Equal("First\nFive\nSecond\nTen", text);
+        Assert.Equal("First\nFive 5\nSecond\nTen 10", text);
     }
 }
