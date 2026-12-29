@@ -263,6 +263,18 @@ public sealed class TimeValueTests
     }
 
     [Theory]
+    [InlineData("{@Moment} - {@Day} = 0.5", "K2")]
+    [InlineData("{@Day} - {@Moment} < -0.5", "K0 K4")]
+    [InlineData("({@Moment} - DateTime(2026, 3, 28, 7, 0, 0)) * 24 = 1", "K3")]
+    public async Task ADateIsMidnightInADifferenceWithAMoment(string condition, string taken)
+    {
+        var doc = Script(Script(Shifts(), "Day", "Date", "Date(2026, 3, 28)"), "Moment", "DateTime",
+            "DateTime(2026, 3, 28, {Shift.Hour}, {Shift.Minute}, {Shift.Second})");
+        doc = Script(doc, "Match", "Boolean", "WhileReadingRecords; " + condition);
+        Assert.Equal(taken, await Keys(Select(doc, "{@Match}"), Input(ShiftRows())));
+    }
+
+    [Theory]
     [InlineData("#1/2/2026 10:30 AM#", "2026-01-02 10:30:00")]
     [InlineData("#1/2/2026 12:00 AM#", "2026-01-02 00:00:00")]
     [InlineData("#1/2/2026 10:30:15 PM#", "2026-01-02 22:30:15")]
@@ -323,12 +335,12 @@ public sealed class TimeValueTests
     [InlineData("\"(\" & Minimum({@At}) & \")\"", "(12:00:00AM)", "(00:00:00)")]
     [InlineData("CStr((Maximum({@At}))) + ToText(Count({Shift.Key}), 0)", "11:59:59PM5", "23:59:595")]
     [InlineData("(Maximum({@At})) & \" \" & ({?Hour})", "11:59:59PM 12:00:00PM", "23:59:59 12:00:00")]
-    [InlineData("ToText(Maximum({@At}) - 60) & Count({Shift.Key})", "11:58:59PM5", "23:58:595")]
+    [InlineData("ToText(Maximum({@At}) - 60) & Count({Shift.Key})", "11:58:59PM5.00", "23:58:595,00")]
     [InlineData("ToText(Maximum({@At}), \"HH:mm\")", "23:59", "23:59")]
     [InlineData("\"to \" & Maximum({@Day})", "to 3/24/2026", "to 24.03.2026")]
     [InlineData("If Maximum({@Day}) > Date(2026, 1, 1) Then ToText(Maximum({@Day})) Else \"\"", "3/24/2026", "24.03.2026")]
     [InlineData("If Maximum({@Day}) > Date(2026, 1, 1) Then ToText({@Day}) Else \"\"", "3/24/2026", "24.03.2026")]
-    [InlineData("ToText(Minimum({@Day}) + 30) & Count({Shift.Key})", "3/31/20265", "31.03.20265")]
+    [InlineData("ToText(Minimum({@Day}) + 30) & Count({Shift.Key})", "3/31/20265.00", "31.03.20265,00")]
     [InlineData("CStr(Maximum({@Moment}))", "3/28/2026 11:05:09 PM", "28.03.2026 23:05:09")]
     [InlineData("\"at \" & Maximum({@Moment})", "at 3/28/2026 11:05:09 PM", "at 28.03.2026 23:05:09")]
     [InlineData("ToText(Maximum({@Moment}), \"yyyy-MM-dd\")", "2026-03-28", "2026-03-28")]

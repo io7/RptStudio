@@ -168,10 +168,10 @@ public sealed class FormulaEngineCallTests
         Assert.NotEqual(await Place(formula), await Place(formula + end + end), 1);
     }
 
-    // The formula engine writes a number in English only, and takes no time in DateDiff. A text without a number of places keeps its comma.
+    // A number in Norwegian text keeps its comma, grouping and default two places beside a total too.
     [Theory, Culture("nb-NO")]
     [InlineData("WhilePrintingRecords; ToText({Crew.Units} + 0.5, 0)", "2 | 3 | 5")]
-    [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) * 1234.5)", "Sum 8641,5 | Sum 8641,5 | Sum 8641,5")]
+    [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) * 1234.5)", "Sum 8 641,50 | Sum 8 641,50 | Sum 8 641,50")]
     [InlineData("\"Sum \" & ToText(Sum({Crew.Units}) / 2, 0)", "Sum 4 | Sum 4 | Sum 4")]
     [InlineData("WhilePrintingRecords; ToText(Select {Crew.Units} Case 1, 2, 3: 10 Default: 20, 0)", "10 | 10 | 20")]
     public async Task TheTextOfANumberBesideATotalKeepsTheLanguage(string formula, string expected) => Assert.Equal(expected, await Values(Formula(New, "String", formula)));

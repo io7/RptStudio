@@ -443,6 +443,7 @@ impl Expansion<'_, '_> {
         }
         if let Some(bindings) = &mut self.bindings {
             bindings.numeric_text = true;
+            bindings.formats_number |= value == ResultKind::Number;
         }
         if args.len() > 4 {
             return Err("Too many arguments have been given to this function.".into());
@@ -562,10 +563,12 @@ impl Expansion<'_, '_> {
         }
     }
 
-    fn format_concatenated_currency(&mut self, node: &mut Node) {
+    fn format_concatenated_value(&mut self, node: &mut Node) {
         let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
         if let Some(bindings) = &mut self.bindings {
+            // The report engine drops decimal places when it joins a number to text.
             bindings.numeric_text |= kind == ResultKind::Currency;
+            bindings.joined_number |= kind == ResultKind::Number;
             return;
         }
         if matches!(kind, ResultKind::Currency | ResultKind::Unknown) {
@@ -765,11 +768,14 @@ impl Expansion<'_, '_> {
                             return Err(message.into());
                         }
                     }
-                    // Only an evaluation reads the culture; a check keeps the formula as written.
-                    let culture = self.culture && self.bindings.is_none();
-                    if culture && args.len() == 1 {
+                    // Like IsDate, IsDateTime reads dotted dates even in the default US culture.
+                    // A syntax check keeps the formula as written.
+                    if (self.culture || key == "isdatetime")
+                        && self.bindings.is_none()
+                        && args.len() == 1
+                    {
                         let reader = match key.as_str() {
-                            "tonumber" | "cdbl" | "isnumeric" | "numerictext" => {
+                            "tonumber" | "cdbl" | "ccur" | "isnumeric" | "numerictext" => {
                                 Some(super::culture::NUMBER)
                             }
                             "isdatetime" | "istime" => Some(super::culture::DATE),
@@ -780,7 +786,8 @@ impl Expansion<'_, '_> {
                             args.push(super::culture::wrap(argument, reader));
                         }
                     }
-                    return calendar_call(node, self.dialect, self.nodes, culture);
+                    // Dates with periods are read even with the default US month/day order.
+                    return calendar_call(node, self.dialect, self.nodes, self.bindings.is_none());
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
                     return Err(format!(
@@ -992,8 +999,8 @@ impl Expansion<'_, '_> {
                     return Ok(());
                 }
                 if *op == op::AMP {
-                    self.format_concatenated_currency(left);
-                    self.format_concatenated_currency(right);
+                    self.format_concatenated_value(left);
+                    self.format_concatenated_value(right);
                 }
                 if *op == op::PERCENT {
                     if self.dialect == Syntax::Basic {

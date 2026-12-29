@@ -87,8 +87,12 @@ internal sealed class ReadTimeFormulas
             // that an optional answer switches off, or a column by a part of its name. There it tests the text that the author wrote.
             bool known = calculated.Check.References.All(r => !r.Name.StartsWith('?') ? r.Name.Contains('.')
                 : layout.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.Optional != true && !tables.Any(t => t.Columns.Contains(r.Name)));
+            // A linked parameter or a native date test can keep a joined number
+            // inline. Reuse the print's conversion while ordering those rows.
+            if (known && filter!.Contains('&') && PrintEngineCalls.Has(report.RecordSelectionFormula))
+                orderModel.RecordSelectionFormula = PrintTimeFunctions.WithClock(report.RecordSelectionFormula!, clock);
             // The print folds HasValue with the answers that it gets. Here only the formula engine knows them.
-            if (FormulaCalls.Words(filter!, basic: false).Contains("HasValue", StringComparison.OrdinalIgnoreCase) || !ReportEngineFormulas.KnowsSelection(filter!, new(layout)) ||
+            else if (FormulaCalls.Words(filter!, basic: false).Contains("HasValue", StringComparison.OrdinalIgnoreCase) || !ReportEngineFormulas.KnowsSelection(filter!, new(layout)) ||
                 known && PrintScripts.CalculatesSelection(report) || ConvertedSelection.Lost(orderModel, ReportEngineFormulas.Write(filter!, layout.Inputs, dates: false)))
             {
                 selection = calculated;

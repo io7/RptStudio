@@ -207,7 +207,8 @@ internal static partial class PrintScripts
             string Condition(string text) => scope.BasicConditions.Contains(text) ? BasicFormulas.Condition(text) : text;
             var numbers = new WholeNumbers(scope);
             string? Called(string text) => new ReportFormula(text, scope.BasicConditions.Contains(text)) is var condition &&
-                (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition) || ReportEngineFormulas.Lacks(condition))
+                (!ReportEngineFormulas.Knows(condition, numbers) || ReportEngineFormulas.LosesARead(condition) || ReportEngineFormulas.Lacks(condition) ||
+                 text.Contains('&') && FormulaEngine.CheckFormulas([condition], scope.Inputs?.Types, scope.Functions)[0].JoinedNumber)
                 ? PrintEngineCalls.Write(condition, "Boolean", scope) : null;
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
             // The converter gets the value of a Basic formula in Crystal syntax. Which engine calculates it depends on the author's words.
@@ -215,7 +216,7 @@ internal static partial class PrintScripts
             var sources = fields.Select(Source).Append(selection).ToArray();
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)) || fields.Any(HasDateLiteral) || PrintTimeFunctions.HasDateLiteral(selection, false);
-            bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
+            bool checkNumberText = sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
             // The formulas that the report engine is not known to calculate as Crystal does.
             var guards = new PrintNullGuards(definition);
@@ -263,7 +264,7 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            if (checkScripts || checkCurrencyText || checkOperations || lost || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkNumberText || checkOperations || lost || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -280,6 +281,9 @@ internal static partial class PrintScripts
                 var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
+                    // A joined number needs the formula engine's default places. Its extra column, like
+                    // other expressions the report engine handles differently, takes no input cell.
+                    if (checks[i].JoinedNumber) unknown.Add(fields[i].Name);
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
                     if (checks[i].NumericText || UsesReportClock(checks[i]) ||
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
@@ -290,9 +294,10 @@ internal static partial class PrintScripts
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]) || HasDateLiteral(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
-                    // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
-                    // formula engine writes the text of a number in English only. A null still counts more than a comma.
-                    if (checks[i].NumericText && FormulaCulture.Current?.Decimal == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
+                    // Localize ToText on numbers without changing the currency format of
+                    // the report engine. A conversion such as CCur(ToText(n)) still formats n.
+                    if (checks[i].FormatsNumber || checks[i].NumericText && FormulaCulture.Current?.Decimal == null ||
+                        checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     // The formula engine knows what a date literal is, as it does for the function that makes the same value.
@@ -367,11 +372,16 @@ internal static partial class PrintScripts
                         // Only the main report's own filter can be checked beside the report engine. An error in an
                         // on-demand subreport waits until someone opens it.
                         definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains));
+                    // An inline comparison must join numbers as a formula field does, including a parent link key.
+                    if (filter.JoinedNumber) knownSelection = false;
                     if (lost && Opened(definition) && PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).All(ForOneRecord) ||
                         !NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (interpreted || (!knownSelection || references.Any(added.Contains)) && !ReadsADate(new(selection), new(StringComparer.OrdinalIgnoreCase))))
                     {
-                        bool typed = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
+                        // The read pass must select the same records before it fills
+                        // WhileReadingRecords columns. A plain comparison would
+                        // let that pass join numbers with the report engine.
+                        bool typed = filter.JoinedNumber || NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
                         string name = typed ? TypedSelection
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";

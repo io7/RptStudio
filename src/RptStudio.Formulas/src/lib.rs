@@ -75,6 +75,8 @@ struct GroupField {
 #[derive(Default)]
 struct Bindings {
     numeric_text: bool,
+    joined_number: bool,
+    formats_number: bool,
     array_operation: bool,
     text_comparison: bool,
     zero_divisor: bool,
@@ -352,6 +354,16 @@ fn compare_text(left: &str, right: &str, ignore_case: bool) -> std::cmp::Orderin
 }
 
 impl EvalContext for Row<'_> {
+    fn number_separators(&self) -> Option<(&str, &str)> {
+        let culture = self.culture?;
+        Some((culture.group.as_deref()?, culture.decimal.as_deref()?))
+    }
+
+    fn date_and_time(&self) -> (Option<&str>, Option<&str>) {
+        self.culture
+            .map_or((None, None), |c| (c.short_date.as_deref(), c.time.as_deref()))
+    }
+
     fn compare_text(&self, left: &str, right: &str) -> Option<std::cmp::Ordering> {
         self.ignore_case
             .map(|ignore_case| compare_text(left, right, ignore_case))
@@ -1333,7 +1345,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position, "typeProblems":type_problems, "declared":declared, "parameterKinds":custom.and_then(|name| functions::parameter_kinds(name, formula))})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "joinedNumber":bindings.joined_number, "formatsNumber":bindings.formats_number, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position, "typeProblems":type_problems, "declared":declared, "parameterKinds":custom.and_then(|name| functions::parameter_kinds(name, formula))})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {

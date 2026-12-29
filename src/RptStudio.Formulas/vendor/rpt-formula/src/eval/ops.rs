@@ -174,7 +174,7 @@ pub(super) fn apply_binary(
             }
         }),
         op::AMP => {
-            let (a, b) = (coerce_text(&l)?, coerce_text(&r)?);
+            let (a, b) = (coerce_text(&l, ctx)?, coerce_text(&r, ctx)?);
             Ok(Value::Str(a + &b))
         }
         // The designer writes `{Field} = {?Param}` for a multiple-value parameter too, so a single
@@ -495,8 +495,16 @@ pub(super) fn type_mismatch(what: &str, got: &Value) -> EvalError {
     }
 }
 
-/// Coerce an operand of `&` to text (Null → empty string).
-fn coerce_text(v: &Value) -> Result<String, EvalError> {
+/// Format a joined number or date only after the operator has propagated nulls.
+fn coerce_text(v: &Value, ctx: &dyn EvalContext) -> Result<String, EvalError> {
+    if matches!(
+        v,
+        Value::Number(_) | Value::Date(_) | Value::Time(_) | Value::DateTime(..)
+    ) {
+        if let Value::Str(s) = super::builtins::to_text("ToText", std::slice::from_ref(v), ctx)? {
+            return Ok(s);
+        }
+    }
     v.to_text_default()
         .ok_or_else(|| type_mismatch("text coercion", v))
 }
@@ -578,8 +586,12 @@ fn other<'v>(l: &'v Value, r: &'v Value) -> &'v Value {
 fn sub(l: Value, r: Value) -> Result<Value, EvalError> {
     match (&l, &r) {
         (Value::Date(a), Value::Date(b)) => Ok(Value::Number((a.to_days() - b.to_days()) as f64)),
+        // A date in a difference is midnight. Subtract whole seconds before dividing
+        // so an exact hour is not lost to rounding two large fractional day numbers.
+        (Value::DateTime(ad, at), Value::Date(bd)) => Ok(days_between(*ad, *bd, at.to_seconds())),
+        (Value::Date(ad), Value::DateTime(bd, bt)) => Ok(days_between(*ad, *bd, -bt.to_seconds())),
         (Value::DateTime(ad, at), Value::DateTime(bd, bt)) => {
-            Ok(Value::Number(dt_to_f(*ad, *at) - dt_to_f(*bd, *bt)))
+            Ok(days_between(*ad, *bd, at.to_seconds() - bt.to_seconds()))
         }
         (Value::Time(a), Value::Time(b)) => {
             Ok(Value::Number((a.to_seconds() - b.to_seconds()) as f64))
@@ -596,6 +608,11 @@ fn sub(l: Value, r: Value) -> Result<Value, EvalError> {
         ))),
         _ => numeric(l, r, "`-`", |a, b| Ok(a - b)),
     }
+}
+
+fn days_between(a: Date, b: Date, seconds: i64) -> Value {
+    let elapsed = (a.to_days() - b.to_days()) * 86_400 + seconds;
+    Value::Number(elapsed as f64 / 86_400.0)
 }
 
 /// Whether a comparison sets one value, `l`, against a list of them, `r`. A `Case` test never does: it has its

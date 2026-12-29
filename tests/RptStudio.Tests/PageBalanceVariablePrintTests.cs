@@ -89,8 +89,11 @@ public sealed class PageBalanceVariablePrintTests
         return input;
     }
 
-    private static decimal ParseCultureNumber(string text, CultureInfo culture) =>
-        decimal.Parse(text.Replace('\u00A0', ' '), NumberStyles.Number, culture);
+    // ToText in the row and the footer uses the machine's thousands and decimal separators.
+    private const string Balance = @"(-?\d+(?:[ ,.\u00a0\u202f]\d{3})*[.,]\d{2})";
+
+    private static decimal ParseCultureNumber(string text) =>
+        decimal.Parse(text.Replace('\u00a0', ' ').Replace('\u202f', ' '), NumberStyles.Number, CultureInfo.CurrentCulture);
 
     private static void AssertStatementTotals(PrintedReport result, Dictionary<string, decimal> balances, int minimumPages,
         bool checkRows = false)
@@ -99,13 +102,11 @@ public sealed class PageBalanceVariablePrintTests
         using var pdf = PdfDocument.Open(result.Pdf);
         Assert.True(pdf.NumberOfPages >= minimumPages, $"Expected at least {minimumPages} pages, got {pdf.NumberOfPages}.");
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        string subtotalPattern = CultureInfo.CurrentCulture.Name == "nb-NO"
-            ? @"PAGE_SUB=([^\r\n]+)" : @"PAGE_SUB=(-?[\d,]+\.\d{2})";
         decimal grandTotal = 0m;
         foreach (var page in pdf.GetPages())
         {
             string text = ContentOrderTextExtractor.GetText(page);
-            var rows = Regex.Matches(text, @"ROW_SUB=(-?[\d,]+\.\d{2})");
+            var rows = Regex.Matches(text, "ROW_SUB=" + Balance);
             var invoices = Regex.Matches(text, @"INV-\d{6}");
             if (checkRows) Assert.Equal(invoices.Count, rows.Count);
             decimal running = 0m;
@@ -114,11 +115,10 @@ public sealed class PageBalanceVariablePrintTests
                 string invoice = invoices[i].Value;
                 Assert.True(seen.Add(invoice), $"Duplicate invoice {invoice} across pages.");
                 running += balances[invoice];
-                if (checkRows) Assert.Equal(running, ParseCultureNumber(rows[i].Groups[1].Value, CultureInfo.InvariantCulture));
+                if (checkRows) Assert.Equal(running, ParseCultureNumber(rows[i].Groups[1].Value));
             }
-            var subtotal = Assert.Single(Regex.Matches(text, subtotalPattern)).Groups[1].Value.Trim();
-            var culture = subtotal.Contains(',') && !subtotal.Contains('.') ? CultureInfo.CurrentCulture : CultureInfo.InvariantCulture;
-            decimal printed = ParseCultureNumber(subtotal, culture);
+            var subtotal = Assert.Single(Regex.Matches(text, "PAGE_SUB=" + Balance)).Groups[1].Value;
+            decimal printed = ParseCultureNumber(subtotal);
             Assert.Equal(running, printed);
             grandTotal += printed;
         }
@@ -321,7 +321,7 @@ public sealed class PageBalanceVariablePrintTests
         for (int p = 1; p <= pdf.NumberOfPages; p++)
         {
             string text = ContentOrderTextExtractor.GetText(pdf.GetPage(p));
-            var rowMatches = Regex.Matches(text, @"R(\d+)=([\d,]+\.\d{2})");
+            var rowMatches = Regex.Matches(text, @"R(\d+)=" + Balance);
             Assert.NotEmpty(rowMatches);
             decimal running = 0m;
             foreach (Match m in rowMatches)
@@ -330,10 +330,10 @@ public sealed class PageBalanceVariablePrintTests
                 Assert.True(seenIds.Add(id));
                 decimal expectedFinal = (10m + id * 1.25m) * 2m - 3.5m;
                 running += expectedFinal;
-                Assert.Equal(running, ParseCultureNumber(m.Groups[2].Value, CultureInfo.InvariantCulture));
+                Assert.Equal(running, ParseCultureNumber(m.Groups[2].Value));
             }
-            var pageMatch = Assert.Single(Regex.Matches(text, @"PAGE_SUB=([\d,]+\.\d{2})"));
-            Assert.Equal(running, ParseCultureNumber(pageMatch.Groups[1].Value, CultureInfo.InvariantCulture));
+            var pageMatch = Assert.Single(Regex.Matches(text, "PAGE_SUB=" + Balance));
+            Assert.Equal(running, ParseCultureNumber(pageMatch.Groups[1].Value));
         }
         Assert.Equal(70, seenIds.Count);
     }
@@ -431,7 +431,7 @@ public sealed class PageBalanceVariablePrintTests
         var result = await RenderSyntheticAsync(report, layout, rowCount: 3);
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
-        Assert.Contains("SUB=23.75", string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)));
+        Assert.Contains($"SUB={23.75:F2}", string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)));
     }
 
     [Fact]
@@ -474,7 +474,7 @@ public sealed class PageBalanceVariablePrintTests
         var result = await RenderSyntheticAsync(report, layout);
         Assert.Contains(result.Warnings, w => w.Contains("Cannot resolve MissingTable.MissingCol in calculated field @BrokenCalc", StringComparison.Ordinal));
         string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
-        Assert.DoesNotContain("SUB=0.00", text);
+        Assert.DoesNotContain($"SUB={0:F2}", text);
     }
 
     [Fact]
@@ -504,7 +504,7 @@ public sealed class PageBalanceVariablePrintTests
             AddSubtotal(r, f, indirect ? "{@Total}" : "{@Net_Amt}");
         });
         var result = await RenderSyntheticAsync(report, layout);
-        Assert.Contains("SUB=237.50", PrintedReport.ReadPage(result.Pdf, 1).Text);
+        Assert.Contains($"SUB={237.50:F2}", PrintedReport.ReadPage(result.Pdf, 1).Text);
         Assert.DoesNotContain(result.Warnings, w => w.Contains("Net_Amt", StringComparison.Ordinal));
     }
 
@@ -529,7 +529,7 @@ public sealed class PageBalanceVariablePrintTests
         var result = await RenderSyntheticAsync(report, layout);
         string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
         Assert.Contains("ROWS=2", text);
-        Assert.Contains(literal ? "N=RunningValue(2" : "N=25.00", text);
+        Assert.Contains(literal ? "N=RunningValue(2" : $"N={25:F2}", text);
         Assert.Empty(result.Warnings);
     }
 
@@ -551,7 +551,7 @@ public sealed class PageBalanceVariablePrintTests
         var result = await RenderSyntheticAsync(report, layout);
         Assert.Empty(result.Warnings);
         string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
-        Assert.Contains("SUB=237.50", text);
+        Assert.Contains($"SUB={237.50:F2}", text);
     }
 
     [Fact]
@@ -568,7 +568,7 @@ public sealed class PageBalanceVariablePrintTests
         var result = await RenderSyntheticAsync(report, layout);
         Assert.Empty(result.Warnings);
         string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
-        Assert.Contains("SUB=237.50", text);
+        Assert.Contains($"SUB={237.50:F2}", text);
     }
 
     [Fact]

@@ -76,8 +76,6 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Group footer 0", "Sum({ledger.amount}, {ledger.region}) - Average({ledger.amount}, {ledger.region})", "North 2 25.00 3 40.00 56.25 South 4 50.00 26.50")]
     [InlineData("Report footer", "Sum({ledger.amount}) - Maximum({ledger.amount}) + Count({ledger.id})", "North 2 25.00 3 40.00 South 4 50.00 92.00")]
     [InlineData("Page footer", "If Sum({ledger.amount}) = 135 Then 'all' Else 'some'", "North 2 25.00 3 40.00 South 4 50.00 all")]
-    // The number of the record that prints. SAP does not say what Crystal counts here.
-    [InlineData("Group footer 1", "RecordNumber & '/' & Count({ledger.amount})", "North 2 25.00 2/7 3 40.00 3/7 South 4 50.00 4/7")]
     // The variable adds the totals of the groups that print.
     [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0)", "North 2 25.00 3 40.00 75 South 4 50.00 128")]
     [InlineData("Group footer 0", "WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); If bal = 0 Then '-' Else ToText(bal, 0)", "North 2 25.00 3 40.00 75 South 4 50.00 128")]
@@ -85,6 +83,14 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Details", "WhilePrintingRecords; Global NumberVar bal; bal := bal + {ledger.amount}; ToText(bal, 0)", "North 2 20 25 25.00 3 65 40.00 South 4 115 50.00")]
     public async Task ATotalInAFormulaCountsTheGroupsThatDoNotPrint(string section, string formula, string expected) =>
         Assert.Equal(expected, await Text(Selected(Whole(Summaries(), section, formula))));
+
+    // The number of the record that prints. SAP does not say what Crystal counts here.
+    [Fact]
+    public async Task AJoinedRecordNumberAndCountUseDefaultDecimals()
+    {
+        var report = Whole(Summaries(), "Group footer 1", "RecordNumber & '/' & Count({ledger.amount})");
+        Assert.Equal($"North 2 25.00 {2:N2}/{7:N2} 3 40.00 {3:N2}/{7:N2} South 4 50.00 {4:N2}/{7:N2}", await Text(Selected(report)));
+    }
 
     // The report has its total when no group prints. Without records it is what it is without a group selection.
     [Theory]

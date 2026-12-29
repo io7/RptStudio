@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -47,14 +48,15 @@ public class GroupOthersPrintTests
     [InlineData("GroupName({ledger.region}) + '!'", "Center! North! rest!")]
     [InlineData("WhilePrintingRecords; GroupName({ledger.region}) + '!'", "Center! North! rest!")]
     [InlineData("ToText(GroupNumber, 0) + '.'", "1. 2. 3.")]
-    [InlineData("ToText(Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100, 1) + '%'", "31.8% 31.8% 36.4%")]
-    [InlineData("ToText(Average({ledger.amount}, {ledger.region}), 1) + 'a'", "70.0a 35.0a 26.7a")]
+    [InlineData("ToText(Sum({ledger.amount}, {ledger.region}) / Sum({ledger.amount}) * 100, 1) + '%'", "31{decimal}8% 31{decimal}8% 36{decimal}4%")]
+    [InlineData("ToText(Average({ledger.amount}, {ledger.region}), 1) + 'a'", "70{decimal}0a 35{decimal}0a 26{decimal}7a")]
     [InlineData("WhilePrintingRecords; Global NumberVar bal; bal := bal + Sum({ledger.amount}, {ledger.region}); ToText(bal, 0) + 'b'", "70b 140b 220b")]
     [InlineData("ToText(Maximum({ledger.id}, {ledger.region}), 0) + 'm'", "7m 5m 4m")]
     public async Task AFormulaReadsTheOthersAsOneGroup(string formula, string expected)
     {
         // The last character marks the words of the formula.
         string text = await Text(Top(Whole(Report(false), "Group footer 0", formula), 2));
+        expected = expected.Replace("{decimal}", NumberFormatInfo.CurrentInfo.NumberDecimalSeparator);
         Assert.Equal(expected, string.Join(" ", text.Split(' ').Where(w => w[^1] == expected[^1])));
     }
 

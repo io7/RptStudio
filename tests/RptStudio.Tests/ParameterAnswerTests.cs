@@ -104,7 +104,7 @@ public sealed class ParameterAnswerTests
             Assert.Empty(warnings);
         }
         doc = Report("Number", [("String", "ToText({?P})"), ("Number", "{?P} * 2")]);
-        Assert.Equal("1,234.50 2,469.00", (await Print(doc, answer, false)).Text);
+        Assert.Equal($"{1234.5:N2} 2,469.00".Replace('\u00a0', ' ').Replace('\u202f', ' '), (await Print(doc, answer, false)).Text);
     }
 
     // The editor's preview of a formula gives the formula engine the row as it is.

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
 
@@ -82,6 +83,22 @@ internal static partial class PrintEngineCalls
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
         bool complete = true;
+        // A date test can depend on a variable declared by this script. Leave the
+        // test and its declaration together in the engine that handles the script.
+        bool asksForDate = ReportEngineFormulas.AsksForADate(formula);
+        bool separateDateTests = asksForDate && formula.Text.Contains('&') && !ReportEngineFormulas.HasStatements(formula);
+        if (separateDateTests && formula.Basic)
+        {
+            // Basic may read Formula or an earlier assignment without Dim.
+            // Convert the whole script before separating any calls.
+            separateDateTests = FormulaEngine.CheckFormulas([formula], inputs.Types, layout.Functions)[0].JoinedNumber;
+            if (separateDateTests)
+            {
+                var expression = BasicFormulas.ForConverter(formula, type == "Float64" ? "Number" : type, readsBranches: false);
+                separateDateTests = !expression.Basic && ReportEngineFormulas.Compiles(expression);
+                if (separateDateTests) formula = expression;
+            }
+        }
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
         var kinds = read.Select(r => r.Kind).ToArray();
@@ -101,7 +118,8 @@ internal static partial class PrintEngineCalls
         var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create(Name(i, texts), Example(kind))));
         string? error = Evaluate(source, row).Error;
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
-            ReportEngineFormulas.Compiles(formula) && (ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
+            ReportEngineFormulas.Compiles(formula) && (asksForDate && !(separateDateTests && check.JoinedNumber) ||
+                HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
@@ -141,6 +159,31 @@ internal static partial class PrintEngineCalls
         string? OnCall(FormulaCalls.Call call)
         {
             if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase)) complete = false;
+            // A numeric join needs the formula engine's decimal places. The report
+            // engine can still test a date in its original field, including the
+            // machine's short years and dates with a local month name.
+            if (separateDateTests && call.Name.ToLowerInvariant() is "isdate" or "isdatetime" &&
+                call.Arguments.Length == 1 && ReportEngineFormulas.Compiles(new(call.Text, formula.Basic)))
+            {
+                // Pass a missing result through to the formula engine. Only it
+                // knows whether the branch containing the date test is reached.
+                string test = call.Text;
+                if (!formula.DefaultValuesForNulls && inputs.Nulls?.ConvertDatabase != true)
+                {
+                    var reads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var parser = CrystalFormulaParser.Instance;
+                    parser.ToRdlExpression(test, reads);
+                    var fields = FormulaCalls.Fields(test, basic: false).Distinct(StringComparer.OrdinalIgnoreCase).Where(field =>
+                    {
+                        var names = new List<string>();
+                        parser.ToRdlExpression("{" + field + "}", names);
+                        return reads.Overlaps(names);
+                    });
+                    string missing = string.Join(" Or ", fields.Select(f => $"IsNull({{{f}}})"));
+                    if (missing.Length != 0) test = $"Switch(Not ({missing}), {test}, False, Null)";
+                }
+                return Add(Always + test + ")", 3);
+            }
             if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
             {
                 // The print writes True or False here once it has the answers, and takes the part out of the text of a selection.
@@ -186,7 +229,17 @@ internal static partial class PrintEngineCalls
         while (Only(inner) is { } input)
         {
             string value = input.Arguments[1].Trim();
-            values.Push(value.StartsWith(Always, StringComparison.Ordinal) ? value[Always.Length..^1] : value);
+            if (value.StartsWith(Always, StringComparison.Ordinal))
+            {
+                value = value[Always.Length..^1];
+                // The null guard belongs to the report engine alone. A group
+                // selection needs the original test with its current field names.
+                if (value.StartsWith("Switch(", StringComparison.Ordinal) &&
+                    Only(value) is { Arguments: [_, var test, "False", "Null"] } &&
+                    Only(test)?.Name.ToLowerInvariant() is "isdate" or "isdatetime")
+                    value = test;
+            }
+            values.Push(value);
             inner = input.Arguments[0];
         }
         var source = Decode(inner);

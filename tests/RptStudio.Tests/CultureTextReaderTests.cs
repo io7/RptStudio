@@ -101,6 +101,8 @@ public sealed class CultureTextReaderTests
         Assert.Null(FormulaCulture.Of(CultureInfo.InvariantCulture));
         Assert.Null(FormulaCulture.Of(CultureInfo.GetCultureInfo("en-US")));
         var norwegian = FormulaCulture.Of(CultureInfo.GetCultureInfo("nb-NO"))!;
+        Assert.Equal("dd.MM.yyyy", norwegian.ShortDate);
+        Assert.Equal("HH:mm:ss", norwegian.Time);
         Assert.Equal(",", norwegian.Decimal);
         Assert.Equal(" ", norwegian.Group);
         Assert.Contains("januar", norwegian.Months![0]);

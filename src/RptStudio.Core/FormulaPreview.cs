@@ -149,6 +149,12 @@ internal static partial class FormulaEngine
         /// them and still prints, so they are no <see cref="Error"/>: an edit asks <see cref="NewTypeProblem"/>.</summary>
         public IReadOnlyList<TypeProblem> TypeProblems { get; init; } = [];
 
+        /// <summary>A number joined with &amp; uses the two-place default numeric format.</summary>
+        public bool JoinedNumber { get; init; }
+
+        /// <summary>ToText or CStr has a Number operand. NumericText also includes currency.</summary>
+        public bool FormatsNumber { get; init; }
+
         /// <summary>The variables and parameters that the formula declares itself, in lower case.</summary>
         public IReadOnlyList<string> Declared { get; init; } = [];
 

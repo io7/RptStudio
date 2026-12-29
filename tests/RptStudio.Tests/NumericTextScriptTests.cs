@@ -128,8 +128,8 @@ public sealed class NumericTextScriptTests
         var bytes = SetDisplay(syntax, source);
         var report = ReportDocument.Open(bytes);
         var cases = new (long Amount, string Suffix)[] {
-            (9_999_999_999_999_984, "[990.00]"), (9_999_999_999_999_994, "[000.00]"),
-            (99_999_999_999_999_920, "[900.00]"), (99_999_999_999_999_936, "[000.00]"),
+            (9_999_999_999_999_984, $"[{990:F2}]"), (9_999_999_999_999_994, $"[{0:000.00}]"),
+            (99_999_999_999_999_920, $"[{900:F2}]"), (99_999_999_999_999_936, $"[{0:000.00}]"),
             (99_999_999_999_999_984, "[0e+017]") };
         var rows = cases.Select(c => new { name = "A", tier = "A", credit_limit = c.Amount }).ToArray();
         foreach (var (row, example) in rows.Zip(cases))
