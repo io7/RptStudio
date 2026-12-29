@@ -370,6 +370,8 @@ internal static partial class PrintScripts
                         // Only the main report's own filter can be checked beside the report engine. An error in an
                         // on-demand subreport waits until someone opens it.
                         definition != report && Opened(definition) && (filter is { Error: null, ZeroDivisor: true } || references.Any(divided.Contains));
+                    // An inline comparison must join numbers as a formula field does, including a parent link key.
+                    if (filter.JoinedNumber) knownSelection = false;
                     if (lost && Opened(definition) && PrintGroupSelection.Dependencies(new(selection), scope.Formulas, scope.Functions).All(ForOneRecord) ||
                         !NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (interpreted || (!knownSelection || references.Any(added.Contains)) && !ReadsADate(new(selection), new(StringComparer.OrdinalIgnoreCase))))
