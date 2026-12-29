@@ -152,6 +152,25 @@ internal static class PrintData
         MaxCells - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
             .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
 
+    // An unreadable design is not a child with no rows. Both offline refreshes replace
+    // the entire snapshot, so neither can silently leave a child out.
+    internal static void CheckRefreshDesigns(ReportDefinition report, ReportLayout layout)
+    {
+        var available = AvailableScopes(layout).ToHashSet(StringComparer.Ordinal);
+        foreach (var (placement, scope) in ScopedSubreports(report, includeUnavailable: true))
+            if (placement.Report == null || !available.Contains(scope))
+                throw new InvalidDataException($"Cannot read the embedded design for {placement.Name} ({scope}).");
+    }
+
+    private static IEnumerable<string> AvailableScopes(ReportLayout layout)
+    {
+        foreach (var child in layout.Subreports)
+        {
+            yield return child.Id;
+            foreach (var scope in AvailableScopes(child.Layout)) yield return scope;
+        }
+    }
+
     internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report) =>
         ScopedSubreports(report).Select(child => child.Placement);
 

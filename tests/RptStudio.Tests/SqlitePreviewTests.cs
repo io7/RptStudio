@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using Microsoft.Data.Sqlite;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -53,6 +54,40 @@ public sealed class SqlitePreviewTests : IDisposable
         Assert.EndsWith("120.00", page);
         Assert.Equal(changed, File.ReadAllBytes(Database));
         Assert.Equal(group, Fixture("GroupDrawings.rpt"));
+    }
+
+    [Fact]
+    public async Task RefreshRefusesAnUnreadableChildInsteadOfReturningOnlyTheParent()
+    {
+        var report = ControlTests.CreateSavedSubreport(Fixture("GroupDrawings.rpt"), Fixture("HeaderDetailSections.rpt"));
+        var complete = await PrintedReport.RenderAsync(report, default, sqlitePath: Database);
+        using var previous = JsonDocument.Parse(complete.RefreshedData!);
+        Assert.Single(previous.RootElement.GetProperty("subreports").EnumerateObject());
+
+        var damaged = NativeReportFixture.ReplaceContents(report, "Subdocument 7", data => { data[0] = 37; return data; });
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(damaged, previous.RootElement, sqlitePath: Database));
+        Assert.Contains("/7", error.Message);
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void RefreshUsesTheScopeWhenAPlacementNameAlsoNamesAReport(int secondSlot)
+    {
+        static ReportDefinition Customers() => new() { DataSources = [new DataSource { Tables = [
+            new TableDefinition { Name = "customer", Columns = [new ColumnDefinition { Name = "name", DataType = "String" }] }
+        ] }] };
+        var report = new ReportDefinition { Sections = [new Section { Objects = [
+            new SubreportObject { SubreportName = "Orders", SubdocumentIndex = 7, Report = Customers() },
+            new SubreportObject { SubreportName = "More", ReportName = "orders.rpt", SubdocumentIndex = secondSlot, Report = Customers() }
+        ] }] };
+
+        using var refreshed = SqlitePreviewData.Read(Database, report, default);
+        var data = PrintData.Read(refreshed.RootElement, report);
+        Assert.NotEmpty(data.SubreportData["/7"].Rows);
+        if (secondSlot == 7) Assert.Single(data.SubreportData);
+        else Assert.Equal(data.SubreportData["/7"].Rows.Count, data.SubreportData["More"].Rows.Count);
     }
 
     [Fact]
