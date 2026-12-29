@@ -225,10 +225,17 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
 
     internal static bool NeedsOrder(ReportLayout? layout) => layout != null && Active.Value?.boundaryFields.ContainsKey(layout) == true;
 
+    private static IEnumerable<CrossTabDefinition> PrintedGrids(ReportLayout? layout, string printed) =>
+        Active.Value?.names.Where(n => n.Key.Layout == layout && n.Value == printed)
+            .SelectMany(n => layout!.Sections.SelectMany(s => s.Objects).Where(o => o.Id == n.Key.Id))
+            .Select(o => o.CrossTab).OfType<CrossTabDefinition>() ?? [];
+
     /// <summary>The report's own names of the fields in a printed cross-tab.</summary>
-    internal static IEnumerable<string> Fields(ReportLayout? layout, string printed) => Active.Value?.names.Where(n => n.Key.Layout == layout && n.Value == printed)
-        .SelectMany(n => layout!.Sections.SelectMany(s => s.Objects).Where(o => o.Id == n.Key.Id)).Select(o => o.CrossTab).OfType<CrossTabDefinition>()
-        .SelectMany(grid => grid.Rows.Concat(grid.Columns).Select(axis => axis.Field).Concat(grid.Measures.Select(m => m.Field))) ?? [];
+    internal static IEnumerable<string> Fields(ReportLayout? layout, string printed) => PrintedGrids(layout, printed)
+        .SelectMany(grid => grid.Rows.Concat(grid.Columns).Select(axis => axis.Field).Concat(grid.Measures.Select(m => m.Field)));
+
+    internal static CrossTabDefinition? PercentageGrid(ReportLayout? layout, string printed) =>
+        PrintedGrids(layout, printed).FirstOrDefault(grid => grid.Measures.Any(m => m.ColumnPercentage));
 
     /// <summary>The columns with the first or last record of a group, and the level of the group.</summary>
     internal static IEnumerable<(string Column, int Level)> BoundaryColumns(ReportLayout? layout) =>
@@ -380,7 +387,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             if (grid.HasStoredSummaries) VerifySummarySource(matrix, grid.Measures[i], aggregate);
             if (grid.HasStoredSummaries && NeedsCalculation(grid.Measures[i]))
             {
-                aggregate = SummaryExpression(grid.Measures[i], aggregate);
+                aggregate = SummaryExpression(grid.Measures[i], aggregate, matrix, columnGroups);
                 box.SetElementValue(ns + "Value", aggregate);
                 changed = true;
             }

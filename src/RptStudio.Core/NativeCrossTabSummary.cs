@@ -36,8 +36,17 @@ internal sealed record NativeCrossTabSummary(CrossTabMeasure Measure, string? Er
             return new(measure, "The cross-tab summary does not match its database field slot.");
         if (function == null || summary.Secondary is not { Name.Length: 0, Pool: 0, Slot: ushort.MaxValue })
             return new(measure, CrossTabCalculation.Unsupported(summary.Operation, field.Source));
+        // The six-byte percentage form with result type 7 divides each Sum by the total down
+        // its column, including at intermediate row levels. A group percentage flag alone has no effect here.
         if (summary.GridShare != 0)
-            return new(measure, $"This cross-tab shows {measure.Label} as a percentage. RptStudio does not calculate it: no print from Crystal shows which total it divides by.");
+        {
+            if (!summary.ColumnPercentage || summary.Operation != 0 || summary.Parameter != 0 || resultType != 7)
+            {
+                string label = measure.Label + " as a percentage";
+                return new(measure with { UnsupportedLabel = label }, $"This cross-tab shows {label}. RptStudio cannot tell which total it divides by.");
+            }
+            measure = measure with { ColumnPercentage = true };
+        }
         if (summary.Operation == 14 && summary.Parameter > 100 ||
             summary.Operation is 15 or 16 or 18 && summary.Parameter == 0)
             return new(measure, "This cross-tab has an invalid summary parameter.");

@@ -33,9 +33,9 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
     /// <summary>For a percentage, the number of the group whose total it is a share of: 1 the outermost, 0 the whole
     /// report. Null for an ordinary summary. The calculation itself stays in <see cref="Operation"/>.</summary>
     internal int? ShareOf { get; init; }
-    /// <summary>Set when a cross-tab shows the summary as a percentage. The value names its total: reports saved by Crystal
-    /// have 1 and 2, and no print shows which of them is the total of the row.</summary>
+    /// <summary>Set when a cross-tab shows the summary as a percentage.</summary>
     internal byte GridShare { get; init; }
+    internal bool ColumnPercentage { get; init; }
     /// <summary>Set when a hierarchical group adds the values of the groups below it.</summary>
     internal bool Hierarchical { get; init; }
 
@@ -57,7 +57,8 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
         return new(name, operation, parameter, first, second)
         {
             ShareOf = share, Hierarchical = tail.Length > flags && tail[flags] != 0,
-            GridShare = tail.Length > flags + 1 ? tail[flags + 1] : (byte)0
+            GridShare = tail.Length > flags + 1 ? tail[flags + 1] : (byte)0,
+            ColumnPercentage = tail is [0, 0, 0, 1, 0, 0]
         };
     }
 

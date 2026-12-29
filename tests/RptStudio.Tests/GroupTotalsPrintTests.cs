@@ -38,8 +38,10 @@ public sealed class GroupTotalsPrintTests
         return report;
     }
 
-    private static byte[] NorthOnly(string function) => GroupOrderAuthoringTests.WithOthers(
-        GroupOrderPrintTests.SetOrder(Summaries(function), "Specified",
+    private static byte[] NorthOnly(string function) => NorthOnly(Summaries(function));
+
+    private static byte[] NorthOnly(byte[] report) => GroupOrderAuthoringTests.WithOthers(
+        GroupOrderPrintTests.SetOrder(report, "Specified",
             GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North"))), 1);
 
     [Theory]
@@ -727,19 +729,110 @@ public sealed class GroupTotalsPrintTests
         Assert.NotEqual(all, await Bars(EveryGroup(report), 1, 2, 3));
     }
 
-    // The kind of each amount comes from the print, where the records that do not print have none. RptStudio inserts no such cross-tab.
-    [Fact]
-    public async Task ACrossTabOnAValueFromThePrintCountsTheGroupsThatPrint()
+    [Theory]
+    [InlineData("Report header", false)]
+    [InlineData("Report header", true)]
+    [InlineData("Report footer", false)]
+    [InlineData("Report footer", true)]
+    public async Task AStoredColumnPercentageKeepsUnprintedRecordsOnDatabaseAxes(string section, bool field)
     {
-        byte[] report = Script(Grid(Summaries(), "Report footer", field: true), "Size", "WhilePrintingRecords; If {ledger.amount} > 10 Then 'Large' Else 'Small'");
-        async Task<string> Sizes(byte[] file, params string[] warnings) => string.Join(' ', (await Print(file, (parsed, layout) =>
+        foreach (var (kind, report) in Kinds(CrossTabLevelTests.ColumnPercentage(Grid(Summaries(), section, field: field), target: 1)))
+        {
+            string text = await Text(report);
+            Assert.Contains("100.00 100.00 100.00 100.00 100.00 100.00 100.00", kind + " " + text);
+            Assert.Contains("100.00 100.00 100.00 0.00 0.00 0.00 55.56", kind + " " + text);
+        }
+    }
+
+    // The kind of each amount comes from the print, where the records that do not print have none. RptStudio inserts no such cross-tab.
+    private static byte[] PrintTimeGrid() =>
+        Script(Grid(Summaries(), "Report footer", field: true), "Size", "WhilePrintingRecords; If {ledger.amount} > 10 Then 'Large' Else 'Small'");
+
+    private const string PrintedGroupsOnly = "The cross-tab beside a field in the report header or footer counts only the groups that print: it reads a value that a report calculates while it prints.";
+
+    private static async Task<string> Sizes(byte[] file, params string[] warnings) =>
+        string.Join(' ', (await Print(file, (parsed, layout) =>
         {
             parsed.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().ColumnGroupFields[0] = "@Size";
             return layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = [.. s.Objects.Select(o => o.CrossTab is { } grid ? o with { CrossTab = grid with { Columns = [new("@Size", null)] } } : o)] })] };
         }, warnings)).Lines);
+
+    private static byte[] HideRowTotal(byte[] report)
+    {
+        var doc = ReportDocument.Open(report);
+        var grid = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        var options = grid.CrossTab!.Options with { RowGrandTotals = false };
+        return doc.SaveDesign(new() { Grids = { [grid.Id] = options } });
+    }
+
+    [Theory]
+    [InlineData("Report header", false, false)]
+    [InlineData("Report header", true, false)]
+    [InlineData("Report footer", false, false)]
+    [InlineData("Report footer", true, false)]
+    [InlineData("Report footer", true, true)]
+    public async Task AStoredColumnPercentageDoesNotUseDiscardedRowsOnlyInTheDenominator(string section, bool beside, bool selection)
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(NorthOnly(Grid(Summaries(), section, field: beside)), target: 1);
+        if (selection) report = Selected(report);
+        var doc = ReportDocument.Open(report);
+        string id = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null).Id;
+        var preview = doc.PreviewCrossTab(id, Rows(Ledger).GetProperty("rows").GetRawText());
+        Assert.Equal(["55.56", "39.26", "5.19", "100.00"], preview.Rows.Select(r => r[^1]));
+        string text = await Text(report);
+        Assert.Contains("Total 100.00 100.00 100.00 100.00 100.00 100.00 100.00", text);
+        Assert.Contains("North 100.00 100.00 100.00 0.00 0.00 0.00 55.56", text);
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageKeepsDiscardedRecordsWhenTheRightTotalIsHidden()
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(NorthOnly(Grid(Summaries(), "Report footer", field: true)), target: 1);
+        string text = await Text(HideRowTotal(report), Rows([("North", 1, 10m), ("South", 1, 30m)]));
+        Assert.Contains("North 25.00 South 75.00 Total 100.00", text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStoredColumnPercentageReadsEachSubreportsOwnFilteredRecords(bool discard)
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(Grid(Summaries(), "Report footer", field: true), target: 1);
+        byte[] child = Select(ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" })), "Record selection", "{ledger.amount} < {?Key}");
+        string text = await Text(Linked(discard ? NorthOnly(child) : Selected(child)), LinkedRows([45, 30], Ledger));
+        Assert.Contains("88.24", text); // 75 of 85 for amounts less than 45
+        Assert.Contains("77.78", text); // 35 of 45 for amounts less than 30
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStoredColumnPercentageOnPrintedValuesCannotMixSpecifiedOrderAndAllRows(bool selection)
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(NorthOnly(PrintTimeGrid()), target: 1);
+        if (selection) report = Selected(report);
+        Assert.Contains("specified order", (await Assert.ThrowsAsync<InvalidDataException>(() => Sizes(report))).Message);
+        Assert.Contains("Total 100.00 100.00", await Sizes(HideRowTotal(report)));
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageOfPrintedValuesCannotMixTopNAndAllRows()
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(PrintTimeGrid(), target: 1);
+        Assert.Contains("100.00 100.00 100.00", await Sizes(Selected(report)));
+        foreach (byte[] source in new[] { report, Selected(report) })
+            Assert.Contains("Top N", (await Assert.ThrowsAsync<InvalidDataException>(() => Sizes(Rank(source, 1, level: 1)))).Message);
+
+        byte[] withoutTotal = HideRowTotal(report);
+        Assert.Contains("Total 100.00 100.00", await Sizes(Rank(withoutTotal, 1, level: 1), PrintedGroupsOnly));
+    }
+
+    [Fact]
+    public async Task ACrossTabOnAValueFromThePrintCountsTheGroupsThatPrint()
+    {
+        byte[] report = PrintTimeGrid();
         Assert.Contains("60.00 15.00 75.00", await Sizes(report));
         Assert.Contains("60.00 5.00 65.00", await Sizes(Selected(report)));
-        Assert.Contains("90.00 7.00 97.00", await Sizes(Rank(report, 1, level: 1),
-            "The cross-tab beside a field in the report header or footer counts only the groups that print: it reads a value that a report calculates while it prints."));
+        Assert.Contains("90.00 7.00 97.00", await Sizes(Rank(report, 1, level: 1), PrintedGroupsOnly));
     }
 }

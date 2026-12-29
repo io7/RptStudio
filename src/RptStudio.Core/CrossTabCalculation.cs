@@ -29,7 +29,7 @@ internal sealed record CrossTabCalculation(byte Code, string Function, string La
     internal static readonly IReadOnlyList<FormatChoice> Choices = Array.AsReadOnly(
         All.Select(c => new FormatChoice(c.Function, c.Label)).ToArray());
 
-    // Crystal also calculates these from two fields. No report that it saved has one placed in a group or a cross-tab.
+    // These operations need two fields. No stored cross-tab shows their placement.
     private static readonly (byte Code, string Function, string Name)[] TwoFields =
         [(10, "Correlation", "a correlation"), (11, "Covariance", "a covariance"), (12, "WeightedAverage", "a weighted average")];
 
@@ -37,7 +37,7 @@ internal sealed record CrossTabCalculation(byte Code, string Function, string La
 
     /// <summary>Why a cross-tab does not take this calculation, or the general <paramref name="otherwise"/>.</summary>
     internal static string Refusal(string function, string otherwise) =>
-        function == "Percentage" ? "RptStudio cannot show a percentage in a cross-tab: no print from Crystal shows which total its stored form divides by." :
+        function == "Percentage" ? "RptStudio cannot show a percentage in a cross-tab you create. It can read a stored Sum as a share of its column total." :
         TwoFieldName(function) is { } name ? $"RptStudio cannot show {name} in a cross-tab: no report saved by Crystal shows how a cross-tab stores it." : otherwise;
 
     internal static string Unsupported(byte operation, string source) => TwoFields.FirstOrDefault(t => t.Code == operation).Name is { } name

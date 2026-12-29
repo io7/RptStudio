@@ -635,11 +635,10 @@ public sealed class CrossTabMeasureTests
         Assert.Contains("Total 6.00 8.00 14.00\n1 2 2", await Page(Invoice, data));
     }
 
-    [Fact]
-    public async Task ShortWideNativeCellsPutEachColumnsMeasuresSideBySide()
+    private static byte[] HorizontalGrid()
     {
         // Change the four grid cell boxes in a fictional copy to the proportions of SAP's horizontal CrossTab.
-        byte[] horizontal = NativeReportFixture.ReplaceContents(Invoice, "", envelope =>
+        return NativeReportFixture.ReplaceContents(Invoice, "", envelope =>
         {
             var payload = ContentsCodec.Decode(envelope);
             var cells = TslvReader.ReadAll(payload).Where(r => r.Tag == 215).ToArray();
@@ -658,6 +657,36 @@ public sealed class CrossTabMeasureTests
             }
             return ContentsCodec.Encode(payload, envelope);
         });
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageCanPrintBesideTheSumOfTheSameField()
+    {
+        byte[] horizontal = CrossTabLevelTests.ColumnPercentage(HorizontalGrid(), target: 1);
+        var report = ReportDocument.Open(horizontal);
+        var table = report.PreviewCrossTab(GridId(report), Invoices, null);
+        Assert.Equal("East · " + Sum, table.Headers[1]);
+        Assert.Equal("East · " + Sum + " as a percentage of the column total", table.Headers[2]);
+        Assert.Equal("-2.25", table.Rows[^1][1]);
+        Assert.Equal(100m, decimal.Parse(table.Rows[^1][2], CultureInfo.InvariantCulture));
+        Assert.Contains(string.Join(" ", table.Rows[^1]), await Page(horizontal, Invoices));
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageCanPrintBesideACount()
+    {
+        byte[] horizontal = CrossTabLevelTests.ColumnPercentage(HorizontalGrid());
+        var report = ReportDocument.Open(horizontal);
+        var table = report.PreviewCrossTab(GridId(report), Invoices, null);
+        Assert.Equal("East · " + Sum + " as a percentage of the column total", table.Headers[1]);
+        Assert.Equal(["Total", "100.00", "1", "100.00", "1", "100.00", "2"], table.Rows[^1]);
+        Assert.Contains(string.Join(" ", table.Rows[^1]), await Page(horizontal, Invoices));
+    }
+
+    [Fact]
+    public async Task ShortWideNativeCellsPutEachColumnsMeasuresSideBySide()
+    {
+        byte[] horizontal = HorizontalGrid();
         var report = ReportDocument.Open(horizontal);
         var table = report.PreviewCrossTab(GridId(report), Invoices, null);
         Assert.Equal(new[] { "@AgingBucket", "East · " + Sum, "East · " + Count, "West · " + Sum, "West · " + Count,

@@ -20,6 +20,8 @@ internal sealed class NativeReportFields
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
     private readonly Dictionary<int, string> summarySources = [];
+    private readonly Dictionary<int, string> mapValues = [];
+    internal string? MapValue(ControlRecord map) => mapValues.GetValueOrDefault(map.Start);
     private readonly Dictionary<int, PrintedSummary> printedSummaries = [];
     private readonly Dictionary<int, byte> summaryTypes = [];
     internal byte? SummaryType(int slot) => summaryTypes.TryGetValue(slot, out var type) ? type : null;
@@ -73,6 +75,36 @@ internal sealed class NativeReportFields
         _ => null
     };
 
+    // A grouped map names the geographic database field in 281. Its value in 287 references the
+    // summary pool, and the group's ordinary Sum names its input field. A caption alone can be stale.
+    private static string? ReadMapValue(ReportDefinitionPart part, ControlRecord map, TslvRecord[] summaries, ReportDefinition report)
+    {
+        var records = part.Records.GetRange(map.Start + 2, map.End - map.Start - 2);
+        if (records.Where(r => r.Tag is 281 or 284 or 287 or 288 or 285).ToArray() is not
+            [{ Schema: 0x700, Tag: 281 } geographic, { Schema: 0x700, Tag: 284, Data: [0, var group, 1, _, _] },
+             { Schema: 0x700, Tag: 287, Data: [0, var owner, 0, 0, 0, 1, ..] } stored, { Tag: 288 }, { Tag: 285 }] ||
+            owner != group || report.Groups.Where(g => g.Level == group).Take(2).ToArray() is not [var level])
+            return null;
+        int at = 0;
+        if (NativeSummaryDefinition.ReadReference(geographic.Data, ref at) is not { Pool: 0 } field ||
+            at != geographic.Data.Length || part.DatabaseFields.FindDeclared(field.Name)?.Slot != field.Slot ||
+            field.Name != (level.TableName.Length > 0 ? level.TableName + "." + level.FieldName : level.FieldName))
+            return null;
+
+        at = 6;
+        if (NativeSummaryDefinition.ReadReference(stored.Data, ref at) is not { Pool: 2 } value ||
+            stored.Data.AsSpan(at) is not [0, 0, 0, 1] || value.Slot >= summaries.Length ||
+            summaries[value.Slot] is not { Schema: 0x700 } entry ||
+            !NativeDatabaseFields.Nested(entry.Data, 126, out var body) ||
+            entry.Data.AsSpan(8 + body.Length) is not [0, 1, 0, var number] || number != group + 1 ||
+            NativeSummaryDefinition.Read(body) is not { Name.Length: 0, Operation: 0, Parameter: 0, ShareOf: null, GridShare: 0,
+                Hierarchical: false, Summarized.Pool: 0, Secondary: { Name.Length: 0, Pool: 0, Slot: ushort.MaxValue } } sum ||
+            part.DatabaseFields.FindDeclared(sum.Summarized.Name) is not { NativeType.Type: <= 7 } source ||
+            source.Slot != sum.Summarized.Slot || value.Name != "Sum of " + source.Source)
+            return null;
+        return value.Name;
+    }
+
     public static NativeReportFields Read(ReportDefinitionPart part, ReportDefinition report)
     {
         var result = new NativeReportFields();
@@ -95,6 +127,9 @@ internal sealed class NativeReportFields
         var summaries = pools[127].ToArray();
         if (summaries.Length > 0 && summaries.Length == BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(8)))
         {
+            foreach (var map in part.Controls.Where(c => c.Kind == "Map"))
+                if (ReadMapValue(part, map, summaries, report) is { } value)
+                    result.mapValues.Add(map.Start, value);
             foreach (int slot in part.Controls.Select(c => c.SummarySlot).OfType<int>().Distinct())
             {
                 if (slot >= summaries.Length || summaries[slot].Schema != 0x700) continue;

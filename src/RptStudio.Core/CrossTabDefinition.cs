@@ -15,7 +15,9 @@ public sealed record CrossTabMeasure(string Field, string Function)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Parameter { get; init; }
-    public string Label => (Function switch
+    internal bool ColumnPercentage { get; init; }
+    internal string? UnsupportedLabel { get; init; }
+    public string Label => UnsupportedLabel ?? (Function switch
     {
         "DistinctCount" => "Distinct count",
         "StandardDeviation" => "Standard deviation",
@@ -26,7 +28,7 @@ public sealed record CrossTabMeasure(string Field, string Function)
         "NthSmallest" => $"Nth smallest ({Parameter})",
         "NthMostFrequent" => $"Nth most frequent ({Parameter})",
         _ => Function
-    }) + " of " + Field;
+    }) + " of " + Field + (ColumnPercentage ? " as a percentage of the column total" : "");
 }
 public sealed record CrossTabOptions(bool ShowGrid, bool RowGrandTotals, bool ColumnGrandTotals);
 public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadOnlyList<CrossTabAxis> Columns,
@@ -74,9 +76,10 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
         var (format, placement) = SummarySlot(cell, index);
         if (format == null) return default;
         var number = placement?.Number;
-        // A caption the converter does not recognize can leave the style untyped.
-        // Read the numeric pattern in the same slot, including the cell's own precision.
-        if (HasStoredSummaries && format.FormatString == null && number?.ResolvePattern(null, null, null) is { } pattern)
+        // The caption can leave a style untyped or still describe an ordinary Sum. A
+        // percentage takes its symbol and precision from the active numeric record.
+        if (HasStoredSummaries && number?.ResolvePattern(null, null, null) is { } pattern &&
+            (format.FormatString == null || Measures[index].ColumnPercentage && pattern.Contains('%')))
             format = format with { FormatString = pattern };
         return (number?.Apply(format) ?? format, placement?.FormatIndex,
             number is { SystemDecimals: null } && number.RoundPlaces < number.Decimals ? number.RoundPlaces : null);
@@ -114,7 +117,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     public string Description => string.Join("\n", new[] {
         "Rows: " + string.Join(", ", Rows.Select(AxisName)), "Columns: " + string.Join(", ", Columns.Select(AxisName)),
         "Values: " + (SummaryError ?? string.Join(", ", Measures.Select(m =>
-            m.Parameter is { } p ? $"{m.Function}({m.Field}, {p})" : $"{m.Function}({m.Field})")))
+            m.ColumnPercentage ? m.Label : m.Parameter is { } p ? $"{m.Function}({m.Field}, {p})" : $"{m.Function}({m.Field})")))
     });
 
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";

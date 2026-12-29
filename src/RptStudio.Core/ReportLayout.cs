@@ -84,6 +84,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CanLinkNewParameter { get; init; }
     public string? Detail { get; init; }
+    internal string? MapValue { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OlapGridDefinition? OlapGrid { get; init; }
@@ -508,6 +509,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 var cells = gridCells[control.Id].ToArray();
                 var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language,
                     part.ReportFields, part.Formulas, part.DatabaseFields, reportNumbers);
+                // The rightmost percentage needs all records of the grid. In a group a report-wide
+                // total would include other groups, and the matrix cannot see the enclosing group's rows.
+                if (definition.SummaryError == null && definition.Measures.Any(m => m.ColumnPercentage) &&
+                    (report.Sections[sectionIndex].Type is not (SectionType.ReportHeader or SectionType.ReportFooter) ||
+                     definition.Columns.Count == 0 || definition.Rows.Count == 0))
+                    definition = definition with { SummaryError = "A percentage of the column total needs a row and a column in a report header or report footer." };
                 yield return display with { CrossTab = definition, Text = "", Detail = definition.Description };
                 foreach (var cell in cells)
                 {
@@ -534,7 +541,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             int props = part.Records.FindIndex(c.Start + 2, c.End - c.Start - 2, r => r.Tag == 253);
             bool suppressed = parsed?.SuppressOverride == true || props >= 0 &&
                 part.Records[props].ParseChildren().FirstOrDefault(r => r.Tag == 252)?.Data is [0, 0, ..];
-            return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
+            string? mapValue = c.Kind == "Map" ? part.ReportFields.MapValue(c) : null;
+            return result with { Chart = c.Chart, MapValue = mapValue, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
                 SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
                 StoredSuppression = suppression?.Expression,
@@ -543,7 +551,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 {
                     "Chart" when c.Chart is { } chart => string.Join("\n", new[] { chart.Family + " chart", chart.Subtitle,
                         chart.CategoryAxis, chart.ValueAxis }.Where(s => s.Length > 0)),
-                    "Map" => c.Reference == null ? null : "Geographic field: " + c.Reference,
+                    "Map" => c.Reference == null ? null : "Geographic field: " + c.Reference + (mapValue == null ? "" : "\n" + mapValue),
                     "Picture" => picture == null ? $"It {PictureResource.NoPicture}." : picture.Detail,
                     "BLOB field" => "Print preview reads this picture from SQLite or from base64 PNG, JPEG or BMP data in the preview rows.", _ => null
                 } };

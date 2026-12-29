@@ -66,6 +66,9 @@ internal sealed class CrossTabStatistics(CrossTabMeasure measure)
         }
     }
 
+    internal static decimal? Percentage(decimal? value, decimal? total) =>
+        total is null or 0 ? null : (value ?? 0) / total * 100m;
+
     internal decimal? Result()
     {
         if (measure.Function == "Count") return count;

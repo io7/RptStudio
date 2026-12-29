@@ -159,10 +159,58 @@ public sealed class CrossTabOwnerTests
         var doc = ReportDocument.Open(report);
         string description = Grid(doc).CrossTab!.Description;
         Assert.True(description.Contains("Sum of invoice.amount_gross as a percentage", StringComparison.Ordinal), description);
+        var expert = doc.InspectFormat(new("", Grid(doc).FormatIndex!.Value) { CrossTabExpert = true });
+        Assert.Contains("percentage", Assert.Single(expert.Properties, p => p.Key == "Measures").Value);
         var preview = Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(Grid(doc).Id, Rows, 0));
         Assert.Contains("as a percentage", preview.Message);
         var print = await Assert.ThrowsAsync<InvalidDataException>(() => Print(report));
         Assert.Contains("which total it divides by", print.Message);
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageLeavesTheOtherMeasureAlone()
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(Invoice);
+        Assert.Equal([["Current", "50.62", "172.73", "65.22"], ["Late", "49.38", "-72.73", "34.78"],
+            ["Total", "100.00", "100.00", "100.00"]], Preview(report, 0));
+        Assert.Equal(Preview(Invoice, 1), Preview(report, 1));
+        string text = await Print(report);
+        Assert.Contains("Current 50.62 172.73 65.22\n1 1 2", text);
+        Assert.Contains("Late 49.38 -72.73 34.78\n2 1 3", text);
+        Assert.Contains("Total 100.00 100.00 100.00\n3 2 5", text);
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageInAGroupFooterCannotUseTheWholeReport()
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAgingGroupFooter.rpt")));
+        var rows = JsonSerializer.Deserialize<JsonElement>("""
+            [{"@AgingBucket":"Current","name":"East","currency_code":"A","amount_net":1,"amount_gross":10,"invoice_id":1},
+             {"@AgingBucket":"Late","name":"East","currency_code":"A","amount_net":2,"amount_gross":30,"invoice_id":2},
+             {"@AgingBucket":"Current","name":"East","currency_code":"B","amount_net":3,"amount_gross":40,"invoice_id":3},
+             {"@AgingBucket":"Late","name":"East","currency_code":"B","amount_net":4,"amount_gross":10,"invoice_id":4}]
+            """);
+        var preview = Assert.Throws<ArgumentException>(() => Preview(report, 0));
+        Assert.Contains("report header or report footer", preview.Message);
+        var print = await Assert.ThrowsAsync<InvalidDataException>(() => PrintedReport.RenderAsync(report, rows));
+        Assert.Equal(preview.Message, print.Message);
+    }
+
+    // The group percentage form alone leaves a grid's Sum unscaled.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AGroupPercentageFlagHasNoEffectInAGrid(byte group)
+    {
+        byte[] report = Replace(Invoice, 127, record =>
+        {
+            Assert.True(NativeDatabaseFields.Nested(record.Data, 126, out var body));
+            var value = NativeControlWriter.Frame(126, [..body[..^4], 0, 1, 0, group, 0, 0]);
+            return NativeControlWriter.Frame(127, [..value, ..record.Data[(8 + body.Length)..]]);
+        });
+        AssertSums(report);
+        AssertPrintedSums(await Print(report));
     }
 
     // Rewrite the first record of one kind.

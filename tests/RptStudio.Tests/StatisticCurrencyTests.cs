@@ -13,10 +13,17 @@ public sealed class StatisticCurrencyTests
     private static readonly Lazy<ReportDocument> Prices = new(() =>
     {
         TableColumn[] fields = [new("price", TableColumnType.Number)];
-        var table = new NativeTableSession("sales", fields);
+        var report = Open(AsCurrency(ReportDocument.CreateFromTable("sales", fields), "sales", fields, 0));
+        Assert.Equal(2, report.Layout.Inputs!.Types["sales.price"]);
+        return report;
+    });
+
+    internal static byte[] AsCurrency(byte[] initial, string name, TableColumn[] fields, int index)
+    {
+        var table = new NativeTableSession(name, fields);
         var number = table.Declarations();
-        table.Columns[0] = table.Columns[0] with { Type = 7 };
-        byte[] design = NativeReportFixture.ReplaceContents(ReportDocument.CreateFromTable("sales", fields), "", envelope =>
+        table.Columns[index] = table.Columns[index] with { Type = 7 };
+        byte[] design = NativeReportFixture.ReplaceContents(initial, "", envelope =>
         {
             byte[] contents = ContentsCodec.Decode(envelope);
             int offset = contents.AsSpan().IndexOf(number);
@@ -36,10 +43,8 @@ public sealed class StatisticCurrencyTests
             query.Position = 0;
             query.Write(ContentsCodec.EncodeQuerySession(table.Encode(), header));
         }
-        var report = Open(file.ToArray());
-        Assert.Equal(2, report.Layout.Inputs!.Types["sales.price"]);
-        return report;
-    });
+        return file.ToArray();
+    }
 
     [Theory]
     [InlineData("Maximum({sales.price})", "$60.00")]
