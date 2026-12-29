@@ -381,7 +381,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                     HtmlFontSize.Rewrite(pagination.Flow.Rewrite(name, pagination.VisibleRecords.ApplyGroupLayout(name, rdl), measure))));
                 if (keptChildren.Contains(name) && subreportData.TryGetValue(name, out var data) && data.Rows.Count > 0)
                     childRdl = PrintKeptSubreport.Apply(childRdl);
-                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), childRdl);
+                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), SubreportCompilation.ForEngine(childRdl));
             }
 
             // The continuation's markers go on last, so they are the first read after pagination.

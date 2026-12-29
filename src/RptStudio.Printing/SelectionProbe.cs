@@ -219,7 +219,7 @@ internal static class SelectionProbe
         for (int i = 0; i < withIds.Rows.Count; i++)
             withIds.Rows[i][idColumn] = i;
 
-        var parsed = await new RDLParser(PrintTimeFunctions.Rewrite(probe.ToString())) { SkipDatabaseSchemaValidation = true }.Parse();
+        var parsed = await SubreportCompilation.Parse(PrintTimeFunctions.Rewrite(probe.ToString()));
         using (parsed)
         {
             await parsed.DataSets["DataSet1"].SetData(withIds);
@@ -295,7 +295,7 @@ internal static class SelectionProbe
         // Each field is read once, or it is left out with the others that nothing reads.
         var probe = Report(source.Root, dataSet, 1, groups.Length == 0 ? null : Groups(ns, groups, _ => null), new XElement(ns + "Details", new XElement(ns + "TableRows",
             expressions.Select((_, i) => Row(ns, [Cell(ns, $"Probe{i}", $"=Fields!{Prefix}{i}.Value")])))));
-        using var parsed = await new RDLParser(SubreportCompilation.WithoutUnusedFields(probe.ToString())) { SkipDatabaseSchemaValidation = true }.Parse();
+        using var parsed = await SubreportCompilation.Parse(SubreportCompilation.WithoutUnusedFields(probe.ToString()));
         var problems = (parsed.ErrorItems ?? Array.Empty<object>()).Cast<object?>().Select(e => e?.ToString() ?? "").ToArray();
         var fields = (IDictionary)Read(Read(DataSet(parsed.ReportDefinition, "DataSet1")!, "Fields"), "Items");
         return expressions.Select((e, i) => problems.Any(p => p.Contains("'=" + e + "'", StringComparison.Ordinal)) ? null : (TypeCode)Read(fields[Prefix + i]!, "Type") switch

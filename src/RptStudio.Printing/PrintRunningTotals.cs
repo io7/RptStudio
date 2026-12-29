@@ -1130,7 +1130,7 @@ internal sealed partial class PrintRunningTotals
 
         var evaluated = pending.Select(_ => Enumerable.Repeat("", printOrder.Length + 1).ToArray()).ToArray();
         string probeRdl = PrintTimeFunctions.Rewrite(probe.ToString());
-        using var parsed = await new RDLParser(probeRdl) { SkipDatabaseSchemaValidation = true }.Parse();
+        using var parsed = await SubreportCompilation.Parse(probeRdl);
         bool needsLineLimits = pending.Any(item => item.Expression.Contains("PrintLineLimits.Limit", StringComparison.Ordinal));
         using var lineLimits = needsLineLimits ? new PrintLineLimits(parsed) : null;
         await parsed.DataSets["DataSet1"].SetData(probeData);
