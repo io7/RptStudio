@@ -131,6 +131,72 @@ public sealed class ReportBandPaginationTests
     }
 
     [Theory]
+    [InlineData("clock")]
+    [InlineData("names")]
+    [InlineData("display")]
+    [InlineData("border")]
+    [InlineData("shadow")]
+    public async Task AFooterWhoseContentsAreFilledAtPrintTimeStaysWithItsLastRecord(string kind)
+    {
+        const string end = "Report footer";
+        var doc = Table();
+        if (kind == "names")
+        {
+            doc = Open(doc.SetScript(new("", "WriteName", "Crystal", "String",
+                "WhilePrintingRecords; Shared StringVar names; names := \"Orchard\"; \"\"")));
+            doc = Place(doc, "Details", "SetName", "@WriteName", "Formula", 2800);
+        }
+        if (kind is "names" or "clock")
+            doc = Formula(doc, "String", kind == "names"
+                ? "WhilePrintingRecords; Shared StringVar names; names"
+                : "WhilePrintingRecords; \"Printed \" & ToText(CurrentDate)", section: end);
+        else
+        {
+            doc = kind == "display" ? Place(doc, end, "Notice", "line.code", null, 0)
+                : Open(doc.InsertControl(new("", Section(doc, end), "Text", "Notice", new(0, 0, 1800, 240), " ")));
+            int site = doc.Layout.Sections[Section(doc, end)].Objects.Single(o => o.Name == "Notice").FormatIndex!.Value;
+            var (key, rule) = kind switch
+            {
+                "display" => ("DisplayString", "If {line.code} = \"\" Then \"None\" Else {line.code}"),
+                "border" => ("BottomLine", "If {line.item} = \"Pear\" Then crSingleLine Else crNoLine"),
+                _ => ("DropShadow", "{line.item} = \"Pear\"")
+            };
+            doc = Open(doc.SetObjectFormat(new(new("", site), [new(key, Formula: rule, Syntax: "Crystal")])));
+        }
+
+        // Add a second report footer without changing the first one's saved formatting.
+        using var input = new MemoryStream(doc.SaveDesign(new()));
+        var report = RptParser.Parse(input).Report!;
+        report.Sections.Single(s => s.Type == SectionType.Details).HeightTwips = 4000;
+        int f = report.Sections.FindIndex(s => s.Type == SectionType.ReportFooter);
+        report.Sections[f].HeightTwips = 300;
+        report.Sections.Insert(f + 1, new()
+            { Type = SectionType.ReportFooter, HeightTwips = 6000, NewPageBefore = true, Objects = [Caption("Signoff")] });
+        var sections = doc.Layout.Sections.Select(s => s.FileIndex > f ? s with { FileIndex = s.FileIndex + 1 } : s).ToList();
+        sections.Insert(Section(doc, end) + 1, new("Report footer b", 6000, false, []) { FileIndex = f + 1 });
+        var layout = doc.Layout with { Sections = sections };
+        var data = JsonSerializer.SerializeToElement(new { rows = Enumerable.Repeat(
+            new Dictionary<string, string> { ["line.item"] = "Pear", ["line.code"] = "" }, 3) });
+        var originals = new Dictionary<System.Data.DataRow, JsonElement>();
+        var bindings = PrintData.Read(data, report, originals);
+        var clock = new PrintClock(new(2030, 3, 2), new(9, 45, 0), new(2030, 3, 2, 9, 45, 0));
+        var scripts = PrintScripts.Configure(report, layout, false);
+        PrintRecordFormulas.Apply(report, layout, bindings, originals, clock, scripts);
+        var formats = PrintConditionalFormats.Apply(report, layout, bindings, originals, clock);
+        var print = await ModelPrinter.RenderAsync(report, bindings, new HashSet<string>(), formats, clock, layout);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var pages = pdf.GetPages().Select(p => p.GetWords().Select(w => w.Text).ToArray()).ToArray();
+        Assert.Equal(3, pages.Length);
+        Assert.Equal(["Pear", "Pear"], pages[0]);
+        Assert.Contains("Pear", pages[1]);
+        Assert.Equal(["Signoff"], pages[2]);
+        if (kind is "border" or "shadow")
+            Assert.Equal(kind == "border" ? 1 : 2, pdf.GetPage(2).Paths.Count - pdf.GetPage(1).Paths.Count);
+        else Assert.Contains(kind switch { "clock" => "Printed", "names" => "Orchard", _ => "None" }, pages[1]);
+    }
+
+    [Theory]
     [InlineData(4000)]
     [InlineData(5000)]
     [InlineData(6000)]

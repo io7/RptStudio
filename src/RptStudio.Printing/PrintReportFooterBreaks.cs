@@ -131,6 +131,12 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 && (!s.Suppress || s.SuppressFormula != null || collapsed?.Contains(s) == true ||
                     s.Type == SectionType.GroupFooter && groupEnds.ContainsKey(s.GroupLevel))).ToList();
             int first = order.FindIndex(s => s.Type == SectionType.ReportFooter);
+            // Display strings, decoration rules and print-time variables bind after
+            // this pass. Their empty placeholders must print so those passes can
+            // supply the final content. Keep the original grouping with the last row.
+            int lastBreak = order.FindLastIndex(s => s.Type == SectionType.ReportFooter && (s.NewPageBefore || s.NewPageBeforeFormula != null));
+            bool keepFooters = scope == "Report" && report.Groups.Count == 0 && lastBreak > first &&
+                order.Take(lastBreak).Any(s => s.Type == SectionType.ReportFooter && NeedsPrintedValues(report, layout, s));
             var hiddenFooters = new List<string>();
             var spacers = new List<XElement>();
             foreach (var box in table.Descendants(ns + "Textbox").Where(t => sections.ContainsKey((string?)t.Attribute("Name") ?? "")).ToArray())
@@ -144,7 +150,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 var predicate = PageBreak(band, false);
                 int index = order.IndexOf(band);
                 bool canLead = first >= 0 && index == first + hiddenFooters.Count;
-                bool checkVisibility = canLead && scope == "Report" && report.Groups.Count == 0;
+                bool checkVisibility = !keepFooters && canLead && scope == "Report" && report.Groups.Count == 0;
                 if (blankVisibility.TryGetValue(band, out var hidden) && row.Element(ns + "Visibility") == null)
                     row.Add(new XElement(ns + "Visibility", new XElement(ns + "Hidden", hidden)));
                 // With only our marker a blank section would otherwise keep its height.
@@ -187,7 +193,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 // move the break to a fresh page. It would then open yet another page.
                 // End the last group instead. With no records keep the original break row.
                 string before = condition;
-                if (scope == "Report" && canLead && groupEnds.Count == 0 && !followsBreak &&
+                if (!keepFooters && scope == "Report" && canLead && groupEnds.Count == 0 && !followsBreak &&
                     (sections.Count == 1 || report.Groups.Count == 0) &&
                     BreakAfterLastGroup(report, table, band, name, boundary, condition, earlierHidden) is { } source)
                 {
@@ -202,7 +208,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     }
                     before = $"({inFooter}) AndAlso ({condition})";
                 }
-                else if (canLead) leadingBreak = true;
+                else if (canLead || keepFooters) leadingBreak = true;
                 row.AddBeforeSelf(boundary(before, true));
                 // A collapsed band still opens the new page. Retain it when this is
                 // the last section and the renderer would discard its empty final page.
@@ -252,6 +258,19 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             condition ??= "True";
             return hidden == null ? condition : $"({condition}) AndAlso Not ({hidden})";
         }
+    }
+
+    private static bool NeedsPrintedValues(ReportDefinition report, ReportLayout? layout, Section footer)
+    {
+        if (footer.Objects.OfType<FieldObject>().Any(f => f.SummaryFunction != null || f.FieldName.StartsWith('@') ||
+                f.FieldName.StartsWith('#') || f.FieldName.StartsWith('?')) ||
+            footer.Objects.OfType<TextObject>().Any(t => t.Text.Contains("{@", StringComparison.Ordinal)))
+            return true;
+        if (layout == null) return false;
+        var saved = layout.Sections.FirstOrDefault(s => report.Sections.ElementAtOrDefault(s.FileIndex) == footer);
+        return saved == null || saved.StoredFormatRules is { Count: > 0 } ||
+            saved.Objects.Any(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null || o.FormulaOrdinal != null ||
+                o.Kind == "Field" && o.BindingType != "String" || o.PrintedElements?.Any(e => e.IsField || e.FontRules.Count > 0) == true);
     }
 
     // An unsuppressed row can still be empty. Use the converted textboxes so object
