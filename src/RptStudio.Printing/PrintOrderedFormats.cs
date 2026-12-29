@@ -119,6 +119,13 @@ internal sealed partial class PrintOrderedFormats
     internal bool ReportEngineDecides(ReportFormula formula, ReportDefinition report) =>
         Close(formula, null) is var reads && reads.Neighbors.Length == 0 && reads.Names.All(name => PrintGroupNames.Matching(name, report).Length == 1);
 
+    internal bool ChecksDatabaseNeighbor(ReportFormula formula, string? current) =>
+        Close(formula, current).Neighbors.Any(n => n.Operation.EndsWith("IsNull", StringComparison.Ordinal) && HasDatabaseDefault(n.Name));
+
+    // Only numbers, amounts, booleans and text have a substitute in the converted report.
+    internal bool HasDatabaseDefault(string name) =>
+        layout.Inputs?.Nulls?.Fields.GetValueOrDefault(name.ToLowerInvariant()) is 1 or 2 or 3 or 7;
+
     private Closure Close(ReportFormula formula, string? current)
     {
         formula = Written(formula);

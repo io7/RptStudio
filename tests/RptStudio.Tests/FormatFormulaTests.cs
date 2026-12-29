@@ -766,6 +766,43 @@ public sealed class FormatFormulaTests
             string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
     }
 
+    // K1 holds database nulls, K3 holds actual defaults. A missing record at either end has no default.
+    [Theory]
+    [InlineData("NextIsNull({Crew.Name})", "K0 K3", "K3")]
+    [InlineData("NextIsNull({Crew.Units})", "K0 K3", "K3")]
+    [InlineData("PreviousIsNull({Crew.Name})", "K0 K2", "K0")]
+    [InlineData("PreviousIsNull({Crew.Units})", "K0 K2", "K0")]
+    public async Task ColorUsesTheSameNeighborWithOrWithoutACount(string condition, string stored, string converted)
+    {
+        var rows = Rows(["A", null, "C", ""]).ToArray();
+        rows[1]["Crew.Units"] = null;
+        rows[3]["Crew.Units"] = 0;
+        var data = Data(rows: rows);
+        foreach (var prefix in new[] { "Count({Crew.Key}) = 4 And ", "", "PageNumber > 0 And " })
+        {
+            var doc = Format(New, "KeyField", "FontColor", Rule(prefix + condition, "crRed", "crBlack"));
+            doc = Format(doc, "KeyField", "BackColor", Rule(prefix + condition, "crYellow", "crWhite"));
+            byte[] file = doc.SaveDesign(new());
+            Assert.Equal(stored, await RedKeys(file));
+            Assert.Equal(converted, await RedKeys(GroupOrderPrintTests.ConvertNulls(file)));
+        }
+
+        async Task<string> RedKeys(byte[] report)
+        {
+            var print = await PrintedReport.RenderAsync(report, data);
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var page = pdf.GetPage(1);
+            var keys = page.GetWords().Where(w => w.Text.StartsWith('K')).OrderByDescending(w => w.BoundingBox.Bottom).ToArray();
+            Assert.Equal(["K0", "K1", "K2", "K3"], keys.Select(w => w.Text));
+            var yellow = page.Paths.Where(p => p.IsFilled && p.FillColor?.ToRGBValues() is (1, 1, 0))
+                .Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+            foreach (var key in keys)
+                Assert.Equal(Red(key), yellow.Any(r => r.Bottom <= key.BoundingBox.Centroid.Y && key.BoundingBox.Centroid.Y <= r.Top));
+            return string.Join(" ", keys.Where(Red).Select(w => w.Text));
+        }
+    }
+
     // The first record has none before it, and the last one has none after it. The comparison is false then, and the formula goes on.
     [Theory]
     [InlineData("If PageNumber > 0 And Count({ledger.id}) = 6 And Previous({@Twice}) > -999 Then \"yes\" Else \"no\"", "no yes yes yes yes yes")]

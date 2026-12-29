@@ -1144,11 +1144,15 @@ internal static class PrintConditionalFormats
             bool readsOwnValue = ownColors.Contains(key) || script.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase);
             bool total = readsOwnValue && placedTotals.ContainsKey(obj);
             bool calls = rule.Property != "Suppress" && PrintPassSets(obj, rule) && (needs.Order || needs.Print || printed) && NamesFormula(script.Formula);
-            if (!needs.Order && !calls && !total || needs.Order && needs.Direct && PrintPassSets(obj, rule) && !total && !calls) continue;
+            // The print pass sees the stored database field. The ordered pass distinguishes a
+            // null that the report converts from a missing record before the first or after the last.
+            bool converted = report.ConvertDatabaseNulls && rule.Property is "FontColor" or "BackColor" &&
+                ordered.ChecksDatabaseNeighbor(script.Formula, script.Current);
+            if (!needs.Order && !calls && !total || needs.Order && needs.Direct && PrintPassSets(obj, rule) && !total && !calls && !converted) continue;
             if (!records) byKey[key] = script with { Formula = ordered.Written(script.Formula) };
             else if (needs.Print || printed && readsOwnValue || total)
             {
-                var formula = InParts(script.Formula, key, every: rule.Property != "Suppress");
+                var formula = InParts(script.Formula, key, every: rule.Property != "Suppress", converted: converted);
                 if (needs.Print && formula != script.Formula) inlined.Add(key);
                 byKey[key] = script with { Formula = formula };
             }
@@ -1189,7 +1193,7 @@ internal static class PrintConditionalFormats
 
         // The rule with a column in the place of each total and of each formula that the ordered pass can calculate. A formula that
         // needs the print pass itself stands there with its own text.
-        ReportFormula InParts(ReportFormula formula, string site, bool every)
+        ReportFormula InParts(ReportFormula formula, string site, bool every, bool converted)
         {
             var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             return Parts(formula);
@@ -1205,6 +1209,9 @@ internal static class PrintConditionalFormats
                     // The name of a group and EvaluateAfter need the formula itself.
                     if (operation is "groupname" or "evaluateafter") return call.Text;
                     if (call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } name) return null;
+                    // A color that also needs the page or a variable still gets this answer in record order.
+                    if (converted && operation is "previousisnull" or "nextisnull" && ordered.HasDatabaseDefault(name))
+                        return Column(call.Text, new(call.Text), 3, false);
                     bool neighbor = operation is "previous" or "next" or "previousvalue" or "nextvalue" or "previousisnull" or "nextisnull";
                     if (!neighbor && operation != "isnull") return null;
                     // IsNull finds a null that has a default value elsewhere in the formula.
