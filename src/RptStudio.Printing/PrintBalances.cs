@@ -128,7 +128,7 @@ internal static partial class PrintBalances
                 .Select(v => v!.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var placements = objects.OfType<FieldObject>().ToLookup(o => o.FieldName.TrimStart('@'), StringComparer.OrdinalIgnoreCase);
             var readers = checks.SelectMany((c, i) => c.Variables.Where(v => v.Scope == 1 && !v.Assigned && carried.Contains(v.Name))
-                .SelectMany(v => placements[fields[i].Name.TrimStart('@')].Select(o => (v.Name, Box: RdlConverter.SubreportRdlName("", o.Name)))))
+                .SelectMany(v => placements[fields[i].Name.TrimStart('@')].Select(o => (v.Name, Box: PrintBandPlaces.PrintName(definition, o.Name, o.Bounds)))))
                 .ToLookup(r => r.Name, r => r.Box, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < fields.Length; i++)
             {

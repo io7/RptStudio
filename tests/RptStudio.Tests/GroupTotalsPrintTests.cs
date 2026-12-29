@@ -69,6 +69,29 @@ public sealed class GroupTotalsPrintTests
     }
 
     [Theory]
+    [InlineData("", "x", "75.00")]
+    [InlineData("; ToText(x, 2)", "x", "75.00")]
+    [InlineData("", "x + Sum({ledger.amount})", "210.00")]
+    [InlineData("; ToText(x, 2)", "x + Sum({ledger.amount})", "210.00")]
+    [InlineData("", "x", "80.00", true)]
+    [InlineData("; ToText(x, 2)", "x", "80.00", true)]
+    public async Task AVariableAndASummaryKeepTheirScopesWhenTheirBoxNamesCollide(string format, string show, string expected, bool opening = false)
+    {
+        byte[] report = NorthOnly("Sum");
+        var summary = ReportDocument.Open(report).Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
+        report = NativeReportFixture.ReplaceText(report, summary.Name, "ReportTotal-A");
+        const string variable = "WhilePrintingRecords; NumberVar x; ";
+        if (opening) report = Whole(report, "Report header", variable + "x := 5; x", "Start");
+        report = Whole(report, "Details", variable + "x := x + {ledger.amount}" + format, "Add");
+        var doc = ReportDocument.Open(Script(report, "Show", variable + show));
+        int at = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        report = doc.InsertControl(new("", at, "Field", "ReportTotal_A", new(6000, 0, 3000, 240)) { Binding = "@Show", BindingKind = "Formula" });
+        Assert.EndsWith(" 135.00 " + expected, await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" 135.00 " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));
+    }
+
+    [Theory]
     [InlineData("Median({ledger.amount})", "10.00")]
     [InlineData("Mode({ledger.id})", "2.00")]
     [InlineData("StdDev({ledger.amount})", "18.62")]

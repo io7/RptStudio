@@ -420,7 +420,7 @@ internal static partial class PrintTopN
         var formulaBoxes = groups.Length == 0 ? report.Sections.Where(s => s.Type == SectionType.ReportFooter)
             .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(o => o.SummaryFunction == null && o.FieldName.StartsWith('@') &&
                 report.Fields.OfType<FormulaField>().Any(f => Names(f, o.FieldName) && PrintFormulaPlacements.UsesVariables(f)))
-            .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
+            .Select(o => PrintBandPlaces.PrintName(report, o.Name, o.Bounds)).ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
         foreach (var text in table.Elements(ns + "Header").Concat(table.Elements(ns + "Footer")).SelectMany(Expressions).ToArray())
         {
             if (text.Parent?.Name == ns + "Value" && text.Parent.Parent is { } box && box.Name == ns + "Textbox" &&

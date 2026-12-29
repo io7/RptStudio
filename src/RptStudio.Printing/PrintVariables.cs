@@ -753,7 +753,7 @@ internal sealed partial class PrintVariables
                 bool filtered = readVariable && PrintBalances.FiltersGroups(definition);
                 var names = definition.Sections.Where(s => s.Type is SectionType.GroupFooter or SectionType.ReportFooter)
                     .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(o => o.FieldName.Equals("@" + name, StringComparison.OrdinalIgnoreCase))
-                    .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToArray();
+                    .Select(o => PrintBandPlaces.PrintName(definition, o.Name, o.Bounds)).ToArray();
                 var totals = cells.Where(b => names.Contains((string?)b.Attribute("Name")) &&
                     b.Element(ns + "Value") is { } total && (filtered || PrintTopN.Calls(total.Value).Any())).ToArray();
                 if (totals.Length > 0 && totals.Length == names.Length)
