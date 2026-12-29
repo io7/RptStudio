@@ -121,4 +121,31 @@ public sealed class PageBoundaryFieldTests
         AssertAmount(pdf.GetPage(1), "41.00");
         AssertAmount(pdf.GetPage(2), "0.00");
     }
+
+    [Theory]
+    [InlineData(41, 0)]
+    [InlineData(57, 58)]
+    [InlineData(null, 812)]
+    public async Task AnOverflowFooterWithASubreportUsesTheLastDetailBeforeAReportFooterBreak(int? last, int next)
+    {
+        var child = ReportDocument.Open(ReportDocument.CreateBlank());
+        var label = child.InsertControl(new("", CrewReport.Section(child, "Report header"), "Text", "Foot", new(0, 0, 1400, 180), "Foot"));
+        var doc = ReportDocument.Open(Template(false, false, databaseFooter: true));
+        doc = ReportDocument.Open(doc.InsertControl(new("", CrewReport.Section(doc, "Page footer"), "Subreport", "Bottom",
+            new(3700, 0, 2300, 200)) { Report = label, ReportName = "Bottom.rpt" }));
+        int footer = CrewReport.Section(doc, "Report footer");
+        doc = ReportDocument.Open(doc.InsertControl(new("", footer, "Text", "Signoff", new(6500, 0, 1900, 200), "Signoff")));
+        var report = doc.SetObjectFormat(new(new("", Section: footer), [new("NewPageBefore", "true")]));
+
+        using var pdf = await Print(report, [.. Enumerable.Repeat<decimal?>(801.25m, 56), last, next]);
+        var first = pdf.GetPage(1);
+        Assert.Contains("Foot", first.Text);
+        Assert.Contains("R57", first.Text);
+        Assert.DoesNotContain("R58", first.Text);
+        Assert.Contains("R58", pdf.GetPage(2).Text);
+        if (last == null) Assert.DoesNotContain("$", first.Text);
+        else AssertAmount(first, $"{last}.00");
+        Assert.Contains("Signoff", pdf.GetPage(3).Text);
+        AssertAmount(pdf.GetPage(3), $"{next}.00");
+    }
 }
