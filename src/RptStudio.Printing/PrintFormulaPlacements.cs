@@ -48,7 +48,11 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                          report.Sections[s.FileIndex].Type == SectionType.Details))
             {
                 var controls = band.Objects.ToLookup(o => (o.Name, o.Bounds));
-                foreach (var obj in report.Sections[band.FileIndex].Objects.Where(o => o.Format.CanGrow && o is FieldObject or TextObject))
+                var section = report.Sections[band.FileIndex];
+                // A page-header reader can turn the stored keep flag into a split
+                // rule later, when the print pass binds the first record on a page.
+                if (section.Objects.Any(o => o is FieldObject && o.Format.CanGrow)) PrintBandPlaces.MeasureCells(section);
+                foreach (var obj in section.Objects.Where(o => o.Format.CanGrow && o is FieldObject or TextObject))
                     if (controls[(obj.Name, obj.Bounds)].Take(2).ToArray() is [var control])
                         (formats ??= new()).Target(obj).NeighborKeep ??= control.KeepObjectTogether;
             }

@@ -77,6 +77,37 @@ public sealed class ReportBandPaginationTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task AHiddenSubtotalEndsTheRepeatedHeadingAfterContinuedDetails(int limit)
+    {
+        var report = Report(true);
+        int details = report.Sections.FindIndex(s => s.Type == SectionType.Details);
+        var fields = report.Sections[details].Objects;
+        fields[0].Format = fields[0].Format with { CanGrow = limit == 0 };
+        report.Sections[details] = new() { Type = SectionType.Details, HeightTwips = 4000, NewPageAfterRecords = limit, Objects = fields };
+        report.Sections[report.Sections.FindIndex(s => s.Type == SectionType.GroupFooter)] = new()
+            { Type = SectionType.GroupFooter, HeightTwips = 300, Suppress = true, Objects = [Caption("Subtotal")] };
+        var pages = await Pages(report, "Pear", "Pear", "Pear", "Pear", "Pear", "Pear");
+        Assert.Equal(["Heading Pear Pear Pear", "Heading Pear Pear Pear", "Signoff"], pages);
+    }
+
+    [Theory]
+    [InlineData("Pear")]
+    [InlineData("Plum")]
+    public async Task AnInitiallySuppressedHeadingCannotOpenAFooterPage(string lastItem)
+    {
+        var report = Report(true);
+        report.Sections[report.Sections.FindIndex(s => s.Type == SectionType.GroupHeader)] = new()
+        {
+            Type = SectionType.GroupHeader, RepeatGroupHeader = true, HeightTwips = 300,
+            SuppressFormula = "PageNumber = 1", Objects = [Caption("Heading")]
+        };
+        var pages = await Pages(report, "Pear", lastItem, lastItem);
+        Assert.Equal([$"Pear {lastItem} {lastItem}", "Signoff"], pages);
+    }
+
+    [Theory]
     [InlineData(false, 1)]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
@@ -98,25 +129,72 @@ public sealed class ReportBandPaginationTests
         else Assert.Equal(["Title", "Signoff"], pages);
     }
 
+    private static ReportDocument WithHeaderReader(ReportDocument doc)
+    {
+        doc = Open(doc.SetScript(new("", "Top", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; \"Head\" & ToText(n,0)")));
+        return Place(doc, "Page header", "Heading", "@Top", "Formula", 0);
+    }
+
+    [Fact]
+    public async Task APageHeaderReaderPreservesAllLinesOfAnOverlappingField()
+    {
+        var doc = WithHeaderReader(Place(Table(), "Details", "Code", "line.code", null, 1800));
+        var item = doc.Layout.Sections[Section(doc, "Details")].Objects.Single(o => o.Name == "Item");
+        var bytes = doc.SetObjectFormat(new(new("", item.FormatIndex!.Value), [new("CanGrow", "true"), new("KeepTogether", "false")]));
+        var lines = Enumerable.Range(1, 90).Select(i => $"Part{i}").ToArray();
+        var data = JsonSerializer.SerializeToElement(new { rows = new[] {
+            new Dictionary<string, string> { ["line.item"] = string.Join("\r\n", lines), ["line.code"] = "X" } } });
+        var print = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var pages = pdf.GetPages().Select(p => p.GetWords().Select(w => w.Text).ToArray()).ToArray();
+        Assert.Equal(2, pages.Length);
+        Assert.All(pages, page => Assert.Contains("Head0", page));
+        Assert.Equal(lines, pages.SelectMany(p => p).Where(w => w.StartsWith("Part", StringComparison.Ordinal)));
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnOverlappingGrowingFieldCanStillSplitBetweenItsLines(bool conditionalGrowth)
+    [InlineData("growth")]
+    [InlineData("keep")]
+    [InlineData("shaded")]
+    [InlineData("scoped")]
+    [InlineData("plain")]
+    [InlineData("unchecked")]
+    [InlineData("header")]
+    public async Task AnOverlappingGrowingFieldRespectsItsPageSplitRule(string rule)
     {
         var doc = Place(Table(), "Details", "Code", "line.code", null, 1800);
+        if (rule == "shaded")
+            doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")),
+                [new("SectionBackColor", Formula: "If RecordNumber Mod 2 = 0 Then crYellow Else crWhite", Syntax: "Crystal")])));
+        if (rule == "scoped")
+            doc = Open(doc.InsertControl(new("", Section(doc, "Report header"), "Subreport", "Title", new(0, 0, 4000, 300))
+                { ReportName = "Title", Report = Table().SaveDesign(new()) }));
+        if (rule == "header") doc = WithHeaderReader(doc);
         var item = doc.Layout.Sections[Section(doc, "Details")].Objects.Single(o => o.Name == "Item");
-        var bytes = doc.SetObjectFormat(new(new("", item.FormatIndex!.Value), conditionalGrowth
-            ? [new("CanGrow", "false", "{line.code} = \"X\"", "Crystal"), new("KeepTogether", "false")]
-            : [new("CanGrow", "true"), new("KeepTogether", "true", "OnFirstRecord", "Crystal")]));
-        var data = JsonSerializer.SerializeToElement(new { rows = new[] { "First", "Second" }.Select(name =>
+        var bytes = doc.SetObjectFormat(new(new("", item.FormatIndex!.Value), rule switch
+        {
+            "growth" => [new("CanGrow", "false", "{line.code} = \"X\"", "Crystal"), new("KeepTogether", "false")],
+            "plain" => [new("CanGrow", "true"), new("KeepTogether", "true")],
+            "unchecked" or "header" => [new("CanGrow", "true"), new("KeepTogether", "false")],
+            _ => [new("CanGrow", "true"), new("KeepTogether", "true", "OnFirstRecord", "Crystal")]
+        }));
+        var subreports = new Dictionary<string, object>();
+        if (rule == "scoped") subreports["/1"] = new[] { new Dictionary<string, string> { ["line.item"] = "Title", ["line.code"] = "Y" } };
+        var data = JsonSerializer.SerializeToElement(new { subreports, rows = new[] { "First", "Second" }.Select(name =>
             new Dictionary<string, string> { ["line.item"] = string.Join("\r\n", Enumerable.Range(1, 42).Select(i => name + i)), ["line.code"] = "X" }) });
         var print = await PrintedReport.RenderAsync(bytes, data);
         Assert.Empty(print.Warnings);
         using var pdf = PdfDocument.Open(print.Pdf);
         var pages = pdf.GetPages().Select(p => p.GetWords().Select(w => w.Text).ToArray()).ToArray();
         Assert.Equal(2, pages.Length);
-        Assert.Contains("Second1", pages[0]);
+        // Without a conditional rule or a header reader the original renderer
+        // carries the whole record to the next page in both static cases.
+        Assert.Contains("Second1", pages[rule is "plain" or "unchecked" ? 1 : 0]);
         Assert.Contains("Second42", pages[1]);
-        Assert.Equal(84, pages.SelectMany(p => p).Where(w => w != "X").Distinct().Count());
+        if (rule == "scoped") Assert.Contains("Title", pages[0]);
+        var lines = pages.SelectMany(p => p).Where(w => w.StartsWith("First", StringComparison.Ordinal) || w.StartsWith("Second", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(84, lines.Length);
+        Assert.Equal(84, lines.Distinct().Count());
     }
 }

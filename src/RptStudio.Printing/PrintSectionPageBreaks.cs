@@ -191,7 +191,7 @@ internal static class PrintSectionPageBreaks
         var countRow = (pageLimit > 0 || measureGrowth) && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
-        if (separateFooter && report.Groups.Count > 0 && countRow == null)
+        if (separateFooter && report.Groups.Count > 0)
         {
             table.SetAttributeValue(PrintVisibleRecords.FinalGroup, true);
             changed = true;

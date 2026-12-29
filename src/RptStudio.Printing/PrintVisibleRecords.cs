@@ -420,8 +420,10 @@ internal sealed class PrintVisibleRecords : IDisposable
             footer.Element(ns + "TableRows")?.Element(ns + "TableRow") is not { } row) return;
         string arguments = Invocation(scope);
         AddVisibilityCheck(row, $"{RdlType}.AtReportFooter({arguments}, False)", first: true);
-        foreach (var header in headers)
-            AddVisibilityCheck(header, $"{RdlType}.AtReportFooter({arguments}, True)");
+        // Observe a group even when its heading is suppressed on its opening page.
+        // Leave the record counter's separate break row alone.
+        foreach (var header in headers.Where(h => h.Attribute(RepeatingBreak) == null))
+            AddVisibilityCheck(header, $"{RdlType}.AtReportFooter({arguments}, True)", first: true);
     }
 
     public static bool AtReportFooter(string scope, int instance, bool header)
