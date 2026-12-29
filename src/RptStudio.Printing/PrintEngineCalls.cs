@@ -87,6 +87,14 @@ internal static partial class PrintEngineCalls
         // test and its declaration together in the engine that handles the script.
         bool asksForDate = ReportEngineFormulas.AsksForADate(formula);
         bool separateDateTests = asksForDate && formula.Text.Contains('&') && !ReportEngineFormulas.HasStatements(formula);
+        if (separateDateTests && formula.Basic)
+        {
+            // Basic may read Formula or an earlier assignment without Dim.
+            // Convert the whole script before separating any calls.
+            var expression = BasicFormulas.ForConverter(formula, type, readsBranches: false);
+            separateDateTests = !expression.Basic && ReportEngineFormulas.Compiles(expression);
+            if (separateDateTests) formula = expression;
+        }
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
         var kinds = read.Select(r => r.Kind).ToArray();
@@ -155,7 +163,7 @@ internal static partial class PrintEngineCalls
             {
                 // Pass a missing result through to the formula engine. Only it
                 // knows whether the branch containing the date test is reached.
-                string test = formula.Basic ? BasicFormulas.Condition(call.Text) : call.Text;
+                string test = call.Text;
                 if (!formula.DefaultValuesForNulls && inputs.Nulls?.ConvertDatabase != true)
                 {
                     var reads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
