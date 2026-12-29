@@ -50,6 +50,25 @@ public sealed class FormulaValueCultureTests
     public async Task BasicUsesTheSameLocalForms(string formula, string expected) =>
         Assert.Equal(expected, await Printed(formula, "Basic"));
 
+    [Theory, Culture("nb-NO")]
+    [InlineData("ToText(Sum({Crew.Units}), \"#,##0.00\")", "8 641,50")]
+    [InlineData("ToText(Sum({Crew.Units}) * 1, \"#,##0.00\")", "8 641,50")]
+    [InlineData("ToText({Crew.Units}, \"#,##0.00\")", "8 641,50")]
+    [InlineData("ToText(Sum({@Price}), 2)", "$8,641.50")]
+    [InlineData("ToText(Sum({@Price}), 2, \"_\", \":\")", "$8_641:50")]
+    [InlineData("ToText({@Price}, 2)", "$8,641.50")]
+    [InlineData("\"A\" & {@Price}", "A$8,641.50")]
+    [InlineData("WhileReadingRecords; ToText({Crew.Units}, \"#,##0.00\")", "8 641,50")]
+    public async Task ATypedAmountOrPictureKeepsItsSeparators(string formula, string expected)
+    {
+        var row = Rows().First();
+        row["Crew.Units"] = 8641.5;
+        var doc = Open(New.SetScript(new("", "Price", "Crystal", "Currency", "CCur({Crew.Units})")));
+        var (text, warnings) = await PrintAsync(Formula(doc, "String", formula), rows: [row]);
+        Assert.Empty(warnings);
+        Assert.Equal(expected + " K0", text.Replace('\u00a0', ' ').Replace('\u202f', ' '));
+    }
+
     [Fact, Culture("en-US")]
     public async Task TheReaderAcceptsPeriodsInTheLocalDateOrder() =>
         Assert.Equal("2026-05-03", await Printed("WhileReadingRecords; ToText(CDate({Crew.Name}), \"yyyy-MM-dd\")"));

@@ -297,6 +297,13 @@ fn to_text(name: &str, args: &[Value], ctx: &dyn EvalContext) -> Result<Value, E
         Value::Number(_) | Value::Currency(_) => {
             let n = v.as_number().unwrap();
             let currency = matches!(v, Value::Currency(_));
+            // Currency uses its own format. Number pictures use comma and point
+            // as placeholders, even when the machine displays different separators.
+            let local = if currency {
+                None
+            } else {
+                ctx.number_separators()
+            };
             let (negative, body) = if let Some(Value::Str(picture)) = args.get(1) {
                 if args.len() != 2 {
                     return Err(EvalError::Formula("A number is required here.".into()));
@@ -304,7 +311,7 @@ fn to_text(name: &str, args: &[Value], ctx: &dyn EvalContext) -> Result<Value, E
                 if !picture.chars().any(|c| matches!(c, '0' | '#')) {
                     return Err(EvalError::Formula(BAD_PICTURE.into()));
                 }
-                if let Some(formatted) = digit_picture(n, picture) {
+                let (negative, body) = if let Some(formatted) = digit_picture(n, picture) {
                     formatted
                 } else {
                     let spec = parse_number_picture(picture).ok_or_else(|| {
@@ -312,15 +319,24 @@ fn to_text(name: &str, args: &[Value], ctx: &dyn EvalContext) -> Result<Value, E
                     })?;
                     let rendered = format_number(n.abs(), &spec);
                     (n.is_sign_negative(), rendered)
-                }
+                };
+                let body = if let Some((group, point)) = local {
+                    let mut output = String::with_capacity(body.len());
+                    for ch in body.chars() {
+                        match ch {
+                            ',' => output.push_str(group),
+                            '.' => output.push_str(point),
+                            _ => output.push(ch),
+                        }
+                    }
+                    output
+                } else {
+                    body
+                };
+                (negative, body)
             } else {
                 let defaults = NumberFormat::default();
                 let decimals = decimal_places(args.get(1), defaults.decimals)?;
-                let local = if currency {
-                    None
-                } else {
-                    ctx.number_separators()
-                };
                 let group = separator(args.get(2), defaults.thousands_sep, local.map(|s| s.0))?;
                 let point = separator(args.get(3), defaults.decimal_sep, local.map(|s| s.1))?;
                 numeric_display(n, decimals, &group, &point)
