@@ -37,13 +37,18 @@ public sealed class GlobalBalanceTests
     [Theory]
     [InlineData("x")]
     [InlineData("Trim(x)")]
-    public async Task AListEndingInALineBreakTakesOnlyTwoLines(string output)
+    [InlineData("x", " + Chr(9) + {Crew.Key}")]
+    [InlineData("Trim(x)", " + Chr(9) + {Crew.Key}")]
+    [InlineData("x", "", true)]
+    public async Task AListEndingInALineBreakTakesOnlyTwoLines(string output, string extra = "", bool basic = false)
     {
         var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
         string Band(string band) => doc.Layout.Sections.Single(s => s.Name.StartsWith("Group " + band, StringComparison.Ordinal)).Name;
         doc = Place(Open(doc.SetScript(new("", "Reset", "Crystal", "String", "Global StringVar x := \"\";"))),
             Band("header"), "ResetField", "@Reset", "Formula", 6000);
-        doc = Formula(doc, "String", "Global StringVar x; x := x + {Crew.Name} + Chr(10);");
+        doc = basic
+            ? Formula(doc, "String", "WhilePrintingRecords\nGlobal x As String\nx = x + {Crew.Name} + Chr(10)\nformula = x", "Basic")
+            : Formula(doc, "String", $"Global StringVar x; x := x + {{Crew.Name}}{extra} + Chr(10);");
         doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "true")])));
         doc = Place(Open(doc.SetScript(new("", "ListOfNames", "Crystal", "String", "Global StringVar x; " + output))),
             Band("footer"), "NamesField", "@ListOfNames", "Formula", 6000);
@@ -54,26 +59,73 @@ public sealed class GlobalBalanceTests
             "If {Crew.Low} = -1 Then 'Ada' & Chr(10) & 'Dag' Else 'Bea' & Chr(10) & 'Eva'") { Ordinal = list.Ordinal }));
         Assert.Equal(await Height(compare), await Height(doc), 1);
 
-        static async Task<double> Height(ReportDocument doc)
+        async Task<double> Height(ReportDocument doc)
         {
             var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data());
-            Assert.Empty(print.Warnings);
+            // Basic's explicit print directive already warns about the hidden placement.
+            if (basic) Assert.StartsWith("Print variables: @Answer: print preview needs one", Assert.Single(print.Warnings));
+            else Assert.Empty(print.Warnings);
             using var pdf = PdfDocument.Open(print.Pdf);
             var words = pdf.GetPage(1).GetWords().ToArray();
-            double Y(string text) => words.First(w => w.Text == text).BoundingBox.Bottom;
+            double Y(string text) => words.First(w => w.Text.StartsWith(text, StringComparison.Ordinal)).BoundingBox.Bottom;
             return Y("Ada") - Y("Bea");
         }
     }
 
-    [Fact]
-    public async Task AReaderInDetailsSharesTheCurrentValue()
+    [Theory]
+    [InlineData("Number", "{Crew.Units}; n", "1.00 1.00 K0\n3.00 3.00 K1\n7.00 7.00 K2")]
+    [InlineData("String", "1; ToText(n, 0)", "1 1.00 K0\n2 2.00 K1\n3 3.00 K2")]
+    public async Task AReaderInDetailsSharesTheCurrentValue(string type, string expression, string expected)
     {
-        var doc = Place(Open(New.SetScript(new("", "WriteValue", "Crystal", "Number", "Global NumberVar n; n := n + {Crew.Units}; n"))),
+        var doc = Place(Open(New.SetScript(new("", "WriteValue", "Crystal", type, "Global NumberVar n; n := n + " + expression))),
             "Details", "WriteField", "@WriteValue", "Formula", 2000);
         doc = Formula(doc, "Number", "Global NumberVar n; n");
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         Assert.Empty(warnings);
-        Assert.Equal("1.00 1.00 K0\n3.00 3.00 K1\n7.00 7.00 K2", text);
+        Assert.Equal(expected, text);
+    }
+
+    [Theory]
+    [InlineData("String", "Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)", "1 K0\n3 K1\n7 K2")]
+    [InlineData("Number", "Global NumberVar n; n := n + {Crew.Units}; n * 2", "2.00 K0\n6.00 K1\n14.00 K2")]
+    [InlineData("Number", "Global n As Number\nn = n + {Crew.Units}\nformula = n", "1.00 K0\n3.00 K1\n7.00 K2", "Basic")]
+    [InlineData("Number", "Global NumberVar n; n := n + {Crew.Units}; n", "1.00 1.00 K0\n3.00 3.00 K1\n7.00 7.00 K2", "Crystal", true)]
+    public async Task AComputedBalanceReachesTheReportFooter(string type, string formula, string expected, string syntax = "Crystal", bool twice = false)
+    {
+        var doc = Formula(New, type, formula, syntax);
+        if (twice) doc = Place(doc, "Details", "Other", "@Answer", "Formula", 2000);
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected + "\n7.00", text);
+    }
+
+    [Fact]
+    public async Task AGroupFooterReadsTheCumulativeBalanceWithoutAReset()
+    {
+        var doc = Formula(Open(New.InsertGroup(new("", "Crew.Low", "Ascending"))), "Number", "Global NumberVar n; n := n + {Crew.Units}; n");
+        string footer = doc.Layout.Sections.Single(s => s.Name.StartsWith("Group footer", StringComparison.Ordinal)).Name;
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n"))),
+            footer, "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc);
+        Assert.Empty(warnings);
+        Assert.Equal("-1\n1.00 K0\n9.00 K3\n9.00\n0\n11.00 K1\n27.00 K4\n27.00\n1\n31.00 K2\n63.00 K5\n63.00", text);
+    }
+
+    [Theory]
+    [InlineData("Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)", "String", "1 K0\n7 K2\n7.00")]
+    [InlineData("Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00")]
+    public async Task AFooterCountsConditionallyHiddenDetails(string expression, string type, string expected)
+    {
+        var doc = Formula(New, type, expression);
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")),
+            [new("SectionSuppress", Formula: "{Crew.Units} = 2", Syntax: "Crystal")])));
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
     }
 
     [Fact]
@@ -90,6 +142,23 @@ public sealed class GlobalBalanceTests
         var (text, warnings) = await PrintAsync(doc);
         Assert.Equal("1.00 K0\n9.00 K3\n9.00\n2.00 K1\n18.00 K4\n18.00\n4.00 K2\n36.00 K5\n36.00", text);
         Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("0", "Report footer", "-1 0.00\n1.00 K0\n9.00 K3\n0 0.00\n2.00 K1\n18.00 K4\n1 0.00\n4.00 K2\n36.00 K5\n36.00")]
+    [InlineData("{Crew.Low}", "Group footer", "-1 -1.00\n0.00 K0\n8.00 K3\n8.00\n0 0.00\n2.00 K1\n18.00 K4\n18.00\n1 1.00\n5.00 K2\n37.00 K5\n37.00")]
+    public async Task AFooterReadsTheBalanceAfterAGroupReset(string start, string section, string expected)
+    {
+        var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
+        string Band(string band) => doc.Layout.Sections.Single(s => s.Name.StartsWith(band, StringComparison.Ordinal)).Name;
+        doc = Place(Open(doc.SetScript(new("", "Reset", "Crystal", "Number", "Global NumberVar x := " + start + ";"))),
+            Band("Group header"), "ResetField", "@Reset", "Formula", 6000);
+        doc = Formula(doc, "Number", "Global NumberVar x; x := x + {Crew.Units}; x");
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar x; x"))),
+            Band(section), "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
     }
 
     [Fact]

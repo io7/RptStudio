@@ -365,20 +365,20 @@ internal static partial class ReportEngineFormulas
         return (start, end);
     }
 
+    // The converter joins lists without their final line break. Both the separator
+    // and the absence of an & in the accumulated text matter for that conversion.
+    [GeneratedRegex(@"\b(\w+)\s*:?=\s*\1\s*\+[^;]*\+\s*chr\s*\(\s*10\s*\)\s*(?:;|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LineList();
+
     /// <summary>The formula as the report engine reads it. Without dates, those and their calculations stay as the author wrote them.</summary>
     internal static string Write(string formula, FormulaInputs? inputs, bool dates = true)
     {
         if (dates) formula = PrintTimeFunctions.WithDates(formula);
         // Crystal's Chr returns text. The report engine adds two characters as numbers and
         // converts the other arm of an If to a single character. Make the call itself text.
-        if ((formula.Contains('+') || formula.Contains('&')) && formula.Contains("chr", StringComparison.OrdinalIgnoreCase))
-            formula = FormulaCalls.Replace(formula, false, call =>
-            {
-                // A list accumulator ending in + Chr(10) is converted into lines joined
-                // without a trailing break. Keep that separator recognizable.
-                if (call.Arguments is ["10"] && formula.Contains(":=", StringComparison.Ordinal)) return null;
-                return call.Name.ToLowerInvariant() is "chr" or "chrw" ? $"({call.Text} & \"\")" : null;
-            });
+        if ((formula.Contains('+') || formula.Contains('&')) && formula.Contains("chr", StringComparison.OrdinalIgnoreCase)
+            && !(formula.Contains('=') && LineList().IsMatch(FormulaCalls.Words(formula, false))))
+            formula = FormulaCalls.Replace(formula, false, call => call.Name.ToLowerInvariant() is "chr" or "chrw" ? $"({call.Text} & \"\")" : null);
         if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !(dates && ReportEngineTimes.MayCalculate(formula, inputs))) return formula;
         var tree = Parse(formula, out var lacking);
         if (tree.Root == null || tree.HasErrors()) return formula;

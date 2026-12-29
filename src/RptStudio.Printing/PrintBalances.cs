@@ -20,7 +20,7 @@ internal static class PrintBalances
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
-        var displays = new Dictionary<string, (string Name, string Expression, bool Implicit)>();
+        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers)>();
         var undo = new List<Action>();
         var visited = new HashSet<ReportDefinition>();
         try
@@ -45,19 +45,14 @@ internal static class PrintBalances
                     f.FormulaText.Contains("shared", StringComparison.OrdinalIgnoreCase))).ToArray();
             var checks = FormulaEngine.CheckFormulas(fields.Select(f => new ReportFormula(ReportEngineFormulas.ForFormulaEngine(f.FormulaText, f.Syntax == FormulaSyntax.Basic), f.Syntax == FormulaSyntax.Basic)).ToArray());
             var objects = definition.Sections.SelectMany(s => s.Objects).ToArray();
-            // A converted balance can feed a converted footer total. Other fields reading
-            // the same variable still need its assignments in the shared print pass.
             var writers = checks.Select(c => !PrintVariables.HasEvaluationTime(c) &&
                 c.Variables is [{ Kind: 1 or 2, Scope: 1, Assigned: true } v] ? v : null).ToArray();
             var carried = writers.Where((v, i) => v is { Own: false } && fields[i].FormulaText.Contains('+'))
                 .Select(v => v!.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (carried.Count > 0)
-            {
-                var outsideFooters = definition.Sections.Where(s => s.Type is not (SectionType.GroupFooter or SectionType.ReportFooter))
-                    .SelectMany(s => s.Objects.OfType<FieldObject>()).Select(o => o.FieldName.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                carried.ExceptWith(checks.Where((_, i) => outsideFooters.Contains(fields[i].Name.TrimStart('@')))
-                    .SelectMany(c => c.Variables).Where(v => v.Scope == 1 && !v.Assigned).Select(v => v.Name));
-            }
+            var placements = objects.OfType<FieldObject>().ToLookup(o => o.FieldName.TrimStart('@'), StringComparer.OrdinalIgnoreCase);
+            var readers = checks.SelectMany((c, i) => c.Variables.Where(v => v.Scope == 1 && !v.Assigned && carried.Contains(v.Name))
+                .SelectMany(v => placements[fields[i].Name.TrimStart('@')].Select(o => (v.Name, Box: RdlConverter.SubreportRdlName("", o.Name)))))
+                .ToLookup(r => r.Name, r => r.Box, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < fields.Length; i++)
             {
                 var balance = checks[i].Balance;
@@ -74,13 +69,13 @@ internal static class PrintBalances
                     field.FormulaText = directive + reset;
                     continue;
                 }
-                var placed = objects.OfType<FieldObject>().Where(o => o.FieldName.TrimStart('@').Equals(field.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)).ToArray();
+                var placed = placements[field.Name.TrimStart('@')].ToArray();
                 if (placed.Length == 0) continue;
                 var expression = balance == null ? "=" + Placeholder : QuotedText.Restore(RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
                     FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType })));
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
-                displays.Add(token, (field.Name, expression, implicitPrint));
+                displays.Add(token, (field.Name, expression, implicitPrint ? readers[writers[i]!.Name].ToArray() : null));
                 string original = field.FormulaText;
                 var type = field.ResultType;
                 undo.Add(() => { field.FormulaText = original; field.ResultType = type; });
@@ -104,6 +99,7 @@ internal static class PrintBalances
             var after = XDocument.Parse(numeric);
             XNamespace ns = after.Root!.Name.Namespace;
             var targets = before.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
+            var converted = after.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
             var originals = before.Descendants(ns + "Field").ToLookup(f => (string?)f.Attribute("Name"));
             var calculated = after.Descendants(ns + "Field").Where(f => f.Element(ns + "Value") != null)
                 .ToLookup(f => "=Fields!" + (string?)f.Attribute("Name") + ".Value", StringComparer.OrdinalIgnoreCase);
@@ -125,12 +121,30 @@ internal static class PrintBalances
                 if (aggregate?.StartsWith('=') == true && (aggregate.Contains("RunningValue(", StringComparison.OrdinalIgnoreCase) ||
                     aggregate.Contains("RowNumber(", StringComparison.OrdinalIgnoreCase)) && value != null)
                 {
+                    if (Footers(display.Readers) is not { } footers) continue;
+                    foreach (var (cell, total) in footers) cell.Value = total;
                     value.Value = display.Expression.Replace(Placeholder, "(" + aggregate[1..] + ")", StringComparison.OrdinalIgnoreCase);
                     resolved.Add((stem, display.Name));
                 }
-                else if (!display.Implicit) unresolved.Add((stem, display.Name));
+                else if (display.Readers == null) unresolved.Add((stem, display.Name));
             }
             return before.ToString(SaveOptions.DisableFormatting);
+
+            // A formatted writer's total may only appear in the numeric conversion.
+            // Switch the writer and its readers together or keep the shared print pass.
+            List<(XElement, string)>? Footers(string[]? names)
+            {
+                var updates = new List<(XElement, string)>();
+                foreach (string name in names ?? [])
+                {
+                    if (targets[name].ToArray() is not [var reader] || reader.Element(ns + "Value") is not { } cell) return null;
+                    if (PrintTopN.Calls(cell.Value).Any()) continue;
+                    if (converted[name].ToArray() is not [var footer] || footer.Element(ns + "Value") is not { } total ||
+                        !PrintTopN.Calls(total.Value).Any()) return null;
+                    updates.Add((cell, total.Value));
+                }
+                return updates;
+            }
         }
     }
 }
