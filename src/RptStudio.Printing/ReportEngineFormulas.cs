@@ -191,6 +191,17 @@ internal static partial class ReportEngineFormulas
     // The converter leaves these as they are, and the report engine does not know them.
     private static readonly HashSet<string> Foreign = new(StringComparer.OrdinalIgnoreCase) { "Eqv", "Imp", "Is", "Xor" };
 
+    internal static bool HasStatements(ReportFormula formula)
+    {
+        bool found = false;
+        FormulaCalls.Replace(formula.Text, formula.Basic, _ => null, word: word =>
+        {
+            found |= Steps.Contains(word);
+            return null;
+        });
+        return found;
+    }
+
     /// <summary>Whether the report engine can compile a formula with variables, which the converter restates.</summary>
     internal static bool Compiles(ReportFormula formula) => Known(formula, steps: true) && !Lacks(formula);
 

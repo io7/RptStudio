@@ -83,6 +83,10 @@ internal static partial class PrintEngineCalls
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
         bool complete = true;
+        // A date test can depend on a variable declared by this script. Leave the
+        // test and its declaration together in the engine that handles the script.
+        bool asksForDate = ReportEngineFormulas.AsksForADate(formula);
+        bool separateDateTests = asksForDate && formula.Text.Contains('&') && !ReportEngineFormulas.HasStatements(formula);
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
         var kinds = read.Select(r => r.Kind).ToArray();
@@ -102,7 +106,8 @@ internal static partial class PrintEngineCalls
         var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create(Name(i, texts), Example(kind))));
         string? error = Evaluate(source, row).Error;
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
-            ReportEngineFormulas.Compiles(formula) && (!check.JoinedNumber && ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
+            ReportEngineFormulas.Compiles(formula) && (asksForDate && !(separateDateTests && check.JoinedNumber) ||
+                HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";
@@ -145,7 +150,7 @@ internal static partial class PrintEngineCalls
             // A numeric join needs the formula engine's decimal places. The report
             // engine can still test a date in its original field, including the
             // machine's short years and dates with a local month name.
-            if (formula.Text.Contains('&') && call.Name.ToLowerInvariant() is "isdate" or "isdatetime" &&
+            if (separateDateTests && call.Name.ToLowerInvariant() is "isdate" or "isdatetime" &&
                 call.Arguments.Length == 1 && ReportEngineFormulas.Compiles(new(call.Text, formula.Basic)))
             {
                 // Pass a missing result through to the formula engine. Only it
