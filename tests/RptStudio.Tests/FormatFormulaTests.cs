@@ -817,6 +817,34 @@ public sealed class FormatFormulaTests
         }
     }
 
+    [Theory]
+    [InlineData("NextIsNull", "K2", "Units", false)]
+    [InlineData("PreviousIsNull", "K0", "Units", false)]
+    [InlineData("NextIsNull", "K2", "Name", false)]
+    [InlineData("NextIsNull", "K2", "Units", true)]
+    [InlineData("PreviousIsNull", "K0", "Name", true)]
+    public async Task AColorTreatsAnOmittedNeighborFieldAsADatabaseNull(string operation, string red, string column, bool bare)
+    {
+        var rows = Rows().Take(3).ToArray();
+        string field = "Crew." + column;
+        rows[1].Remove(field);
+        foreach (bool filter in new[] { false, true })
+        foreach (string prefix in new[] { "", "PageNumber > 0 And ", "Count({Crew.Key}) >= 2 And " })
+        {
+            var doc = filter ? Select(New, "{Crew.Key} <> \"K1\"") : New;
+            doc = Format(doc, "KeyField", "FontColor", Rule($"{prefix}{operation}({{{field}}})", "crRed", "crBlack"));
+            byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
+            // Imported formulas may omit the table name where the authoring UI requires it.
+            if (bare) file = NativeReportFixture.ReplaceText(file, "{" + field + "}", "{" + column + "}     ");
+            var print = await PrintedReport.RenderAsync(file, Data(rows: rows));
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var words = pdf.GetPage(1).GetWords().ToList();
+            Assert.Equal(filter ? 2 : 3, words.Count);
+            Assert.Equal(red, Assert.Single(words, Red).Text);
+        }
+    }
+
     // The report header reads its own data before the detail table leaves out the North.
     [Theory]
     [InlineData(true)]

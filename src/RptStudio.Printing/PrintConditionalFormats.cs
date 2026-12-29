@@ -1129,7 +1129,7 @@ internal static class PrintConditionalFormats
         bool records = tables.Any(t => t.Rows.Count > 0);
         // The print pass shifts converted fields itself. The neighbor columns already hold the shifted values.
         var neighbors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var convertedFields = new Dictionary<string, (FormulaEngine.Rule Rule, string Site)>();
+        var convertedFields = new Dictionary<string, (FormulaEngine.Rule Rule, string Site, string Field)>();
         var answerColumns = new List<(FormulaEngine.Rule Rule, string Site, string Property, string Column)>();
         var parts = new Dictionary<(string Name, (int Level, PrintOrderedFormats.Place Place) At, (int Level, int Step)? Edge, bool Nulls), string>();
         // A number, date or font format cannot call a formula in the print pass, so the ordered pass calculates it.
@@ -1265,7 +1265,7 @@ internal static class PrintConditionalFormats
                     if (kind is < 1 or > 7) return null;
                     string column = AddAnswer(kind switch { 1 or 2 => "Double", 3 => "Boolean", 7 => "String", _ => "DateTime" });
                     names?.Add(column);
-                    if (sourceField) convertedFields.Add(column, (new(column, value), site));
+                    if (sourceField) convertedFields.Add(column, (new(column, value), site, name));
                     else answerColumns.Add((new(site + " " + column, value), site, "", column));
                     // The column has no currency and no type of a date.
                     return parts[key] = kind switch { 2 => $"CCur({{{column}}})", 4 => $"CDate({{{column}}})", 5 => $"CTime({{{column}}})", _ => "{" + column + "}" };
@@ -1826,7 +1826,31 @@ internal static class PrintConditionalFormats
         }
 
         // The report header can read a neighbor that the detail table discards. Convert its field on every input row.
-        rules.AddRange(convertedFields.Values.Select(field => field.Rule));
+        // Read the full columns here so an omitted field is a database null. Other rules keep the supplied row shape.
+        if (convertedFields.Count > 0)
+        {
+            var conversions = convertedFields.Values.Select(field => field.Rule).ToList();
+            var fields = convertedFields.Values.Select(field => field.Field).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach (var table in tables)
+            {
+                var readRow = ordered.RowReader(report, table, fields, []);
+                foreach (var batch in table.Rows.Cast<DataRow>().Chunk(64))
+                {
+                    var evaluated = Evaluate(conversions, batch.Select(row => JsonSerializer.SerializeToElement(readRow(row))).ToArray());
+                    for (int r = 0; r < batch.Length; r++)
+                    foreach (var (key, answer) in evaluated[r])
+                    {
+                        if (answer.Error != null)
+                        {
+                            var field = convertedFields[key];
+                            string warning = $"{Title(field.Site, field.Rule.Formula.Text)}: {answer.Error.TrimEnd('.')}. Print preview uses the stored setting.";
+                            if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
+                        }
+                        else if (Stored(answer) is { } value) batch[r][key] = value;
+                    }
+                }
+            }
+        }
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -1842,16 +1866,6 @@ internal static class PrintConditionalFormats
                     var answers = evaluated[r];
                     foreach (var (key, answer) in answers)
                     {
-                        if (convertedFields.TryGetValue(key, out var field))
-                        {
-                            if (answer.Error != null)
-                            {
-                                string warning = $"{Title(field.Site, field.Rule.Formula.Text)}: {answer.Error.TrimEnd('.')}. Print preview uses the stored setting.";
-                                if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
-                            }
-                            else if (Stored(answer) is { } value) row[key] = value;
-                            continue;
-                        }
                         NoteError(row, offset + r + 1, key, answer);
                         if (answer.Error == null)
                         {
