@@ -267,9 +267,6 @@ internal sealed class PrintFieldNames
             else if (kind == RunningTotalCondition.OnFormula) Test(old, set);
             else if (old != null) Name(old, set);
         }
-        foreach (var (field, name) in renamed)
-            if (field is DatabaseField column) Set(column.ColumnName, name, v => SetColumn(column, v));
-            else Set(field.Name, name, v => SetName(field, v));
 
         Text(report.RecordSelectionFormula, v => report.RecordSelectionFormula = v, guarded: nulls.Selection(report.RecordSelectionFormula));
         Text(report.GroupSelectionFormula, v => report.GroupSelectionFormula = v);
@@ -322,6 +319,11 @@ internal sealed class PrintFieldNames
                 }
             }
         }
+        // Selection and format formulas bind statistics by the original column
+        // names. Give the converter its distinct names after reading them all.
+        foreach (var (field, name) in renamed)
+            if (field is DatabaseField column) Set(column.ColumnName, name, v => SetColumn(column, v));
+            else Set(field.Name, name, v => SetName(field, v));
         foreach (var group in report.Groups)
             groups.Add(() =>
             {

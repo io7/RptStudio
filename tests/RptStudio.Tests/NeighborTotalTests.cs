@@ -78,6 +78,28 @@ public sealed class NeighborTotalTests
         }
     }
 
+    [Theory]
+    [InlineData("Median({@Twice})")]
+    [InlineData("Median({@Price})")]
+    [InlineData("PercentOfSum({ledger.amount})")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.region}, {ledger.region})")]
+    [InlineData("NthLargest(0, {ledger.amount})")]
+    public async Task AnUnsupportedStatisticBesideANeighborStillWarns(string statistic)
+    {
+        var doc = Formula(Grouped.Value, "Details", "F",
+            $"if OnFirstRecord then \"-\" else ToText(Previous({{ledger.id}}) + {statistic}, 0)", 3000);
+        var (_, warnings) = await Print(doc);
+        Assert.Contains(warnings, warning => warning.Contains("@F: print preview could not separate a total", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnUnsupportedStatisticOfMoneyStillWarns()
+    {
+        var doc = Formula(Grouped.Value, "Details", "F", "ToText(Median({@Price}), 2)", 3000);
+        var (_, warnings) = await Print(doc);
+        Assert.Contains(warnings, warning => warning.Contains("@F: print preview could not separate a total", StringComparison.Ordinal));
+    }
+
     [Fact]
     public Task APreviousAmountAndATotalUseTheLocalDecimalSeparator() =>
         TheNeighborIsTheOneInThePrintedOrder("if OnFirstRecord then \"-\" else ToText(Previous({ledger.fee}) + Sum({ledger.fee}, {ledger.region}), 2)",

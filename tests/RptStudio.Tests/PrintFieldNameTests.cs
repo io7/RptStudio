@@ -89,6 +89,31 @@ public sealed class PrintFieldNameTests
         Assert.Equal(plain, await Print(Use(use, Columns("Net_Amount", "Net-Amount"), "sales.Net_Amount", "sales.Net-Amount"), "Net_Amount", "Net-Amount"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStatisticThatHidesAFieldUsesTheRightColumn(bool section)
+    {
+        const string hidden = "Median({sales.Net_Amount}) > 15";
+        DatabaseField Column(string name) => new() { Name = name, ColumnName = name, TableName = "sales", DataType = "Float64" };
+        var report = new ReportDefinition
+        {
+            DataSources = [new() { Tables = [new() { Name = "sales", Columns = [
+                new() { Name = "Net-Amount", DataType = "Float64" }, new() { Name = "Net_Amount", DataType = "Float64" }] }] }],
+            Fields = [Column("Net-Amount"), Column("Net_Amount")],
+            Sections = [
+                new Section { Type = SectionType.Details, HeightTwips = 240, Objects = [
+                    new TextObject { Name = "Item", Text = "Item", Bounds = new(0, 0, 1800, 240) }] },
+                new Section { Type = SectionType.ReportFooter, HeightTwips = 240, SuppressFormula = section ? hidden : null, Objects = [
+                    new TextObject { Name = "Low", Text = "Low median", SuppressFormula = section ? null : hidden, Bounds = new(0, 0, 1800, 240) }] }]
+        };
+        var rows = JsonSerializer.SerializeToElement(new[] { 25, 10, 40 }
+            .Select(amount => new Dictionary<string, object> { ["sales.Net-Amount"] = 2, ["sales.Net_Amount"] = amount }));
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>());
+        Assert.Empty(print.Warnings);
+        Assert.Equal("Item\nItem\nItem", PrintedReport.ReadPage(print.Pdf, 1).Text.ReplaceLineEndings("\n"));
+    }
+
     // No letter of these names is an ASCII letter, a column can start with the mark of a formula, and a digit gets an underscore.
     [Theory]
     [InlineData("金额", "数量")]

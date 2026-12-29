@@ -145,8 +145,11 @@ internal static partial class PrintedTotals
             if (total[0] == '{') return running.GetValueOrDefault(total[2..^1]);
             // The checker leaves these summary types open. Shares are numbers
             // even for money, while ranked values retain the unit of the column.
+            // Only infer a type when the converter can bind the call. Otherwise
+            // a helper would hide the warning for an unsupported summary.
             if (result.ResultKind == 0 && result.References.FirstOrDefault(r => r.Summary != null) is { } input &&
-                layout.Inputs?.Types.GetValueOrDefault(input.Name.ToLowerInvariant()) is int kind && kind is 1 or 2)
+                layout.Inputs?.Types.GetValueOrDefault(input.Name.ToLowerInvariant()) is int kind && kind is 1 or 2 &&
+                PrintSummaryGroups.Bind(report, total, basic: false) != total)
                 return PrintSummaryGroups.StatisticOperation(input.Summary!) switch
                 {
                     0 => 1,
