@@ -930,6 +930,7 @@ internal static class PrintConditionalFormats
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
             bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
+            if (hasFlow && section.Type == SectionType.Details) PrintBandPlaces.MeasureCells(section);
             bool hasStaticShadow = section.Type == SectionType.Details && section.Objects.Any(o => o is FieldObject && o.Format.DropShadow);
             var lostRuns = section.Objects.OfType<TextObject>().Where(lines.LosesRuns).ToHashSet();
             foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || hasStaticShadow || lostRuns.Count > 0 || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))

@@ -332,14 +332,14 @@ internal sealed class PrintVisibleRecords : IDisposable
         AddVisibilityCheck(row, FormattableString.Invariant($"{RdlType}.ObservePage({Invocation(scope)}, Globals!OverallPageNumber, {level})"));
     }
 
-    private static void AddVisibilityCheck(XElement item, string observe)
+    private static void AddVisibilityCheck(XElement item, string observe, bool first = false)
     {
         var ns = item.Name.Namespace;
         var visibility = item.Element(ns + "Visibility");
         if (visibility == null) item.Add(visibility = new XElement(ns + "Visibility"));
         var hidden = (string?)visibility.Element(ns + "Hidden");
         visibility.SetElementValue(ns + "Hidden", hidden is null or "false" ? "=" + observe :
-            $"=({hidden.TrimStart('=')}) OrElse {observe}");
+            first ? $"={observe} OrElse ({hidden.TrimStart('=')})" : $"=({hidden.TrimStart('=')}) OrElse {observe}");
     }
 
     // GroupNumber, GroupName, selection and cross-tabs read the report's original group
@@ -405,36 +405,36 @@ internal sealed class PrintVisibleRecords : IDisposable
     public static bool OpenedBelow(string scope, int instance, int row, int page, int level) =>
         Active.Value?.counters.GetValueOrDefault((scope, instance))?.OpenedBelow(row, page, level) == true;
 
-    // The renderer repeats the last group's headers when the report footer overflows.
-    // Mark the end of the outer group even when it has no footer of its own. Only the
-    // last group prints the marker, after any of its own footers have finished.
+    // The table footer is measured once before the groups and again after they finish,
+    // before the renderer repeats headers on a fresh footer page. A group footer alone
+    // is too early: a kept group may still be retried in full on the following page.
     private static void EndRepeatingHeaders(XElement table, string scope)
     {
         var ns = table.Name.Namespace;
-        string name = (string)table.Attribute(FinalGroup)!;
         table.Attribute(FinalGroup)!.Remove();
-        var groups = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray();
-        if (groups is not { Length: > 0 }) return;
-        var headers = groups.Elements(ns + "Header").Where(h => (bool?)h.Element(ns + "RepeatOnNewPage") == true)
+        var headers = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").Elements(ns + "Header")
+            .Where(h => (bool?)h.Element(ns + "RepeatOnNewPage") == true)
             .Elements(ns + "TableRows").Elements(ns + "TableRow").ToArray();
-        if (headers.Length == 0) return;
-        var footer = groups[0].Element(ns + "Footer");
-        if (footer == null) groups[0].Add(footer = new XElement(ns + "Footer", new XElement(ns + "TableRows")));
-        // Append only after drawings and other passes have matched each row to its section.
-        // The engine measures row visibility before the details run, so observe the cell.
-        var marker = new XElement(ns + "Textbox", new XAttribute("Name", name), new XElement(ns + "Value", ""));
-        int columns = table.Element(ns + "TableColumns")!.Elements(ns + "TableColumn").Count();
-        var last = new XElement(ns + "TableRow", new XElement(ns + "Height", "0pt"),
-            new XElement(ns + "Visibility", new XElement(ns + "Hidden", "=RowNumber(\"Table1\") <> CountRows(\"Table1\")")),
-            new XElement(ns + "TableCells", new XElement(ns + "TableCell", columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
-                new XElement(ns + "ReportItems", marker))));
-        var rows = footer.Element(ns + "TableRows")!;
-        if (rows.Elements().LastOrDefault() is { } end && PrintBreakExpressions.IsBreakRow(end, ns)) end.AddBeforeSelf(last);
-        else rows.Add(last);
-        var arguments = $"{Invocation(scope)}, 0";
-        AddVisibilityCheck(marker, $"{RdlType}.EndGroup({arguments})");
+        if (headers is not { Length: > 0 } || table.Element(ns + "Footer") is not { } footer ||
+            (bool?)footer.Element(ns + "RepeatOnNewPage") == true ||
+            footer.Element(ns + "TableRows")?.Element(ns + "TableRow") is not { } row) return;
+        string arguments = Invocation(scope);
+        AddVisibilityCheck(row, $"{RdlType}.AtReportFooter({arguments}, False)", first: true);
         foreach (var header in headers)
-            AddVisibilityCheck(header, $"{RdlType}.GroupEnded({arguments})");
+            AddVisibilityCheck(header, $"{RdlType}.AtReportFooter({arguments}, True)");
+    }
+
+    public static bool AtReportFooter(string scope, int instance, bool header)
+    {
+        if (Active.Value is not { } state) return false;
+        var key = (scope, instance);
+        if (header)
+        {
+            if (!state.counters.TryGetValue(key, out var group)) state.counters[key] = group = new();
+            return group.ClosedFromLevel == 0;
+        }
+        if (state.counters.TryGetValue(key, out var counter)) counter.ClosedFromLevel = 0;
+        return false;
     }
 
     public static bool EndGroup(string scope, int instance, int level)

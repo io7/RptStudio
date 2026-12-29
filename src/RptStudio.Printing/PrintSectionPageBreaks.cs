@@ -135,13 +135,6 @@ internal static class PrintSectionPageBreaks
         }
 
         bool changed = false;
-        // An ungrouped table keeps the last record with the footer by default. A record
-        // that fits stays on the page, just as it does in a table with groups.
-        if (separateFooter && report.Groups.Count == 0 && table.Element(ns + "Custom") is { } custom)
-        {
-            custom.SetElementValue(ns + "KeepGroupFootersWithLastRow", "false");
-            changed = true;
-        }
         // An end-of-group break can separate the report footer or following parent
         // fields from the last group. Break on the first row of each later group.
         // A grouping condition cannot contain RowNumber directly.
@@ -186,13 +179,21 @@ internal static class PrintSectionPageBreaks
         int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
             NumberStyles.None, CultureInfo.InvariantCulture, out int bottomRows);
         bool firstDetailStartsPage = dataSet != null && startsPageTwo?.Type == SectionType.Details;
-        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage, out bool placedBelow);
+        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage,
+            out bool placedBelow, out bool leadingBreak);
+        // A fitting final record stays on its page. When a break still travels with
+        // the footer, preserve the renderer's handling to avoid breaking twice.
+        if (separateFooter && report.Groups.Count == 0 && !leadingBreak && table.Element(ns + "Custom") is { } custom)
+        {
+            custom.SetElementValue(ns + "KeepGroupFootersWithLastRow", "false");
+            changed = true;
+        }
         var countRow = (pageLimit > 0 || measureGrowth) && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
         if (separateFooter && report.Groups.Count > 0 && countRow == null)
         {
-            table.SetAttributeValue(PrintVisibleRecords.FinalGroup, NewName());
+            table.SetAttributeValue(PrintVisibleRecords.FinalGroup, true);
             changed = true;
         }
         if (emptyGroupBreak && dataSet != null)
