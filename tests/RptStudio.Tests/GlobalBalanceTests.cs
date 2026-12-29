@@ -134,7 +134,8 @@ public sealed class GlobalBalanceTests
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         // A referenced formula runs at its caller's placement even on rows
         // where the expression chooses the other branch.
-        string reset = embedded ? "Reset 0.00" : "0.00";
+        // The embedded text follows the current culture. Placed amounts use the saved format.
+        string reset = embedded ? $"Reset {0:N2}" : "0.00";
         Assert.Equal($"0.00\n{reset} 1.00 K0\n{reset} 2.00 K1\n{reset} 4.00 K2\n4.00", text);
         Assert.Empty(warnings);
     }
@@ -213,7 +214,7 @@ public sealed class GlobalBalanceTests
             footer, "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc);
         Assert.Empty(warnings);
-        Assert.Equal("-1\n1.00 K0\n9.00 K3\n9.00\n0\n11.00 K1\n27.00 K4\n27.00\n1\n31.00 K2\n63.00 K5\n63.00", text);
+        Assert.Equal($"{-1}\n1.00 K0\n9.00 K3\n9.00\n0\n11.00 K1\n27.00 K4\n27.00\n1\n31.00 K2\n63.00 K5\n63.00", text);
     }
 
     [Theory]
@@ -302,9 +303,9 @@ public sealed class GlobalBalanceTests
     }
 
     [Theory]
-    [InlineData("0", "Report footer", "-1 0.00\n1.00 K0\n9.00 K3\n0 0.00\n2.00 K1\n18.00 K4\n1 0.00\n4.00 K2\n36.00 K5\n36.00")]
-    [InlineData("100", "Group footer", "-1 100.00\n101.00 K0\n109.00 K3\n109.00\n0 100.00\n102.00 K1\n118.00 K4\n118.00\n1 100.00\n104.00 K2\n136.00 K5\n136.00")]
-    [InlineData("{Crew.Low}", "Group footer", "-1 -1.00\n0.00 K0\n8.00 K3\n8.00\n0 0.00\n2.00 K1\n18.00 K4\n18.00\n1 1.00\n5.00 K2\n37.00 K5\n37.00")]
+    [InlineData("0", "Report footer", "0.00\n1.00 K0\n9.00 K3\n0 0.00\n2.00 K1\n18.00 K4\n1 0.00\n4.00 K2\n36.00 K5\n36.00")]
+    [InlineData("100", "Group footer", "100.00\n101.00 K0\n109.00 K3\n109.00\n0 100.00\n102.00 K1\n118.00 K4\n118.00\n1 100.00\n104.00 K2\n136.00 K5\n136.00")]
+    [InlineData("{Crew.Low}", "Group footer", "-1.00\n0.00 K0\n8.00 K3\n8.00\n0 0.00\n2.00 K1\n18.00 K4\n18.00\n1 1.00\n5.00 K2\n37.00 K5\n37.00")]
     public async Task AFooterReadsTheBalanceAfterAGroupReset(string start, string section, string expected)
     {
         var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
@@ -316,7 +317,8 @@ public sealed class GlobalBalanceTests
             Band(section), "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc);
         Assert.Empty(warnings);
-        Assert.Equal(expected, text);
+        // Only the group caption uses the current culture's negative sign.
+        Assert.Equal($"{-1} {expected}", text);
     }
 
     [Fact]
@@ -328,6 +330,31 @@ public sealed class GlobalBalanceTests
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         Assert.Empty(warnings);
         Assert.EndsWith("7.00", text);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData("WhilePrintingRecords; ", false)]
+    [InlineData("WhilePrintingRecords; ", true)]
+    public async Task ADynamicDivisorDoesNotRemoveSuppressedContributions(string timing, bool hideBand)
+    {
+        string prefix = timing + "Global NumberVar n; ";
+        var doc = Formula(New, "Number", prefix + "n := n + {Crew.Units} / {Crew.Units}; n");
+        int details = Section(doc, "Details");
+        if (hideBand)
+        {
+            doc = Open(doc.InsertControl(new("", details, "Text", "Caption", new(1000, 0, 1600, 240)) { Text = "Units" }));
+            doc = Open(doc.SetObjectFormat(new(new("", Section: details), [new("SectionSuppress", "true")])));
+        }
+        else
+            doc = Open(doc.SetObjectFormat(new(new("", Section: details),
+                [new("SectionSuppress", Formula: "{Crew.Units} = 2", Syntax: "Crystal")])));
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", prefix + "n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Equal(hideBand ? "3.00" : "1.00 K0\n3.00 K2\n3.00", text);
+        Assert.Empty(warnings);
     }
 
     [Fact]
