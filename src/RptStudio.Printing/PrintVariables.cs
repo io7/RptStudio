@@ -259,6 +259,22 @@ internal sealed partial class PrintVariables
         !PrintMissingColumns.Hidden(section) && section.Objects.Any(item => !PrintMissingColumns.Hidden(item) &&
             string.Equals(ValueSource(item), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
 
+    // A diagnostic script sees only the printed detail, without openings,
+    // group resets or hidden rows. It can check a plain addition on that
+    // row, but cannot use its own accumulator as the divisor.
+    private static bool CanCheckDivision(Formula formula)
+    {
+        var check = formula.Check;
+        if (check.Balance != null || !check.Identifiers.Contains("whileprintingrecords") ||
+            check.References.Any(r => r.Summary != null || r.Name.StartsWith('@') || r.Name.StartsWith('#')) ||
+            !PrintBalances.AddsRowValue(formula.Source)) return false;
+        string source = "@" + formula.Name.TrimStart('@');
+        var placements = formula.Scope.Definition.Sections.SelectMany(s => s.Objects
+            .Where(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)).Select(o => (s, o))).ToArray();
+        return placements is [(var section, FieldObject { Format.CanGrow: false } field)] && section.Type == SectionType.Details &&
+            !PrintMissingColumns.Hidden(section) && !PrintMissingColumns.Hidden(field);
+    }
+
     private static bool UsesVariableTotal(Formula formula) => formula.Check.Variables.Count > 0 &&
         (formula.Condition == null && formula.Scope.Layout.VariableTotals.Contains(formula.Name) ||
          formula.Check.References.Any(r => r.Name.StartsWith('@') && PrintedTotals.Is(formula.Scope.Layout, r.Name)));
@@ -397,10 +413,9 @@ internal sealed partial class PrintVariables
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
         // PrintDivisions delegates a variable formula's errors to the print
-        // pass, even if the converter can display its running sum. A hidden
-        // field has no print event on which to run a check.
+        // pass, even if the converter can display its running sum.
         var divisionChecks = candidates.Where(f => f.Condition == null && f.Tab == null && f.Check.ZeroDivisor &&
-            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true && HasPrintedField(f)).ToHashSet();
+            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true && CanCheckDivision(f)).ToHashSet();
         if (active.Count == 0 && ordered.Length == 0 && divisionChecks.Count == 0) return null;
 
         var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters, neighborColumns = formats?.NeighborColumns };
@@ -744,7 +759,11 @@ internal sealed partial class PrintVariables
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.DisplayFormat == null &&
                     !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => PrintDisplayFormats.PropertyKind(r.Property) == PrintDisplayKind.Number) == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
+            {
+                // A converted sum still has its value without this check.
+                if (divisionChecks.Contains(formula)) continue;
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
+            }
             foreach (var cell in positions)
             {
                 if (!targets.TryGetValue(cell, out var list)) targets.Add(cell, list = []);

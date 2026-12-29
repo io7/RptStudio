@@ -19,17 +19,31 @@ internal static partial class PrintBalances
     private readonly record struct Opening(decimal Value, bool Report, string? Header);
 
     [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*;\s*)?(?:global\s+)?(?:number|currency)var\s+(\w+)\s*(?:;\s*\1\s*)?:=\s*(?<value>[^;]+)\s*(?:;\s*\1\s*)?;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CrystalReset();
+    private static partial Regex CrystalAssignment();
 
     [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*[\r\n:]\s*)?global\s+(\w+)\s+as\s+(?:number|currency)\s*[\r\n:]\s*\1\s*=\s*(?<value>[^\r\n:]+)\s*(?:[\r\n:]\s*(?<result>formula\s*=\s*\1)\s*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex BasicReset();
+    private static partial Regex BasicAssignment();
+
+    internal static bool AddsRowValue(ReportFormula source)
+    {
+        // Mask the fields, parameters and comments. After "n := n +" only
+        // numbers and arithmetic may remain. Any further name can read state.
+        string text = FormulaCalls.Blanked(source.Text, source.Basic);
+        var assignment = (source.Basic ? BasicAssignment() : CrystalAssignment()).Match(text);
+        if (!assignment.Success) return false;
+        string name = assignment.Groups[1].Value;
+        string value = assignment.Groups["value"].Value.TrimStart();
+        if (!value.StartsWith(name, StringComparison.OrdinalIgnoreCase)) return false;
+        string piece = value[name.Length..].TrimStart();
+        return piece.StartsWith('+') && piece.All(c => char.IsWhiteSpace(c) || char.IsAsciiDigit(c) || c is '.' or '(' or ')' or '+' or '-' or '*' or '/');
+    }
 
     // Only a literal assignment can be split from the running sum. In particular,
     // an unfamiliar reset is not evidence of a non-zero opening.
     internal static decimal? LiteralOpening(ReportFormula source, out bool basicResult)
     {
         string text = FormulaCalls.WithoutComments(source.Text, source.Basic);
-        var reset = (source.Basic ? BasicReset() : CrystalReset()).Match(text);
+        var reset = (source.Basic ? BasicAssignment() : CrystalAssignment()).Match(text);
         basicResult = source.Basic && reset.Groups["result"].Success;
         if (!reset.Success) return null;
         string literal = FormulaCalls.Unwrapped(reset.Groups["value"].Value.Trim());

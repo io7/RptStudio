@@ -358,6 +358,63 @@ public sealed class GlobalBalanceTests
     }
 
     [Fact]
+    public async Task AHiddenRowContributesToTheDivisor()
+    {
+        var doc = Formula(New, "Number", "WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Low}; 100 / n");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")),
+            [new("SectionSuppress", Formula: "{Crew.Units} = 1", Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(2));
+        Assert.Empty(warnings);
+        Assert.Equal("-100.00 K1", text);
+    }
+
+    [Theory]
+    [InlineData(false, "10.00\n11.11 K0\n11.11 K1\n10.00 K2")]
+    [InlineData(true, "K0 0.00\n20.00 K0\nK1 0.00\n-20.00 K1")]
+    public async Task BalanceAsDivisorIncludesTheOpening(bool grouped, string expected)
+    {
+        const string prefix = "WhilePrintingRecords; Global NumberVar n";
+        var doc = New;
+        var rows = Rows().Take(grouped ? 2 : 3).ToArray();
+        string header = "Report header";
+        if (grouped)
+        {
+            rows[0]["Crew.Low"] = 5;
+            rows[1]["Crew.Low"] = -5;
+            doc = Open(doc.InsertGroup(new("", "Crew.Key", "Ascending")));
+            header = doc.Layout.Sections.Single(s => s.Name.StartsWith("Group header", StringComparison.Ordinal)).Name;
+        }
+        doc = Place(Open(doc.SetScript(new("", "Opening", "Crystal", "Number", prefix + (grouped ? " := 0;" : " := 10;")))),
+            header, "OpeningField", "@Opening", "Formula", 6000);
+        doc = Formula(doc, "Number", prefix + "; n := n + {Crew.Low}; 100 / n");
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
+    }
+
+    [Theory]
+    [InlineData(true, "ToText(n, 0)", "String", "K0 1 1 K0\nK0K1 2 2 K1\nK0K1K2 3 3 K2")]
+    [InlineData(false, "ToText(n, 0)", "String", "K0 1 K0\nK0K1 2 K1\nK0K1K2 3 K2")]
+    [InlineData(true, "n", "Number", "K0 1.00 1.00 K0\nK0K1 2.00 2.00 K1\nK0K1K2 3.00 3.00 K2")]
+    [InlineData(false, "n", "Number", "K0 1.00 K0\nK0K1 2.00 K1\nK0K1K2 3.00 K2")]
+    public async Task DivisionPlacementKeepsOtherPrintVariables(bool twice, string display, string type, string expected)
+    {
+        var doc = Formula(New, type, "WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Units} / {Crew.Units}; " + display);
+        if (twice)
+            doc = Place(doc, "Details", "Duplicate", "@Answer", "Formula", 3000);
+        else
+        {
+            int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+            doc = Open(doc.SetObjectFormat(new(new("", at), [new("CanGrow", "true")])));
+        }
+        doc = Place(Open(doc.SetScript(new("", "List", "Crystal", "String", "WhilePrintingRecords; StringVar s; s := s & {Crew.Key}; s"))),
+            "Details", "ListField", "@List", "Formula", 500);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
+    }
+
+    [Fact]
     public async Task AnUnavailableGroupResetLeavesOtherPrintValuesAlone()
     {
         var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
