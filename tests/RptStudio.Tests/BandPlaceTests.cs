@@ -125,6 +125,54 @@ public sealed class BandPlaceTests
     }
 
     [Theory]
+    [InlineData(false, 3, "")]
+    [InlineData(false, 6, "")]
+    [InlineData(false, 6, "NewPageBefore")]
+    [InlineData(true, 3, "")]
+    [InlineData(true, 6, "")]
+    [InlineData(true, 6, "Subtotal")]
+    [InlineData(true, 6, "Hidden")]
+    [InlineData(true, 6, "NewPageBefore")]
+    [InlineData(true, 6, "NewPageAfter")]
+    public async Task AReportFooterThatNeedsAnotherPageLeavesTheLastRecordAndItsGroupBehind(bool repeat, int count, string footer)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("item", TableColumnType.Text)]));
+        doc = Field(doc, "Details", "line.item", null, 0);
+        if (repeat)
+            doc = Text(Open(doc.InsertGroup(new("", "line.item", "Ascending"))), Header, "Heading", 3500);
+        doc = Text(doc, End, "Signoff", 0);
+        if (footer is "Subtotal" or "Hidden" or "NewPageAfter")
+            doc = Text(doc, Footer, "Subtotal", 3500);
+        if (footer is "Hidden" or "NewPageAfter" or "NewPageBefore")
+        {
+            int section = Section(doc, footer == "NewPageBefore" ? End : Footer);
+            doc = Open(doc.SetObjectFormat(new(new("", Section: section), [new(footer == "Hidden" ? "SectionSuppress" : footer, "true")])));
+        }
+        using var input = new MemoryStream(doc.SaveDesign(new()));
+        var report = RptParser.Parse(input).Report!;
+        report.Sections.Single(s => s.Type == SectionType.Details).HeightTwips = 4000;
+        report.Sections.Single(s => s.Type == SectionType.ReportFooter).HeightTwips = 6000;
+        if (repeat)
+        {
+            report.Groups.Single().RepeatGroupHeader = true;
+            int index = report.Sections.FindIndex(s => s.Type == SectionType.GroupHeader);
+            report.Sections[index] = new() { Type = SectionType.GroupHeader, HeightTwips = 300, RepeatGroupHeader = true, Objects = report.Sections[index].Objects };
+        }
+        var data = JsonSerializer.SerializeToElement(new { rows = Enumerable.Repeat(new Dictionary<string,string> { ["line.item"] = "Pear" }, count) });
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(data, report), new HashSet<string>());
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal(count / 3 + 1, pdf.NumberOfPages);
+        Assert.Equal(["Signoff"], pdf.GetPage(pdf.NumberOfPages).GetWords().Select(w => w.Text));
+        foreach (var page in pdf.GetPages().SkipLast(1))
+        {
+            var words = page.GetWords().Select(w => w.Text).ToArray();
+            Assert.Equal(repeat, words.Contains("Heading"));
+            Assert.Equal(repeat ? 4 : 3, words.Count(w => w == "Pear"));
+            Assert.Equal(footer is "Subtotal" or "NewPageAfter" && page.Number == count / 3, words.Contains("Subtotal"));
+        }
+    }
+
+    [Theory]
     [InlineData(Footer, 0)]
     [InlineData(Footer, 3000)]
     [InlineData(Footer, 6000)]

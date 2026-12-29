@@ -152,11 +152,11 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                         previous = $"CountRows(\"{data.Value}\") > 0 AndAlso ({previous})";
                     condition = $"({condition}) AndAlso Not ({previous})";
                 }
-                // With a table-bound page footer the renderer can move the entire report
-                // footer to a fresh page. A break row moved with it opens yet another page.
+                // A table-bound page footer or a report footer that does not fit can
+                // move the break to a fresh page. It would then open yet another page.
                 // End the last group instead. With no records keep the original break row.
                 if (scope == "Report" && sections.Count == 1 && groupEnds.Count == 0 &&
-                    BreakAfterLastGroup(report, table, band, name) is { } source)
+                    BreakAfterLastGroup(report, table, band, name, boundary) is { } source)
                     condition = $"CountRows(\"{source}\") = 0";
                 row.AddBeforeSelf(boundary(condition, true));
                 // A collapsed band still opens the new page. Retain it when this is
@@ -209,7 +209,8 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         }
     }
 
-    private static string? BreakAfterLastGroup(ReportDefinition report, XElement table, Section footer, Func<string> name)
+    private static string? BreakAfterLastGroup(ReportDefinition report, XElement table, Section footer, Func<string> name,
+        Func<string, bool, XElement> boundary)
     {
         // A single unconditional boundary. Keep the original handling of hidden,
         // collapsed and conditional footers, nested groups and competing breaks.
@@ -219,15 +220,24 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 (s.NewPageAfter || s.NewPageAfterFormula != null || s.NewPageAfterRecords > 0 || s.NewPageAfterRecordsFormula != null)))
             return null;
         XNamespace ns = table.Name.Namespace;
-        if (!int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
-                NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count <= 0 ||
-            table.Element(ns + "DataSetName")?.Value is not { } source ||
+        bool pageFooter = int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
+            NumberStyles.None, CultureInfo.InvariantCulture, out int count) && count > 0;
+        if (!pageFooter && report.Groups.Count > 0 && !report.Sections.Any(s => s.RepeatGroupHeader)) return null;
+        if (table.Element(ns + "DataSetName")?.Value is not { } source ||
             table.Document?.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == source)?
                 .Element(ns + "Fields") is not { } fields) return null;
 
-        // Without a group, break once after the whole detail list. This keeps the
-        // parent's data-bound page footer on each page of the growing child.
-        if (table.Element(ns + "TableGroups") == null && footer.Objects.Any(o => o is SubreportObject) &&
+        // An ungrouped report breaks after the last detail. Adding a synthetic
+        // group instead would change the scope that running totals observe.
+        if (report.Groups.Count == 0 && table.Element(ns + "TableGroups") == null && !footer.Objects.Any(o => o is SubreportObject) &&
+            table.Element(ns + "Details") is { } list && list.Element(ns + "Grouping") == null && list.Element(ns + "TableRows") is { } rows)
+        {
+            rows.Add(boundary("RowNumber(\"Table1\") = CountRows(\"Table1\")", true));
+            return source;
+        }
+        // A growing child needs the group to keep the parent's data-bound page
+        // footer on each page.
+        if (pageFooter && table.Element(ns + "TableGroups") == null && footer.Objects.Any(o => o is SubreportObject) &&
             table.Element(ns + "Details") is { } details && details.Element(ns + "Grouping") == null)
         {
             var all = new XElement(ns + "Grouping", new XAttribute("Name", name()),

@@ -155,6 +155,7 @@ internal sealed class PrintVisibleRecords : IDisposable
     private readonly PrintVisibleRecords? previous;
     private readonly Dictionary<(string Scope, int Instance), Counter> counters = [];
     private const string RepeatingBreak = "RptStudioRepeatingBreak", KeptGroup = "RptStudioKeptVisibleGroup";
+    internal const string FinalGroup = "RptStudioFinalGroup";
     private readonly HashSet<string> keptScopes = [];
     private readonly HashSet<string> orderedScopes = [];
     private readonly HashSet<string> managedKeepScopes = [];
@@ -345,9 +346,12 @@ internal sealed class PrintVisibleRecords : IDisposable
     // list. Move the printed headers only after these expressions and probes are bound.
     internal string ApplyGroupLayout(string scope, string rdl)
     {
-        if (!rdl.Contains(RepeatingBreak, StringComparison.Ordinal) && !rdl.Contains(KeptGroup, StringComparison.Ordinal)) return rdl;
+        if (!rdl.Contains(RepeatingBreak, StringComparison.Ordinal) && !rdl.Contains(KeptGroup, StringComparison.Ordinal)
+            && !rdl.Contains(FinalGroup, StringComparison.Ordinal)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
+        foreach (var table in doc.Descendants(ns + "Table").Where(t => t.Attribute(FinalGroup) != null))
+            EndRepeatingHeaders(table, scope);
         foreach (var group in doc.Descendants(ns + "TableGroup").Where(g => g.Attribute(KeptGroup) != null))
         {
             keptScopes.Add(scope);
@@ -401,10 +405,45 @@ internal sealed class PrintVisibleRecords : IDisposable
     public static bool OpenedBelow(string scope, int instance, int row, int page, int level) =>
         Active.Value?.counters.GetValueOrDefault((scope, instance))?.OpenedBelow(row, page, level) == true;
 
+    // The renderer repeats the last group's headers when the report footer overflows.
+    // Mark the end of the outer group even when it has no footer of its own. Only the
+    // last group prints the marker, after any of its own footers have finished.
+    private static void EndRepeatingHeaders(XElement table, string scope)
+    {
+        var ns = table.Name.Namespace;
+        string name = (string)table.Attribute(FinalGroup)!;
+        table.Attribute(FinalGroup)!.Remove();
+        var groups = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray();
+        if (groups is not { Length: > 0 }) return;
+        var headers = groups.Elements(ns + "Header").Where(h => (bool?)h.Element(ns + "RepeatOnNewPage") == true)
+            .Elements(ns + "TableRows").Elements(ns + "TableRow").ToArray();
+        if (headers.Length == 0) return;
+        var footer = groups[0].Element(ns + "Footer");
+        if (footer == null) groups[0].Add(footer = new XElement(ns + "Footer", new XElement(ns + "TableRows")));
+        // Append only after drawings and other passes have matched each row to its section.
+        // The engine measures row visibility before the details run, so observe the cell.
+        var marker = new XElement(ns + "Textbox", new XAttribute("Name", name), new XElement(ns + "Value", ""));
+        int columns = table.Element(ns + "TableColumns")!.Elements(ns + "TableColumn").Count();
+        var last = new XElement(ns + "TableRow", new XElement(ns + "Height", "0pt"),
+            new XElement(ns + "Visibility", new XElement(ns + "Hidden", "=RowNumber(\"Table1\") <> CountRows(\"Table1\")")),
+            new XElement(ns + "TableCells", new XElement(ns + "TableCell", columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
+                new XElement(ns + "ReportItems", marker))));
+        var rows = footer.Element(ns + "TableRows")!;
+        if (rows.Elements().LastOrDefault() is { } end && PrintBreakExpressions.IsBreakRow(end, ns)) end.AddBeforeSelf(last);
+        else rows.Add(last);
+        var arguments = $"{Invocation(scope)}, 0";
+        AddVisibilityCheck(marker, $"{RdlType}.EndGroup({arguments})");
+        foreach (var header in headers)
+            AddVisibilityCheck(header, $"{RdlType}.GroupEnded({arguments})");
+    }
+
     public static bool EndGroup(string scope, int instance, int level)
     {
-        if (Active.Value?.counters.GetValueOrDefault((scope, instance)) is { } counter)
+        if (Active.Value is { } state)
+        {
+            if (!state.counters.TryGetValue((scope, instance), out var counter)) state.counters[(scope, instance)] = counter = new();
             counter.ClosedFromLevel = level;
+        }
         return false;
     }
 

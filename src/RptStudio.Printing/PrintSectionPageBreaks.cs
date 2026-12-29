@@ -113,7 +113,9 @@ internal static class PrintSectionPageBreaks
                 [{ NewPageAfter: true, NewPageAfterFormula: null, Suppress: false, SuppressFormula: null }] &&
             report.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray() is
                 [{ Objects.Count: > 0, Suppress: false, SuppressFormula: null, NewPageBefore: false, NewPageBeforeFormula: null }];
-        if (!splitGroups && !detailBreaks && !measureGrowth && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
+        bool separateFooter = main && (report.Groups.Count == 0 || report.Sections.Any(s => s.RepeatGroupHeader)) &&
+            report.Sections.Any(s => s.Type == SectionType.ReportFooter && s.Objects.Count > 0 && (!s.Suppress || s.SuppressFormula != null));
+        if (!separateFooter && !splitGroups && !detailBreaks && !measureGrowth && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
             endBreak == null && startsPageTwo == null && !emptyGroupBreak) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -133,6 +135,13 @@ internal static class PrintSectionPageBreaks
         }
 
         bool changed = false;
+        // An ungrouped table keeps the last record with the footer by default. A record
+        // that fits stays on the page, just as it does in a table with groups.
+        if (separateFooter && report.Groups.Count == 0 && table.Element(ns + "Custom") is { } custom)
+        {
+            custom.SetElementValue(ns + "KeepGroupFootersWithLastRow", "false");
+            changed = true;
+        }
         // An end-of-group break can separate the report footer or following parent
         // fields from the last group. Break on the first row of each later group.
         // A grouping condition cannot contain RowNumber directly.
@@ -181,6 +190,11 @@ internal static class PrintSectionPageBreaks
         var countRow = (pageLimit > 0 || measureGrowth) && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
+        if (separateFooter && report.Groups.Count > 0 && countRow == null)
+        {
+            table.SetAttributeValue(PrintVisibleRecords.FinalGroup, NewName());
+            changed = true;
+        }
         if (emptyGroupBreak && dataSet != null)
         {
             // Without a record the grouping never runs. The converter prints one copy
