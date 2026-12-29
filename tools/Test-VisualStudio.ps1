@@ -614,6 +614,24 @@ EndGlobal
         }
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled } 'initial catalog preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Invoke-EditorButton 'RptStudioPrintSavedRows'
+    Wait-For {
+        (Editor-Control 'RptStudioPrintMessage').Current.Name.Contains('saved data could not be read') -and
+        (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Previous preview*'
+    } 'unreadable catalog rows' | Out-Null
+    if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -or (Editor-Control 'RptStudioPrintSend').Current.IsEnabled) {
+        throw 'The previous catalog pages are still available to print or export.'
+    }
+    Invoke-EditorButton 'RptStudioPrintApply'
+    Wait-For {
+        (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and (Editor-Control 'RptStudioPrintSend').Current.IsEnabled -and
+        (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Page 1 of *' -and
+        !(Editor-Control 'RptStudioPrintMessage').Current.Name.Contains('saved data could not be read')
+    } 'successful catalog retry' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $catalog
     . "$PSScriptRoot/Test-LegacyFields.ps1"
     Test-LegacyFields "$root/tests/fixtures/LegacyFields.rpt"

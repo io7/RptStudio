@@ -308,6 +308,14 @@ fn read(bytes: &[u8]) -> Result<Json, &'static str> {
         status if status.is_complete() && file.saved_record_count().unwrap_or(0) == 0 => {
             return Err("This report has no saved rows.");
         }
+        SavedDataStatus::MissingRowStream => {
+            return Err("The report lists saved fields, but the row data is missing.");
+        }
+        SavedDataStatus::BatchUndecodable { .. } | SavedDataStatus::NoRows => {
+            return Err(
+                "The complete saved row set is unavailable. Some saved data could not be read.",
+            );
+        }
         _ => return Err("The complete saved row set is unavailable for this report."),
     };
     let saved = report
