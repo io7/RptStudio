@@ -25,4 +25,19 @@ public sealed class FormulaExecutionTests
         using var pages = await report.BuildPages();
         Assert.Equal("3", Assert.Single(pages[0].Cast<PageItem>().OfType<PageText>()).Text);
     }
+
+    [Theory]
+    [InlineData("\"Twice(1) is a word\"", "Twice(1) is a word")]
+    [InlineData("'Twice(1)' & ToText(Twice(3), 0)", "Twice(1)6")]
+    [InlineData("\"Twice(1)\" & \"Twice(2)\"", "Twice(1)Twice(2)")]
+    [InlineData("\"A \"\"Twice (1)\"\"\"", "A \"Twice (1)\"")]
+    [InlineData("If Sum({Crew.Units}) = 1 Then \"Twice(1)\" Else \"no\"", "Twice(1)")]
+    [InlineData("ToText(Twice(4),0) & \"!\"", "8!")]
+    public async Task FunctionNamesInTextArePrintedLiterally(string expression, string expected)
+    {
+        var doc = Open(New.SetScript(new("", "Twice", "Crystal", "Auto", "Function (NumberVar x) x * 2") { Kind = "Custom function" }));
+        var (text, warnings) = await PrintAsync(Formula(doc, "String", expression), rows: Rows().Take(1));
+        Assert.Empty(warnings);
+        Assert.Equal(expected + " K0", text);
+    }
 }
