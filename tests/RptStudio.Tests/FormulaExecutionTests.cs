@@ -70,6 +70,57 @@ public sealed class FormulaExecutionTests
     }
 
     [Theory]
+    [InlineData("Global NumberVar n; n := n + {Crew.Units}; n * 2", "Number", "2.00 K0\n6.00 K1\n14.00 K2")]
+    [InlineData("Global NumberVar n; n := n + {Crew.Units}; ToText(n,0)", "String", "1 K0\n3 K1\n7 K2")]
+    [InlineData("NumberVar n; n := n + {Crew.Units}; ToText(n,0)", "String", "1 K0\n3 K1\n7 K2")]
+    [InlineData("Global NumberVar n; n := n + 1; n", "Number", "1.00 K0\n2.00 K1\n3.00 K2")]
+    [InlineData("Global NumberVar n; n := n + 1; ToText(n,0)", "String", "1 K0\n2 K1\n3 K2")]
+    public async Task ACarriedValueCanBeFormatted(string expression, string type, string expected)
+    {
+        var (text, warnings) = await PrintAsync(Formula(New, type, expression), rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
+    }
+
+    [Fact]
+    public async Task AnUnavailableHeaderValueLeavesTheOtherGlobalsAlone()
+    {
+        var doc = Formula(New, "String", "WhilePrintingRecords; StringVar s; s := s & {Crew.Key}; s");
+        doc = Place(Open(doc.SetScript(new("", "Name", "Crystal", "String", "{Crew.Name}"))), "Details", "NameField", "@Name", "Formula", 2400);
+        doc = Place(Open(doc.SetScript(new("", "Top", "Crystal", "String", "Global StringVar h; If h = \"\" Then h := {@Name}; h"))),
+            "Page header", "TopField", "@Top", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Contains("Ada K0 K0\nBea K0K1 K1\nCia K0K1K2 K2", text);
+        Assert.Contains(warnings, warning => warning.Contains("@Top"));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task HiddenDetailsContributeToTheFooter(bool groups, bool section)
+    {
+        var doc = groups ? Open(New.InsertGroup(new("", "Crew.Low", "Ascending"))) : New;
+        string Band(string band) => doc.Layout.Sections.Single(s => s.Name.StartsWith((groups ? "Group " : "Report ") + band, StringComparison.Ordinal)).Name;
+        doc = Place(Open(doc.SetScript(new("", "Reset", "Crystal", "Number", "Global NumberVar x := 0;"))), Band("header"), "ResetField", "@Reset", "Formula", 6000);
+        doc = Formula(doc, "Number", "Global NumberVar x; x := x + {Crew.Units};");
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar x; x"))), Band("footer"), "TotalField", "@Total", "Formula", 6000);
+        int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        doc = section ? Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "true")])))
+            : Open(doc.SetObjectFormat(new(new("", field), [new("Suppress", "true")])));
+        var (text, warnings) = await PrintAsync(doc);
+        if (groups)
+        {
+            Assert.Contains("9.00", text);
+            Assert.Contains("18.00", text);
+            Assert.Contains("36.00", text);
+        }
+        else Assert.Contains("63.00", text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
     [InlineData("Global ")]
     [InlineData("")]
     [InlineData("WhileReadingRecords; Global ")]

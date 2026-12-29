@@ -241,7 +241,18 @@ internal sealed partial class PrintVariables
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
     private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
-        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && UsesVariableTotal(formula);
+        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && (UsesVariableTotal(formula) || CarriesGlobal(formula.Check));
+
+    // A Global assignment that reads its previous value needs print order even without a directive.
+    // Explicit read and print passes have their own rules for stored values and converted balances.
+    private static bool CarriesGlobal(FormulaEngine.Check check, string? name = null) =>
+        !check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords" or "whileprintingrecords") &&
+        check.Variables.Any(v => v.Scope == 1 && !v.Own && v.Assigned && (name == null || v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+    // Hidden accumulators have no printed cell to run here. Keep their converted footer totals.
+    private static bool HasPrintedField(Formula formula) => formula.Scope.Definition.Sections.Any(section =>
+        !PrintMissingColumns.Hidden(section) && section.Objects.Any(item => !PrintMissingColumns.Hidden(item) &&
+            string.Equals(ValueSource(item), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
 
     private static bool UsesVariableTotal(Formula formula) => formula.Check.Variables.Count > 0 &&
         (formula.Condition == null && formula.Scope.Layout.VariableTotals.Contains(formula.Name) ||
@@ -296,15 +307,11 @@ internal sealed partial class PrintVariables
         ReadTimeFormulas? ReadPass(Scope scope) => reading?.GetValueOrDefault(scope.Layout);
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
-        // A Global variable whose assignment reads its previous value needs the print order even
-        // without WhilePrintingRecords. An explicit read pass has already stored its values.
-        static bool CarriesGlobal(FormulaEngine.Check check, string name) =>
-            !check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") &&
-            check.Variables.Any(v => v.Scope == 1 && !v.Own && v.Assigned && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
-                f.Check.Balance == null && (f.Check.Identifiers.Contains("whileprintingrecords") || CarriesGlobal(f.Check, group.Key.Name))) ||
+                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords") ||
+                CarriesGlobal(f.Check, group.Key.Name) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true && HasPrintedField(f)) ||
             // Two fields can reuse a name but each assign it before reading it. Only a
             // carried value needs print order, and a converted balance already has it.
             group.Any(f => UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
