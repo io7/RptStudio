@@ -121,6 +121,98 @@ public sealed class GroupTotalsPrintTests
             : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
     }
 
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(false, false, 100)]
+    [InlineData(false, true, 0)]
+    [InlineData(false, true, 100)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, false, 100)]
+    [InlineData(true, true, 0)]
+    [InlineData(true, true, 100)]
+    // Conditional additions can leave the footer as a sum of all records.
+    [InlineData(false, true, null, true)]
+    [InlineData(false, false, null, true)]
+    [InlineData(false, true, 0, true)]
+    [InlineData(false, false, 100, true)]
+    [InlineData(true, true, 0, true)]
+    [InlineData(true, false, 100, true)]
+    // A footer using x more than once needs every occurrence to read the same balance.
+    [InlineData(false, true, null, false, true)]
+    [InlineData(false, false, 0, false, true)]
+    [InlineData(true, true, 0, false, true)]
+    [InlineData(true, false, 100, false, true)]
+    [InlineData(false, false, null, true, true)]
+    [InlineData(true, true, 100, true, true)]
+    public async Task APrintedBalanceAndItsFooterHaveTheSameGroups(bool region, bool timed, int? opening,
+        bool conditional = false, bool repeated = false)
+    {
+        string prefix = (timed ? "WhilePrintingRecords; " : "") + "Global NumberVar x";
+        byte[] report = Summaries("Sum");
+        if (opening != null) report = Whole(report, region ? "Group header 0" : "Report header", $"{prefix} := {opening};", "Start");
+        string condition = conditional ? "If {ledger.amount} > 5 Then " : "";
+        report = Whole(report, "Details", prefix + "; " + condition + "x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, region ? "Group footer 0" : "Report footer", prefix + (repeated ? "; If x > 100 Then x * 2 Else x" : "; x"), "Show");
+        int start = opening ?? 0;
+        int Show(int amount) => repeated && start + amount > 100 ? (start + amount) * 2 : start + amount;
+        foreach (var (kind, bytes) in Kinds(report))
+        {
+            string text = await Text(bytes);
+            var (north, south, west) = kind switch
+            {
+                "all" => conditional ? (70, 50, 7) : (75, 53, 7),
+                "selection" => (conditional ? 60 : 65, 50, 0),
+                "top" => (40, 50, 7),
+                _ => (40, 50, 0)
+            };
+            Assert.Contains($"{start + north}.00 40.00 75.00", text);
+            if (region)
+            {
+                Assert.Contains($"75.00 {Show(north)}.00 South", text);
+                Assert.Contains($"53.00 {Show(south)}.00", text);
+                if (west > 0) Assert.EndsWith($"7.00 {Show(west)}.00 135.00", text);
+            }
+            else Assert.EndsWith($"135.00 {Show(north + south + west)}.00", text);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task AFilteredBalanceIncludesSuppressedRowsOfTheSelectedGroups(bool region, bool conditional, bool repeated)
+    {
+        const string prefix = "WhilePrintingRecords; Global NumberVar x";
+        byte[] report = Whole(Summaries("Sum"), region ? "Group header 0" : "Report header", prefix + " := 100;", "Start");
+        string condition = conditional ? "If {ledger.amount} > 5 Then " : "";
+        report = Whole(report, "Details", prefix + "; " + condition + "x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, region ? "Group footer 0" : "Report footer", prefix + (repeated ? "; If x > 100 Then x * 2 Else x" : "; x"), "Show");
+        var doc = ReportDocument.Open(Selected(report));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        string text = await Text(doc.SetObjectFormat(new(new("", Section: details),
+            [new("SectionSuppress", Formula: "{ledger.amount} = 20", Syntax: "Crystal")])));
+        int north = conditional ? 160 : 165;
+        int Show(int value) => repeated ? 2 * value : value;
+        Assert.Contains($"{north}.00 40.00 75.00", text);
+        if (region)
+        {
+            Assert.Contains($"75.00 {Show(north)}.00 South", text);
+            Assert.EndsWith($"53.00 {Show(150)}.00 135.00", text);
+        }
+        else Assert.EndsWith($"135.00 {Show(north + 50)}.00", text);
+    }
+
+    [Fact]
+    public async Task AReportOpeningAddsOnlyTheSelectedGroups()
+    {
+        byte[] report = Whole(Summaries("Sum"), "Report header", "Global NumberVar x := 10;", "Start");
+        report = Whole(report, "Details", "Global NumberVar x; x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, "Report footer", "Global NumberVar x; x", "Show");
+        Assert.EndsWith("South 4 125.00 50.00 53.00 135.00 125.00", await Text(Selected(report)));
+    }
+
     // Each region starts with its maximum, then adds the totals of the ids that print.
     [Fact]
     public async Task AStandaloneBalanceAddsOnlyThePrintedGroupMaxima()

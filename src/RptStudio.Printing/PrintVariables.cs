@@ -114,10 +114,12 @@ internal sealed partial class PrintVariables
     // The start of a message about a formula of each scope.
     private readonly List<string> subreports = [];
     private readonly List<Placement> placements = [];
+    // A tracked placement has its writer's name, or null for a reader of the same balance.
+    private readonly Dictionary<int, string?> detailBalances = [];
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
-    private readonly HashSet<int> savedLayoutDefaults = [];
+    private readonly HashSet<int> retainRenderedValues = [];
     // Stored settings use the field's default on every record.
     private readonly HashSet<int> staticScripts = [];
     private const int StaticResult = -1;
@@ -162,7 +164,7 @@ internal sealed partial class PrintVariables
         if (tooltip?.StartsWith(start, StringComparison.Ordinal) != true) return false;
         int end = tooltip.IndexOf('|', start.Length);
         return end > 0 && int.TryParse(tooltip.AsSpan(start.Length, end - start.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int id) &&
-            id < placements.Count && placements[id].Scripts.Any(s => s >= 0 && scripts[s].Property == null && !textElements.ContainsKey(s) && !tabScripts.Contains(s) && !savedLayoutDefaults.Contains(s));
+            id < placements.Count && placements[id].Scripts.Any(s => s >= 0 && scripts[s].Property == null && !textElements.ContainsKey(s) && !tabScripts.Contains(s) && !retainRenderedValues.Contains(s));
     }
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
@@ -241,7 +243,41 @@ internal sealed partial class PrintVariables
 
     // One of these that fails leaves the print pass on its own. A formatting formula has its stored setting then.
     private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
-        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && UsesVariableTotal(formula);
+        JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && (UsesVariableTotal(formula) || CarriesGlobal(formula.Check));
+
+    internal static bool HasEvaluationTime(FormulaEngine.Check check) =>
+        check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords" or "whileprintingrecords");
+
+    // A Global assignment that reads its previous value needs print order even without a directive.
+    // Explicit read and print passes have their own rules for stored values and converted balances.
+    private static bool CarriesGlobal(FormulaEngine.Check check, string? name = null) =>
+        !HasEvaluationTime(check) &&
+        check.Variables.Any(v => v.Scope == 1 && !v.Own && v.Assigned && (name == null || v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+    // Hidden accumulators have no printed cell to run here. Keep their converted footer totals.
+    private static bool HasPrintedField(Formula formula) => formula.Scope.Definition.Sections.Any(section =>
+        !PrintMissingColumns.Hidden(section) && section.Objects.Any(item => !PrintMissingColumns.Hidden(item) &&
+            string.Equals(ValueSource(item), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
+
+    // The contribution can be checked at its own placement only when it
+    // does not depend on the state of other printed calculations.
+    private static bool CanCheckDivision(Formula formula, List<Formula> candidates)
+    {
+        // A placed input can have its own print state. A comment or a
+        // field name mentioning a print function does not give it one.
+        bool InputUsesPrintState(string name) => candidates.Any(f => f.Scope == formula.Scope && f.Condition == null && f.Tab == null &&
+            name.Equals(f.Name, StringComparison.OrdinalIgnoreCase) && (f.CallError != null || f.Check.Variables.Count > 0 ||
+                FormulaDependencies.UsesRecord(f.Check) || FormulaDependencies.UsesPage(f.Check)));
+        var check = formula.Check;
+        if (formula.CallError != null || formula.Helpers.Any(h => h.Check.Variables.Count != 0) ||
+            check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') ||
+                r.Name.StartsWith('@') && InputUsesPrintState(r.Name[1..]))) return false;
+        string source = "@" + formula.Name.TrimStart('@');
+        var placements = formula.Scope.Definition.Sections.SelectMany(s => s.Objects
+            .Where(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)).Select(o => (s, o))).ToArray();
+        return placements is [(var section, FieldObject { Format.CanGrow: false } field)] && section.Type == SectionType.Details &&
+            !PrintMissingColumns.Hidden(section) && !PrintMissingColumns.Hidden(field);
+    }
 
     private static bool UsesVariableTotal(Formula formula) => formula.Check.Variables.Count > 0 &&
         (formula.Condition == null && formula.Scope.Layout.VariableTotals.Contains(formula.Name) ||
@@ -285,6 +321,12 @@ internal sealed partial class PrintVariables
         Collect(new("Report", report, layout));
         for (int i = 0; i < candidates.Count; i++)
             if (refused.TryGetValue(Key(candidates[i]), out var reason)) candidates[i] = candidates[i] with { CallError = reason };
+            else if (candidates[i] is { CallError: null } field && field.Check.Identifiers.Contains("inrepeatedgroupheader") &&
+                !field.Check.Declared.Contains("inrepeatedgroupheader", StringComparer.OrdinalIgnoreCase) &&
+                !field.Check.Variables.Any(v => v.Name.Equals("inrepeatedgroupheader", StringComparison.OrdinalIgnoreCase)) &&
+                !field.Scope.Layout.Functions.ContainsKey("InRepeatedGroupHeader"))
+                // An unavailable header flag would abort the entire batch of print events.
+                candidates[i] = field with { CallError = LeftOut(field, "Print preview cannot evaluate InRepeatedGroupHeader.") };
             else if (candidates[i] is { CallError: null, Scope.Stem: not "Report" } inChild && FormulaDependencies.UsesPage(inChild.Check))
                 // The page of a subreport is not known here. This formula would stop all the others.
                 candidates[i] = inChild with { CallError = LeftOut(inChild, $"@{inChild.Name}: a formula in a subreport cannot read the page here") };
@@ -296,10 +338,47 @@ internal sealed partial class PrintVariables
         ReadTimeFormulas? ReadPass(Scope scope) => reading?.GetValueOrDefault(scope.Layout);
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
-        var active = users.Where(group => group.Key.Report == null || group.Any(f =>
+        // A converted running balance and its footer already include hidden rows.
+        // A directive on that footer alone must not re-evaluate the visible rows.
+        var balances = users.Where(group => group.Key.Report != null && group.Any(f => resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true &&
+            f.Check.Variables.Any(v => v.Scope == 1 && v.Assigned && !v.Own && v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase))))
+            .Select(g => g.Key).ToHashSet();
+        // Some converted footer sums omit an opening or count groups that
+        // did not print. Read the variable at the footer in those cases.
+        bool NeedsPrintedFooter(IGrouping<VariableKey, Formula> group)
+        {
+            if (group.Key.Report == null) return false;
+            if (group.Any(f => ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true)) return true;
+            // An embedded field or a format condition can change the balance
+            // at its own placement, including through a called formula.
+            if (group.Any(f => f.Condition != null && f.Check.Variables.Any(v => v.Scope == 1 && v.Assigned &&
+                v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase)))) return true;
+            if (balances.Contains(group.Key)) return false;
+            var uses = group.SelectMany(f => f.Check.Variables).Where(v => v.Scope == 1 &&
+                v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (!uses.Any(v => !v.Assigned) || !uses.Any(v => v.Assigned && !v.Own)) return false;
+            // A conditional writer or a reader with several uses of the variable
+            // can require the print pass even when the opening is zero.
+            if (PrintBalances.FiltersGroups(group.First().Scope.Definition) && group.Any(f =>
+                f.Check.Variables.Any(v => v is { Scope: 1, Kind: 1 or 2, Assigned: true, Own: false } &&
+                    v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase)) && HasPrintedField(f) &&
+                !f.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords"))) return true;
+            return group.Any(f => f.Check.Variables is [{ Scope: 1, Kind: 1 or 2, Assigned: true, Own: true }] &&
+                    PrintBalances.LiteralOpening(f.Source, out _) is < 0 or > 0 && f.Scope.Definition.Sections.Any(s =>
+                        s.Type is SectionType.ReportHeader or SectionType.GroupHeader &&
+                        s.Objects.Any(o => string.Equals(ValueSource(o), "@" + f.Name, StringComparison.OrdinalIgnoreCase))));
+        }
+        var printedFooters = users.Where(NeedsPrintedFooter).Select(g => g.Key).ToHashSet();
+        // A footer may read the global through an unplaced formula, including
+        // through another such call. Only the print pass has the call order.
+        static bool CallsReader(Formula formula, string name) => formula.Helpers.Any(h => h.Check.Variables.Any(v =>
+            v.Scope == 1 && !v.Assigned && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        static bool RequestsPrint(Formula f) => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords");
+        var active = users.Where(group => group.Key.Report == null || printedFooters.Contains(group.Key) || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
-                ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
-                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")) ||
+                RequestsPrint(f) && !balances.Contains(group.Key) ||
+                balances.Contains(group.Key) && CallsReader(f, group.Key.Name) ||
+                CarriesGlobal(f.Check, group.Key.Name) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true && HasPrintedField(f)) ||
             // Two fields can reuse a name but each assign it before reading it. Only a
             // carried value needs print order, and a converted balance already has it.
             group.Any(f => UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
@@ -338,7 +417,14 @@ internal sealed partial class PrintVariables
                 ReadsCurrency(f) && (f.Condition != null || !HasCall(f)) || f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
-        if (active.Count == 0 && ordered.Length == 0) return null;
+        // A reader, a reset or a called formula can put the whole variable
+        // in print order. Converting its sum still leaves the print pass
+        // responsible for divisions in the contribution and its helpers.
+        var divisionChecks = candidates.Where(f => f.Condition == null && f.Tab == null &&
+            (f.Check.ZeroDivisor || f.Helpers.Any(h => h.Check.ZeroDivisor)) &&
+            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true &&
+            Variables(f).Any(key => users[key].Any(RequestsPrint)) && CanCheckDivision(f, candidates)).ToHashSet();
+        if (active.Count == 0 && ordered.Length == 0 && divisionChecks.Count == 0) return null;
 
         var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters, neighborColumns = formats?.NeighborColumns };
         int Register(Scope scope)
@@ -378,6 +464,9 @@ internal sealed partial class PrintVariables
                     pending.Enqueue(matches[0]);
                 }
             }
+            // A formula already in the print pass still supplies its normal value.
+            divisionChecks.ExceptWith(participants);
+            participants.UnionWith(divisionChecks);
             // A field whose called formulas cannot run leaves print preview together with the formulas that
             // share its variables, evaluation order or printed value. The rest of the report keeps its values.
             var blocked = participants.Where(f => f.CallError != null).ToList();
@@ -401,7 +490,7 @@ internal sealed partial class PrintVariables
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
                 int index = scope.Stem == "Report" && plan.mainScope >= 0 ? plan.mainScope : Register(scope);
                 if (scope.Stem == "Report") plan.mainScope = index;
-                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], pageDependent, warnings);
+                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], pageDependent, printedFooters, divisionChecks, warnings);
                 plan.RemoveConvertedPrintClocks(doc, group);
                 foreach (var field in group.Where(f => f.Condition == null || f.EmbeddedValue))
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
@@ -616,7 +705,8 @@ internal sealed partial class PrintVariables
     }
 
     private void MarkCells(XDocument doc, IEnumerable<Formula> formulas, int scope,
-        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites, HashSet<Formula> pageDependent, List<string> warnings)
+        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites, HashSet<Formula> pageDependent, HashSet<VariableKey> printedFooters,
+        HashSet<Formula> divisionChecks, List<string> warnings)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         var cells = doc.Descendants(ns + "Textbox").Where(b =>
@@ -654,12 +744,34 @@ internal sealed partial class PrintVariables
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
                 : ValueCells();
             var positions = matches.ToArray();
+            if (positions.Length == 0 && formula.Condition == null && formula.Tab == null &&
+                formula.Check.Variables.Count > 0 && formula.Check.Variables.All(v => v.Scope == 1 && !v.Assigned))
+            {
+                // Group selection can replace Sum with a lookup of the original
+                // group total. Match that footer by its placed field as well.
+                bool readVariable = Variables(formula).Any(printedFooters.Contains);
+                bool filtered = readVariable && PrintBalances.FiltersGroups(definition);
+                var names = definition.Sections.Where(s => s.Type is SectionType.GroupFooter or SectionType.ReportFooter)
+                    .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(o => o.FieldName.Equals("@" + name, StringComparison.OrdinalIgnoreCase))
+                    .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToArray();
+                var totals = cells.Where(b => names.Contains((string?)b.Attribute("Name")) &&
+                    b.Element(ns + "Value") is { } total && (filtered || PrintTopN.Calls(total.Value).Any())).ToArray();
+                if (totals.Length > 0 && totals.Length == names.Length)
+                {
+                    if (!readVariable) continue;
+                    positions = totals;
+                }
+            }
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.DisplayFormat == null &&
                     !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => PrintDisplayFormats.PropertyKind(r.Property) == PrintDisplayKind.Number) == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
+            {
+                // A converted sum still has its value without this check.
+                if (divisionChecks.Contains(formula)) continue;
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
+            }
             foreach (var cell in positions)
             {
                 if (!targets.TryGetValue(cell, out var list)) targets.Add(cell, list = []);
@@ -683,7 +795,12 @@ internal sealed partial class PrintVariables
                     StringComparison.OrdinalIgnoreCase))?.Element(ns + "Value")?.Value;
                 var inlined = computed?.StartsWith('=') == true ? "=(" + computed[1..] + ")" : null;
                 var names = placements.Where(o => o.Name.Length > 0).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet();
+                // A list ending in Chr(10) is displayed without the last break. The
+                // converter wraps the field in IIf(Right(...)) at that placement.
+                string? trimmed = value.StartsWith("=Fields!", StringComparison.Ordinal) && formula.Check.Variables.Count > 0
+                    ? "=IIf(Right(" + value[1..] + ", " : null;
                 return cells.Where(b => string.Equals(b.Element(ns + "Value")?.Value, value, StringComparison.OrdinalIgnoreCase) ||
+                    trimmed != null && b.Element(ns + "Value")?.Value.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase) == true ||
                     inlined != null && names.Contains((string?)b.Attribute("Name") ?? "") && b.Element(ns + "Value")?.Value == inlined ||
                     sites.Any(site => site.Name == (string?)b.Attribute("Name") && string.Equals(site.OriginalValue, value, StringComparison.OrdinalIgnoreCase)));
             }
@@ -692,6 +809,20 @@ internal sealed partial class PrintVariables
         int PlacedSection(Formula formula) => formula.Condition?.Section ?? formula.Tab?.Section ??
             formula.Scope.Definition.Sections.FindIndex(section => section.Objects.Any(obj =>
                 string.Equals(ValueSource(obj), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
+
+        // A balance that still needs print events cannot see a missing Details
+        // row. Include the count on its readers too, in case no detail prints.
+        var read = formulas.SelectMany(f => f.Check.Variables).Where(v => v.Scope == 1 && !v.Assigned)
+            .Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var writers = formulas.Where(f => !divisionChecks.Contains(f) && (f.Condition == null || f.EmbeddedValue) && f.Check.Variables.Any(v =>
+                v is { Scope: 1, Kind: 1 or 2, Assigned: true, Own: false } &&
+                (read.Contains(v.Name) || f.Check.ResultKind is 1 or 2 || f.Check.Balance != null)) &&
+            definition.Sections.ElementAtOrDefault(PlacedSection(f)) is { Type: SectionType.Details } detail &&
+            (detail.SuppressFormula != null || detail.Objects.Any(o => o.SuppressFormula != null) ||
+             f.Scope.Layout.Sections.Any(s => s.FileIndex == PlacedSection(f) &&
+                (s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true ||
+                 s.Objects.Any(o => o.StoredSuppression != null))))).ToHashSet();
+        var tracked = writers.SelectMany(f => Variables(f, assignedOnly: true)).ToHashSet();
 
         var detailTable = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
         var detailRows = detailTable?.Element(ns + "Details");
@@ -808,9 +939,18 @@ internal sealed partial class PrintVariables
                             allowCalculated: !before && !inPageBand && !summaryNames.Contains(name),
                             callerName: formula.Condition == null ? formula.Name : null));
                     }
+                var scriptSource = formula.Source;
+                if (divisionChecks.Contains(formula))
+                {
+                    // Check only the addition. A display such as 100 / n
+                    // needs the rendered balance with openings and hidden rows.
+                    if (formula.Check.Balance is { } balance)
+                        scriptSource = scriptSource with { Text = balance.Source, ResultKind = balance.Currency ? 2 : 1 };
+                    retainRenderedValues.Add(scripts.Count);
+                }
                 if (pageDependent.Contains(formula) && PrintObjectFlow.Measures(cell))
                 {
-                    savedLayoutDefaults.Add(scripts.Count);
+                    retainRenderedValues.Add(scripts.Count);
                     var rule = formula.Condition!;
                     string label = FormatProperties.Specs.First(spec => spec.Key == rule.Property).Label;
                     string warning = $"{rule.Object.Name}: print preview uses the saved {label} setting for this page-dependent formula.";
@@ -823,7 +963,7 @@ internal sealed partial class PrintVariables
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 if (formula.Condition is { Property: "DropShadow" or "DeltaX" or "DeltaWidth", DropShadowDefault: true }) dropShadowDefaults.Add(scripts.Count, true);
                 ids.Add(scripts.Count);
-                scripts.Add(new(formula.Name, formula.Source, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
+                scripts.Add(new(formula.Name, scriptSource, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && FormulaDependencies.UsesPage(formula.Check), NeedsRecord: FormulaDependencies.UsesRecord(formula.Check)));
             }
             var first = ordered[0];
@@ -870,7 +1010,9 @@ internal sealed partial class PrintVariables
             int sectionRow = headerReaders.Count == 0 ? -1 : Array.FindIndex(sectionRows, bandRow => cell.Ancestors(ns + "TableRow").Contains(bandRow));
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
+            bool track = tracked.Count > 0 && ordered.Any(f => Variables(f).Any(tracked.Contains));
+            if (track) detailBalances.Add(id, ordered.FirstOrDefault(writers.Contains)?.Name);
+            bool needsRecord = track || ids.Any(i => scripts[i].NeedsRecord);
             // A placed field can move left of or above another field without changing the order in which
             // SAP evaluates a called formula. The native placement survives font metrics and page rendering.
             int nativeOrder = calledBands.Contains(band)
@@ -975,7 +1117,13 @@ internal sealed partial class PrintVariables
                         continue;
                     }
                     string expr = input.Expression;
-                    string value = input.Type switch { "DateTime" => $"Format({expr}, \"yyyy-MM-ddTHH':'mm':'ss\")", "Time" => $"Format({expr}, \"HH':'mm':'ss\")", _ => $"CStr({expr})" };
+                    string value = input.Type switch
+                    {
+                        "Date" => $"Format({expr}, \"yyyy-MM-dd\")",
+                        "DateTime" => $"Format({expr}, \"yyyy-MM-ddTHH':'mm':'ss\")",
+                        "Time" => $"Format({expr}, \"HH':'mm':'ss\")",
+                        _ => $"CStr({expr})"
+                    };
                     expression += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
                 }
                 return expression;
@@ -1234,7 +1382,11 @@ internal sealed partial class PrintVariables
             },
             _ => throw new NotSupportedException($"Unsupported calculated field type '{definition.ResultType}' for {name}.")
         };
-        return new(name, $"Fields!{rdlFieldName}.Value", kind == 2 && type is not ("String" or "Boolean" or "DateTime") ? "Currency" : type);
+        // The engine stores all three as DateTime. A formula that reads its neighbor needs the
+        // original type on both sides of a subtraction, including a date without a time.
+        if (type == "DateTime") type = kind switch { 4 => "Date", 5 => "Time", _ => type };
+        else if (kind == 2 && type is not ("String" or "Boolean")) type = "Currency";
+        return new(name, $"Fields!{rdlFieldName}.Value", type);
 
         void Validate(string currentName, bool isRoot)
         {
@@ -1466,6 +1618,22 @@ internal sealed partial class PrintVariables
                 }
             }
             if (occurrences.Count == 0) return;
+            if (!measuring && detailBalances.Count > 0)
+                foreach (var instance in occurrences.Where(o => o.RecordCount > 0 && detailBalances.ContainsKey(o.Placement))
+                    .GroupBy(o => (Scope: ScopeOf(o), o.Instance)))
+                {
+                    var byPlacement = instance.ToLookup(o => o.Placement);
+                    foreach (var (id, name) in detailBalances)
+                    {
+                        int scope = instance.Key.Scope;
+                        if (name == null || scripts[placements[id].Scripts[0]].Scope != scope) continue;
+                        var rows = byPlacement[id];
+                        int count = rows.FirstOrDefault()?.RecordCount ?? instance.First().RecordCount;
+                        if (rows.Select(o => o.Row).Distinct().Count() >= count) continue;
+                        string warning = $"{subreports[scope]}@{name}: print preview could not update this running variable on suppressed detail rows.";
+                        if (!warnings.Contains(warning)) warnings.Add(warning);
+                    }
+                }
             var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(Occurrence Printed, int[] Results)>();
             // Every run of a value on the page, also a first run that the page header's later run replaces.
@@ -1697,7 +1865,7 @@ internal sealed partial class PrintVariables
                     {
                         int id = site.Scripts[i];
                         var script = scripts[id];
-                        if (savedLayoutDefaults.Contains(id)) continue;
+                        if (retainRenderedValues.Contains(id)) continue;
                         // A missing display string must leave the field's original text in place.
                         if (script.Property is null or "DisplayString" && Missing(indices[i])) continue;
                         // As with a fixed line, a frame over several pages opens on the first one and closes on the last.

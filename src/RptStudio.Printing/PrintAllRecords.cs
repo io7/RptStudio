@@ -82,7 +82,9 @@ internal sealed partial class PrintAllRecords
     /// <param name="rdl">The converted report.</param>
     /// <param name="source">The converted report that the records are prepared with. A fixed subreport prints only a part of it.</param>
     /// <param name="scope">The name of the report in this print.</param>
-    internal static async Task<(string Rdl, PrintAllRecords? Plan)> PlanAsync(ReportDefinition report, ReportLayout? layout, string rdl, string source, string scope)
+    /// <param name="printedFooters">Textboxes that show the final value of a converted running balance.</param>
+    internal static async Task<(string Rdl, PrintAllRecords? Plan)> PlanAsync(ReportDefinition report, ReportLayout? layout, string rdl, string source, string scope,
+        IReadOnlySet<(string Stem, string Name)> printedFooters)
     {
         int last = report.Groups.Count - 1, ranked = last;
         bool selection = last >= 0 && !string.IsNullOrWhiteSpace(report.GroupSelectionFormula);
@@ -101,6 +103,10 @@ internal sealed partial class PrintAllRecords
         var texts = PrintTopN.Expressions(document.Root).Where(t => t.Ancestors().Any(e => e.Name.LocalName is "Body" or "PageHeader" or "PageFooter") || fields.Descendants().Contains(t.Parent))
             // The last record that prints, for a new page before the report footer.
             .Where(t => !t.Value.StartsWith(PrintReportFooterBreaks.IsLastRecord, StringComparison.Ordinal))
+            // A converted running balance reads the records of its printed table or group.
+            // Ordinary summaries in the same band still count discarded groups.
+            .Where(t => t.Parent?.Name != ns + "Value" || t.Parent.Parent?.Name != ns + "Textbox" || t.Parent.Parent.Attribute("Name") is not { } name ||
+                !printedFooters.Contains((scope, name.Value)))
             .Select(t => (Text: t, Calls: Calls(t).Where(c => Partial(c.Level) && (selection || c.Level >= 0)).ToArray())).Where(t => t.Calls.Length > 0).ToArray();
         var carried = Carried(report, fields).Where(c => Partial(c.Level)).ToArray();
         var expressions = texts.SelectMany(t => t.Calls.Select(c => (c.Expression, c.Level, Once: false))).Concat(carried.Select(c => (c.Expression, c.Level, Once: true))).Distinct().ToArray();

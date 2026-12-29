@@ -153,7 +153,11 @@ fn scan_string(src: &str, b: &[u8], n: usize, i: usize) -> (Token, usize) {
             j += 1; // closing delimiter
             break;
         }
-        buf.push(ch);
+        // The editor stores line breaks as CRLF. Count the break once in the
+        // literal value while keeping the source positions of both bytes.
+        if ch != b'\r' || b.get(j + 1) != Some(&b'\n') {
+            buf.push(ch);
+        }
         j += 1;
     }
     let text = String::from_utf8_lossy(&buf).into_owned();

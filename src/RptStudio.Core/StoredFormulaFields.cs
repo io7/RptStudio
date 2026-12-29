@@ -34,7 +34,11 @@ internal static class StoredFormulaFields
             // A condition can have the name of the field. Nothing refers to a condition by its name.
             if (read.Length == named.Length)
             {
-                foreach (var other in read.Where((_, i) => named[i] != field)) changed |= report.Fields.Remove(other);
+                for (int i = 0; i < read.Length; i++)
+                {
+                    if (named[i] != field) changed |= report.Fields.Remove(read[i]);
+                    else if (read[i].FormulaText != field.Text) changed |= Expand(field, read[i], part);
+                }
                 continue;
             }
             if (read is [var only] && only.FormulaText == field.Text) continue;
@@ -45,7 +49,7 @@ internal static class StoredFormulaFields
                 Name = field.Name, FormulaText = field.Text, ResultType = Type(field.ResultCode), DateOnly = field.ResultCode == 9,
                 DefaultValuesForNulls = field.DefaultValuesForNulls == true
             };
-            RptParser.ExpandCustomFunctions(added, part.Records);
+            Expand(field, added, part);
             report.Fields.Insert(at, added);
             changed = true;
         }
@@ -60,6 +64,27 @@ internal static class StoredFormulaFields
             string? selection = part.Formulas.OfType<NativeFormula>().LastOrDefault(f => f.Ordinal >= listed && f.Name == name)?.Text;
             return selection == read ? null : (selection, true);
         }
+    }
+
+    // The parser expands a function name followed by an opening parenthesis even in a quoted
+    // label. Hide both parentheses in text and comments so a comment inside
+    // an argument cannot close the actual function call.
+    private static bool Expand(NativeFormula source, FormulaField field, ReportDefinitionPart part)
+    {
+        if (part.CustomFunctions.Count == 0) return false;
+        char[]? protectedText = null;
+        const char opening = '\uFDD3', closing = '\uFDD4';
+        FormulaReferences.Rename(source.Text, source.Basic, _ => null, (start, length) =>
+        {
+            for (int i = start; i < start + length; i++)
+                if (source.Text[i] is '(' or ')') (protectedText ??= source.Text.ToCharArray())[i] = source.Text[i] == '(' ? opening : closing;
+        });
+        if (protectedText == null && source.Text != field.FormulaText) return false;
+        string original = field.FormulaText;
+        if (protectedText != null) field.FormulaText = new(protectedText);
+        RptParser.ExpandCustomFunctions(field, part.Records);
+        if (protectedText != null) field.FormulaText = field.FormulaText.Replace(opening, '(').Replace(closing, ')');
+        return field.FormulaText != original;
     }
 
     /// <summary>The formula field of a name that conditions of formats can have too.</summary>

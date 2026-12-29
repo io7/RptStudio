@@ -38,7 +38,7 @@ internal static class SubreportPresence
             new XElement(ns + "Height", "8pt"), new XElement(ns + "Value", $"=CStr(Parameters!{row}.Value) & \"|\" & CStr(CountRows(\"DataSet1\"))"));
         Directory.CreateDirectory(directory);
         var childProbe = Report(child, child.Element(ns + "DataSets")!, childParameters, count);
-        File.WriteAllText(Path.Combine(directory, companion + ".rdl"), childProbe.ToString(SaveOptions.DisableFormatting));
+        File.WriteAllText(Path.Combine(directory, companion + ".rdl"), SubreportCompilation.ForEngine(childProbe.ToString(SaveOptions.DisableFormatting)));
         var instance = new XElement(ns + "Subreport", new XAttribute("Name", "LinkedChild"), new XElement(ns + "Width", "2in"),
             new XElement(ns + "Height", "8pt"), new XElement(ns + "ReportName", companion), bindings);
         var table = new XElement(ns + "Table", new XAttribute("Name", "ParentRows"), new XElement(ns + "DataSetName", "DataSet1"),

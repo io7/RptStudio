@@ -91,7 +91,7 @@ internal sealed partial class SubreportCompilation
             var compiled = await Parse(child, folder);
             if (compiled.ErrorMaxSeverity > CompiledSeverity && WithoutUnusedFields(child) is var pruned && pruned != child)
             {
-                await File.WriteAllTextAsync(path, pruned);
+                await File.WriteAllTextAsync(path, ForEngine(pruned));
                 rewritten = true;
                 compiled.Dispose();
                 compiled = await Parse(child = pruned, folder);
@@ -159,8 +159,12 @@ internal sealed partial class SubreportCompilation
 
     private static string Excerpt(string expression) => expression.Length <= 120 ? expression : expression[..117] + "...";
 
-    private static Task<Report> Parse(string rdl, string folder) =>
-        new RDLParser(rdl) { Folder = folder, SkipDatabaseSchemaValidation = true }.Parse();
+    // The XML writer uses the host's line endings. The engine keeps both characters of a Windows
+    // line break inside a quoted expression, changing Len and character positions on that host.
+    internal static string ForEngine(string rdl) => rdl.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    internal static Task<Report> Parse(string rdl, string folder = "") =>
+        new RDLParser(ForEngine(rdl)) { Folder = folder, SkipDatabaseSchemaValidation = true }.Parse();
 
     private static Dictionary<string, int> Mentions(XElement root)
     {
