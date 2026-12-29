@@ -51,6 +51,31 @@ public sealed class SavedRowsTests
         Assert.Contains("complete saved row set is unavailable", incomplete.Message);
     }
 
+    [Theory]
+    [InlineData(true, "row data is missing")]
+    [InlineData(false, "saved data could not be read")]
+    public async Task MissingAndTruncatedRowsExplainWhyThePreviewCannotRefresh(bool missing, string diagnostic)
+    {
+        const string stream = "SavedRecordsStream 4l";
+        using var copy = new MemoryStream();
+        copy.Write(Report("HeaderDetailSections.rpt"));
+        copy.Position = 0;
+        using (var root = RootStorage.Open(copy, StorageModeFlags.LeaveOpen))
+        {
+            if (missing) root.Delete(stream);
+            else
+            {
+                using var rows = root.OpenStream(stream);
+                rows.SetLength(1);
+            }
+        }
+
+        var previous = JsonSerializer.SerializeToElement(new { rows = new[] { new { name = "Previous" } } });
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(copy.ToArray(), previous, useSavedRows: true));
+        Assert.Contains(diagnostic, failure.Message);
+    }
+
     [Fact]
     public async Task RefusesAPartialPreviewForDataBoundSubreports()
     {
