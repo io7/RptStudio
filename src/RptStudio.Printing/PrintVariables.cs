@@ -980,7 +980,13 @@ internal sealed partial class PrintVariables
                         continue;
                     }
                     string expr = input.Expression;
-                    string value = input.Type switch { "DateTime" => $"Format({expr}, \"yyyy-MM-ddTHH':'mm':'ss\")", "Time" => $"Format({expr}, \"HH':'mm':'ss\")", _ => $"CStr({expr})" };
+                    string value = input.Type switch
+                    {
+                        "Date" => $"Format({expr}, \"yyyy-MM-dd\")",
+                        "DateTime" => $"Format({expr}, \"yyyy-MM-ddTHH':'mm':'ss\")",
+                        "Time" => $"Format({expr}, \"HH':'mm':'ss\")",
+                        _ => $"CStr({expr})"
+                    };
                     expression += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
                 }
                 return expression;
@@ -1239,7 +1245,11 @@ internal sealed partial class PrintVariables
             },
             _ => throw new NotSupportedException($"Unsupported calculated field type '{definition.ResultType}' for {name}.")
         };
-        return new(name, $"Fields!{rdlFieldName}.Value", kind == 2 && type is not ("String" or "Boolean" or "DateTime") ? "Currency" : type);
+        // The engine stores all three as DateTime. A formula that reads its neighbor needs the
+        // original type on both sides of a subtraction, including a date without a time.
+        if (type == "DateTime") type = kind switch { 4 => "Date", 5 => "Time", _ => type };
+        else if (kind == 2 && type is not ("String" or "Boolean")) type = "Currency";
+        return new(name, $"Fields!{rdlFieldName}.Value", type);
 
         void Validate(string currentName, bool isRoot)
         {

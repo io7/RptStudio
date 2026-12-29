@@ -73,4 +73,33 @@ public sealed class FormulaExecutionTests
         Assert.Empty(warnings);
         Assert.Equal("1.00 K0\n3.00 K1\n7.00 K2", text);
     }
+
+    [Theory]
+    [InlineData("Date", "Date(2026, 1, 1) + {Crew.Units}", "Previous({@Moment}) = Date(2026, 1, 2)", "K0\nK2")]
+    [InlineData("Date", "Date(2026, 1, 1) + {Crew.Units}", "Next({@Moment}) = Date(2026, 1, 3)", "K1\nK2")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "Previous({@Moment}) = Time(1, 0, 0)", "K0\nK2")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "Next({@Moment}) = Time(2, 0, 0)", "K1\nK2")]
+    [InlineData("Date", "Date(2026, 1, 1) + {Crew.Units}", "PageNumber > 0 And Previous({@Moment}) = Date(2026, 1, 2)", "K0\nK2")]
+    [InlineData("Date", "Date(2026, 1, 1) + {Crew.Units}", "PageNumber > 0 And Next({@Moment}) = Date(2026, 1, 3)", "K1\nK2")]
+    [InlineData("Date", "Date(2026, 1, {Crew.Units})", "{@Moment} - Previous({@Moment}) > 1", "K0\nK1")]
+    [InlineData("Date", "Date(2026, 1, {Crew.Units})", "PageNumber > 0 And {@Moment} - Previous({@Moment}) > 1", "K0\nK1")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "PageNumber > 0 And Previous({@Moment}) = Time(1, 0, 0)", "K0\nK2")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "PageNumber > 0 And Next({@Moment}) = Time(2, 0, 0)", "K1\nK2")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "{@Moment} > Previous({@Moment})", "K0")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "PageNumber > 0 And {@Moment} > Previous({@Moment})", "K0")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "{@Moment} - Previous({@Moment}) = 3600", "K0\nK2")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "PageNumber > 0 And Next({@Moment}) - {@Moment} = 3600", "K1\nK2")]
+    [InlineData("Date", "Date(2026, 1, {Crew.Units})", "Next({@Moment}) - {@Moment} > 1", "K0\nK2")]
+    [InlineData("Date", "Date(2026, 1, {Crew.Units})", "Next({@Moment}) - Previous({@Moment}) = 3", "K0\nK2")]
+    [InlineData("Time", "Time({Crew.Units}, 0, 0)", "PreviousIsNull({@Moment})", "K1\nK2")]
+    [InlineData("Date", "Date(2026, 1, {Crew.Units})", "NextIsNull({@Moment})", "K0\nK1")]
+    public async Task SuppressionCanReadAnUnplacedTemporalFormula(string type, string expression, string rule, string expected)
+    {
+        var doc = Open(New.SetScript(new("", "Moment", "Crystal", type, expression)));
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("Suppress", Formula: rule, Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
+    }
 }
