@@ -40,6 +40,9 @@ internal static partial class PrintBalances
     [GeneratedRegex(@"^=(?:\(0\) \+ )?RunningValue\((?<piece>.+), Sum, (?:Nothing|""Group\d+"")\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex RunningSum();
 
+    internal static bool FiltersGroups(ReportDefinition definition) => definition.Groups.Count > 0 &&
+        (!string.IsNullOrWhiteSpace(definition.GroupSelectionFormula) || definition.Groups.Any(g => g.TopN is { DiscardOthers: true }));
+
     internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved,
         HashSet<(string Stem, string Name)> PrintedFooters)
         Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
@@ -68,9 +71,7 @@ internal static partial class PrintBalances
         void Visit(ReportDefinition definition, string stem)
         {
             if (!visited.Add(definition)) return;
-            if (definition.Groups.Count > 0 && (!string.IsNullOrWhiteSpace(definition.GroupSelectionFormula) ||
-                definition.Groups.Any(g => g.TopN is { DiscardOthers: true })))
-                filtered.Add(stem);
+            if (FiltersGroups(definition)) filtered.Add(stem);
             var fields = definition.Fields.OfType<FormulaField>().Where(f => f.FormulaText.Contains("numbervar", StringComparison.OrdinalIgnoreCase) ||
                 f.FormulaText.Contains("currencyvar", StringComparison.OrdinalIgnoreCase) || f.FormulaText.Contains("global", StringComparison.OrdinalIgnoreCase) ||
                 f.FormulaText.Contains('+') && (f.FormulaText.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||

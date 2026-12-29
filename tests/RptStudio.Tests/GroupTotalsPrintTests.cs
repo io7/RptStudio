@@ -130,30 +130,49 @@ public sealed class GroupTotalsPrintTests
     [InlineData(true, false, 100)]
     [InlineData(true, true, 0)]
     [InlineData(true, true, 100)]
-    public async Task APrintedBalanceAndItsFooterHaveTheSameGroups(bool region, bool timed, int opening)
+    // Conditional additions can leave the footer as a sum of all records.
+    [InlineData(false, true, null, true)]
+    [InlineData(false, false, null, true)]
+    [InlineData(false, true, 0, true)]
+    [InlineData(false, false, 100, true)]
+    [InlineData(true, true, 0, true)]
+    [InlineData(true, false, 100, true)]
+    // A footer using x more than once needs every occurrence to read the same balance.
+    [InlineData(false, true, null, false, true)]
+    [InlineData(false, false, 0, false, true)]
+    [InlineData(true, true, 0, false, true)]
+    [InlineData(true, false, 100, false, true)]
+    [InlineData(false, false, null, true, true)]
+    [InlineData(true, true, 100, true, true)]
+    public async Task APrintedBalanceAndItsFooterHaveTheSameGroups(bool region, bool timed, int? opening,
+        bool conditional = false, bool repeated = false)
     {
         string prefix = (timed ? "WhilePrintingRecords; " : "") + "Global NumberVar x";
-        byte[] report = Whole(Summaries("Sum"), region ? "Group header 0" : "Report header", $"{prefix} := {opening};", "Start");
-        report = Whole(report, "Details", prefix + "; x := x + {ledger.amount}; x", "Add");
-        report = Whole(report, region ? "Group footer 0" : "Report footer", prefix + "; x", "Show");
+        byte[] report = Summaries("Sum");
+        if (opening != null) report = Whole(report, region ? "Group header 0" : "Report header", $"{prefix} := {opening};", "Start");
+        string condition = conditional ? "If {ledger.amount} > 5 Then " : "";
+        report = Whole(report, "Details", prefix + "; " + condition + "x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, region ? "Group footer 0" : "Report footer", prefix + (repeated ? "; If x > 100 Then x * 2 Else x" : "; x"), "Show");
+        int start = opening ?? 0;
+        int Show(int amount) => repeated && start + amount > 100 ? (start + amount) * 2 : start + amount;
         foreach (var (kind, bytes) in Kinds(report))
         {
             string text = await Text(bytes);
             var (north, south, west) = kind switch
             {
-                "all" => (75, 53, 7),
-                "selection" => (65, 50, 0),
+                "all" => conditional ? (70, 50, 7) : (75, 53, 7),
+                "selection" => (conditional ? 60 : 65, 50, 0),
                 "top" => (40, 50, 7),
                 _ => (40, 50, 0)
             };
-            Assert.Contains($"{opening + north}.00 40.00 75.00", text);
+            Assert.Contains($"{start + north}.00 40.00 75.00", text);
             if (region)
             {
-                Assert.Contains($"75.00 {opening + north}.00 South", text);
-                Assert.Contains($"53.00 {opening + south}.00", text);
-                if (west > 0) Assert.EndsWith($"7.00 {opening + west}.00 135.00", text);
+                Assert.Contains($"75.00 {Show(north)}.00 South", text);
+                Assert.Contains($"53.00 {Show(south)}.00", text);
+                if (west > 0) Assert.EndsWith($"7.00 {Show(west)}.00 135.00", text);
             }
-            else Assert.EndsWith($"135.00 {opening + north + south + west}.00", text);
+            else Assert.EndsWith($"135.00 {Show(north + south + west)}.00", text);
         }
     }
 

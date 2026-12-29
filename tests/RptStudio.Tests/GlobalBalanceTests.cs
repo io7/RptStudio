@@ -139,6 +139,39 @@ public sealed class GlobalBalanceTests
         Assert.Empty(warnings);
     }
 
+    [Theory]
+    [InlineData("Suppress", "If {Crew.Units} = 2 Then ({@Reset}; False) Else False", "4.00")]
+    [InlineData("Suppress", "WhilePrintingRecords; If {Crew.Units} = 2 Then ({@Reset}; False) Else False", "4.00")]
+    [InlineData("Suppress", "WhilePrintingRecords; Global NumberVar n; If {Crew.Units} = 2 Then (n := 0; False) Else False", "6.00")]
+    [InlineData("FontColor", "WhilePrintingRecords; Global NumberVar n; If {Crew.Units} = 2 Then (n := 0; crBlack) Else crBlack", "6.00")]
+    [InlineData("Text", "Global NumberVar n; If {Crew.Units} = 2 Then n := 0; n", "6.00")]
+    public async Task AFooterIncludesWritesFromOtherObjectsInDetails(string property, string expression, string last)
+    {
+        const string declare = "WhilePrintingRecords; Global NumberVar n";
+        var doc = Place(Open(New.SetScript(new("", "Reset", "Crystal", "Number", declare + " := 0;"))),
+            "Report header", "ResetField", "@Reset", "Formula", 6000);
+        if (property == "Text")
+        {
+            doc = Open(doc.SetScript(new("", "Adjust", "Crystal", "Number", "WhilePrintingRecords; " + expression)));
+            doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Text", "Message", new(2000, 0, 1700, 240)) { Text = "Label" }));
+            var font = new ReportFont("Arial", 10, false, false, false, false);
+            doc = Open(TextContentTests.Set(doc, "Message", new TextContentParagraph(
+                [new("Start ", font), new("", font) { FieldKind = "Formula", Field = "@Adjust" }])));
+        }
+        else
+        {
+            doc = Place(doc, "Details", "NameField", "Crew.Name", null, 2000);
+            int index = TextContentTests.Named(doc, "NameField").FormatIndex!.Value;
+            doc = Open(doc.SetObjectFormat(new(new("", index), [new(property, Formula: expression, Syntax: "Crystal")])));
+        }
+        doc = Formula(doc, "Number", declare + "; n := n + {Crew.Units}; n");
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", declare + "; n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.EndsWith($"{last} K2\n{last}", text);
+    }
+
     [Fact]
     public async Task AHiddenDetailBandWithoutACellStillAddsToTheOpening()
     {
