@@ -65,6 +65,33 @@ public sealed class ReportBandPaginationTests
     }
 
     [Theory]
+    [InlineData("true")]
+    [InlineData("field")]
+    [InlineData("blank")]
+    [InlineData("two")]
+    [InlineData("visible")]
+    public async Task AFooterBreakStaysAfterTheLastVisibleSection(string kind)
+    {
+        var report = Report();
+        int f = report.Sections.FindIndex(s => s.Type == SectionType.ReportFooter);
+        report.Sections[f] = new()
+        {
+            Type = SectionType.ReportFooter, HeightTwips = 300, Objects = kind == "blank" ? [] : [Caption("First")],
+            SuppressBlank = kind == "blank", SuppressFormula = kind switch
+            {
+                "field" or "visible" => "{line.item} = \"Pear\"", "blank" => null, _ => "true"
+            }
+        };
+        if (kind == "two") report.Sections.Insert(++f, new()
+            { Type = SectionType.ReportFooter, HeightTwips = 300, SuppressFormula = "true", Objects = [Caption("Second")] });
+        report.Sections.Insert(f + 1, new()
+            { Type = SectionType.ReportFooter, HeightTwips = 6000, NewPageBefore = true, Objects = [Caption("Signoff")] });
+        if (kind == "visible") Assert.Equal(["Pear Pear Plum", "First", "Signoff"], await Pages(report, "Pear", "Pear", "Plum"));
+        else if (kind == "field") Assert.Equal(["Plum Plum Pear", "Signoff"], await Pages(report, "Plum", "Plum", "Pear"));
+        else Assert.Equal(["Pear Pear Pear", "Signoff"], await Pages(report, "Pear", "Pear", "Pear"));
+    }
+
+    [Theory]
     [InlineData(4000)]
     [InlineData(5000)]
     [InlineData(6000)]
