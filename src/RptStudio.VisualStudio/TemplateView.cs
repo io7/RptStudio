@@ -567,7 +567,8 @@ internal sealed partial class TemplateView : UserControl
         }
         text.LayoutTransform = new RotateTransform(look.Rotation == 90 ? -90 : 90);
         text.VerticalAlignment = VerticalAlignment.Stretch;
-        text.TextWrapping = obj.Kind == "Field" || obj.Bounds.Width / 15d <= (obj.FontSize ?? 10) * 2 ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        text.TextWrapping = obj.Kind == "Field" || obj.GridId != null || obj.Bounds.Width / 15d <= (obj.FontSize ?? 10) * 2
+            ? TextWrapping.NoWrap : TextWrapping.Wrap;
         text.HorizontalAlignment = vertical == "Middle" ? HorizontalAlignment.Center
             : vertical == "Bottom" == (look.Rotation == 90) ? HorizontalAlignment.Right : HorizontalAlignment.Left;
     }

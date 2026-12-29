@@ -508,7 +508,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     {
         var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
             format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000",
-            placement?.CellLook?.VerticalAlignment ?? "Top");
+            placement?.Look?.VerticalAlignment ?? "Top");
         string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color", "VerticalAlign"];
         var values = keys.ToDictionary(key => key, key => Literal(literal.Get(key)));
         values["Format"] = RdlCulture.Convert(() => DateFormat(null, format) ?? CurrencyFormat(null, format)) is { Length: > 1 } expression && expression[0] == '='

@@ -113,7 +113,8 @@ internal sealed class PrintObjectLooks
                 if (band.FileIndex < 0 || band.FileIndex >= report.Sections.Count) continue;
                 foreach (var design in band.Objects)
                 {
-                    if (!included(design)) continue;
+                    // The grid positions its cells separately from the objects of the section.
+                    if (design.GridId != null || !included(design)) continue;
                     var matches = report.Sections[band.FileIndex].Objects.Where(o => o.Name == design.Name && o.Bounds == design.Bounds).Take(2).ToArray();
                     if (matches is [var obj]) yield return (report, layout, obj, design);
                 }

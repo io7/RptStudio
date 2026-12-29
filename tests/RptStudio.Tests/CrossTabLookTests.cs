@@ -77,6 +77,21 @@ public sealed class CrossTabLookTests
 
     private static void Near(double expected, double actual) => Assert.InRange(actual, expected - 0.5, expected + 0.5);
 
+    [Theory]
+    [MemberData(nameof(RoleNames))]
+    public async Task TheDesignerReceivesThePlacementOfEachCell(string role)
+    {
+        var doc = Set(Insert(), role, new("Rotation", "270"), new("VerticalAlignment", "8"));
+        var cell = Cell(doc, role);
+        byte[] json = await ObjectLookEditorTests.Inspect(doc.SaveDesign(new()));
+        var layout = VisualStudio.EngineJson.Deserialize<VisualStudio.TemplateLayout>(json);
+        var cells = layout.Sections.SelectMany(s => s.Objects).Where(o => o.GridId != null);
+        var placed = Assert.Single(cells, o => o.Look != null);
+        Assert.Equal(cell.FormatIndex, placed.FormatIndex);
+        Assert.Equal(270, placed.Look!.Rotation);
+        Assert.Equal("Bottom", placed.Look.VerticalAlignment);
+    }
+
     // One object of the grid turns alone. The other cells of the same matrix box print as they did.
     [Theory]
     [MemberData(nameof(RoleNames))]
