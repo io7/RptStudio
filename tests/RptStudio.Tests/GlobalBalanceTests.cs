@@ -453,7 +453,7 @@ public sealed class GlobalBalanceTests
         for (int i = 0; i < rows.Length; i++) rows[i]["Crew.Units"] = units[i];
         var (text, warnings) = await PrintAsync(doc, rows: rows);
         Assert.Empty(warnings);
-        string header = kind == "Currency" ? "Rs10.00\n" : "10.00\n";
+        string header = kind == "Currency" ? "$10.00\n" : "10.00\n";
         string details = kind == "Currency"
             ? "$0.25 K0\n$1.75 K1\n$0.00 K2\n($0.25) K3\n$0.00 K4"
             : $"{0.25m:F2} K0\n{1.75m:F2} K1\n{0:F2} K2\n{-0.25m:F2} K3\n{0:F2} K4";
