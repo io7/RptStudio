@@ -38,6 +38,7 @@ internal sealed partial class PrintBandPlaces : IDisposable
                 var corner = new ObjectBounds((room ? definition.Sections.SelectMany(s => s.Objects) : band.Objects).Min(o => o.Bounds.Left), 0, 0, 0);
                 ReportObject? marker = band.Type switch
                 {
+                    SectionType.Details when OverlappingColumns(band, definition) => new LineObject { Bounds = corner, SuppressOverride = true },
                     SectionType.GroupHeader or SectionType.GroupFooter => new LineObject { Bounds = corner, SuppressOverride = true },
                     SectionType.ReportFooter => new FieldObject { FieldName = "Page Number", Bounds = corner, SuppressOverride = true },
                     _ => null
@@ -57,6 +58,22 @@ internal sealed partial class PrintBandPlaces : IDisposable
     }
 
     private static bool NeverPrints(Section band) => band.Suppress && band.SuppressFormula == null;
+
+    // A column ends at the next field's left edge. A fixed one-line field in a single
+    // Details section can extend past it. A growing field or one in a grid shared by
+    // several sections wraps and aligns within that shortened width.
+    private static bool OverlappingColumns(Section band, ReportDefinition report)
+    {
+        if (band.Objects.Count < 2 || !band.Objects.All(o => o is FieldObject { SuppressOverride: null })) return false;
+        bool shared = report.Sections.Any(s => s.Type == SectionType.Details && s != band);
+        int right = int.MinValue;
+        foreach (var field in band.Objects.OrderBy(o => o.Bounds.Left))
+        {
+            if (field.Bounds.Left < right) return true;
+            if (shared || field.Format.CanGrow) right = field.Bounds.Left + field.Bounds.Width;
+        }
+        return false;
+    }
 
     /// <summary>The name of the empty text in a band. A print definition with this name has a row for the band.</summary>
     internal static string EmptyText(ReportDefinition definition, Section band) => Mark(definition) + definition.Sections.IndexOf(band);

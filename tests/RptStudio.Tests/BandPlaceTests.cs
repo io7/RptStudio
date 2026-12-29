@@ -54,6 +54,77 @@ public sealed class BandPlaceTests
     private static double Edge(int twips) => Margin + twips / 20.0;
 
     [Theory]
+    [InlineData("Details")]
+    [InlineData(Header)]
+    [InlineData(Footer)]
+    public async Task ACaptionKeepsItsFirstLineIndentWithoutRows(string band)
+    {
+        var doc = Place(Lines(("item", 0)), "Details", "Status-A", "line.quantity", null, 3000);
+        doc = Open(doc.InsertControl(new("", Section(doc, band), "Text", "Status_A", new(6000, 0, 2200, 240), "Ready")));
+        var caption = TextContentTests.Named(doc, "Status_A");
+        doc = Open(doc.SetObjectFormat(new(new("", caption.FormatIndex!.Value), [new("TextLeftIndent", "240"), new("TextFirstIndent", "60"), new("CanGrow", "false")])));
+        foreach (var data in new[] { Rows, """{"rows":[]}""" })
+        {
+            var words = (await Print(doc, data)).Where(word => word.Text == "Ready").ToArray();
+            Assert.NotEmpty(words);
+            Assert.All(words, word => At(Edge(6300), word.Left));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(500, true)]
+    [InlineData(0, false)]
+    public async Task OverlappingDetailFieldsKeepTheirOwnCenters(int left, bool grow)
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("item", TableColumnType.Text), new("quantity", TableColumnType.Number)]));
+        doc = Field(Field(doc, "Details", "line.item", null, left, width: 2400), "Details", "line.quantity", null, left + 1800);
+        var field = doc.Layout.Sections[Section(doc, "Details")].Objects.First();
+        doc = Open(doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Alignment", "2"), new("CanGrow", grow ? "true" : "false")])));
+        var words = await Print(doc, """{"rows":[{"line.item":"Pear","line.quantity":3}]}""");
+        var pear = Assert.Single(words, w => w.Text == "Pear");
+        At(Edge(left + 1200), (pear.Left + pear.Right) / 2);
+        At(Edge(left + 3300), Assert.Single(words, w => w.Text == "3.00").Right);
+    }
+
+    [Fact]
+    public async Task OverlappingDetailFieldsInASharedGridKeepTheirOwnCenters()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("item", TableColumnType.Text), new("quantity", TableColumnType.Number)]));
+        doc = Field(Field(doc, "Details", "line.item", null, 0, width: 2400), "Details", "line.quantity", null, 1800);
+        var field = doc.Layout.Sections[Section(doc, "Details")].Objects.First();
+        doc = Open(doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Alignment", "2"), new("CanGrow", "false")])));
+        using var input = new MemoryStream(doc.SaveDesign(new()));
+        var report = RptParser.Parse(input).Report!;
+        report.Sections.Insert(report.Sections.FindIndex(s => s.Type == SectionType.Details),
+            new() { Type = SectionType.Details, HeightTwips = 300, Objects = [new TextObject { Name = "Title", Text = "Title", Bounds = new(0, 0, 1200, 240) }] });
+        var data = JsonSerializer.Deserialize<JsonElement>("""{"rows":[{"line.item":"Pear","line.quantity":3}]}""");
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(data, report), new HashSet<string>());
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = Assert.Single(pdf.GetPages()).GetWords().ToArray();
+        Assert.Contains(words, w => w.Text == "Title");
+        var pear = Assert.Single(words, w => w.Text == "Pear");
+        At((report.Page.LeftMarginTwips + 1200) / 20d, (pear.Letters[0].StartBaseLine.X + pear.Letters[^1].EndBaseLine.X) / 2);
+    }
+
+    [Fact]
+    public async Task ARepeatedColumnKeepsBothPositionsWhenTheFirstCopyCanGrow()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("item", TableColumnType.Text)]));
+        doc = Field(Field(doc, "Details", "line.item", null, 5400, width: 1200), "Details", "line.item", null, 6100, width: 1200);
+        var field = doc.Layout.Sections[Section(doc, "Details")].Objects.First();
+        doc = Open(doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Alignment", "2"), new("CanGrow", "true")])));
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.Deserialize<JsonElement>("""{"rows":[{"line.item":"A0"}]}"""));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        // Both copies are close enough to be read as a single word.
+        var letters = Assert.Single(pdf.GetPages()).Letters.OrderBy(l => l.StartBaseLine.X).ToArray();
+        Assert.Equal(["A", "0", "A", "0"], letters.Select(l => l.Value));
+        At(Edge(6000), (letters[0].StartBaseLine.X + letters[1].EndBaseLine.X) / 2);
+        At(Edge(6100), letters[2].StartBaseLine.X);
+    }
+
+    [Theory]
     [InlineData(Footer, 0)]
     [InlineData(Footer, 3000)]
     [InlineData(Footer, 6000)]
