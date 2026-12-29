@@ -234,14 +234,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (!design.KeepObjectTogether) pagination.Continuation.Splitting.Add(stem);
             else if (formats?.Frames(placement) != true && PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
         }
-        var (resolvedBalances, unresolvedBalances) = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
+        var (resolvedBalances, unresolvedBalances, printedFooters) = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
         // Crystal's Time functions in terms the engine has; the probes below run it on these too.
         mainRdl = PrintTimeFunctions.Rewrite(mainRdl);
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         PrintAllRecords? counts = null;
         formats?.PlaceSuppress(mainRdl, subreportRdls);
-        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(mainRdl) ?? mainRdl, mainRdl, "Report");
+        if (rootData != null) (mainRdl, counts) = await PrintAllRecords.PlanAsync(printModel, layout, formats?.HoldSuppress(mainRdl) ?? mainRdl, mainRdl, "Report", printedFooters);
         mainRdl = formats?.ReleaseSuppress(mainRdl, "Report") ?? mainRdl;
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
@@ -260,7 +260,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 string childRdl = subreportRdls[stem];
                 if (wholeRdls.TryGetValue(stem, out var whole))
                     (childRdl, cut) = (PrintSubreportParameters.RequireParentKeys(placement, PrintTimeFunctions.Rewrite(whole)), childRdl);
-                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, formats?.HoldSuppress(subreportRdls[stem]) ?? subreportRdls[stem], childRdl, stem);
+                (subreportRdls[stem], var childCounts) = await PrintAllRecords.PlanAsync(child, scopes?.GetValueOrDefault(child).Layout, formats?.HoldSuppress(subreportRdls[stem]) ?? subreportRdls[stem], childRdl, stem, printedFooters);
                 subreportRdls[stem] = formats?.ReleaseSuppress(subreportRdls[stem], stem) ?? subreportRdls[stem];
                 if (cut == null) childRdl = subreportRdls[stem];
                 else cut = subreportRdls[stem];

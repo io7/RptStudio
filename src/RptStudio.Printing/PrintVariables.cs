@@ -327,6 +327,10 @@ internal sealed partial class PrintVariables
         {
             if (group.Key.Report == null) return false;
             if (group.Any(f => ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true)) return true;
+            // A reset embedded in text runs at that placement too. A header
+            // opening and the converter's sum cannot account for it.
+            if (group.Any(f => f.EmbeddedValue && f.Check.Variables.Any(v => v.Scope == 1 && v.Assigned && v.Own &&
+                v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase)))) return true;
             if (balances.Contains(group.Key)) return false;
             var uses = group.SelectMany(f => f.Check.Variables).Where(v => v.Scope == 1 &&
                 v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase)).ToArray();

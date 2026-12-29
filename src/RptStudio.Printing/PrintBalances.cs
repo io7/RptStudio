@@ -40,11 +40,14 @@ internal static partial class PrintBalances
     [GeneratedRegex(@"^=(?:\(0\) \+ )?RunningValue\((?<piece>.+), Sum, (?:Nothing|""Group\d+"")\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex RunningSum();
 
-    internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved)
+    internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved,
+        HashSet<(string Stem, string Name)> PrintedFooters)
         Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
+        var printedFooters = new HashSet<(string Stem, string Name)>();
+        var filtered = new HashSet<string>();
         var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start, bool ExplicitDisplay)>();
         var hidden = new List<(string Stem, string Value, string Token)>();
         var undo = new List<Action>();
@@ -52,7 +55,7 @@ internal static partial class PrintBalances
         try
         {
             Visit(report, "Report");
-            if (displays.Count == 0) return (resolved, unresolved);
+            if (displays.Count == 0) return (resolved, unresolved, printedFooters);
             var (model, children) = PrintFieldNames.ConvertReport(report, () => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             main = Rewrite("Report", main, model);
             foreach (string key in subreports.Keys.ToArray())
@@ -60,11 +63,14 @@ internal static partial class PrintBalances
         }
         finally { foreach (var restore in undo) restore(); }
         resolved.ExceptWith(unresolved);
-        return (resolved, unresolved);
+        return (resolved, unresolved, printedFooters);
 
         void Visit(ReportDefinition definition, string stem)
         {
             if (!visited.Add(definition)) return;
+            if (definition.Groups.Count > 0 && (!string.IsNullOrWhiteSpace(definition.GroupSelectionFormula) ||
+                definition.Groups.Any(g => g.TopN is { DiscardOthers: true })))
+                filtered.Add(stem);
             var fields = definition.Fields.OfType<FormulaField>().Where(f => f.FormulaText.Contains("numbervar", StringComparison.OrdinalIgnoreCase) ||
                 f.FormulaText.Contains("currencyvar", StringComparison.OrdinalIgnoreCase) || f.FormulaText.Contains("global", StringComparison.OrdinalIgnoreCase) ||
                 f.FormulaText.Contains('+') && (f.FormulaText.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
@@ -133,10 +139,6 @@ internal static partial class PrintBalances
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
                 var start = convert ? openings.GetValueOrDefault(writers[i]!.Name) : default;
                 var boxes = convert ? readers[writers[i]!.Name].ToArray() : null;
-                // A report Sum includes groups discarded by a group selection.
-                // Keep this opening and its footer together in print order.
-                if (start is { Report: true, Value: not 0 } && boxes is { Length: > 0 } &&
-                    !string.IsNullOrWhiteSpace(definition.GroupSelectionFormula)) continue;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
                 displays.Add(token, (field.Name, expression, boxes, start, balance != null && checks[i].Identifiers.Contains("whileprintingrecords")));
                 // A suppressed field keeps its calculated column but may lose its
@@ -163,6 +165,7 @@ internal static partial class PrintBalances
         string Rewrite(string stem, string original, string numeric)
         {
             if (!numeric.Contains("__RPTSTUDIO_BALANCE_", StringComparison.Ordinal) && !hidden.Any(k => k.Stem == stem)) return original;
+            bool selected = filtered.Contains(stem);
             var before = XDocument.Parse(original, LoadOptions.PreserveWhitespace);
             var after = XDocument.Parse(numeric);
             XNamespace ns = after.Root!.Name.Namespace;
@@ -202,7 +205,11 @@ internal static partial class PrintBalances
                     // An explicitly timed display can still print its own running
                     // value when a separate reader has no aggregate.
                     if (footers == null && !display.ExplicitDisplay) return;
-                    foreach (var (cell, total) in footers ?? []) cell.Value = total;
+                    foreach (var (name, cell, total) in footers ?? [])
+                    {
+                        cell.Value = total;
+                        if (selected) printedFooters.Add((stem, name));
+                    }
                     // A Basic reset returning the variable used to get its displayed
                     // value from the same print pass as the sum.
                     if (display.Start.Header != null && originals[display.Start.Header].ToArray() is [var header] &&
@@ -218,26 +225,28 @@ internal static partial class PrintBalances
 
             // A formatted writer's total may only appear in the numeric conversion.
             // Switch the writer and its readers together or keep the shared print pass.
-            List<(XElement, string)>? Footers(string[]? names, string running, string? opening)
+            List<(string, XElement, string)>? Footers(string[]? names, string running, string? opening)
             {
-                var updates = new List<(XElement, string)>();
+                var updates = new List<(string, XElement, string)>();
                 foreach (string name in names ?? [])
                 {
                     if (targets[name].ToArray() is not [var reader] || reader.Element(ns + "Value") is not { } cell) return null;
-                    if (opening == null && PrintTopN.Calls(cell.Value).Any()) continue;
+                    // A top N can already have moved this total to the full dataset.
+                    // Use the numeric conversion's original table or group scope.
+                    if (opening == null && !selected && PrintTopN.Calls(cell.Value).Any()) continue;
                     if (converted[name].ToArray() is not [var footer] || footer.Element(ns + "Value") is not { } total ||
                         !PrintTopN.Calls(total.Value).Any()) return null;
                     string expression = total.Value;
-                    if (opening != null)
+                    if (opening != null || selected)
                     {
-                        // Use the same opening only when the footer has the matching
-                        // sum. A larger display expression still formats that value.
+                        // Only the matching sum follows this running balance.
+                        // Leave any surrounding display expression intact.
                         string piece = running == "=RowNumber(Nothing)" ? "1" : RunningSum().Match(running).Groups["piece"].Value;
                         if (piece.Length == 0 || PrintTopN.Calls(expression).ToArray() is not [var sum] ||
                             expression[sum.Start..sum.End] != "Sum(" + piece + ")") return null;
-                        expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + opening + " + ");
+                        if (opening != null) expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + opening + " + ");
                     }
-                    updates.Add((cell, expression));
+                    updates.Add((name, cell, expression));
                 }
                 return updates;
             }

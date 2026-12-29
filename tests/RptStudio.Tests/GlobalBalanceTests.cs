@@ -111,13 +111,22 @@ public sealed class GlobalBalanceTests
         Assert.Contains("@Answer: print preview could not resolve the evaluation order for this running variable.", warnings);
     }
 
-    [Fact]
-    public async Task ACalledReportResetStillRunsFromDetails()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACalledReportResetStillRunsFromDetails(bool embedded)
     {
         const string declare = "WhilePrintingRecords; Global NumberVar n";
         var doc = Place(Open(New.SetScript(new("", "Reset", "Crystal", "Number", declare + " := 0;"))),
             "Report header", "ResetField", "@Reset", "Formula", 6000);
-        doc = Place(Open(doc.SetScript(new("", "Caller", "Crystal", "Number", "If {Crew.Units} = 2 Then {@Reset} Else 0"))),
+        if (embedded)
+        {
+            doc = Open(doc.InsertControl(new("", Section(doc, "Details"), "Text", "Message", new(2000, 0, 1700, 240)) { Text = "Label" }));
+            var font = new ReportFont("Arial", 10, false, false, false, false);
+            doc = Open(TextContentTests.Set(doc, "Message", new TextContentParagraph(
+                [new("Reset ", font), new("", font) { FieldKind = "Formula", Field = "@Reset" }])));
+        }
+        else doc = Place(Open(doc.SetScript(new("", "Caller", "Crystal", "Number", "If {Crew.Units} = 2 Then {@Reset} Else 0"))),
             "Details", "CallField", "@Caller", "Formula", 2000);
         doc = Formula(doc, "Number", declare + "; n := n + {Crew.Units}; n");
         doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", declare + "; n"))),
@@ -125,7 +134,8 @@ public sealed class GlobalBalanceTests
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         // A referenced formula runs at its caller's placement even on rows
         // where the expression chooses the other branch.
-        Assert.Equal("0.00\n0.00 1.00 K0\n0.00 2.00 K1\n0.00 4.00 K2\n4.00", text);
+        string reset = embedded ? "Reset 0.00" : "0.00";
+        Assert.Equal($"0.00\n{reset} 1.00 K0\n{reset} 2.00 K1\n{reset} 4.00 K2\n4.00", text);
         Assert.Empty(warnings);
     }
 

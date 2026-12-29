@@ -121,6 +121,42 @@ public sealed class GroupTotalsPrintTests
             : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
     }
 
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(false, false, 100)]
+    [InlineData(false, true, 0)]
+    [InlineData(false, true, 100)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, false, 100)]
+    [InlineData(true, true, 0)]
+    [InlineData(true, true, 100)]
+    public async Task APrintedBalanceAndItsFooterHaveTheSameGroups(bool region, bool timed, int opening)
+    {
+        string prefix = (timed ? "WhilePrintingRecords; " : "") + "Global NumberVar x";
+        byte[] report = Whole(Summaries("Sum"), region ? "Group header 0" : "Report header", $"{prefix} := {opening};", "Start");
+        report = Whole(report, "Details", prefix + "; x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, region ? "Group footer 0" : "Report footer", prefix + "; x", "Show");
+        foreach (var (kind, bytes) in Kinds(report))
+        {
+            string text = await Text(bytes);
+            var (north, south, west) = kind switch
+            {
+                "all" => (75, 53, 7),
+                "selection" => (65, 50, 0),
+                "top" => (40, 50, 7),
+                _ => (40, 50, 0)
+            };
+            Assert.Contains($"{opening + north}.00 40.00 75.00", text);
+            if (region)
+            {
+                Assert.Contains($"75.00 {opening + north}.00 South", text);
+                Assert.Contains($"53.00 {opening + south}.00", text);
+                if (west > 0) Assert.EndsWith($"7.00 {opening + west}.00 135.00", text);
+            }
+            else Assert.EndsWith($"135.00 {opening + north + south + west}.00", text);
+        }
+    }
+
     [Fact]
     public async Task AReportOpeningAddsOnlyTheSelectedGroups()
     {
