@@ -1019,6 +1019,15 @@ internal static class PrintConditionalFormats
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
                     if (rule.Property == "SuppressDuplicate" && !duplicateField ||
                         !PrintDisplayFormats.SupportsProperty(layoutObj, rule.Property)) continue;
+                    // A linked child can lose every record to selection. Its empty Details copy
+                    // has no row for a suppression column, but literal True is unconditional.
+                    if (!mainReport && section.Type == SectionType.Details && modelObj is TextObject &&
+                        rule.Property == "Suppress" && LiteralTrue(rule.Expression))
+                    {
+                        modelObj.SuppressOverride = true;
+                        modelObj.SuppressFormula = null;
+                        continue;
+                    }
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     if (mainReport && layoutObj.RecordNumberIndex != null && rule.Property == "Suppress")
                         counterSuppressions.Add(key);
@@ -1040,6 +1049,19 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        static bool LiteralTrue(ReportFormula formula)
+        {
+            string text = FormulaCalls.WithoutComments(formula.Text, formula.Basic).Trim();
+            if (formula.Basic)
+            {
+                int equals = text.IndexOf('=');
+                if (equals < 0 || !text[..equals].TrimEnd().Equals("Formula", StringComparison.OrdinalIgnoreCase)) return false;
+                text = text[(equals + 1)..].Trim();
+            }
+            else text = text.TrimEnd(';').TrimEnd();
+            return FormulaCalls.Unwrapped(text).Equals("True", StringComparison.OrdinalIgnoreCase);
+        }
+
         // The report engine supplies separated totals as values. Their definitions
         // are not calls that the field or its color formula must evaluate.
         var fieldFormulas = layout.SeparatedTotals.Count == 0 ? layout.Formulas :

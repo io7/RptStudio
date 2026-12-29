@@ -110,6 +110,38 @@ public sealed class SubreportValueTests
         return row;
     }
 
+    [Theory]
+    [InlineData(null, "Crystal")]
+    [InlineData("True", "Crystal")]
+    [InlineData("(true); // always hidden", "Crystal")]
+    [InlineData("Formula = True", "Basic")]
+    [InlineData("False", "Crystal")]
+    public async Task LinkedDetailsRespectConstantTextSuppressionAfterSelection(string? condition, string syntax)
+    {
+        var child = Select(Child(), "{line.city} = {?Word}");
+        int detail = Section(child, "Details");
+        child = Open(child.InsertControl(new("", detail, "Text", "Tag", new(4400, 0, 1500, 220), "Marker")));
+        child = Format(child, "Tag", "BackColor", "crRed");
+        int index = child.Layout.Sections[detail].Objects.Single(o => o.Name == "Tag").FormatIndex!.Value;
+        child = condition == null
+            ? Open(child.SetObjectFormat(new(new("", index), [new("Suppress", "true")])))
+            : Open(child.SetObjectFormat(new(new("", index), [new("Suppress", Formula: condition, Syntax: syntax)])));
+        string marker = condition == "False" ? " Marker" : "";
+        await Check([], $"Alpha{marker}{marker} Beta{marker}{marker}");
+        await Check([("Bergen", 10)], $"Alpha{marker}{marker} Beta{marker}{marker}");
+        await Check([("Oslo", 10)], $"Alpha Oslo{marker} Oslo{marker} Beta{marker}{marker}");
+        await Check([("Rome", 10)], $"Alpha{marker}{marker} Beta Rome{marker} Rome{marker}");
+
+        async Task Check((string City, object? Amount)[] rows, string expected)
+        {
+            var print = await Print(child, "twice linked", rows);
+            Assert.Empty(print.Warnings);
+            Assert.Empty(print.Links);
+            Assert.Equal(expected, Text(print));
+            if (marker == "") Assert.Empty(Fills(print));
+        }
+    }
+
     // The words of the print in reading order, with a mark for each red one.
     private static string Text(PrintedReport print)
     {
