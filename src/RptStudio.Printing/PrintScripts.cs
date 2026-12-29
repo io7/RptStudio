@@ -376,7 +376,10 @@ internal static partial class PrintScripts
                         !NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (interpreted || (!knownSelection || references.Any(added.Contains)) && !ReadsADate(new(selection), new(StringComparer.OrdinalIgnoreCase))))
                     {
-                        bool typed = NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
+                        // The read pass must select the same records before it fills
+                        // WhileReadingRecords columns. A plain comparison would
+                        // let that pass join numbers with the report engine.
+                        bool typed = filter.JoinedNumber || NeedsCrystalTypes(filter) || references.Any(crystalTypes.Contains);
                         string name = typed ? TypedSelection
                             : lost ? ReportEngineFormulas.LostSelection : ReportEngineFormulas.ComparedSelection;
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";

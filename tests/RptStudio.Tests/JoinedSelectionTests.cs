@@ -16,6 +16,16 @@ public sealed class JoinedSelectionTests
         Assert.Equal("K1", text);
     }
 
+    [Fact, Culture("nb-NO")]
+    public async Task ASelectionOnJoinedTextKeepsTheReadTimeValue()
+    {
+        var doc = Select(New, "({Crew.Units} & \"\") = \"2,00\"");
+        doc = Formula(doc, "String", "WhileReadingRecords; ToText(CDate({Crew.Name}))");
+        var (text, warnings) = await PrintAsync(doc, rows: Rows(["04.03.2026", "05.03.2026", "06.03.2026"]));
+        Assert.Empty(warnings);
+        Assert.Equal("05.03.2026 K1", text);
+    }
+
     [Theory, Culture("en-US")]
     [InlineData("({line.amount} & \"\") = {?Word}")]
     [InlineData("{?Word} = {@Key}")]
