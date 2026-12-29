@@ -26,12 +26,64 @@ internal static partial class PrintSummaryGroups
 
     /// <summary>The formula with the report engine's name for each group that the converter would not find.</summary>
     /// <param name="every">The name for the other groups too. The converter finds them only while it converts a whole report.</param>
-    internal static string Bind(ReportDefinition report, string text, bool basic, bool every = false) => report.Groups.Count == 0 || !text.Contains('{') ? text :
+    internal static string Bind(ReportDefinition report, string text, bool basic, bool every = false) => !text.Contains('{') ? text :
         FormulaCalls.Replace(text, basic, call =>
         {
+            if (Statistic(report, call) is { } statistic) return statistic;
             if (GroupArgument(call) is not int at || Find(report, call, at) is not (var group, int level) || !every && call.Arguments.Length == at + 1 && Known(group, call.Arguments[at])) return null;
             return $"{(at == 1 ? call.Name : "Maximum")}({call.Arguments[at - 1]}, \"Group{(level + 1).ToString(CultureInfo.InvariantCulture)}\")";
         });
+
+    internal static int StatisticOperation(string name) => name.ToLowerInvariant() switch
+    {
+        "variance" => 2, "stddev" => 3, "populationvariance" => 7, "populationstddev" => 8,
+        "median" => 13, "nthlargest" => 15, "nthsmallest" => 16, "mode" => 17, "nthmostfrequent" => 18,
+        "percentofsum" => 0, _ => -1
+    };
+
+    // The converter passes these calls through verbatim. Carry the numeric field and
+    // the two group levels through conversion, so a formula uses the same aggregate
+    // and the same scope as a summary placed directly on the report.
+    private static string? Statistic(ReportDefinition report, FormulaCalls.Call call)
+    {
+        int operation = StatisticOperation(call.Name);
+        if (operation < 0) return null;
+        var args = call.Arguments;
+        int at = 0, rank = 0;
+        if (operation is 15 or 16 or 18)
+        {
+            if (!int.TryParse(FormulaCalls.Unwrapped(args[at++]), NumberStyles.None, CultureInfo.InvariantCulture, out rank) || rank < 1) return null;
+            // The converter already emits a maximum in this case.
+            if (operation == 15 && rank == 1) return null;
+        }
+        if (at >= args.Length || FormulaCalls.Field(args[at]) is not { } name) return null;
+        string field = args[at++];
+        if (!report.Fields.OfType<DatabaseField>().Any(f => (f.TableName + "." + f.ColumnName).Equals(name, StringComparison.OrdinalIgnoreCase)
+            && f.DataType is "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency")) return null;
+
+        int group = 0, outer = 0;
+        if (at < args.Length && !ReadGroup(out group)) return null;
+        if (operation == 0 && (group == 0 || at < args.Length && (!ReadGroup(out outer) || outer >= group))) return null;
+        if (at != args.Length) return null;
+        // As in PrintEngineCalls, keep the converter from adding a null test of the
+        // current row. A summary reads the column across the entire scope.
+        return FormattableString.Invariant($"(If 1 = 1 Then RptStudioStatistic({operation}, {rank}, {field}, {group}, {outer}))");
+
+        bool ReadGroup(out int level)
+        {
+            level = 0;
+            if (FormulaCalls.Field(args[at++]) is not { } fieldName) return false;
+            string interval = "";
+            if (at < args.Length && FormulaCalls.Field(args[at]) == null)
+            {
+                if (FormulaCalls.Unwrapped(args[at++]) is not ['"' or '\'', .., '"' or '\''] period) return false;
+                interval = period[1..^1];
+            }
+            if (Find(report, fieldName, interval) is not (_, int index)) return false;
+            level = index + 1;
+            return true;
+        }
+    }
 
     /// <summary>Whether a quoted text is a name that Bind gave.</summary>
     [GeneratedRegex(@"\AGroup[0-9]+\z", RegexOptions.CultureInvariant)]
@@ -45,6 +97,11 @@ internal static partial class PrintSummaryGroups
     {
         if (call.Arguments.Length <= at || FormulaCalls.Field(call.Arguments[at]) is not { } field) return null;
         string interval = call.Arguments.Length > at + 1 ? FormulaCalls.Unwrapped(call.Arguments[at + 1]).Trim('"', '\'') : "";
+        return Find(report, field, interval);
+    }
+
+    private static (GroupDefinition Group, int Level)? Find(ReportDefinition report, string field, string interval)
+    {
         var found = PrintGroupNames.Matching(new(field, interval), report);
         if (found.Length > 0) return interval.Length > 0 || found.Length == 1 || found.All(g => g.Group.Condition == found[0].Group.Condition) ? found[0]
             : found.Where(g => g.Group.Condition == GroupCondition.EachValue).Select(g => ((GroupDefinition, int)?)g).FirstOrDefault();

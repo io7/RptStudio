@@ -140,7 +140,17 @@ internal static partial class PrintedTotals
         });
         var parts = added.Keys.Select(total => new ReportFormula(total)).ToArray();
         var results = FormulaEngine.CheckFormulas([source with { Text = text }, .. parts], layout.Inputs?.Types, layout.Functions);
-        var kinds = added.Keys.Zip(results.Skip(1), (total, result) => total[0] == '{' ? running.GetValueOrDefault(total[2..^1]) : result.ResultKind).ToArray();
+        var kinds = added.Keys.Zip(results.Skip(1), (total, result) =>
+        {
+            if (total[0] == '{') return running.GetValueOrDefault(total[2..^1]);
+            // The type of a ranked value follows its column. The checker leaves
+            // that type open, but the print knows the numeric input here.
+            if (result.ResultKind == 0 && result.References.FirstOrDefault(r => r.Summary != null) is { } input &&
+                layout.Inputs?.Types.GetValueOrDefault(input.Name.ToLowerInvariant()) is 1 or 2 &&
+                PrintSummaryGroups.StatisticOperation(input.Summary!) >= 13)
+                return 1;
+            return result.ResultKind;
+        }).ToArray();
         if (results[0].Error != null || ReadsTotal(results[0]) || results.Skip(1).Any(r => r.Error != null || !ReadsTotal(r)) || kinds.Any(kind => kind is < 1 or > 7)) return null;
         foreach (var ((total, helper), kind) in added.Zip(kinds))
         {

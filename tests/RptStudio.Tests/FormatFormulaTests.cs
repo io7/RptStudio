@@ -134,6 +134,9 @@ public sealed class FormatFormulaTests
 
     [Theory]
     [InlineData("{ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("{ledger.amount} > Median({ledger.amount})", "5 1 3")]
+    [InlineData("{ledger.amount} > StdDev({ledger.amount})", "5")]
+    [InlineData("{ledger.amount} > NthLargest(2, {ledger.amount})", "5")]
     [InlineData("Sum({ledger.amount}, {ledger.region}) > 25", "4 5 1 2")]
     [InlineData("{@Total} > 25", "4 5 1 2")]
     [InlineData("{@Large}", "4 5 1 2")]
@@ -166,8 +169,8 @@ public sealed class FormatFormulaTests
         foreach (bool child in new[] { false, true })
         {
             var print = await Print(doc, child);
-            Same(marked, print.Pdf);
             Assert.Empty(print.Warnings);
+            Same(marked, print.Pdf);
         }
     }
 
@@ -1118,12 +1121,10 @@ public sealed class FormatFormulaTests
         }
     }
 
-    // The report engine and the formula engine have no Median: the field shows an error, and the format says so.
     [Fact]
-    public async Task ATotalThatNothingCalculatesGivesAWarning()
+    public async Task ATextStatisticThatNothingCalculatesGivesAWarning()
     {
-        foreach (string call in new[] { "{ledger.amount} > Median({ledger.amount})", "{ledger.amount} > StdDev({ledger.amount})", "{ledger.amount} > NthLargest(2, {ledger.amount})",
-            "Mode({ledger.region}) = \"South\"", "NthMostFrequent(1, {ledger.region}) <> \"South\"" })
+        foreach (string call in new[] { "Mode({ledger.region}) = \"South\"", "NthMostFrequent(1, {ledger.region}) <> \"South\"" })
         {
             var print = await Print(Marked(Grouped.Value, "Details", call));
             Assert.Equal(Properties.Length, print.Warnings.Count);

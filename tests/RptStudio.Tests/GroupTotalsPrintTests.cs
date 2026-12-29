@@ -50,6 +50,57 @@ public sealed class GroupTotalsPrintTests
         Assert.EndsWith($" {expected} {expected}", await Text(report));
     }
 
+    [Theory]
+    [InlineData("Median({ledger.amount})", "10.00")]
+    [InlineData("Mode({ledger.id})", "2.00")]
+    [InlineData("StdDev({ledger.amount})", "18.62")]
+    [InlineData("Variance({ledger.amount})", "346.57")]
+    [InlineData("NthLargest(2, {ledger.amount})", "40.00")]
+    [InlineData("NthSmallest(2, {ledger.amount})", "5.00")]
+    [InlineData("Median({ledger.amount}) + NthLargest(2, {ledger.amount})", "50.00")]
+    [InlineData("If StdDev({ledger.amount}) > 18 Then 23 Else 17", "23.00")]
+    public async Task AReportFormulaCanReadAStatistic(string formula, string expected)
+    {
+        Assert.EndsWith(" " + expected, await Text(Statistic(formula, "Report footer")));
+    }
+
+    [Theory]
+    [InlineData("Median({ledger.amount}, {ledger.region})", "15.00", "26.50", "7.00")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.region})", "55.56", "39.26", "5.19")]
+    public async Task AStatisticInAFormulaCanNameItsGroup(string formula, string north, string south, string west)
+    {
+        Assert.Equal($"North 1 10.00 2 25.00 3 40.00 {north} South 4 50.00 5 3.00 {south} West 6 7.00 {west}",
+            await Text(Statistic(formula, "Group footer 0")));
+    }
+
+    [Fact]
+    public async Task AShareOfAnOuterGroupUsesBothGroupLevels()
+    {
+        var report = Statistic("PercentOfSum({ledger.amount}, {ledger.id}, {ledger.region})", "Group footer 1");
+        Assert.Equal("North 1 10.00 13.33 2 25.00 33.33 3 40.00 53.33 South 4 50.00 94.34 5 3.00 5.66 West 6 7.00 100.00",
+            await Text(report));
+    }
+
+    [Fact]
+    public async Task AReportMedianIncludesHiddenGroupsAndIgnoresNulls()
+    {
+        var report = Statistic("Median({ledger.amount})", "Report footer");
+        Assert.EndsWith(" 10.00", await Text(Selected(report)));
+        var rows = JsonSerializer.SerializeToElement(new[] {
+            new { region = "One", id = 1, amount = (decimal?)10 },
+            new { region = "One", id = 2, amount = (decimal?)18 },
+            new { region = "Two", id = 3, amount = (decimal?)null }
+        });
+        Assert.EndsWith(" 14.00", await Text(report, rows));
+    }
+
+    private static byte[] Statistic(string formula, string section)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Summaries()).SetScript(new("", "Statistic", "Crystal", "Number", formula)));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
+        return doc.InsertControl(new("", footer, "Field", "Result", new(3000, 0, 4200, 240)) { Binding = "@Statistic", BindingKind = "Formula" });
+    }
+
     // The report without a rule, with a group selection, with a top N, and with both.
     private static IEnumerable<(string Kind, byte[] Report)> Kinds(byte[] report) =>
         [("all", report), ("selection", Selected(report)), ("top", Rank(report, 1, level: 1)), ("both", Rank(Selected(report), 1, level: 1))];
