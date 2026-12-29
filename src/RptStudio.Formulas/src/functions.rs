@@ -570,8 +570,8 @@ impl Expansion<'_, '_> {
             bindings.joined_number |= kind == ResultKind::Number;
             return;
         }
-        if kind.is_numeric() || kind.is_temporal() || kind == ResultKind::Unknown {
-            // A joined amount or date takes the same default format as ToText.
+        if matches!(kind, ResultKind::Currency | ResultKind::Unknown) {
+            // The value must be evaluated once, even when it is a currency assignment.
             let value = std::mem::replace(node, Node::new(NodeKind::Empty, node.span));
             node.kind = NodeKind::Call {
                 name: "ToText".into(),

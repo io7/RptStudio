@@ -174,7 +174,7 @@ pub(super) fn apply_binary(
             }
         }),
         op::AMP => {
-            let (a, b) = (coerce_text(&l)?, coerce_text(&r)?);
+            let (a, b) = (coerce_text(&l, ctx)?, coerce_text(&r, ctx)?);
             Ok(Value::Str(a + &b))
         }
         // The designer writes `{Field} = {?Param}` for a multiple-value parameter too, so a single
@@ -495,8 +495,16 @@ pub(super) fn type_mismatch(what: &str, got: &Value) -> EvalError {
     }
 }
 
-/// Coerce an operand of `&` to text (Null → empty string).
-fn coerce_text(v: &Value) -> Result<String, EvalError> {
+/// Format a joined number or date only after the operator has propagated nulls.
+fn coerce_text(v: &Value, ctx: &dyn EvalContext) -> Result<String, EvalError> {
+    if matches!(
+        v,
+        Value::Number(_) | Value::Date(_) | Value::Time(_) | Value::DateTime(..)
+    ) {
+        if let Value::Str(s) = super::builtins::to_text("ToText", std::slice::from_ref(v), ctx)? {
+            return Ok(s);
+        }
+    }
     v.to_text_default()
         .ok_or_else(|| type_mismatch("text coercion", v))
 }

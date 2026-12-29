@@ -289,7 +289,11 @@ fn digit_picture(value: f64, mask: &str) -> Option<(bool, String)> {
 /// (`ToText(x, "#,##0.00")`, via [`parse_number_picture`]) or a numeric `decimals` arg (+ optional
 /// thousands/decimal separator strings); date/time with a **picture string**
 /// (`ToText(d, "dd-MMM-yyyy")`, via [`format_picture`]) or, bare, the default pattern.
-fn to_text(name: &str, args: &[Value], ctx: &dyn EvalContext) -> Result<Value, EvalError> {
+pub(in crate::eval) fn to_text(
+    name: &str,
+    args: &[Value],
+    ctx: &dyn EvalContext,
+) -> Result<Value, EvalError> {
     let v = args
         .first()
         .ok_or_else(|| EvalError::BadArg(format!("{name}: missing argument")))?;

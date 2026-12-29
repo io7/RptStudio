@@ -83,7 +83,6 @@ internal static partial class PrintEngineCalls
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
         bool complete = true;
-        HashSet<string>? required = null;
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
         var kinds = read.Select(r => r.Kind).ToArray();
@@ -149,18 +148,24 @@ internal static partial class PrintEngineCalls
             if (formula.Text.Contains('&') && call.Name.ToLowerInvariant() is "isdate" or "isdatetime" &&
                 call.Arguments.Length == 1 && ReportEngineFormulas.Compiles(new(call.Text, formula.Basic)))
             {
-                // Moving a test out of a guarded branch must not make its field an
-                // unconditional read. Keep the converter's original null checks.
+                // Pass a missing result through to the formula engine. Only it
+                // knows whether the branch containing the date test is reached.
                 string test = formula.Basic ? BasicFormulas.Condition(call.Text) : call.Text;
-                var parser = CrystalFormulaParser.Instance;
-                if (required == null)
+                if (!formula.DefaultValuesForNulls && inputs.Nulls?.ConvertDatabase != true)
                 {
-                    required = new(StringComparer.OrdinalIgnoreCase);
-                    parser.ToRdlExpression(formula.Basic ? BasicFormulas.Condition(formula.Text) : formula.Text, required);
+                    var reads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var parser = CrystalFormulaParser.Instance;
+                    parser.ToRdlExpression(test, reads);
+                    var fields = FormulaCalls.Fields(test, basic: false).Distinct(StringComparer.OrdinalIgnoreCase).Where(field =>
+                    {
+                        var names = new List<string>();
+                        parser.ToRdlExpression("{" + field + "}", names);
+                        return reads.Overlaps(names);
+                    });
+                    string missing = string.Join(" Or ", fields.Select(f => $"IsNull({{{f}}})"));
+                    if (missing.Length != 0) test = $"Switch(Not ({missing}), {test}, False, Null)";
                 }
-                var reads = new List<string>();
-                parser.ToRdlExpression(test, reads);
-                return Add(reads.All(required.Contains) ? test : Always + test + ")", 3);
+                return Add(Always + test + ")", 3);
             }
             if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
             {

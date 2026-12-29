@@ -13,6 +13,7 @@
 //! owns its own arm implementations and tests.
 
 mod conversion;
+pub(super) use conversion::to_text;
 mod daterange;
 mod datetime;
 mod financial;
