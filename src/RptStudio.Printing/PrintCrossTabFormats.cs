@@ -380,7 +380,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             if (grid.HasStoredSummaries) VerifySummarySource(matrix, grid.Measures[i], aggregate);
             if (grid.HasStoredSummaries && NeedsCalculation(grid.Measures[i]))
             {
-                aggregate = SummaryExpression(grid.Measures[i], aggregate);
+                aggregate = SummaryExpression(grid.Measures[i], aggregate, matrix, columnGroups);
                 box.SetElementValue(ns + "Value", aggregate);
                 changed = true;
             }

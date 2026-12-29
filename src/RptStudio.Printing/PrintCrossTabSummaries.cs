@@ -37,7 +37,7 @@ internal sealed partial class PrintCrossTabFormats
     }
 
     private static bool NeedsCalculation(CrossTabMeasure measure) =>
-        measure.Function is not ("Sum" or "Count" or "DistinctCount");
+        measure.ColumnPercentage || measure.Function is not ("Sum" or "Count" or "DistinctCount");
 
     private static void BindSummaries(CrossTabObject model, CrossTabDefinition grid)
     {
@@ -49,7 +49,8 @@ internal sealed partial class PrintCrossTabFormats
             for (int i = 0; i < cell.SummaryFormats.Count && i < grid.Measures.Count; i++)
                 if (cell.SummaryFormats[i] is { } format)
                 {
-                    var pattern = format.FormatString ?? grid.SummaryNumber(cell, i)?.ResolvePattern(null, null, null);
+                    var pattern = grid.Measures[i].ColumnPercentage ? grid.SummaryCell(cell, i).Format?.FormatString :
+                        format.FormatString ?? grid.SummaryNumber(cell, i)?.ResolvePattern(null, null, null);
                     var alignment = format.HAlign == HorizontalAlignment.Default ? HorizontalAlignment.Right : format.HAlign;
                     cell.SummaryFormats[i] = format with { HAlign = alignment, FormatString = pattern };
                 }
@@ -64,7 +65,7 @@ internal sealed partial class PrintCrossTabFormats
             {
                 "Count" => AggregateFunction.Count,
                 "DistinctCount" => AggregateFunction.DistinctCount,
-                "Sum" => AggregateFunction.Sum,
+                "Sum" when !measure.ColumnPercentage => AggregateFunction.Sum,
                 _ => AggregateFunction.Average
             };
             model.Cells.Add(new CrossTabCell(name, function));
@@ -97,17 +98,30 @@ internal sealed partial class PrintCrossTabFormats
         }
     }
 
-    private string SummaryExpression(CrossTabMeasure measure, string aggregate)
+    public static object? ColumnPercentage(object? value, object? total) =>
+        CrossTabStatistics.Percentage(TryGetDecimal(value, out var part) ? part : null, TryGetDecimal(total, out var whole) ? whole : null);
+
+    private string SummaryExpression(CrossTabMeasure measure, string aggregate, XElement matrix, string[] columns)
     {
         const string start = "=Avg(";
         if (!aggregate.StartsWith(start, StringComparison.Ordinal) || !aggregate.EndsWith(".Value)", StringComparison.Ordinal))
             throw new InvalidDataException("Cannot resolve the field in the printed cross-tab.");
+        string field = aggregate[start.Length..^1];
+        if (measure.ColumnPercentage)
+        {
+            // Use the innermost active column, its parent at a subtotal and the report at the right edge.
+            XNamespace ns = matrix.Name.Namespace;
+            string? scope = matrix.Element(ns + "DataSetName")?.Value;
+            if (scope == null || columns.Length == 0) throw new InvalidDataException("Cannot resolve the column total for this cross-tab.");
+            string denominator = Scope(columns, level => $"Sum({field}, {Literal(level == 0 ? scope : columns[level - 1])})");
+            return $"={RdlType}.ColumnPercentage(Sum({field}), {denominator})";
+        }
         // Aggregate returns the values in the engine's current matrix scope.
         // Selection, subreport links, groups and totals therefore use the same
         // records as the matrix itself.
         int index = summaries.Count;
         summaries.Add(measure);
-        return FormattableString.Invariant($"={RdlType}.Summary({index}, Aggregate({aggregate[start.Length..^1]}))");
+        return FormattableString.Invariant($"={RdlType}.Summary({index}, Aggregate({field}))");
     }
 
     public static object? Summary(int index, object? values)

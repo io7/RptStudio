@@ -259,9 +259,11 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 foreach (int column in columns) Include(row, column);
                 if (grid.Options.RowGrandTotals) Include(row, null);
             }
-            if (grid.Options.ColumnGrandTotals)
+            if (grid.Options.ColumnGrandTotals || Definition.ColumnPercentage)
+            {
                 foreach (int column in columns) Include(null, column);
-            if (grid.Options.RowGrandTotals && grid.Options.ColumnGrandTotals) Include(null, null);
+                if (grid.Options.RowGrandTotals) Include(null, null);
+            }
 
             void Include(int? y, int? x)
             {
@@ -279,9 +281,14 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             formats.TryGetValue(level, out format);
             numberRules.TryGetValue(level, out rule);
             values.TryGetValue((row, column), out var acc);
-            if (acc == null && grid.HasStoredSummaries && row.HasValue && column.HasValue) return 0;
+            if (acc == null && grid.HasStoredSummaries && row.HasValue && column.HasValue && !Definition.ColumnPercentage) return 0;
             decimal? value;
-            try { value = acc?.Result(); }
+            try
+            {
+                value = acc?.Result();
+                if (Definition.ColumnPercentage)
+                    return CrossTabStatistics.Percentage(value, values.GetValueOrDefault((null, column))?.Result());
+            }
             catch (OverflowException) { throw new ArgumentException("The cross-tab summary exceeds the supported numeric range."); }
             if (value == null && (acc != null || (row.HasValue && column.HasValue))
                 && (Definition.Function == "DistinctCount" || ((format.Format != null || rule != null) && Definition.Function is "Sum" or "Count")))

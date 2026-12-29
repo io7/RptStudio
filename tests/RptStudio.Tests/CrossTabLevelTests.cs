@@ -169,7 +169,74 @@ public sealed class CrossTabLevelTests
             "160.00 30.00 190.00 565.00"], Lines(printed.Pdf, 2));
     }
 
-    // No print from Crystal shows which total a percentage in a cross-tab divides by, so one that shows stops its print.
+    // The numeric result and six-byte suffix of a stored column percentage. Keep the original cell formats.
+    internal static byte[] ColumnPercentage(byte[] report, int target = 0) => NativeReportFixture.ReplaceContents(report, "", stored =>
+    {
+        var payload = ContentsCodec.Decode(stored);
+        var records = TslvReader.ReadAll(payload).Where(r => r.Tag == 127).ToArray();
+        var record = records[target];
+        Assert.True(NativeDatabaseFields.Nested(records[0].Data, 126, out var body));
+        var summary = NativeSummaryDefinition.Read(body)!;
+        Assert.True(NativeDatabaseFields.Nested(summary.Encode(new(7, 8, 8)), 126, out var numeric));
+        byte[] percent = NativeControlWriter.Frame(126, [..numeric[..^4], 0, 0, 0, 1, 0, 0]);
+        byte[] entry = NativeControlWriter.Frame(127, [..percent, ..record.Data[^4..]]);
+        return ContentsCodec.Encode([..payload[..record.StreamOffset], ..entry,
+            ..payload[(record.StreamOffset + 8 + record.Data.Length)..]], stored);
+    });
+
+    [Fact]
+    public async Task ColumnPercentagesUseAllTheRowsOfEachQuarterYearAndReport()
+    {
+        var doc = ReportDocument.Open(ColumnPercentage(Insert().SaveDesign(new())));
+        var saved = doc.SaveDesign(new());
+        var reopened = ReportDocument.Open(saved);
+        var data = Data(Records);
+        string[] expected = [
+            ExpectedPreview[0],
+            "East / Ashby | 33.33 | 71.43 | 0.00 | 40.00 | 62.50 | 0.00 | 52.63 | 44.25",
+            "East / Brook | 0.00 | 28.57 | 0.00 | 5.33 | 0.00 | 0.00 | 0.00 | 3.54",
+            "East / Total | 33.33 | 100.00 | 0.00 | 45.33 | 62.50 | 0.00 | 52.63 | 47.79",
+            "West / Cliff | 66.67 | 0.00 | 100.00 | 54.67 | 0.00 | 133.33 | 21.05 | 43.36",
+            "West / Dale | 0.00 | 0.00 | 0.00 | 0.00 | 37.50 | -33.33 | 26.32 | 8.85",
+            "West / Total | 66.67 | 0.00 | 100.00 | 54.67 | 37.50 | 100.00 | 47.37 | 52.21",
+            "Total | 100.00 | 100.00 | 100.00 | 100.00 | 100.00 | 100.00 | 100.00 | 100.00"];
+        Assert.Equal(expected, Preview(reopened, data));
+        Assert.Contains("column total", Grid(reopened).CrossTab!.Description);
+        var printed = await PrintedReport.RenderAsync(saved, data);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal([
+            "East Ashby 33.33 71.43 0.00 40.00", "Brook 0.00 28.57 0.00 5.33", "Total 33.33 100.00 0.00 45.33",
+            "West Cliff 66.67 0.00 100.00 54.67", "Dale 0.00 0.00 0.00 0.00", "Total 66.67 0.00 100.00 54.67",
+            "Total 100.00 100.00 100.00 100.00"], Lines(printed.Pdf, 1)[2..]);
+        Assert.Equal([
+            "62.50 0.00 52.63 44.25", "0.00 0.00 0.00 3.54", "62.50 0.00 52.63 47.79",
+            "0.00 133.33 21.05 43.36", "37.50 -33.33 26.32 8.85", "37.50 100.00 47.37 52.21",
+            "100.00 100.00 100.00 100.00"], Lines(printed.Pdf, 2)[2..]);
+    }
+
+    [Fact]
+    public async Task AHiddenTotalStillDividesTheColumnAndAZeroTotalLeavesItBlank()
+    {
+        var oneLevel = Insert(["Sales.Region"], ["Sales.Quarter"]);
+        var doc = ReportDocument.Open(ColumnPercentage(oneLevel.SaveDesign(new())));
+        doc = Change(doc, ("SuppressColumnGrandTotals", "true"), ("SuppressRowGrandTotals", "true"));
+        var grid = Grid(doc).CrossTab!;
+        var detail = grid.CellLayouts.Single(c => c.RowLevel == 1 && c.ColumnLevel == 1);
+        int index = grid.SummaryCell(detail, 0).FormatIndex!.Value;
+        byte[] custom = doc.SetObjectFormat(new(new("", index) { FormatDialog = true },
+            [new("SystemDefaults", "false"), new("DecimalPlaces", "2")]));
+        byte[] report = ConditionalDecimalsTests.WithCurrencyFormulas(custom, index, null, null,
+            storedSymbol: "%", symbolType: 2, position: 3);
+        var data = Data([["East", "A", 2025, "Q1", 7], ["West", "B", 2025, "Q1", -7],
+            ["East", "A", 2025, "Q2", 12], ["West", "B", 2025, "Q2", 36]]);
+        var reopened = ReportDocument.Open(report);
+        Assert.Equal(["Sales.Region | Q1 | Q2", "East |  | 25.00%", "West |  | 75.00%"], Preview(reopened, data));
+        var printed = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(["Q1 Q2", "East 25.00%", "West 75.00%"], Lines(printed.Pdf, 1));
+    }
+
+    // An unrecognized percentage record stops only a print that shows it.
     [Fact]
     public async Task AGridWithoutACalculationStopsOnlyAPrintThatShowsIt()
     {
