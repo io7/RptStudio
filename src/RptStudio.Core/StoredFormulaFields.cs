@@ -67,22 +67,23 @@ internal static class StoredFormulaFields
     }
 
     // The parser expands a function name followed by an opening parenthesis even in a quoted
-    // label. Hide those parentheses while it expands the actual calls in the stored expression.
+    // label. Hide both parentheses in text and comments so a comment inside
+    // an argument cannot close the actual function call.
     private static bool Expand(NativeFormula source, FormulaField field, ReportDefinitionPart part)
     {
         if (part.CustomFunctions.Count == 0) return false;
         char[]? protectedText = null;
-        const char opening = '\uFDD3';
+        const char opening = '\uFDD3', closing = '\uFDD4';
         FormulaReferences.Rename(source.Text, source.Basic, _ => null, (start, length) =>
         {
             for (int i = start; i < start + length; i++)
-                if (source.Text[i] == '(') (protectedText ??= source.Text.ToCharArray())[i] = opening;
+                if (source.Text[i] is '(' or ')') (protectedText ??= source.Text.ToCharArray())[i] = source.Text[i] == '(' ? opening : closing;
         });
         if (protectedText == null && source.Text != field.FormulaText) return false;
         string original = field.FormulaText;
         if (protectedText != null) field.FormulaText = new(protectedText);
         RptParser.ExpandCustomFunctions(field, part.Records);
-        if (protectedText != null) field.FormulaText = field.FormulaText.Replace(opening, '(');
+        if (protectedText != null) field.FormulaText = field.FormulaText.Replace(opening, '(').Replace(closing, ')');
         return field.FormulaText != original;
     }
 

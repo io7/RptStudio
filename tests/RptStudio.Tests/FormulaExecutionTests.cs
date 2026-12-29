@@ -1,4 +1,7 @@
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Parser;
 using Majorsilence.Reporting.Rdl;
+using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
 using static RptStudio.Tests.CrewReport;
@@ -39,6 +42,17 @@ public sealed class FormulaExecutionTests
         var (text, warnings) = await PrintAsync(Formula(doc, "String", expression), rows: Rows().Take(1));
         Assert.Empty(warnings);
         Assert.Equal(expected + " K0", text);
+    }
+
+    [Fact]
+    public void ACommentInAFunctionArgumentDoesNotEndTheCall()
+    {
+        var doc = Open(New.SetScript(new("", "Twice", "Crystal", "Auto", "Function (NumberVar x) x * 2") { Kind = "Custom function" }));
+        var file = Formula(doc, "Number", "Twice({Crew.Units} // count (units)\r\n + 1)").SaveDesign(new());
+        var report = RptParser.Parse(new MemoryStream(file)).Report!;
+        PrintStoredReferences.Restore(report, Open(file).Layout, file);
+        var expression = report.Fields.OfType<FormulaField>().Single(f => f.Name == "Answer").FormulaText;
+        Assert.Null(Assert.Single(FormulaEngine.CheckFormulas([new(expression, false)])).Error);
     }
 
     [Theory]
