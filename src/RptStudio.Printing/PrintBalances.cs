@@ -16,8 +16,13 @@ internal static partial class PrintBalances
 {
     private const string Placeholder = "Fields!RptStudioCarriedValue.Value";
 
-    [GeneratedRegex(@"^\s*(?:global\s+)?(?:number|currency)var\s+(\w+)\s*(?:;\s*\1\s*)?:=\s*0+(?:\.0+)?\s*(?:;\s*\1\s*)?;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ZeroReset();
+    [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*;\s*)?(?:global\s+)?(?:number|currency)var\s+(\w+)\s*(?:;\s*\1\s*)?:=\s*0+(?:\.0+)?\s*(?:;\s*\1\s*)?;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    internal static partial Regex ZeroReset();
+
+    // RunningBalances includes a group opening in the running expression.
+    // FooterExpressions emits only Sum of the per-record piece.
+    [GeneratedRegex(@"^=\((?<start>-?\d+(?:\.\d+)?)\) \+ RunningValue\((?<piece>.+), Sum, ""Group\d+""\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex GroupBalance();
 
     internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved)
         Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
@@ -128,7 +133,7 @@ internal static partial class PrintBalances
                 if (aggregate?.StartsWith('=') == true && (aggregate.Contains("RunningValue(", StringComparison.OrdinalIgnoreCase) ||
                     aggregate.Contains("RowNumber(", StringComparison.OrdinalIgnoreCase)) && value != null)
                 {
-                    if (Footers(display.Readers) is not { } footers) continue;
+                    if (Footers(display.Readers, aggregate) is not { } footers) continue;
                     foreach (var (cell, total) in footers) cell.Value = total;
                     value.Value = display.Expression.Replace(Placeholder, "(" + aggregate[1..] + ")", StringComparison.OrdinalIgnoreCase);
                     resolved.Add((stem, display.Name));
@@ -139,16 +144,27 @@ internal static partial class PrintBalances
 
             // A formatted writer's total may only appear in the numeric conversion.
             // Switch the writer and its readers together or keep the shared print pass.
-            List<(XElement, string)>? Footers(string[]? names)
+            List<(XElement, string)>? Footers(string[]? names, string running)
             {
                 var updates = new List<(XElement, string)>();
+                var group = GroupBalance().Match(running);
+                bool hasOpening = group.Success && group.Groups["start"].Value.Any(c => c is >= '1' and <= '9');
                 foreach (string name in names ?? [])
                 {
                     if (targets[name].ToArray() is not [var reader] || reader.Element(ns + "Value") is not { } cell) return null;
-                    if (PrintTopN.Calls(cell.Value).Any()) continue;
+                    if (!hasOpening && PrintTopN.Calls(cell.Value).Any()) continue;
                     if (converted[name].ToArray() is not [var footer] || footer.Element(ns + "Value") is not { } total ||
                         !PrintTopN.Calls(total.Value).Any()) return null;
-                    updates.Add((cell, total.Value));
+                    string expression = total.Value;
+                    if (hasOpening)
+                    {
+                        // Use the same opening only when the footer has the matching
+                        // sum. A larger display expression still formats that value.
+                        if (PrintTopN.Calls(expression).ToArray() is not [var sum] ||
+                            expression[sum.Start..sum.End] != "Sum(" + group.Groups["piece"].Value + ")") return null;
+                        expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + group.Groups["start"].Value + " + ");
+                    }
+                    updates.Add((cell, expression));
                 }
                 return updates;
             }

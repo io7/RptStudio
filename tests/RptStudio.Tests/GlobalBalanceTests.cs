@@ -114,36 +114,42 @@ public sealed class GlobalBalanceTests
     [Theory]
     [InlineData("Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)", "String", "1 K0\n7 K2\n7.00")]
     [InlineData("Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00")]
-    public async Task AFooterCountsConditionallyHiddenDetails(string expression, string type, string expected)
+    [InlineData("Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00", "WhilePrintingRecords; ")]
+    [InlineData("Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)", "String", "1 K0\n7 K2\n7.00", "WhilePrintingRecords; ")]
+    public async Task AFooterCountsConditionallyHiddenDetails(string expression, string type, string expected, string directive = "")
     {
         var doc = Formula(New, type, expression);
         doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")),
             [new("SectionSuppress", Formula: "{Crew.Units} = 2", Syntax: "Crystal")])));
-        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n"))),
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", directive + "Global NumberVar n; n"))),
             "Report footer", "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         Assert.Empty(warnings);
         Assert.Equal(expected, text);
     }
 
-    [Fact]
-    public async Task ASuppressedGroupHeaderStillResetsTheSum()
+    [Theory]
+    [InlineData(0, "1.00 K0\n9.00 K3\n9.00\n2.00 K1\n18.00 K4\n18.00\n4.00 K2\n36.00 K5\n36.00")]
+    [InlineData(100, "101.00 K0\n109.00 K3\n109.00\n102.00 K1\n118.00 K4\n118.00\n104.00 K2\n136.00 K5\n136.00")]
+    [InlineData(100, "101.00 K0\n109.00 K3\n218.00\n102.00 K1\n118.00 K4\n236.00\n104.00 K2\n136.00 K5\n272.00", "x * 2")]
+    public async Task ASuppressedGroupHeaderStillResetsTheSum(int start, string expected, string result = "x")
     {
         var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
         string Band(string band) => doc.Layout.Sections.Single(s => s.Name.StartsWith("Group " + band, StringComparison.Ordinal)).Name;
-        doc = Place(Open(doc.SetScript(new("", "Reset", "Crystal", "Number", "Global NumberVar x := 0;"))),
+        doc = Place(Open(doc.SetScript(new("", "Reset", "Crystal", "Number", $"Global NumberVar x := {start};"))),
             Band("header"), "ResetField", "@Reset", "Formula", 6000);
         doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, Band("header"))), [new("SectionSuppress", "true")])));
         doc = Formula(doc, "Number", "Global NumberVar x; x := x + {Crew.Units};");
-        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar x; x"))),
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar x; " + result))),
             Band("footer"), "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc);
-        Assert.Equal("1.00 K0\n9.00 K3\n9.00\n2.00 K1\n18.00 K4\n18.00\n4.00 K2\n36.00 K5\n36.00", text);
+        Assert.Equal(expected, text);
         Assert.Empty(warnings);
     }
 
     [Theory]
     [InlineData("0", "Report footer", "-1 0.00\n1.00 K0\n9.00 K3\n0 0.00\n2.00 K1\n18.00 K4\n1 0.00\n4.00 K2\n36.00 K5\n36.00")]
+    [InlineData("100", "Group footer", "-1 100.00\n101.00 K0\n109.00 K3\n109.00\n0 100.00\n102.00 K1\n118.00 K4\n118.00\n1 100.00\n104.00 K2\n136.00 K5\n136.00")]
     [InlineData("{Crew.Low}", "Group footer", "-1 -1.00\n0.00 K0\n8.00 K3\n8.00\n0 0.00\n2.00 K1\n18.00 K4\n18.00\n1 1.00\n5.00 K2\n37.00 K5\n37.00")]
     public async Task AFooterReadsTheBalanceAfterAGroupReset(string start, string section, string expected)
     {
@@ -191,9 +197,13 @@ public sealed class GlobalBalanceTests
     [Theory]
     [InlineData("ToText(n,0)", "String", "1 K0\n3 K1\n7 K2\n7.00")]
     [InlineData("n", "Number", "1.00 K0\n3.00 K1\n7.00 K2\n7.00")]
-    public async Task AnExplicitPrintFooterReadsAnImplicitWriter(string result, string type, string expected)
+    [InlineData("n", "Number", "7.00", true)]
+    [InlineData("n", "Number", "1.00 1.00 K0\n3.00 3.00 K1\n7.00 7.00 K2\n7.00", false, true)]
+    public async Task AnExplicitPrintFooterReadsAnImplicitWriter(string result, string type, string expected, bool hidden = false, bool twice = false)
     {
         var doc = Formula(New, type, "Global NumberVar n; n := n + {Crew.Units}; " + result);
+        if (hidden) doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "true")])));
+        if (twice) doc = Place(doc, "Details", "Other", "@Answer", "Formula", 2000);
         doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "WhilePrintingRecords; Global NumberVar n; n"))),
             "Report footer", "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
@@ -204,20 +214,39 @@ public sealed class GlobalBalanceTests
     [Theory]
     [InlineData("Global NumberVar n := 0;", false, "1.00 K0\n3.00 K1\n7.00 K2\n7.00")]
     [InlineData("Global NumberVar n := 0;", true, "1.00 K0\n3.00 K1\n7.00 K2\n7.00")]
+    [InlineData("Global NumberVar n := 10;", false, "11.00 K0\n13.00 K1\n17.00 K2\n17.00")]
+    [InlineData("WhilePrintingRecords; Global NumberVar n := 10;", false, "11.00 K0\n13.00 K1\n17.00 K2\n17.00", false, "WhilePrintingRecords; ")]
     [InlineData("WhileReadingRecords; Global NumberVar n := 10; n", false, "11 K0\n13 K1\n17 K2\n17.00", true)]
     [InlineData("WhileReadingRecords; Global NumberVar n := 10; n", false, "11.00 K0\n13.00 K1\n17.00 K2\n17.00")]
-    public async Task AReportResetAndAConvertedFooter(string reset, bool hidden, string expected, bool formatted = false)
+    public async Task AReportResetAndAConvertedFooter(string reset, bool hidden, string expected, bool formatted = false, string directive = "")
     {
         var doc = Place(Open(New.SetScript(new("", "StartValue", "Crystal", "Number", reset))),
             "Report header", "StartField", "@StartValue", "Formula", 6000);
         if (hidden) doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Report header")), [new("SectionSuppress", "true")])));
         doc = formatted
             ? Formula(doc, "String", "Global NumberVar n; n := n + {Crew.Units}; ToText(n,0)")
-            : Formula(doc, "Number", "Global NumberVar n; n := n + {Crew.Units};");
-        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n"))),
+            : Formula(doc, "Number", directive + "Global NumberVar n; n := n + {Crew.Units};");
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", directive + "Global NumberVar n; n"))),
             "Report footer", "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         Assert.EndsWith(expected, text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("", "{@Total} * 2")]
+    [InlineData("", "{@Indirect} * 2")]
+    [InlineData("WhilePrintingRecords; ", "{@Total} * 2")]
+    public async Task AFooterCanCallTheGlobalReader(string directive, string expression)
+    {
+        var doc = Formula(New, "Number", directive + "Global NumberVar n; n := n + {Crew.Units}; n");
+        doc = Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n")));
+        if (expression.Contains("Indirect", StringComparison.Ordinal))
+            doc = Open(doc.SetScript(new("", "Indirect", "Crystal", "Number", "{@Total}")));
+        doc = Place(Open(doc.SetScript(new("", "Doubled", "Crystal", "Number", expression))),
+            "Report footer", "DoubleField", "@Doubled", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Equal("1.00 K0\n3.00 K1\n7.00 K2\n14.00", text);
         Assert.Empty(warnings);
     }
 
