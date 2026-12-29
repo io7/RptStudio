@@ -565,10 +565,9 @@ impl Expansion<'_, '_> {
     fn format_concatenated_value(&mut self, node: &mut Node) {
         let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
         if let Some(bindings) = &mut self.bindings {
-            // The report engine drops decimal places when it joins a number field to text.
+            // The report engine drops decimal places when it joins a number to text.
             bindings.numeric_text |= kind == ResultKind::Currency;
-            bindings.joined_number |= kind == ResultKind::Number
-                && matches!(node.kind, NodeKind::Reference { .. });
+            bindings.joined_number |= kind == ResultKind::Number;
             return;
         }
         if kind.is_numeric() || kind.is_temporal() || kind == ResultKind::Unknown {
@@ -775,7 +774,7 @@ impl Expansion<'_, '_> {
                         && args.len() == 1
                     {
                         let reader = match key.as_str() {
-                            "tonumber" | "cdbl" | "isnumeric" | "numerictext" => {
+                            "tonumber" | "cdbl" | "ccur" | "isnumeric" | "numerictext" => {
                                 Some(super::culture::NUMBER)
                             }
                             "isdatetime" | "istime" => Some(super::culture::DATE),

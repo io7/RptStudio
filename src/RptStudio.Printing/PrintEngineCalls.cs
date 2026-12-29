@@ -101,7 +101,7 @@ internal static partial class PrintEngineCalls
         var row = new Dictionary<string, object?>(kinds.Select((kind, i) => KeyValuePair.Create(Name(i, texts), Example(kind))));
         string? error = Evaluate(source, row).Error;
         if (error?.StartsWith("unsupported", StringComparison.Ordinal) == true || error?.StartsWith("unknown name", StringComparison.Ordinal) == true ||
-            ReportEngineFormulas.Compiles(formula) && (ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
+            ReportEngineFormulas.Compiles(formula) && (!check.JoinedNumber && ReportEngineFormulas.AsksForADate(formula) || HasOtherTypes(error) || HoldsOtherTypes())) return null;
         string key = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(source)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         string arguments = read.Aggregate($"\"{key}\"", (values, value) => $"{Input}({values}, {(OfARecord().IsMatch(value.Text) ? Always + value.Text + ")" : value.Text)})");
         return $"{Formula}({arguments}, {result})";

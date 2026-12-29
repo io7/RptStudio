@@ -215,7 +215,7 @@ internal static partial class PrintScripts
             var sources = fields.Select(Source).Append(selection).ToArray();
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)) || fields.Any(HasDateLiteral) || PrintTimeFunctions.HasDateLiteral(selection, false);
-            bool checkNumberText = scope.Inputs?.Types.Values.Any(type => type is 1 or 2) == true && sources.Any(text => text.Contains('&'));
+            bool checkNumberText = sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
             // The formulas that the report engine is not known to calculate as Crystal does.
             var guards = new PrintNullGuards(definition);

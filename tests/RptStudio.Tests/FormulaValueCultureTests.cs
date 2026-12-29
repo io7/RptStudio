@@ -69,6 +69,42 @@ public sealed class FormulaValueCultureTests
         Assert.Equal(expected + " K0", text.Replace('\u00a0', ' ').Replace('\u202f', ' '));
     }
 
+    [Theory, Culture("nb-NO")]
+    [InlineData("\"A\" & ({Crew.Units} + 1)", "A8 642,50")]
+    [InlineData("\"A\" & Sum({Crew.Units})", "A8 641,50")]
+    [InlineData("\"A\" & 1234.5", "A1 234,50")]
+    [InlineData("If IsDate({Crew.Name}) Then \"A\" & {Crew.Units} Else \"\"", "A8 641,50")]
+    public async Task NumberExpressionsKeepDefaultDecimalsInText(string expression, string expected) =>
+        Assert.Equal(expected, await Printed(expression));
+
+    [Theory, Culture("nb-NO")]
+    [InlineData(5.5)]
+    [InlineData(8641.5)]
+    [InlineData(-8641.5)]
+    public async Task CurrencyReadsDisplayTextWithoutChangingTheAmount(double amount)
+    {
+        var row = Rows().First();
+        row["Crew.Units"] = amount;
+        foreach (string pass in new[] { "", "WhileReadingRecords; ", "WhilePrintingRecords; " })
+        {
+            string source = pass + "If CDbl(CCur(ToText({Crew.Units}, 2))) = {Crew.Units} Then \"same\" Else \"off\"";
+            var (text, warnings) = await PrintAsync(Formula(New, "String", source), rows: [row]);
+            Assert.Empty(warnings);
+            Assert.Equal("same K0", text);
+        }
+    }
+
+    [Fact, Culture("en-US")]
+    public async Task AJoinedNumberInSuppressionMatchesTheDisplayedText()
+    {
+        var doc = New;
+        int at = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "KeyField").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", at), [new("Suppress", Formula: "({Crew.Units} & \"\") = \"2.00\"", Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal("K0\nK2", text);
+    }
+
     [Fact, Culture("en-US")]
     public async Task TheReaderAcceptsPeriodsInTheLocalDateOrder() =>
         Assert.Equal("2026-05-03", await Printed("WhileReadingRecords; ToText(CDate({Crew.Name}), \"yyyy-MM-dd\")"));
