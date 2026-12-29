@@ -259,15 +259,21 @@ internal sealed partial class PrintVariables
         !PrintMissingColumns.Hidden(section) && section.Objects.Any(item => !PrintMissingColumns.Hidden(item) &&
             string.Equals(ValueSource(item), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
 
-    // A diagnostic script sees only the printed detail, without openings,
-    // group resets or hidden rows. It can check a plain addition on that
-    // row, but cannot use its own accumulator as the divisor.
-    private static bool CanCheckDivision(Formula formula)
+    // Conversion already excludes contributions that read the accumulator.
+    // Check a division in the addition, including a call or conditional,
+    // but never a display expression that divides by the rendered balance.
+    private static bool CanCheckDivision(Formula formula, List<Formula> candidates)
     {
+        // A placed input can have its own print state. A comment or a
+        // field name mentioning a print function does not give it one.
+        bool InputUsesPrintState(string name) => candidates.Any(f => f.Scope == formula.Scope && f.Condition == null && f.Tab == null &&
+            name.Equals(f.Name, StringComparison.OrdinalIgnoreCase) && (f.CallError != null || f.Check.Variables.Count > 0 ||
+                FormulaDependencies.UsesRecord(f.Check) || FormulaDependencies.UsesPage(f.Check)));
         var check = formula.Check;
-        if (check.Balance != null || !check.Identifiers.Contains("whileprintingrecords") ||
-            check.References.Any(r => r.Summary != null || r.Name.StartsWith('@') || r.Name.StartsWith('#')) ||
-            !PrintBalances.AddsRowValue(formula.Source)) return false;
+        if (check.Balance != null || !formula.Own.Identifiers.Contains("whileprintingrecords") ||
+            formula.CallError != null || formula.Helpers.Any(h => h.Check.Variables.Count != 0) ||
+            check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') ||
+                r.Name.StartsWith('@') && InputUsesPrintState(r.Name[1..]))) return false;
         string source = "@" + formula.Name.TrimStart('@');
         var placements = formula.Scope.Definition.Sections.SelectMany(s => s.Objects
             .Where(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)).Select(o => (s, o))).ToArray();
@@ -415,7 +421,7 @@ internal sealed partial class PrintVariables
         // PrintDivisions delegates a variable formula's errors to the print
         // pass, even if the converter can display its running sum.
         var divisionChecks = candidates.Where(f => f.Condition == null && f.Tab == null && f.Check.ZeroDivisor &&
-            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true && CanCheckDivision(f)).ToHashSet();
+            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true && CanCheckDivision(f, candidates)).ToHashSet();
         if (active.Count == 0 && ordered.Length == 0 && divisionChecks.Count == 0) return null;
 
         var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters, neighborColumns = formats?.NeighborColumns };

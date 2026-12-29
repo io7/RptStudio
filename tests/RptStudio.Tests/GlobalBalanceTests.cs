@@ -358,6 +358,36 @@ public sealed class GlobalBalanceTests
     }
 
     [Fact]
+    public async Task AConvertedAdditionSkipsAnUnreachedDivision()
+    {
+        var doc = Formula(New, "Number", "WhilePrintingRecords; Global NumberVar n; If {Crew.Units} > 2 Then n := n + {Crew.Units} / {Crew.Low}; n");
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal("0.00 K0\n0.00 K1\n4.00 K2", text);
+    }
+
+    [Theory]
+    [InlineData("n := n + Round({Crew.Units} / {Crew.Low}, 2)", "-1.00 K0\n0.00 K1\n4.00 K2")]
+    [InlineData("If {Crew.Units} > 1 Then n := n + {Crew.Units} / {Crew.Low}", "0.00 K0\n1.00 K1\n5.00 K2")]
+    [InlineData("n := n + {@Amount} / {Crew.Low}", "-3.00 K0\n0.00 K1\n12.00 K2", "{Crew.Units} * 3")]
+    [InlineData("n := n + {@Amount} / {Crew.Low}", "3.00 -3.00 K0\n6.00 0.00 K1\n12.00 12.00 K2", "{Crew.Units} * 3 // previous rate", true)]
+    [InlineData("n := n + ({Crew.Units} * 3) / {@Amount}", "-3.00 -1.00 K0\n6.00 0.00 K1\n3.00 4.00 K2", "{Crew.Low} * 3", true)]
+    public async Task AConvertedAdditionNamesTheFormulaOnDivisionByZero(string addition, string expected, string? amount = null, bool placed = false)
+    {
+        var doc = amount == null ? New : Open(New.SetScript(new("", "Amount", "Crystal", "Number", amount)));
+        if (placed) doc = Place(doc, "Details", "AmountField", "@Amount", "Formula", 2000);
+        doc = Formula(doc, "Number", "WhilePrintingRecords; Global NumberVar n; " + addition + "; n");
+        var rows = Rows().Take(3).ToArray();
+        rows[1]["Crew.Low"] = 2;
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
+        rows[1]["Crew.Low"] = 0;
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Fact]
     public async Task AHiddenRowContributesToTheDivisor()
     {
         var doc = Formula(New, "Number", "WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Low}; 100 / n");
