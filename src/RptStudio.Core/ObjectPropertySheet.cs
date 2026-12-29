@@ -45,6 +45,7 @@ internal static class ObjectPropertySheet
         string tab = obj.Kind switch { "BLOB field" => "Picture", "OLE object" => "OLE", "Field heading" => "Text", _ => obj.Kind };
         bool caption = obj.Kind is "Text" or "Field heading" or "Map" or "Chart";
         if (caption) Add("Caption", tab, obj.Kind is "Chart" or "Map" ? "Title" : "Text", obj.Text, obj.Editable ? "text" : "readonly");
+        if (obj.MapValue != null) Add("MapValue", tab, "Value", obj.MapValue);
         if (obj.Binding is { Length: > 0 } source)
         {
             var sources = obj.DatabasePictureIndex != null ? layout.ReportFields.Where(f => f.Kind == "Database picture").Select(f => f.Source) :
