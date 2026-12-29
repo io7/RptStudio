@@ -259,9 +259,8 @@ internal sealed partial class PrintVariables
         !PrintMissingColumns.Hidden(section) && section.Objects.Any(item => !PrintMissingColumns.Hidden(item) &&
             string.Equals(ValueSource(item), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
 
-    // Conversion already excludes contributions that read the accumulator.
-    // Check a division in the addition, including a call or conditional,
-    // but never a display expression that divides by the rendered balance.
+    // The contribution can be checked at its own placement only when it
+    // does not depend on the state of other printed calculations.
     private static bool CanCheckDivision(Formula formula, List<Formula> candidates)
     {
         // A placed input can have its own print state. A comment or a
@@ -270,8 +269,7 @@ internal sealed partial class PrintVariables
             name.Equals(f.Name, StringComparison.OrdinalIgnoreCase) && (f.CallError != null || f.Check.Variables.Count > 0 ||
                 FormulaDependencies.UsesRecord(f.Check) || FormulaDependencies.UsesPage(f.Check)));
         var check = formula.Check;
-        if (check.Balance != null || !formula.Own.Identifiers.Contains("whileprintingrecords") ||
-            formula.CallError != null || formula.Helpers.Any(h => h.Check.Variables.Count != 0) ||
+        if (formula.CallError != null || formula.Helpers.Any(h => h.Check.Variables.Count != 0) ||
             check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') ||
                 r.Name.StartsWith('@') && InputUsesPrintState(r.Name[1..]))) return false;
         string source = "@" + formula.Name.TrimStart('@');
@@ -375,9 +373,10 @@ internal sealed partial class PrintVariables
         // through another such call. Only the print pass has the call order.
         static bool CallsReader(Formula formula, string name) => formula.Helpers.Any(h => h.Check.Variables.Any(v =>
             v.Scope == 1 && !v.Assigned && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        static bool RequestsPrint(Formula f) => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords");
         var active = users.Where(group => group.Key.Report == null || printedFooters.Contains(group.Key) || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
-                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords") && !balances.Contains(group.Key) ||
+                RequestsPrint(f) && !balances.Contains(group.Key) ||
                 balances.Contains(group.Key) && CallsReader(f, group.Key.Name) ||
                 CarriesGlobal(f.Check, group.Key.Name) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true && HasPrintedField(f)) ||
             // Two fields can reuse a name but each assign it before reading it. Only a
@@ -418,10 +417,13 @@ internal sealed partial class PrintVariables
                 ReadsCurrency(f) && (f.Condition != null || !HasCall(f)) || f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
-        // PrintDivisions delegates a variable formula's errors to the print
-        // pass, even if the converter can display its running sum.
-        var divisionChecks = candidates.Where(f => f.Condition == null && f.Tab == null && f.Check.ZeroDivisor &&
-            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true && CanCheckDivision(f, candidates)).ToHashSet();
+        // A reader, a reset or a called formula can put the whole variable
+        // in print order. Converting its sum still leaves the print pass
+        // responsible for divisions in the contribution and its helpers.
+        var divisionChecks = candidates.Where(f => f.Condition == null && f.Tab == null &&
+            (f.Check.ZeroDivisor || f.Helpers.Any(h => h.Check.ZeroDivisor)) &&
+            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true &&
+            Variables(f).Any(key => users[key].Any(RequestsPrint)) && CanCheckDivision(f, candidates)).ToHashSet();
         if (active.Count == 0 && ordered.Length == 0 && divisionChecks.Count == 0) return null;
 
         var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters, neighborColumns = formats?.NeighborColumns };
@@ -937,8 +939,15 @@ internal sealed partial class PrintVariables
                             allowCalculated: !before && !inPageBand && !summaryNames.Contains(name),
                             callerName: formula.Condition == null ? formula.Name : null));
                     }
-                // Keep the rendered balance, which includes suppressed rows.
-                if (divisionChecks.Contains(formula)) retainRenderedValues.Add(scripts.Count);
+                var scriptSource = formula.Source;
+                if (divisionChecks.Contains(formula))
+                {
+                    // Check only the addition. A display such as 100 / n
+                    // needs the rendered balance with openings and hidden rows.
+                    if (formula.Check.Balance is { } balance)
+                        scriptSource = scriptSource with { Text = balance.Source, ResultKind = balance.Currency ? 2 : 1 };
+                    retainRenderedValues.Add(scripts.Count);
+                }
                 if (pageDependent.Contains(formula) && PrintObjectFlow.Measures(cell))
                 {
                     retainRenderedValues.Add(scripts.Count);
@@ -954,7 +963,7 @@ internal sealed partial class PrintVariables
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 if (formula.Condition is { Property: "DropShadow" or "DeltaX" or "DeltaWidth", DropShadowDefault: true }) dropShadowDefaults.Add(scripts.Count, true);
                 ids.Add(scripts.Count);
-                scripts.Add(new(formula.Name, formula.Source, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
+                scripts.Add(new(formula.Name, scriptSource, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && FormulaDependencies.UsesPage(formula.Check), NeedsRecord: FormulaDependencies.UsesRecord(formula.Check)));
             }
             var first = ordered[0];

@@ -71,7 +71,7 @@ internal static partial class PrintBalances
         var printedFooters = new HashSet<(string Stem, string Name)>();
         var plainReaders = new HashSet<(string Stem, string Name)>();
         var filtered = new HashSet<string>();
-        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start, bool ExplicitDisplay)>();
+        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start, bool ExplicitDisplay, bool TextDisplay)>();
         var hidden = new List<(string Stem, string Value, string Token)>();
         var undo = new List<Action>();
         var visited = new HashSet<ReportDefinition>();
@@ -166,7 +166,8 @@ internal static partial class PrintBalances
                 var start = convert ? openings.GetValueOrDefault(writers[i]!.Name) : default;
                 var boxes = convert ? readers[writers[i]!.Name].ToArray() : null;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
-                displays.Add(token, (field.Name, expression, boxes, start, balance != null && checks[i].Identifiers.Contains("whileprintingrecords")));
+                displays.Add(token, (field.Name, expression, boxes, start, balance != null && checks[i].Identifiers.Contains("whileprintingrecords"),
+                    balance != null && field.ResultType == "String"));
                 // A suppressed field keeps its calculated column but may lose its
                 // entire textbox. Match the column only inside its own report.
                 if (convert && placed.All(o => PrintMissingColumns.Hidden(o) ||
@@ -242,6 +243,9 @@ internal static partial class PrintBalances
                     if (display.Start.Header != null && originals[display.Start.Header].ToArray() is [var header] &&
                         header.Element(ns + "Value") is { } start) start.Value = "=" + (opening ?? "0");
                     string sum = opening == null ? aggregate[1..] : opening + " + (" + aggregate[1..] + ")";
+                    // A negative balance cancelled exactly by the next row can
+                    // retain its sign in the renderer's ToText conversion.
+                    if (display.TextDisplay) sum = $"IIf(({sum}) = 0, 0, ({sum}))";
                     value.Value = display.Expression.Replace(Placeholder, "(" + sum + ")", StringComparison.OrdinalIgnoreCase);
                     // A standalone fallback leaves explicitly timed readers to
                     // the shared print pass.

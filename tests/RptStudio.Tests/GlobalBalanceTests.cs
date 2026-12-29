@@ -388,6 +388,85 @@ public sealed class GlobalBalanceTests
     }
 
     [Fact]
+    public async Task AConvertedAdditionNamesTheHelperOnDivisionByZero()
+    {
+        var doc = Open(New.SetScript(new("", "Rate", "Crystal", "Number", "{Crew.Units} / {Crew.Low}")));
+        doc = Formula(doc, "Number", "WhilePrintingRecords; Global NumberVar n; n := n + {@Rate}; n");
+        var rows = Rows().Take(3).ToArray();
+        rows[1]["Crew.Low"] = 2;
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal("-1.00 K0\n0.00 K1\n4.00 K2", text);
+        rows[1]["Crew.Low"] = 0;
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows));
+        Assert.Equal("@Rate: Division by zero.", error.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConvertedAdditionInheritsTheHelpersPrintTiming(bool placed)
+    {
+        var doc = Open(New.SetScript(new("", "Amount", "Crystal", "Number", "WhilePrintingRecords; {Crew.Units} * 3")));
+        if (placed) doc = Place(doc, "Details", "AmountField", "@Amount", "Formula", 2000);
+        doc = Formula(doc, "Number", "Global NumberVar n; n := n + {@Amount} / {Crew.Low}; n");
+        var rows = Rows().Take(3).ToArray();
+        rows[1]["Crew.Low"] = 2;
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal(placed ? "3.00 -3.00 K0\n6.00 0.00 K1\n12.00 12.00 K2" : "-3.00 K0\n0.00 K1\n12.00 K2", text);
+        rows[1]["Crew.Low"] = 0;
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Fact]
+    public async Task AConvertedDisplayUsesTheOpeningWhenCheckingADivision()
+    {
+        const string prefix = "WhilePrintingRecords; Global NumberVar n";
+        var doc = Place(Open(New.SetScript(new("", "Opening", "Crystal", "Number", prefix + " := 10;"))),
+            "Report header", "OpeningField", "@Opening", "Formula", 6000);
+        doc = Formula(doc, "Number", prefix + "; n := n + {Crew.Low} / {Crew.Units}; 100 / n");
+        var rows = Rows().Take(3).ToArray();
+        rows[2]["Crew.Low"] = 4;
+        // Without the opening the last row would divide by zero in the display.
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        Assert.Equal("10.00\n11.11 K0\n11.11 K1\n10.00 K2", text);
+        rows[1]["Crew.Low"] = 1;
+        rows[1]["Crew.Units"] = 0;
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    public async Task APrintedVariableAlsoChecksTheContribution(bool opening, bool directive, bool formatted)
+    {
+        const string prefix = "WhilePrintingRecords; Global NumberVar n";
+        var doc = opening ? Place(Open(New.SetScript(new("", "Reset", "Crystal", "Number", prefix + " := 0;"))),
+            "Report header", "ResetField", "@Reset", "Formula", 6000) : New;
+        doc = Formula(doc, formatted ? "String" : "Number", (directive ? "WhilePrintingRecords; " : "") +
+            "Global NumberVar n; n := n + {Crew.Units} / {Crew.Low}; " + (formatted ? "ToText(n, 2)" : "n"));
+        if (!opening)
+            doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", prefix + "; n"))),
+                "Report footer", "TotalField", "@Total", "Formula", 6000);
+        var rows = Rows().Take(3).ToArray();
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintAsync(doc, rows: rows));
+        Assert.Equal("@Answer: Division by zero.", error.Message);
+        rows[1]["Crew.Low"] = 2;
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        string details = formatted ? $"{-1:N2} K0\n{0:N2} K1\n{4:N2} K2" : "-1.00 K0\n0.00 K1\n4.00 K2";
+        Assert.Equal(opening ? "0.00\n" + details : details + "\n4.00", text);
+    }
+
+    [Fact]
     public async Task AHiddenRowContributesToTheDivisor()
     {
         var doc = Formula(New, "Number", "WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Low}; 100 / n");
