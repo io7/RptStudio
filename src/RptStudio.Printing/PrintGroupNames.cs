@@ -41,17 +41,26 @@ internal static class PrintGroupNames
                 // A text object holds the name inside a longer expression.
                 if (end > 0) times.Add((caption, "\"" + caption[(end + date.Length)..]));
             }
-            // On an invariant host the engine's "d" pads month and day. A date
-            // field uses the machine fallback (M/d/yyyy) on the same print.
-            else if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
+            else if (group.Condition != GroupCondition.EachValue)
             {
-                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
-                Replace(group, caption, caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal));
-            }
-            else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
-            {
-                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
-                Replace(group, caption, caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal));
+                var caption = PrintFieldNames.Convert(report, () => Caption(null, group))!;
+                string printed = caption;
+                // On an invariant host the engine's "d" pads month and day.
+                if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
+                    printed = printed.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
+                if (group.Condition == GroupCondition.Monthly)
+                    printed = printed.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
+
+                // DateSerial turns a missing date into the first day of year one.
+                // Test the original column before displaying the interval start.
+                if (group.Condition is GroupCondition.Daily or GroupCondition.Semimonthly or GroupCondition.Monthly or
+                    GroupCondition.Quarterly or GroupCondition.Semiannually or GroupCondition.Annually)
+                {
+                    var field = PrintFieldNames.Convert(report, () => Caption(null,
+                        PrintGroupOrders.Copy(group, group.TableName, group.FieldName, group.SortOrder, GroupCondition.EachValue)));
+                    printed = $"IIf(IsNothing({field}), \"\", {printed})";
+                }
+                if (printed != caption) Replace(group, caption, printed);
             }
         }
         if (captions.Count == 0 && times.Count == 0) return rdl;
