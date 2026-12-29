@@ -243,9 +243,9 @@ internal static partial class PrintBalances
                     if (display.Start.Header != null && originals[display.Start.Header].ToArray() is [var header] &&
                         header.Element(ns + "Value") is { } start) start.Value = "=" + (opening ?? "0");
                     string sum = opening == null ? aggregate[1..] : opening + " + (" + aggregate[1..] + ")";
-                    // A negative balance cancelled exactly by the next row can
-                    // retain its sign in the renderer's ToText conversion.
-                    if (display.TextDisplay) sum = $"IIf(({sum}) = 0, 0, ({sum}))";
+                    // Normalize exact cancellation for ToText. The first value
+                    // sets IIf's type, so a leading 0 would round the sum to Int32.
+                    if (display.TextDisplay) sum = $"IIf(({sum}) <> 0, ({sum}), 0)";
                     value.Value = display.Expression.Replace(Placeholder, "(" + sum + ")", StringComparison.OrdinalIgnoreCase);
                     // A standalone fallback leaves explicitly timed readers to
                     // the shared print pass.

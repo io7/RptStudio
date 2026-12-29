@@ -420,6 +420,55 @@ public sealed class GlobalBalanceTests
         Assert.Equal("@Answer: Division by zero.", error.Message);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("WhilePrintingRecords; ")]
+    public async Task AFormattedBalanceKeepsAmountsAboveTheIntegerRange(string timing)
+    {
+        var doc = Formula(New, "String", timing + "Global NumberVar n; n := n + {Crew.Units}; ToText(n, 2)");
+        var row = Rows().First();
+        row["Crew.Units"] = 2147483648.25m;
+        var (text, warnings) = await PrintAsync(doc, rows: [row]);
+        Assert.Empty(warnings);
+        Assert.Equal($"{2147483648.25m:F2} K0", text);
+    }
+
+    [Theory]
+    [InlineData("", "Number", false)]
+    [InlineData("WhilePrintingRecords; ", "Number", false)]
+    [InlineData("", "Currency", false)]
+    [InlineData("WhilePrintingRecords; ", "Currency", false)]
+    [InlineData("", "Number", true)]
+    [InlineData("WhilePrintingRecords; ", "Number", true)]
+    [InlineData("", "Currency", true)]
+    [InlineData("WhilePrintingRecords; ", "Currency", true)]
+    public async Task AFormattedBalanceKeepsFractionalAmounts(string timing, string kind, bool opening)
+    {
+        string declaration = timing + "Global " + kind + "Var n";
+        var doc = opening ? Place(Open(New.SetScript(new("", "Opening", "Crystal", kind, declaration + " := 10;"))),
+            "Report header", "OpeningField", "@Opening", "Formula", 6000) : New;
+        doc = Formula(doc, "String", declaration + "; n := n + {Crew.Units}; ToText(n, 2)");
+        decimal[] units = [opening ? -9.75m : 0.25m, 1.50m, -1.75m, -0.25m, 0.25m];
+        var rows = Rows().Take(units.Length).ToArray();
+        for (int i = 0; i < rows.Length; i++) rows[i]["Crew.Units"] = units[i];
+        var (text, warnings) = await PrintAsync(doc, rows: rows);
+        Assert.Empty(warnings);
+        string header = kind == "Currency" ? "Rs10.00\n" : "10.00\n";
+        string details = kind == "Currency"
+            ? "$0.25 K0\n$1.75 K1\n$0.00 K2\n($0.25) K3\n$0.00 K4"
+            : $"{0.25m:F2} K0\n{1.75m:F2} K1\n{0:F2} K2\n{-0.25m:F2} K3\n{0:F2} K4";
+        Assert.Equal(opening ? header + details : details, text);
+    }
+
+    [Fact]
+    public async Task AFormattedBalanceKeepsTheFractionForAComparison()
+    {
+        var doc = Formula(New, "String", "Global NumberVar n; n := n + {Crew.Units} / 4; If n = 0.75 Then \"exact\" Else \"other\"");
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal("other K0\nexact K1\nother K2", text);
+    }
+
     [Fact]
     public async Task AConvertedDisplayUsesTheOpeningWhenCheckingADivision()
     {
