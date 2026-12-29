@@ -55,7 +55,7 @@ internal static partial class PrintEngineCalls
 
     // The value can be null, so the method returns an object. The report engine compares an object with nothing and gives no
     // message. IIf has the type of its first value, and a condition that is no constant stays in the expression.
-    private static string Typed(string call, string kind)
+    internal static string Typed(string call, string kind)
     {
         string example = kind switch { "1" => "CDbl(0)", "2" => "CDec(0)", "3" => "False", "7" => "\"\"", _ => "DateSerial(1900, 1, 1)" };
         return $"IIf({RdlType}.{nameof(Never)}(), {example}, {call})";

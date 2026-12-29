@@ -64,7 +64,7 @@ internal static partial class PrintBalances
 
     internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved,
         HashSet<(string Stem, string Name)> PrintedFooters)
-        Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
+        Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports, Func<ReportDefinition, ReportLayout?> layoutFor)
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
@@ -79,6 +79,9 @@ internal static partial class PrintBalances
         {
             Visit(report, "Report");
             if (displays.Count == 0) return (resolved, unresolved, printedFooters);
+            using var footers = new PrintFormulaPlacements();
+            foreach (var definition in visited)
+                if (layoutFor(definition) is { } layout) footers.MarkFooterTotals(definition, layout);
             var (model, children) = PrintFieldNames.ConvertReport(report, () => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             main = Rewrite("Report", main, model);
             foreach (string key in subreports.Keys.ToArray())
@@ -125,7 +128,7 @@ internal static partial class PrintBalances
                 .Select(v => v!.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var placements = objects.OfType<FieldObject>().ToLookup(o => o.FieldName.TrimStart('@'), StringComparer.OrdinalIgnoreCase);
             var readers = checks.SelectMany((c, i) => c.Variables.Where(v => v.Scope == 1 && !v.Assigned && carried.Contains(v.Name))
-                .SelectMany(v => placements[fields[i].Name.TrimStart('@')].Select(o => (v.Name, Box: RdlConverter.SubreportRdlName("", o.Name)))))
+                .SelectMany(v => placements[fields[i].Name.TrimStart('@')].Select(o => (v.Name, Box: PrintBandPlaces.PrintName(definition, o.Name, o.Bounds)))))
                 .ToLookup(r => r.Name, r => r.Box, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < fields.Length; i++)
             {
@@ -133,7 +136,7 @@ internal static partial class PrintBalances
                 // together. A separate summary may intentionally use all records.
                 if (checks[i].Variables is [{ Scope: 1, Assigned: false }] && checks[i].References.Count == 0)
                     foreach (var box in placements[fields[i].Name.TrimStart('@')])
-                        plainReaders.Add((stem, RdlConverter.SubreportRdlName("", box.Name)));
+                        plainReaders.Add((stem, PrintBandPlaces.PrintName(definition, box.Name, box.Bounds)));
                 var balance = checks[i].Balance;
                 bool convert = writers[i] is { } writer && carried.Contains(writer.Name);
                 if (!convert && balance == null) continue;

@@ -551,8 +551,8 @@ internal static partial class FormulaEngine
                     }
                 }
                 if (!invalidNumber && o.NumberDisplay is { } nd &&
-                    (numberOverrides.HasAnyValue || nd.NeedsStaticOverride ||
-                     hasNumberRule && (nd.HasDynamicFormulas || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
+                    (numberOverrides.HasAnyValue || nd.NeedsStaticOverride || nd.HasStaticRounding ||
+                     hasNumberRule && nd.HasDynamicFormulas) &&
                     fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
                     numberText = nd.Format(amount, numberOverrides, o.NumberPattern, o.NumberLanguage);
                 if (!invalidBoolean && o.BooleanDisplay is { NeedsFormatting: true } bd &&

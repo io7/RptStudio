@@ -99,13 +99,47 @@ public sealed class BasicFormulaPrintTests
         Assert.Equal(expected, await Print(Inside(Shown(type, text))));
     }
 
+    [Theory, Culture("en-US")]
+    [InlineData("11", "2", "2.00", "-2.00", 1.5)]
+    [InlineData("12", "1", "20.0", "-20.0", 15)]
+    [InlineData("13", "0", "1200", "-1200", 1234.567)]
+    public async Task AStoredRoundingStepAppliesBeforeDecimals(string step, string places, string positive, string negative, double amount)
+    {
+        var doc = Place(Plain.Value, "Details", "Value", "sales.amount", null, 5000);
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Value");
+        doc = Open(doc.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("SystemDefaults", "false"), new("DecimalPlaces", places), new("Rounding", step)])));
+        var rows = new[] { new { amount = amount, city = "First" }, new { amount = -amount, city = "Last" } };
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), JsonSerializer.SerializeToElement(new { rows, parameters = new { Limit = 20 } }));
+        Assert.Empty(print.Warnings);
+        string output = Regex.Replace(PrintedReport.ReadPage(print.Pdf, 1).Text, @"\s+", " ").Trim();
+        Assert.Equal($"First {positive} Last {negative}", output.Replace(",", "", StringComparison.Ordinal));
+
+        int band = Section(doc, "Details");
+        int index = doc.Layout.Sections[band].Objects.ToList().FindIndex(o => o.Name == "Value");
+        var row = JsonSerializer.Serialize(new Dictionary<string, double> { ["sales.amount"] = amount });
+        var preview = doc.PreviewRow("", row).Sections[band].Objects[index];
+        Assert.Equal(positive, preview.Text?.Replace(",", "", StringComparison.Ordinal));
+    }
+
+    [Fact, Culture("en-US")]
+    public async Task ANewCurrencyFormulaStartsWithTheDefaultSymbol()
+    {
+        var report = Shown("Currency", "CCur({sales.amount})", syntax: "Crystal");
+        Assert.Equal("Oslo $10.00 Bergen $200.00 Rome $40.00", await Print(report));
+        var field = report.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "FField");
+        var saved = Open(report.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("SystemDefaults", "false"), new("CurrencySymbol", "Rs")])));
+        Assert.Equal("Oslo Rs10.00 Bergen Rs200.00 Rome Rs40.00", await Print(saved));
+    }
+
     // Both syntaxes give the default of the type for an If without an Else.
     [Theory]
     [InlineData("Number", "7", "0.00", "7.00")]
     [InlineData("Boolean", "True", "False", "True")]
     [InlineData("String", "\"x\"", "", "x")]
     [InlineData("Number", "Sum({sales.amount})", "0.00", "250.00")]
-    [InlineData("Currency", "CCur(5)", "Rs0.00", "Rs5.00")]
+    [InlineData("Currency", "CCur(5)", "$0.00", "$5.00")]
     public async Task AnIfWithoutAnElseHasTheDefaultOfItsType(string type, string value, string without, string with)
     {
         string expected = $"Oslo {without} Bergen {with} Rome {with}".Replace("  ", " ");

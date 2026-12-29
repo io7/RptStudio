@@ -184,11 +184,11 @@ public sealed class LostSelectionTests
 
     // What the report prints beside the amounts, from the same formulas.
     [Theory]
-    [InlineData("Currency", "{@Price} * 2", "10 Rs20 200 Rs400 30 Rs60")]
+    [InlineData("Currency", "{@Price} * 2", "10 $20 200 $400 30 $60")]
     [InlineData("String", "\"p\" & {@Price}", "10 p$10 200 p$200 30 p$30")]
     [InlineData("String", "If {@Town} <> \"OSLO\" Then \"far\" Else \"near\"", "10 near 200 far 30 near")]
     [InlineData("String", "ToText({@Day}, \"dd.MM\")", "10 11.01 200 19.07 30 31.01")]
-    [InlineData("Currency", "CCur({@Read2} + {@Least})", "10 Rs30 200 Rs220 30 Rs50")]
+    [InlineData("Currency", "CCur({@Read2} + {@Least})", "10 $30 200 $220 30 $50")]
     public async Task AFormulaCanShareItsFormulasWithTheReadPass(string type, string text, string printed)
     {
         foreach (bool parameters in new[] { false, true })
@@ -609,10 +609,10 @@ public sealed class LostSelectionTests
     }
 
     [Theory]
-    [InlineData("{sales.city} = {?Town}", "10 Rs10 30 Rs30 200 Rs200 10 Rs10 30 Rs30")]
-    [InlineData("{sales.city} = {?Town} And {@Large}", "30 Rs30 200 Rs200 30 Rs30")]
-    [InlineData("{sales.city} = {?Town} And Not {@Small}", "30 Rs30 200 Rs200 30 Rs30")]
-    [InlineData("{sales.city} = {?Town} And {@Price} > CCur(20)", "30 Rs30 200 Rs200 30 Rs30")]
+    [InlineData("{sales.city} = {?Town}", "10 $10 30 $30 200 $200 10 $10 30 $30")]
+    [InlineData("{sales.city} = {?Town} And {@Large}", "30 $30 200 $200 30 $30")]
+    [InlineData("{sales.city} = {?Town} And Not {@Small}", "30 $30 200 $200 30 $30")]
+    [InlineData("{sales.city} = {?Town} And {@Price} > CCur(20)", "30 $30 200 $200 30 $30")]
     public async Task ALinkedSubreportCanShareItsFormulasWithTheReadPass(string selection, string printed)
     {
         foreach (string? score in new[] { null, Score })

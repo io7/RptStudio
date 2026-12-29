@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
@@ -35,6 +36,207 @@ public sealed class GroupTotalsPrintTests
             report = ReportDocument.Open(report).InsertGroupSummary(new(":g0", Amount, function, WholeReport: true));
         }
         return report;
+    }
+
+    private static byte[] NorthOnly(string function) => GroupOrderAuthoringTests.WithOthers(
+        GroupOrderPrintTests.SetOrder(Summaries(function), "Specified",
+            GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North"))), 1);
+
+    [Theory]
+    [InlineData("Sum", "135.00")]
+    [InlineData("Count", "7.00")]
+    [InlineData("Average", "19.29")]
+    public async Task ReportTotalsIncludeRecordsDiscardedByASpecifiedOrder(string function, string expected)
+    {
+        byte[] report = Whole(NorthOnly(function), "Report footer", $"{function}({{ledger.amount}})");
+        Assert.EndsWith($" {expected} {expected}", await Text(report));
+    }
+
+    [Theory]
+    [InlineData("Number", "{ledger.amount}", "75.00")]
+    [InlineData("String", "Left({ledger.region}, 1)", "NNNN")]
+    [InlineData("Number", "{ledger.amount}", "210.00", "x + Sum({ledger.amount})")]
+    [InlineData("Number", "{ledger.amount}; ToText(x, 2)", "75.00")]
+    [InlineData("Number", "{ledger.amount}; ToText(x, 2)", "210.00", "x + Sum({ledger.amount})")]
+    public async Task VariablesExcludeRecordsDiscardedByASpecifiedOrder(string type, string piece, string expected, string show = "x")
+    {
+        string variable = $"WhilePrintingRecords; {type}Var x; ";
+        byte[] report = Whole(NorthOnly("Sum"), "Details", variable + "x := x + " + piece, "Add");
+        report = Whole(report, "Report footer", variable + show, "Show");
+        Assert.EndsWith(" 135.00 " + expected, await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" 135.00 " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));
+    }
+
+    [Theory]
+    [InlineData("", "x", "75.00")]
+    [InlineData("; ToText(x, 2)", "x", "75.00")]
+    [InlineData("", "x + Sum({ledger.amount})", "210.00")]
+    [InlineData("; ToText(x, 2)", "x + Sum({ledger.amount})", "210.00")]
+    [InlineData("", "x", "80.00", true)]
+    [InlineData("; ToText(x, 2)", "x", "80.00", true)]
+    [InlineData("", "If x > 50 Then x * 2 Else x", "130.00", false, true)]
+    [InlineData("", "If x > 50 Then x * 2 Else x", "140.00", true, true)]
+    public async Task AVariableAndASummaryKeepTheirScopesWhenTheirBoxNamesCollide(string format, string show, string expected,
+        bool opening = false, bool hideDetail = false)
+    {
+        byte[] report = NorthOnly("Sum");
+        var summary = ReportDocument.Open(report).Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
+        report = NativeReportFixture.ReplaceText(report, summary.Name, "ReportTotal-A");
+        const string variable = "WhilePrintingRecords; NumberVar x; ";
+        if (opening) report = Whole(report, "Report header", variable + "x := 5; x", "Start");
+        report = Whole(report, "Details", variable + "x := x + {ledger.amount}" + format, "Add");
+        var doc = ReportDocument.Open(Script(report, "Show", variable + show));
+        int at = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        report = doc.InsertControl(new("", at, "Field", "ReportTotal_A", new(6000, 0, 3000, 240)) { Binding = "@Show", BindingKind = "Formula" });
+        if (hideDetail)
+        {
+            // The selected ids in North total 65. Hiding the 20 must not subtract it.
+            var selected = ReportDocument.Open(Selected(report));
+            int details = selected.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            report = selected.SetObjectFormat(new(new("", Section: details),
+                [new("SectionSuppress", Formula: "{ledger.amount} = 20", Syntax: "Crystal")]));
+        }
+        Assert.EndsWith(" 135.00 " + expected, await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" 135.00 " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));
+    }
+
+    [Theory]
+    [InlineData("Median({ledger.amount})", "10.00")]
+    [InlineData("Mode({ledger.id})", "2.00")]
+    [InlineData("StdDev({ledger.amount})", "18.62")]
+    [InlineData("Variance({ledger.amount})", "346.57")]
+    [InlineData("NthLargest(2, {ledger.amount})", "40.00")]
+    [InlineData("NthSmallest(2, {ledger.amount})", "5.00")]
+    [InlineData("Median({ledger.amount}) + NthLargest(2, {ledger.amount})", "50.00")]
+    [InlineData("If StdDev({ledger.amount}) > 18 Then 23 Else 17", "23.00")]
+    public async Task AReportFormulaCanReadAStatistic(string formula, string expected)
+    {
+        Assert.EndsWith(" " + expected, await Text(Statistic(formula, "Report footer")));
+    }
+
+    [Fact]
+    public async Task AStoredStatisticCanUseAnUnqualifiedColumn()
+    {
+        const string qualified = "Median({ledger.amount})";
+        var report = NativeReportFixture.ReplaceText(Statistic(qualified, "Report footer"), qualified, "Median({amount})".PadRight(qualified.Length));
+        Assert.EndsWith(" 10.00", await Text(report));
+    }
+
+    [Fact]
+    public async Task AStatisticCanReadTheSavedAliasOfAPhysicalColumn()
+    {
+        var report = new ReportDefinition
+        {
+            DataSources = [new() { Tables = [new() { Name = "Entries", Alias = "ledger", Columns = [new() { Name = "amount", DataType = "Float64" }] }] }],
+            Fields = [
+                new DatabaseField { Name = "amount", TableName = "Entries", ColumnName = "amount", DataType = "Float64" },
+                new FormulaField { Name = "Middle", FormulaText = "Median({ledger.amount})", ResultType = "Number" }],
+            Sections = [
+                new Section { Type = SectionType.Details, HeightTwips = 240, Objects = [
+                    new FieldObject { Name = "Id", FieldName = "amount", Bounds = new(0, 0, 1800, 240) }] },
+                new Section { Type = SectionType.ReportFooter, HeightTwips = 240, Objects = [
+                    new FieldObject { Name = "Value", FieldName = "@Middle", Bounds = new(0, 0, 1800, 240), Format = new() { FormatString = "0" } }] }]
+        };
+        var rows = JsonSerializer.SerializeToElement(new[] { 25, 10, 40 }.Select(amount => new { amount }));
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>());
+        Assert.Empty(print.Warnings);
+        Assert.EndsWith("25", PrintedReport.ReadPage(print.Pdf, 1).Text.Trim());
+    }
+
+    [Theory]
+    [InlineData("Median({ledger.amount}, {ledger.region})", "15.00", "26.50", "7.00")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.region})", "55.56", "39.26", "5.19")]
+    public async Task AStatisticInAFormulaCanNameItsGroup(string formula, string north, string south, string west)
+    {
+        Assert.Equal($"North 1 10.00 2 25.00 3 40.00 {north} South 4 50.00 5 3.00 {south} West 6 7.00 {west}",
+            await Text(Statistic(formula, "Group footer 0")));
+    }
+
+    [Fact]
+    public async Task AShareOfAnOuterGroupUsesBothGroupLevels()
+    {
+        var report = Statistic("PercentOfSum({ledger.amount}, {ledger.id}, {ledger.region})", "Group footer 1");
+        Assert.Equal("North 1 10.00 13.33 2 25.00 33.33 3 40.00 53.33 South 4 50.00 94.34 5 3.00 5.66 West 6 7.00 100.00",
+            await Text(report));
+    }
+
+    [Fact]
+    public async Task AReportMedianIncludesHiddenGroupsAndIgnoresNulls()
+    {
+        var report = Statistic("Median({ledger.amount})", "Report footer");
+        Assert.EndsWith(" 10.00", await Text(Selected(report)));
+        var rows = JsonSerializer.SerializeToElement(new[] {
+            new { region = "One", id = 1, amount = (decimal?)10 },
+            new { region = "One", id = 2, amount = (decimal?)18 },
+            new { region = "Two", id = 3, amount = (decimal?)null }
+        });
+        Assert.EndsWith(" 14.00", await Text(report, rows));
+    }
+
+    [Theory]
+    [InlineData("StdDev({ledger.amount})", "18.62")]
+    [InlineData("Variance({ledger.amount})", "346.57")]
+    [InlineData("Median({ledger.amount})", "10.00")]
+    public async Task ABasicVariableHoldsAStatistic(string call, string expected)
+    {
+        var report = Statistic($"Dim t As Number\nt = {call}\nformula = t", "Report footer", "Basic");
+        Assert.EndsWith(" " + expected, await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));
+    }
+
+    [Theory]
+    [InlineData("Median({ledger.amount}, {ledger.amount})")]
+    [InlineData("Mode({ledger.region}, {ledger.amount})")]
+    [InlineData("Mode({ledger.amount}, {ledger.amount})")]
+    [InlineData("NthLargest(2, {ledger.amount}, {ledger.amount})")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.amount})")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.id}, {ledger.amount})")]
+    public async Task AStatisticReportsAMissingGroup(string call)
+    {
+        var report = Statistic(call, "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Text(report));
+        Assert.Contains("this report has no group for " + call, error.Message);
+    }
+
+    [Fact]
+    public async Task AStatisticOfAFormulaAlsoReportsAMissingGroup()
+    {
+        const string call = "Median({@Twice}, {ledger.amount})";
+        var report = Statistic(call, "Report footer", source: Script(Summaries(), "Twice", "{ledger.amount} * 2"));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Text(report));
+        Assert.Contains("this report has no group for " + call, error.Message);
+    }
+
+    [Theory]
+    [InlineData("StdDev({ledger.amount}) > 18", true, "")]
+    [InlineData("StdDev({ledger.amount}) > 20", true, "135.00")]
+    [InlineData("Median({ledger.amount}) < 15", true, "")]
+    [InlineData("Median({ledger.amount}) > 15", true, "135.00")]
+    [InlineData("StdDev({ledger.amount}) > 18", false, "")]
+    [InlineData("StdDev({ledger.amount}) > 20", false, "135.00")]
+    [InlineData("Median({ledger.amount}) < 15", false, "")]
+    [InlineData("Median({ledger.amount}) > 15", false, "135.00")]
+    [InlineData("Sum({ledger.amount}) < 15", true, "135.00")]
+    [InlineData("Sum({ledger.amount}) < 15", false, "135.00")]
+    [InlineData("False", true, "135.00")]
+    [InlineData("False", false, "135.00")]
+    public async Task AFormattedTotalStillReadsAllRowsWhenNoGroupPrints(string rule, bool rounded, string expected)
+    {
+        var doc = ReportDocument.Open(Whole(Summaries("Count"), "Report footer", "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Report footer").Objects.Last();
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule),
+            new("SystemDefaults", "false"), new("DecimalPlaces", "2", Formula: rounded ? null : "2"), new("Rounding", rounded ? "11" : "9")]));
+        Assert.Equal(("7.00 " + expected).TrimEnd(), await Text(Selected(report, "Sum({ledger.amount}, {ledger.region}) > 1000")));
+    }
+
+    private static byte[] Statistic(string formula, string section, string syntax = "Crystal", byte[]? source = null)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(source ?? Summaries()).SetScript(new("", "Statistic", syntax, "Number", formula)));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
+        return doc.InsertControl(new("", footer, "Field", "Result", new(3000, 0, 4200, 240)) { Binding = "@Statistic", BindingKind = "Formula" });
     }
 
     // The report without a rule, with a group selection, with a top N, and with both.
@@ -302,6 +504,10 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Report footer", "Sum({ledger.amount}, {ledger.region}) > 60", " 135.0")] // The last region has less.
     [InlineData("Page footer", "Sum({ledger.amount}) < 120", " 135.0")]
     [InlineData("Page footer", "Sum({ledger.amount}) > 120", "")]
+    [InlineData("Report footer", "StdDev({ledger.amount}) > 20", " 135.0")]
+    [InlineData("Report footer", "Variance({ledger.amount}) > 400", " 135.0")]
+    [InlineData("Report footer", "Median({ledger.amount}) < 15", "")]
+    [InlineData("Page footer", "Median({ledger.amount}) > 15", " 135.0")]
     public async Task ARuleThatHidesATotalReadsTheWholeTotal(string section, string rule, string total)
     {
         var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
@@ -311,6 +517,21 @@ public sealed class GroupTotalsPrintTests
         Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
     }
 
+    [Theory]
+    [InlineData("Page footer", "Median({ledger.amount}) > 15", true)]
+    [InlineData("Page footer", "Median({ledger.amount}) < 15", false)]
+    [InlineData("Report footer", "Variance({ledger.amount}) > 400", true)]
+    [InlineData("Report header", "StdDev({ledger.amount}, {ledger.region}) > 16", true)]
+    [InlineData("Page header", "StdDev({ledger.amount}, {ledger.region}) < 16", false)]
+    public async Task AStatisticCanHideARoundedTotal(string section, string rule, bool shown)
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == section).Objects.Last();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule),
+            new("SystemDefaults", "false"), new("DecimalPlaces", "2"), new("Rounding", "11")]));
+        Assert.Equal(shown, (await Text(Selected(report))).Split(' ').Contains("135.00"));
+    }
+
     // The rule reads the group of a record there: the first one of the report in its header, and the last one on the page in the page footer.
     // The groups have 75 and 53, and in the specified order 75 and 60.
     [Theory]
@@ -318,6 +539,8 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Page footer", "Sum({ledger.amount}, {ledger.region}) = 60", true, false)]
     [InlineData("Report header", "Sum({ledger.amount}, {ledger.region}) = 53", true, true)]
     [InlineData("Report header", "Sum({ledger.amount}, {ledger.region}) = 75", false, false)]
+    [InlineData("Report header", "StdDev({ledger.amount}, {ledger.region}) < 16", false, false)]
+    [InlineData("Page footer", "Median({ledger.amount}, {ledger.region}) > 25", false, true)]
     public async Task ARuleThatNamesAGroupPrintsWhereTheEngineHasNone(string section, string rule, bool selected, bool ordered)
     {
         string Expected(string rows, bool shown) => !shown ? rows : section == "Report header" ? "135.0 " + rows : rows + " 135.0";

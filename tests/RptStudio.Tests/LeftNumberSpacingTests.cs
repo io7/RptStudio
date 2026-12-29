@@ -66,22 +66,24 @@ public sealed class LeftNumberSpacingTests
         Assert.InRange(Left("1,234.56") - Left("-2,345.67"), 1.4, 4);
     }
 
-    private static byte[] FormatId(string alignment, string negative = "1", string decimals = "0")
+    private static byte[] FormatId(string alignment, string negative = "1", string decimals = "0", string? rounding = null)
     {
         var doc = ReportDocument.Open(SharedInvoices());
         var child = doc.Layout.Subreports.Single();
         var id = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubInvoiceId");
         return doc.SetObjectFormat(new(new(child.Id, id.FormatIndex!.Value), [
             new("Alignment", alignment), new("SystemDefaults", "false"), new("Negative", negative),
-            new("DecimalPlaces", decimals), new("Rounding", decimals == "0" ? "11" : "9"),
+            new("DecimalPlaces", decimals), new("Rounding", rounding ?? (decimals == "0" ? "11" : "9")),
             new("CurrencySymbolType", "0"), new("Thousands", "false"), new("LeadingZero", "true")
         ]));
     }
 
-    [Fact]
-    public async Task PlainDecimalUsesASpaceBeforePositiveValuesAndZero()
+    [Theory]
+    [InlineData("9")]
+    [InlineData("11")]
+    public async Task PlainDecimalUsesASpaceBeforePositiveValuesAndZero(string rounding)
     {
-        var edges = await InvoiceEdges(FormatId("1", decimals: "2"));
+        var edges = await InvoiceEdges(FormatId("1", decimals: "2", rounding: rounding));
         Assert.InRange(edges["11.00"].Left - edges["-12.00"].Left, 1.4, 2.5);
         Assert.Equal(edges["11.00"].Left, edges["0.00"].Left, 1);
     }

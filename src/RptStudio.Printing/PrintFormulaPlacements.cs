@@ -18,8 +18,27 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
     private readonly List<(ReportDefinition Report, ReportField Alias)> aliases = [];
     private readonly List<(string Name, ReportField Field, ReportDefinition Report)> copies = [];
     private readonly List<(ReportObject Picture, string Name)> renamed = [];
+    private readonly List<(FormulaField Field, string Text)> footers = [];
     // No report has a field of this name.
     private readonly string copyPrefix = "RptStudioPlacement" + Guid.NewGuid().ToString("N") + "x";
+
+    // A footer can add a report summary to a variable accumulated in details.
+    // Both the original conversion and the numeric conversion of a formatted
+    // balance need the summary over all records and the variable over printed rows.
+    internal void MarkFooterTotals(ReportDefinition report, ReportLayout layout)
+    {
+        if (layout.VariableTotals.Count == 0 || !PrintTopN.DiscardsByOrder(report)) return;
+        var readers = report.Sections.Where(s => s.Type == SectionType.ReportFooter)
+            .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(f => f.SummaryFunction == null && f.FieldName.StartsWith('@'))
+            .Select(f => f.FieldName[1..]).Where(layout.VariableTotals.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in report.Fields.OfType<FormulaField>().Where(f => readers.Contains(f.Name.TrimStart('@'))))
+        {
+            var text = PrintedTotals.FromHelpers(layout, new(field.FormulaText, field.Syntax == FormulaSyntax.Basic)).Text;
+            if (text == field.FormulaText) continue;
+            footers.Add((field, field.FormulaText));
+            field.FormulaText = text;
+        }
+    }
 
     internal void Mark(ReportDefinition report, ReportLayout layout, ref PrintConditionalFormats.Plan? formats)
     {
@@ -36,6 +55,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
         var positions = report.Sections.SelectMany((band, section) => band.Objects.Select((obj, index) => (obj, section, index)))
             .Where(p => p.obj is FieldObject { SummaryFunction: null } field && field.FieldName.StartsWith('@'))
             .Select(p => (Field: (FieldObject)p.obj, Section: p.section, Index: p.index));
+        MarkFooterTotals(report, layout);
         // A page-header print formula needs to know if the next page starts in the same detail.
         // Carry the native Keep Object Together setting to the measurable growing fields.
         // A header field that only names an unplaced writer, as bare {@HiddenUpdate} does, is such a formula too.
@@ -273,6 +293,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
         foreach (var (band, index, original) in Enumerable.Reverse(objects)) band.Objects[index] = original;
         foreach (var (report, alias) in aliases) report.Fields.Remove(alias);
         foreach (var (picture, name) in renamed) SetName(picture, name);
+        foreach (var (field, text) in footers) field.FormulaText = text;
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_Name")]
@@ -280,7 +301,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "QualifiedDataField")]
     private static extern string DataField(RdlConverter? _, DatabaseField field);
 
-    private static bool UsesVariables(FormulaField formula) =>
+    internal static bool UsesVariables(FormulaField formula) =>
         Variable().IsMatch(FormulaEvaluationTime.WithoutLiterals(new ReportFormula(formula.FormulaText, formula.Syntax == FormulaSyntax.Basic)));
     // A declaration, outside the name of a field.
     [GeneratedRegex(@"(?:var\b|\b(?:dim|local|global|shared)\b)(?![^{}]*\})", RegexOptions.IgnoreCase)]

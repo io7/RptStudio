@@ -92,6 +92,7 @@ internal static partial class PrintTimeFunctions
         ("time" or "ctime" or "timeserial", 3) =>
             $"DateAdd(\"s\", ({arguments[0]}) * 3600 + ({arguments[1]}) * 60 + ({arguments[2]}), DateSerial(1899, 12, 30))",
         ("time" or "ctime" or "timevalue", 1) => TimeOf(arguments[0]),
+        ("rptstudiostatistic", 5) => PrintGroupStatistics.Formula(arguments),
         _ => ReportEngineTimes.Expression(name, arguments) ?? PrintText.Call(name, arguments) ?? PrintEngineCalls.Call(name, arguments) ??
             (fractions ? PrintText.WithWhole(name, arguments) : null),
     };

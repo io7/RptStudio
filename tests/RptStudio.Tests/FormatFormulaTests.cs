@@ -134,6 +134,10 @@ public sealed class FormatFormulaTests
 
     [Theory]
     [InlineData("{ledger.amount} > Average({ledger.amount})", "5 1 3")]
+    [InlineData("{ledger.amount} > Median({ledger.amount})", "5 1 3")]
+    [InlineData("{ledger.amount} > StdDev({ledger.amount})", "5")]
+    [InlineData("{ledger.amount} > NthLargest(2, {ledger.amount})", "5")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.region}) > 35", "1 2")]
     [InlineData("Sum({ledger.amount}, {ledger.region}) > 25", "4 5 1 2")]
     [InlineData("{@Total} > 25", "4 5 1 2")]
     [InlineData("{@Large}", "4 5 1 2")]
@@ -166,8 +170,8 @@ public sealed class FormatFormulaTests
         foreach (bool child in new[] { false, true })
         {
             var print = await Print(doc, child);
-            Same(marked, print.Pdf);
             Assert.Empty(print.Warnings);
+            Same(marked, print.Pdf);
         }
     }
 
@@ -199,6 +203,7 @@ public sealed class FormatFormulaTests
 
     [Theory]
     [InlineData("Details", "Sum({ledger.amount}, {ledger.zone}) > 40", "1 2 3")]
+    [InlineData("Details", "PercentOfSum({ledger.amount}, {ledger.region}, {ledger.zone}) > 50", "4 5 1 2")]
     [InlineData("Details", "{@Zone} > 40 And Sum({ledger.amount}, {ledger.region}) > 25", "1 2")]
     [InlineData("Details", "{ledger.amount} = Maximum({ledger.amount}, {ledger.zone})", "5 1")]
     [InlineData("Group header 0", "{@Zone} > 40", "1")]
@@ -593,11 +598,14 @@ public sealed class FormatFormulaTests
     }
 
     // The report has no group on the amount, so this condition has no value. The others still have theirs.
-    [Fact]
-    public async Task AConditionWithTheNameOfAnotherGroupLeavesTheOthersAlone()
+    [Theory]
+    [InlineData("GroupName({ledger.amount}) = \"5\" And {@Twice} > Average({ledger.id})")]
+    [InlineData("Median({ledger.id}, {ledger.amount}) > 1")]
+    [InlineData("NthLargest(2, {ledger.id}, {ledger.amount}) > 1")]
+    public async Task AConditionWithTheNameOfAnotherGroupLeavesTheOthersAlone(string condition)
     {
         var doc = Place(Marked(Grouped.Value, "Details", "{@Total} > 25"), "Details", "Lost", "ledger.region", null, 0);
-        var print = await Print(Format(doc, "Lost", "FontColor", "If GroupName({ledger.amount}) = \"5\" And {@Twice} > Average({ledger.id}) Then crRed Else crBlack"));
+        var print = await Print(Format(doc, "Lost", "FontColor", $"If {condition} Then crRed Else crBlack"));
         Same("4 5 1 2", print.Pdf);
         Assert.StartsWith("Lost.FontColor (", Assert.Single(print.Warnings));
     }
@@ -1118,12 +1126,10 @@ public sealed class FormatFormulaTests
         }
     }
 
-    // The report engine and the formula engine have no Median: the field shows an error, and the format says so.
     [Fact]
-    public async Task ATotalThatNothingCalculatesGivesAWarning()
+    public async Task ATextStatisticThatNothingCalculatesGivesAWarning()
     {
-        foreach (string call in new[] { "{ledger.amount} > Median({ledger.amount})", "{ledger.amount} > StdDev({ledger.amount})", "{ledger.amount} > NthLargest(2, {ledger.amount})",
-            "Mode({ledger.region}) = \"South\"", "NthMostFrequent(1, {ledger.region}) <> \"South\"" })
+        foreach (string call in new[] { "Mode({ledger.region}) = \"South\"", "NthMostFrequent(1, {ledger.region}) <> \"South\"" })
         {
             var print = await Print(Marked(Grouped.Value, "Details", call));
             Assert.Equal(Properties.Length, print.Warnings.Count);

@@ -82,7 +82,10 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         (Template is { Symbol: not 0 } || Currency is { SymbolTypeFormula: not null });
     internal bool HasCustomSeparators { get; private init; }
     internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment || HasStaticOneSymbolPerPage || HasCustomSeparators;
-    internal bool NeedsPrintOverride => NeedsStaticOverride ||
+    // A pattern describes the decimal places, but cannot round to tens or
+    // hundreds. Cross-tabs apply their rounding step separately.
+    internal bool HasStaticRounding => DefaultRoundPlaces < DefaultDecimals;
+    internal bool NeedsPrintOverride => NeedsStaticOverride || HasStaticRounding ||
         ReserveRoom && !SystemDefaults && !HasDynamicFormulas &&
         Template is { Symbol: 1, SymbolPosition: 0, Negative: 1, Currency.Length: > 0 };
 

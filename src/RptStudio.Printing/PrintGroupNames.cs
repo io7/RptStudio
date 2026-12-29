@@ -22,6 +22,7 @@ internal static class PrintGroupNames
     internal static string DateCaptions(ReportDefinition report, string rdl)
     {
         var captions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var embedded = new Dictionary<string, string>(StringComparer.Ordinal);
         var times = new List<(string Dated, string Time)>();
         // A date that no named group takes prints like an ordinary group of its interval, inside a longer expression.
         foreach (var own in report.Groups.Select(g => PrintGroupOrders.For(g)?.Own).OfType<GroupDefinition>().Where(g => g.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM"))
@@ -41,17 +42,30 @@ internal static class PrintGroupNames
                 // A text object holds the name inside a longer expression.
                 if (end > 0) times.Add((caption, "\"" + caption[(end + date.Length)..]));
             }
-            // On an invariant host the engine's "d" pads month and day. A date
-            // field uses the machine fallback (M/d/yyyy) on the same print.
-            else if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
+            else if (group.Condition != GroupCondition.EachValue)
             {
-                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
-                Replace(group, caption, caption.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal));
-            }
-            else if (group.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM")
-            {
-                var caption = PrintFieldNames.Convert(report, () => Caption(null, group));
-                Replace(group, caption, caption.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal));
+                var caption = PrintFieldNames.Convert(report, () => Caption(null, group))!;
+                string printed = caption;
+                // On an invariant host the engine's "d" pads month and day.
+                if ((group.Condition == GroupCondition.Daily || timeOfDay) && CultureInfo.CurrentCulture.Name.Length == 0)
+                    printed = printed.Replace("\"d\"", $"\"{MachineFormats.Current.ShortDatePattern}\"", StringComparison.Ordinal);
+                if (group.Condition == GroupCondition.Monthly)
+                    printed = printed.Replace("\"yyyy-MM\"", $"\"{MonthlyPattern}\"", StringComparison.Ordinal);
+
+                // DateSerial turns a missing date into the first day of year one.
+                // Test the original column before displaying the interval start.
+                if (group.Condition is GroupCondition.Daily or GroupCondition.Semimonthly or GroupCondition.Monthly or
+                    GroupCondition.Quarterly or GroupCondition.Semiannually or GroupCondition.Annually)
+                {
+                    var field = PrintFieldNames.Convert(report, () => Caption(null,
+                        PrintGroupOrders.Copy(group, group.TableName, group.FieldName, group.SortOrder, GroupCondition.EachValue)));
+                    // Top N supplies its own complete expression, including the
+                    // date pattern. Other embedded captions keep the raw pattern.
+                    if (!PrintTopN.Gathers(group))
+                        embedded[caption] = $"IIf(IsNothing({field}), \"\", {caption})";
+                    printed = $"IIf(IsNothing({field}), \"\", {printed})";
+                }
+                if (printed != caption) Replace(group, caption, printed);
             }
         }
         if (captions.Count == 0 && times.Count == 0) return rdl;
@@ -61,7 +75,10 @@ internal static class PrintGroupNames
         foreach (var value in document.Descendants(ns + "Textbox").Elements(ns + "Value"))
         {
             var replacement = captions.GetValueOrDefault(value.Value, value.Value);
+            bool inText = replacement == value.Value && replacement.Contains(" & ", StringComparison.Ordinal);
             foreach (var (dated, time) in times) replacement = replacement.Replace(dated, time, StringComparison.Ordinal);
+            if (inText)
+                foreach (var (caption, printed) in embedded) replacement = replacement.Replace(caption, printed, StringComparison.Ordinal);
             if (replacement == value.Value) continue;
             value.Value = replacement;
             changed = true;

@@ -190,8 +190,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
             var display = numberField.NumberDisplay!;
             if (laterOnPage && (oneSymbolPerPageOverride ?? display.OneSymbolPerPage))
                 numberOverrides.CurrencySymbolType = 0;
-            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsPrintOverride ||
-                display.DefaultRoundPlaces < display.DefaultDecimals)
+            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsPrintOverride)
                 numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
         }
         if (booleanField?.BooleanDisplay is { } boolDisplay && booleanValue is bool flag)

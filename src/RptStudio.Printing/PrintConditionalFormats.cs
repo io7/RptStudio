@@ -392,16 +392,22 @@ internal static class PrintConditionalFormats
 
         internal string HoldSuppress(string rdl)
         {
-            var rules = StyleTokens.Where(t => t.Value.SuppressedExpression is { } rule && PrintTopN.Calls(rule).Any() && rdl.Contains(t.Key, StringComparison.Ordinal)).ToArray();
+            // These rules were set aside before the report's expressions were rewritten.
+            // Expand statistics here too so their aggregates bind before group selection.
+            static string Expand(string rule) => rule.Contains("RptStudioStatistic(", StringComparison.OrdinalIgnoreCase)
+                ? PrintTimeFunctions.Expression(rule) : rule;
+            var rules = StyleTokens.Where(t => t.Value.SuppressedExpression != null && rdl.Contains(t.Key, StringComparison.Ordinal))
+                .Select(t => (Token: t.Key, Rule: Expand(t.Value.SuppressedExpression!)))
+                .Where(t => PrintTopN.Calls(t.Rule).Any()).ToArray();
             if (rules.Length == 0) return rdl;
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
-                foreach (var (token, target) in rules.Where(r => color.Value.Contains(r.Key, StringComparison.Ordinal)))
+                foreach (var (token, expression) in rules.Where(r => color.Value.Contains(r.Token, StringComparison.Ordinal)))
                 {
                     // The rule names the group of each total but that of the whole report. The engine knows a group only in the table that
                     // has it, so not in a page section, and not in a report header, which has a table of its own.
-                    string rule = target.SuppressedExpression!;
+                    string rule = expression;
                     var groups = color.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter") ? []
                         : color.Ancestors(ns + "Table").Descendants(ns + "Grouping").Select(g => (string?)g.Attribute("Name")).ToHashSet();
                     foreach (var (_, end, second, group) in PrintTopN.Calls(rule).Reverse())
@@ -944,7 +950,13 @@ internal static class PrintConditionalFormats
                 vertical[modelObj] = layoutObj.Look?.VerticalAlignment;
                 if (PlacedTotalType(layout, layoutObj, modelObj) is { } totalType) placedTotals.Add(modelObj, totalType);
                 if (PrintDisplayFormats.TargetFor(layoutObj) is { } displayTarget)
+                {
+                    if (section.Type == SectionType.Details && modelObj is FieldObject rounded &&
+                        layoutObj.NumberDisplay is { HasStaticRounding: true, NeedsStaticOverride: false, HasDynamicFormulas: false } &&
+                        PrintNumberSpacing.SignPattern(rounded, layoutObj) is { } pattern)
+                        displayTarget = displayTarget with { Object = layoutObj with { NumberPattern = pattern } };
                     displayFields.Add(modelObj, displayTarget);
+                }
                 if (modelObj is TextObject source && (lostRuns.Contains(source) ? layoutObj.LostElements : layoutObj.PrintedElements) is { } elements &&
                     (PrintTextElements.NeedsFormatting(layoutObj) || lostRuns.Contains(source) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {

@@ -239,6 +239,22 @@ internal static class PrintGroupStatistics
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
+    internal static string? Formula(string[] args)
+    {
+        if (args.Length != 5 || !byte.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out byte operation) ||
+            operation is not (0 or 2 or 3 or 7 or 8 or 13 or 15 or 16 or 17 or 18) ||
+            !int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out int rank) ||
+            !int.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out int level) ||
+            !int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out int outer)) return null;
+        var summary = new PrintedSummary(operation, rank);
+        string value = Calculation(summary, args[2], Scope(level));
+        if (operation == 0)
+            value = $"{RdlType}.{nameof(CalculateShare)}({value}, {Calculation(summary, args[2], Scope(outer))})";
+        return PrintEngineCalls.Typed(value, "1");
+
+        static string Scope(int level) => level == 0 ? "DataSet1" : FormattableString.Invariant($"Group{level}");
+    }
+
     // One calculation in the group that prints it, or in the outer scope a percentage divides by. The functions
     // that the converter writes for an ordinary summary stay the same here, so a share matches the two printed values.
     private static string Calculation(PrintedSummary summary, string field, string? scope)
