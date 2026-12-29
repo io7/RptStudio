@@ -400,7 +400,7 @@ internal static partial class PrintTopN
         var groups = report.Groups.Where(g => g.TopN is { DiscardOthers: true }).ToArray();
         // A specified order also filters Table1 without removing the rows from its dataset.
         // Its report totals need the same explicit scope as totals beside a Top N.
-        if (groups.Length == 0 && !report.Groups.Any(g => PrintGroupOrders.For(g)?.Discard == true)) return rdl;
+        if (groups.Length == 0 && !DiscardsByOrder(report)) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         if (MainTable(document) is not { } table || table.Element(ns + "DataSetName") is not { } data) return rdl;
@@ -413,14 +413,29 @@ internal static partial class PrintTopN
             filters.Add(new XElement(ns + "Filter", new XElement(ns + "FilterExpression", expression), new XElement(ns + "Operator", "LessThanOrEqual"),
                 new XElement(ns + "FilterValues", new XElement(ns + "FilterValue", "=" + group.TopN!.Count.ToString(CultureInfo.InvariantCulture)))));
         }
+        // A placed formula reads its summaries from the calculated fields below.
+        // In its footer box the converter uses Sum or Join(Aggregate(...)) for
+        // a variable accumulated by the details. Keep the specified-order filter
+        // on that value, even when a summary sits beside it in the same row.
+        var formulaBoxes = groups.Length == 0 ? report.Sections.Where(s => s.Type == SectionType.ReportFooter)
+            .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(o => o.SummaryFunction == null && o.FieldName.StartsWith('@') &&
+                report.Fields.OfType<FormulaField>().Any(f => Names(f, o.FieldName) && PrintFormulaPlacements.UsesVariables(f)))
+            .Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
         foreach (var text in table.Elements(ns + "Header").Concat(table.Elements(ns + "Footer")).SelectMany(Expressions).ToArray())
+        {
+            if (text.Parent?.Name == ns + "Value" && text.Parent.Parent is { } box && box.Name == ns + "Textbox" &&
+                (string?)box.Attribute("Name") is { } name && formulaBoxes.Contains(name)) continue;
             text.Value = OverAllRecords(text.Value, data.Value);
+        }
         // A calculated field names the group of each total but that of the whole report. Beside the second dataset of a subreport,
         // the print engine would count only the records that the table prints.
         foreach (var value in document.Descendants(ns + "DataSet").Where(d => (string?)d.Attribute("Name") == data.Value).Descendants(ns + "Field").Elements(ns + "Value"))
             value.Value = OverAllRecords(value.Value, data.Value);
         return document.ToString(SaveOptions.DisableFormatting);
     }
+
+    internal static bool DiscardsByOrder(ReportDefinition report) =>
+        !report.Groups.Any(g => g.TopN is { DiscardOthers: true }) && report.Groups.Any(g => PrintGroupOrders.For(g)?.Discard == true);
 
     private static XElement? MainTable(XDocument document) =>
         document.Descendants(document.Root!.Name.Namespace + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");

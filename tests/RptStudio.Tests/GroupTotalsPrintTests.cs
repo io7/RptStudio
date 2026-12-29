@@ -38,17 +38,32 @@ public sealed class GroupTotalsPrintTests
         return report;
     }
 
+    private static byte[] NorthOnly(string function) => GroupOrderAuthoringTests.WithOthers(
+        GroupOrderPrintTests.SetOrder(Summaries(function), "Specified",
+            GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North"))), 1);
+
     [Theory]
     [InlineData("Sum", "135.00")]
     [InlineData("Count", "7.00")]
     [InlineData("Average", "19.29")]
     public async Task ReportTotalsIncludeRecordsDiscardedByASpecifiedOrder(string function, string expected)
     {
-        byte[] report = GroupOrderPrintTests.SetOrder(Summaries(function), "Specified",
-            GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North")));
-        report = GroupOrderAuthoringTests.WithOthers(report, 1);
-        report = Whole(report, "Report footer", $"{function}({{ledger.amount}})");
+        byte[] report = Whole(NorthOnly(function), "Report footer", $"{function}({{ledger.amount}})");
         Assert.EndsWith($" {expected} {expected}", await Text(report));
+    }
+
+    [Theory]
+    [InlineData("Number", "{ledger.amount}", "75.00")]
+    [InlineData("String", "Left({ledger.region}, 1)", "NNNN")]
+    [InlineData("Number", "{ledger.amount}", "210.00", "x + Sum({ledger.amount})")]
+    public async Task VariablesExcludeRecordsDiscardedByASpecifiedOrder(string type, string piece, string expected, string show = "x")
+    {
+        string variable = $"WhilePrintingRecords; {type}Var x; ";
+        byte[] report = Whole(NorthOnly("Sum"), "Details", variable + "x := x + " + piece, "Add");
+        report = Whole(report, "Report footer", variable + show, "Show");
+        Assert.EndsWith(" 135.00 " + expected, await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" 135.00 " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));
     }
 
     [Theory]
