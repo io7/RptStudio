@@ -1150,7 +1150,7 @@ internal static class PrintConditionalFormats
                 ordered.ChecksDatabaseNeighbor(script.Formula, script.Current);
             if (!needs.Order && !calls && !total || needs.Order && needs.Direct && PrintPassSets(obj, rule) && !total && !calls && !converted) continue;
             if (!records) byKey[key] = script with { Formula = ordered.Written(script.Formula) };
-            else if (needs.Print || printed && readsOwnValue || total)
+            else if (needs.Print || printed && readsOwnValue || total || converted && needs.Direct)
             {
                 var formula = InParts(script.Formula, key, every: rule.Property != "Suppress", converted: converted);
                 if (needs.Print && formula != script.Formula) inlined.Add(key);
@@ -1209,13 +1209,10 @@ internal static class PrintConditionalFormats
                     // The name of a group and EvaluateAfter need the formula itself.
                     if (operation is "groupname" or "evaluateafter") return call.Text;
                     if (call.Arguments is not [var argument] || FormulaCalls.Field(argument) is not { } name) return null;
-                    // A color that also needs the page or a variable still gets this answer in record order.
-                    if (converted && operation is "previousisnull" or "nextisnull" && ordered.HasDatabaseDefault(name))
-                        return Column(call.Text, new(call.Text), 3, false);
                     bool neighbor = operation is "previous" or "next" or "previousvalue" or "nextvalue" or "previousisnull" or "nextisnull";
                     if (!neighbor && operation != "isnull") return null;
                     // IsNull finds a null that has a default value elsewhere in the formula.
-                    if ((neighbor ? Neighbor(name, operation.StartsWith("previous", StringComparison.Ordinal) ? "Previous" : "Next") : Part(name, nulls: false)) is not { } part) return neighbor ? call.Text : null;
+                    if ((neighbor ? Neighbor(name, operation) : Part(name, nulls: false)) is not { } part) return neighbor ? call.Text : null;
                     // A conversion stands outside the call.
                     int bracket = part.IndexOf('(');
                     if (bracket < 0) return $"{call.Name}({part})";
@@ -1227,8 +1224,16 @@ internal static class PrintConditionalFormats
                 // The print pass has that of a printed formula, as in a field, if the formula needs no order and has no time of its own.
                 string? Neighbor(string name, string operation)
                 {
+                    // Supply the converted field, leaving the null check in the print pass.
+                    // It can still detect a missing neighbor when selection removes every row.
+                    if (converted && operation is "previousisnull" or "nextisnull" && ordered.HasDatabaseDefault(name))
+                    {
+                        var field = new ReportFormula("{" + name + "}");
+                        return Column(name, field, Kind(field), false);
+                    }
                     if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Print: false } needs || !needs.Order && !Calls().CanCall(name[1..]) && !FormulaDependencies.MayUsePrintState(called.Text)) return null;
-                    string text = $"{operation}({{{name}}})";
+                    string direction = operation.StartsWith("previous", StringComparison.Ordinal) ? "Previous" : "Next";
+                    string text = $"{direction}({{{name}}})";
                     return Column(text, new(text), Kind(called), false, neighbors);
                 }
 

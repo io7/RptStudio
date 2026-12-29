@@ -110,6 +110,20 @@ public sealed class SubreportValueTests
         return row;
     }
 
+    [Fact]
+    public async Task EmptyDetailsKeepTheNeighborColorOfEachLinkedChild()
+    {
+        var child = Select(Child(), "{line.city} = {?Word}");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Text", "Tag", new(4400, 0, 1500, 220), "Marker")));
+        child = Format(child, "Tag", "BackColor", "If NextIsNull({line.amount}) Then crYellow Else crWhite");
+        child = Open(GroupOrderPrintTests.ConvertNulls(child.SaveDesign(new())));
+        var print = await Print(child, "linked", [("Oslo", 10), ("Oslo", null)]);
+        Assert.Empty(print.Warnings);
+        Assert.Equal("Alpha Oslo Marker Oslo Marker Beta Marker", Text(print));
+        // The null on Alpha's second record converts to zero. Its last record and Beta's empty copy have no neighbor.
+        Assert.Equal("YY", Fills(print));
+    }
+
     [Theory]
     [InlineData(null, "Crystal")]
     [InlineData("True", "Crystal")]

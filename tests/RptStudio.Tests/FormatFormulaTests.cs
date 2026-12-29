@@ -766,6 +766,28 @@ public sealed class FormatFormulaTests
             string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
     }
 
+    [Theory]
+    [InlineData("NextIsNull({Crew.Name})", false)]
+    [InlineData("PageNumber > 0 And PreviousIsNull({Crew.Units})", false)]
+    [InlineData("PageNumber > 0 And NextIsNull( _\n {Crew.Name})", true)]
+    public async Task EmptyDetailsKeepTheColorOfAMissingNeighbor(string condition, bool basic)
+    {
+        var doc = Open(New.InsertControl(new("", Section(New, "Details"), "Text", "Note", new(0, 0, 1900, 240), "Marker")));
+        doc = Format(Select(doc, "{Crew.Units} > 100"), "Note", "BackColor", Rule(condition, "crRed", "crWhite", basic), basic);
+        byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
+        foreach (var data in new[] { Data(rows: []), Data() })
+        {
+            var print = await PrintedReport.RenderAsync(file, data);
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var page = Assert.Single(pdf.GetPages());
+            var marker = Assert.Single(page.GetWords(), w => w.Text == "Marker");
+            var area = Assert.Single(page.Paths, p => p.IsFilled && p.FillColor?.ToRGBValues() is (1, 0, 0));
+            var bounds = area.GetBoundingRectangle()!.Value;
+            Assert.InRange(marker.BoundingBox.Centroid.Y, bounds.Bottom, bounds.Top);
+        }
+    }
+
     // K1 holds database nulls, K3 holds actual defaults. A missing record at either end has no default.
     [Theory]
     [InlineData("NextIsNull({Crew.Name})", "K0 K3", "K3")]
@@ -778,9 +800,11 @@ public sealed class FormatFormulaTests
         rows[1]["Crew.Units"] = null;
         rows[3]["Crew.Units"] = 0;
         var data = Data(rows: rows);
-        foreach (var prefix in new[] { "Count({Crew.Key}) = 4 And ", "", "PageNumber > 0 And " })
+        var running = Open(New.InsertRunningTotal(new("", "Run", "Crew.Units", "Sum")));
+        foreach (var (source, prefix) in new[] { (New, "Count({Crew.Key}) = 4 And "), (New, ""), (New, "PageNumber > 0 And "),
+                     (running, "PageNumber > 0 And {#Run} > 0 And ") })
         {
-            var doc = Format(New, "KeyField", "FontColor", Rule(prefix + condition, "crRed", "crBlack"));
+            var doc = Format(source, "KeyField", "FontColor", Rule(prefix + condition, "crRed", "crBlack"));
             doc = Format(doc, "KeyField", "BackColor", Rule(prefix + condition, "crYellow", "crWhite"));
             byte[] file = doc.SaveDesign(new());
             Assert.Equal(stored, await RedKeys(file));
