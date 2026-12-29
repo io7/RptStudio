@@ -768,9 +768,12 @@ impl Expansion<'_, '_> {
                             return Err(message.into());
                         }
                     }
-                    // Only an evaluation reads the culture; a check keeps the formula as written.
-                    let culture = self.culture && self.bindings.is_none();
-                    if culture && args.len() == 1 {
+                    // Like IsDate, IsDateTime reads dotted dates even in the default US culture.
+                    // A syntax check keeps the formula as written.
+                    if (self.culture || key == "isdatetime")
+                        && self.bindings.is_none()
+                        && args.len() == 1
+                    {
                         let reader = match key.as_str() {
                             "tonumber" | "cdbl" | "isnumeric" | "numerictext" => {
                                 Some(super::culture::NUMBER)
