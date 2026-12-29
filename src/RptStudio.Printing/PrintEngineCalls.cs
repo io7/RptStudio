@@ -212,7 +212,17 @@ internal static partial class PrintEngineCalls
         while (Only(inner) is { } input)
         {
             string value = input.Arguments[1].Trim();
-            values.Push(value.StartsWith(Always, StringComparison.Ordinal) ? value[Always.Length..^1] : value);
+            if (value.StartsWith(Always, StringComparison.Ordinal))
+            {
+                value = value[Always.Length..^1];
+                // The null guard belongs to the report engine alone. A group
+                // selection needs the original test with its current field names.
+                if (value.StartsWith("Switch(", StringComparison.Ordinal) &&
+                    Only(value) is { Arguments: [_, var test, "False", "Null"] } &&
+                    Only(test)?.Name.ToLowerInvariant() is "isdate" or "isdatetime")
+                    value = test;
+            }
+            values.Push(value);
             inner = input.Arguments[0];
         }
         var source = Decode(inner);

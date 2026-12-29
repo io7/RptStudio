@@ -5,6 +5,44 @@ namespace RptStudio.Tests;
 
 public sealed class DateTestAndJoinTests
 {
+    [Theory, Culture("nb-NO")]
+    [InlineData("Page footer")]
+    [InlineData("Page header")]
+    public async Task APageConditionCanReadTheOriginalDateTest(string section)
+    {
+        var doc = Place(New, section, "PageKey", "Crew.Key", null, 0);
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, section)),
+            [new("SectionSuppress", Formula: "PageNumber = 1 And IsDate({Crew.Name}) And ({Crew.Units} & \"\") = \"1,00\"", Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows(["2026-03-05"]));
+        Assert.Empty(warnings);
+        Assert.Equal("K0", text);
+    }
+
+    [Theory, Culture("nb-NO")]
+    [InlineData("{@Answer} <> \"no\"")]
+    [InlineData("Maximum({@Answer}, {Crew.Low}) <> \"no\"")]
+    public async Task GroupSelectionReadsTheOriginalDateExpression(string selection)
+    {
+        var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
+        doc = Formula(doc, "String", "If IsDate({Crew.Name}) Then \"A\" & {Crew.Units} Else \"no\"");
+        var (text, warnings) = await PrintAsync(Select(doc, selection, "Group selection"), rows: Rows(["2026-03-05", "abc"]));
+        Assert.Empty(warnings);
+        Assert.Contains("K0", text);
+        Assert.DoesNotContain("K1", text);
+    }
+
+    [Theory, Culture("nb-NO")]
+    [InlineData("Previous", "K0\nK1")]
+    [InlineData("Next", "K1\nK2")]
+    public async Task AMissingNeighborStopsTheSuppressionTest(string neighbor, string expected)
+    {
+        var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")),
+            [new("SectionSuppress", Formula: $"Not IsDate({neighbor}({{Crew.Name}})) Or ({{Crew.Units}} & \"\") = \"4,00\"", Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows(["2026-03-05", "abc", "2026-03-05"]));
+        Assert.Empty(warnings);
+        Assert.Equal(expected, text);
+    }
+
     [Theory, Culture("en-US")]
     [InlineData("WhileReadingRecords")]
     [InlineData("WhilePrintingRecords")]
