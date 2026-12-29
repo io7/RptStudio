@@ -47,8 +47,11 @@ internal static class PrintPlainCaptions
         foreach (var box in doc.Descendants(ns + "Textbox"))
         {
             if ((string?)box.Element(ns + "Custom")?.Element(ns + "NoWrap") != "true"
-                || box.Attribute("Name") is not { } name || indented[name.Value].ToArray() is not [var text]
+                || box.Attribute("Name") is not { } name
                 || box.Element(ns + "Style") is not { } style) continue;
+            // The copy in the table footer for a print without records uses the same paragraph.
+            string source = PrintTextElements.IsForEmptyResult(box) ? name.Value[..^PrintTextElements.NoRows.Length] : name.Value;
+            if (indented[source].ToArray() is not [var text]) continue;
             var first = text.Paragraphs[0];
             AddMargin("PaddingLeft", Math.Max(0, first.LeftIndentTwips + first.FirstLineIndentTwips));
             AddMargin("PaddingRight", first.RightIndentTwips);

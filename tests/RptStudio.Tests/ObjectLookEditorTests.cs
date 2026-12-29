@@ -9,7 +9,7 @@ namespace RptStudio.Tests;
 // Both editors draw turned, placed, indented and framed objects from the layout that the worker sends.
 public sealed class ObjectLookEditorTests
 {
-    private static async Task<byte[]> Inspect(byte[] report)
+    internal static async Task<byte[]> Inspect(byte[] report)
     {
         using var input = new MemoryStream();
         await Host.EngineTransport.WriteInputAsync(input, report, null, null);

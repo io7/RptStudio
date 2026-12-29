@@ -20,6 +20,9 @@ internal sealed partial class PrintBandPlaces : IDisposable
     // converter runs, so the stored name and place find it.
     private static readonly ConditionalWeakTable<ReportDefinition, Dictionary<(string, ObjectBounds), string>> printed = new();
 
+    private static readonly ConditionalWeakTable<Section, object> measured = new();
+    internal static void MeasureCells(Section section) => measured.GetOrCreateValue(section);
+
     internal PrintBandPlaces(ReportDefinition report)
     {
         foreach (var definition in PrintData.Descendants(report).Select(s => s.Report).OfType<ReportDefinition>().Prepend(report).Distinct())
@@ -38,6 +41,7 @@ internal sealed partial class PrintBandPlaces : IDisposable
                 var corner = new ObjectBounds((room ? definition.Sections.SelectMany(s => s.Objects) : band.Objects).Min(o => o.Bounds.Left), 0, 0, 0);
                 ReportObject? marker = band.Type switch
                 {
+                    SectionType.Details when OverlappingColumns(band, definition) => new LineObject { Bounds = corner, SuppressOverride = true },
                     SectionType.GroupHeader or SectionType.GroupFooter => new LineObject { Bounds = corner, SuppressOverride = true },
                     SectionType.ReportFooter => new FieldObject { FieldName = "Page Number", Bounds = corner, SuppressOverride = true },
                     _ => null
@@ -57,6 +61,26 @@ internal sealed partial class PrintBandPlaces : IDisposable
     }
 
     private static bool NeverPrints(Section band) => band.Suppress && band.SuppressFormula == null;
+
+    // A column ends at the next field's left edge. A fixed one-line field in a single
+    // Details section can extend past it. A growing field or one in a grid shared by
+    // several sections wraps and aligns within that shortened width.
+    private static bool OverlappingColumns(Section band, ReportDefinition report)
+    {
+        if (band.Objects.Count < 2 || measured.TryGetValue(band, out _) ||
+            !band.Objects.All(o => o is FieldObject { SuppressOverride: null })) return false;
+        // Without section Keep Together a positioned row can grow past the bottom
+        // of the sheet. The grid measures its cells before placing the record.
+        if (!band.KeepTogether && band.Objects.Any(o => o.Format.CanGrow)) return false;
+        bool shared = report.Sections.Any(s => s.Type == SectionType.Details && s != band);
+        int right = int.MinValue;
+        foreach (var field in band.Objects.OrderBy(o => o.Bounds.Left))
+        {
+            if (field.Bounds.Left < right) return true;
+            if (shared || field.Format.CanGrow) right = field.Bounds.Left + field.Bounds.Width;
+        }
+        return false;
+    }
 
     /// <summary>The name of the empty text in a band. A print definition with this name has a row for the band.</summary>
     internal static string EmptyText(ReportDefinition definition, Section band) => Mark(definition) + definition.Sections.IndexOf(band);

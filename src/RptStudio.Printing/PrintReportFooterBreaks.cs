@@ -105,8 +105,10 @@ internal sealed class PrintReportFooterBreaks : IDisposable
     internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
     internal bool Affects(ReportDefinition report) => splittingReports.Contains(report) || bands.ContainsKey(report);
 
-    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds, bool firstDetailStartsPage, out bool placedBelow)
+    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary,
+        Func<string> name, Dictionary<int, string> groupEnds, bool firstDetailStartsPage, out bool placedBelow, out bool leadingBreak)
     {
+        leadingBreak = false;
         placedBelow = false;
         if (!Affects(report)) return false;
         XNamespace ns = table.Name.Namespace;
@@ -128,6 +130,15 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             var order = NativeShapeModel.PrintOrder(report).Where(s => s.Type is not (SectionType.PageHeader or SectionType.PageFooter)
                 && (!s.Suppress || s.SuppressFormula != null || collapsed?.Contains(s) == true ||
                     s.Type == SectionType.GroupFooter && groupEnds.ContainsKey(s.GroupLevel))).ToList();
+            int first = order.FindIndex(s => s.Type == SectionType.ReportFooter);
+            // Display strings, decoration rules and print-time variables bind after
+            // this pass. Their empty placeholders must print so those passes can
+            // supply the final content. Keep the original grouping with the last row.
+            int lastBreak = order.FindLastIndex(s => s.Type == SectionType.ReportFooter && (s.NewPageBefore || s.NewPageBeforeFormula != null));
+            bool keepFooters = scope == "Report" && report.Groups.Count == 0 && lastBreak > first &&
+                order.Take(lastBreak).Any(s => s.Type == SectionType.ReportFooter && NeedsPrintedValues(report, layout, s));
+            var hiddenFooters = new List<string>();
+            var spacers = new List<XElement>();
             foreach (var box in table.Descendants(ns + "Textbox").Where(t => sections.ContainsKey((string?)t.Attribute("Name") ?? "")).ToArray())
             {
                 var band = sections[(string)box.Attribute("Name")!];
@@ -136,11 +147,36 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 holder.Parent?.Element(ns + "PageBreakAtStart")?.Remove();
                 if (holder.Elements().Count() == 1) box.SetElementValue(ns + "Value", "");
                 else box.Remove();
+                var predicate = PageBreak(band, false);
+                int index = order.IndexOf(band);
+                bool canLead = first >= 0 && index == first + hiddenFooters.Count;
+                bool checkVisibility = !keepFooters && canLead && scope == "Report" && report.Groups.Count == 0;
                 if (blankVisibility.TryGetValue(band, out var hidden) && row.Element(ns + "Visibility") == null)
                     row.Add(new XElement(ns + "Visibility", new XElement(ns + "Hidden", hidden)));
+                // With only our marker a blank section would otherwise keep its height.
+                else if (checkVisibility && predicate == null && band.SuppressBlank && band.Objects.Count == 1 &&
+                    row.Element(ns + "Visibility") == null)
+                    row.Add(new XElement(ns + "Visibility", new XElement(ns + "Hidden", true)));
                 changed = true;
-                if (PageBreak(band, false) is not { } condition) continue;
-                int index = order.IndexOf(band);
+                // The first visible footer may follow sections hidden for this record.
+                // Use their row conditions so visible sections stay before the break.
+                string? earlierHidden = checkVisibility && predicate != null && hiddenFooters.Count > 0
+                    ? string.Join(" AndAlso ", hiddenFooters) : null;
+                int earlierSpacers = spacers.Count;
+                if (checkVisibility && index < order.Count - 1 && (predicate == null || hidden == null && collapsed?.Contains(band) != true))
+                {
+                    string? absent = row.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.TrimStart('=');
+                    if ((predicate == null || band.NewPageBeforeFormula != null) && EmptyTextRow(band, row) is { } empty)
+                    {
+                        // An empty section with its own active break still opens a page.
+                        if (predicate != null) empty = $"Not ({predicate}) AndAlso ({empty})";
+                        absent = absent == null ? empty : $"({absent}) OrElse ({empty})";
+                        spacers.Add(row);
+                    }
+                    if (absent != null) hiddenFooters.Add($"({absent})");
+                }
+                if (predicate is not { } condition) continue;
+                bool followsBreak = false;
                 // The converter emits detail/group after-breaks when those records exist.
                 // A report footer's default New Page After does not emit a break.
                 if (index > 0 && order[index - 1] is { Type: not SectionType.ReportFooter } previousBand
@@ -151,14 +187,29 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                         table.Element(ns + "DataSetName") is { } data)
                         previous = $"CountRows(\"{data.Value}\") > 0 AndAlso ({previous})";
                     condition = $"({condition}) AndAlso Not ({previous})";
+                    followsBreak = true;
                 }
-                // With a table-bound page footer the renderer can move the entire report
-                // footer to a fresh page. A break row moved with it opens yet another page.
+                // A table-bound page footer or a report footer that does not fit can
+                // move the break to a fresh page. It would then open yet another page.
                 // End the last group instead. With no records keep the original break row.
-                if (scope == "Report" && sections.Count == 1 && groupEnds.Count == 0 &&
-                    BreakAfterLastGroup(report, table, band, name) is { } source)
-                    condition = $"CountRows(\"{source}\") = 0";
-                row.AddBeforeSelf(boundary(condition, true));
+                string before = condition;
+                if (!keepFooters && scope == "Report" && canLead && groupEnds.Count == 0 && !followsBreak &&
+                    (sections.Count == 1 || report.Groups.Count == 0) &&
+                    BreakAfterLastGroup(report, table, band, name, boundary, condition, earlierHidden) is { } source)
+                {
+                    string inFooter = $"CountRows(\"{source}\") = 0";
+                    if (earlierHidden != null)
+                    {
+                        inFooter += $" OrElse Not ({earlierHidden})";
+                        // Empty rows still reserve space between printed sections. Only
+                        // discard the trailing space left behind by a break we moved.
+                        for (int i = 0; i < earlierSpacers; i++)
+                            Hide(spacers[i], $"Not ({inFooter}) AndAlso ({condition})");
+                    }
+                    before = $"({inFooter}) AndAlso ({condition})";
+                }
+                else if (canLead || keepFooters) leadingBreak = true;
+                row.AddBeforeSelf(boundary(before, true));
                 // A collapsed band still opens the new page. Retain it when this is
                 // the last section and the renderer would discard its empty final page.
                 if (collapsed?.Contains(band) == true || hidden != null)
@@ -209,25 +260,82 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         }
     }
 
-    private static string? BreakAfterLastGroup(ReportDefinition report, XElement table, Section footer, Func<string> name)
+    private static bool NeedsPrintedValues(ReportDefinition report, ReportLayout? layout, Section footer)
     {
-        // A single unconditional boundary. Keep the original handling of hidden,
-        // collapsed and conditional footers, nested groups and competing breaks.
-        if (!footer.NewPageBefore || footer.NewPageBeforeFormula != null || footer.Suppress || footer.SuppressBlank ||
-            (footer.SuppressFormula != null && !string.Equals(footer.SuppressFormula.Trim(), "false", StringComparison.OrdinalIgnoreCase)) ||
-            report.Sections.Any(s => (s.Type is SectionType.Details or SectionType.GroupFooter) &&
+        if (footer.Objects.OfType<FieldObject>().Any(f => f.SummaryFunction != null || f.FieldName.StartsWith('@') ||
+                f.FieldName.StartsWith('#') || f.FieldName.StartsWith('?')) ||
+            footer.Objects.OfType<TextObject>().Any(t => t.Text.Contains("{@", StringComparison.Ordinal)))
+            return true;
+        if (layout == null) return false;
+        var saved = layout.Sections.FirstOrDefault(s => report.Sections.ElementAtOrDefault(s.FileIndex) == footer);
+        return saved == null || saved.StoredFormatRules is { Count: > 0 } ||
+            saved.Objects.Any(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null || o.FormulaOrdinal != null ||
+                o.Kind == "Field" && o.BindingType != "String" || o.PrintedElements?.Any(e => e.IsField || e.FontRules.Count > 0) == true);
+    }
+
+    // An unsuppressed row can still be empty. Use the converted textboxes so object
+    // suppression and field bindings match the values that would print on this row.
+    private static string? EmptyTextRow(Section band, XElement row)
+    {
+        XNamespace ns = row.Name.Namespace;
+        if (band.BackColor != null || band.BackColorFormula != null || band.Underlay ||
+            band.Objects.Any(o => o is not (TextObject or FieldObject) || o.Format is not
+                { BackColor: null, BorderTop: 0, BorderRight: 0, BorderBottom: 0, BorderLeft: 0, DropShadow: false })) return null;
+        var tests = new List<string>();
+        foreach (var item in row.Descendants(ns + "ReportItems").Elements())
+        {
+            if (item.Name == ns + "Rectangle") continue;
+            if (item.Name != ns + "Textbox" || item.Element(ns + "Value")?.Value is not { } value) return null;
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            string? hidden = item.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.TrimStart('=');
+            if (value.Length > 14 && value.StartsWith("=Fields!", StringComparison.Ordinal) && value.EndsWith(".Value", StringComparison.Ordinal) &&
+                value[8..^6].All(c => char.IsLetterOrDigit(c) || c == '_'))
+            {
+                string blank = $"IsNothing({value[1..]}) OrElse CStr({value[1..]}) = \"\"";
+                hidden = hidden == null ? blank : $"({hidden}) OrElse ({blank})";
+            }
+            if (hidden == null) return null;
+            tests.Add($"({hidden})");
+        }
+        return tests.Count == 0 ? "True" : string.Join(" AndAlso ", tests);
+    }
+
+    private static string? BreakAfterLastGroup(ReportDefinition report, XElement table, Section footer, Func<string> name,
+        Func<string, bool, XElement> boundary, string condition, string? earlierHidden)
+    {
+        if (report.Sections.Any(s => (s.Type is SectionType.Details or SectionType.GroupFooter) &&
                 (s.NewPageAfter || s.NewPageAfterFormula != null || s.NewPageAfterRecords > 0 || s.NewPageAfterRecordsFormula != null)))
             return null;
         XNamespace ns = table.Name.Namespace;
-        if (!int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
-                NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count <= 0 ||
-            table.Element(ns + "DataSetName")?.Value is not { } source ||
+        bool pageFooter = int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
+            NumberStyles.None, CultureInfo.InvariantCulture, out int count) && count > 0;
+        if (!pageFooter && report.Groups.Count > 0 && !report.Sections.Any(s => s.RepeatGroupHeader)) return null;
+        if (table.Element(ns + "DataSetName")?.Value is not { } source ||
             table.Document?.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == source)?
                 .Element(ns + "Fields") is not { } fields) return null;
 
-        // Without a group, break once after the whole detail list. This keeps the
-        // parent's data-bound page footer on each page of the growing child.
-        if (table.Element(ns + "TableGroups") == null && footer.Objects.Any(o => o is SubreportObject) &&
+        // An ungrouped report can test the first footer's condition on the last
+        // detail itself. A synthetic group would change the scope of running totals.
+        if (report.Groups.Count == 0 && table.Element(ns + "TableGroups") == null && !footer.Objects.Any(o => o is SubreportObject) &&
+            table.Element(ns + "Details") is { } list && list.Element(ns + "Grouping") == null && list.Element(ns + "TableRows") is { } rows)
+        {
+            if (earlierHidden != null)
+            {
+                // Moving the break must not change the page used to decide visibility.
+                if (earlierHidden.Contains("Globals!", StringComparison.OrdinalIgnoreCase) ||
+                    condition.Contains("Globals!", StringComparison.OrdinalIgnoreCase)) return null;
+                condition = $"({earlierHidden}) AndAlso ({condition})";
+            }
+            rows.Add(boundary($"RowNumber(\"Table1\") = CountRows(\"Table1\") AndAlso ({condition})", true));
+            return source;
+        }
+        // A grouping can only take a single, unconditional boundary.
+        if (earlierHidden != null || !footer.NewPageBefore || footer.NewPageBeforeFormula != null || footer.Suppress || footer.SuppressBlank ||
+            footer.SuppressFormula != null && !string.Equals(footer.SuppressFormula.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+            return null;
+        // A growing child needs the group to keep the parent's data-bound page
+        // footer on each page.
+        if (pageFooter && table.Element(ns + "TableGroups") == null && footer.Objects.Any(o => o is SubreportObject) &&
             table.Element(ns + "Details") is { } details && details.Element(ns + "Grouping") == null)
         {
             var all = new XElement(ns + "Grouping", new XAttribute("Name", name()),
@@ -364,14 +472,15 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             tail.AddAfterSelf(fresh);
         }
         return true;
+    }
 
-        void Hide(XElement section, string condition)
-        {
-            var visibility = section.Element(ns + "Visibility");
-            if (visibility == null) section.Add(visibility = new XElement(ns + "Visibility"));
-            var prior = (string?)visibility.Element(ns + "Hidden");
-            visibility.SetElementValue(ns + "Hidden", prior == null ? "=" + condition : $"=({prior.TrimStart('=')}) OrElse ({condition})");
-        }
+    private static void Hide(XElement section, string condition)
+    {
+        XNamespace ns = section.Name.Namespace;
+        var visibility = section.Element(ns + "Visibility");
+        if (visibility == null) section.Add(visibility = new XElement(ns + "Visibility"));
+        var prior = (string?)visibility.Element(ns + "Hidden");
+        visibility.SetElementValue(ns + "Hidden", prior == null ? "=" + condition : $"=({prior.TrimStart('=')}) OrElse ({condition})");
     }
 
     private static double Size(XElement item, string key) => (string?)item.Element(item.Name.Namespace + key) is { Length: > 2 } value

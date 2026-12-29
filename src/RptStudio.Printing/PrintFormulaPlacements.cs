@@ -53,6 +53,13 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
                         (formats ??= new()).Target(obj).NeighborKeep ??= control.KeepObjectTogether;
             }
         }
+        // Mark the grid after section formulas and subreport placements have copied
+        // the band, before the converter gets aliases for its fields and parameters.
+        if (formats != null)
+            foreach (var section in report.Sections)
+                if (section.Type == SectionType.Details && section.Objects.Any(formats.UsesObjectFlow))
+                    PrintBandPlaces.MeasureCells(section);
+
         var taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
         var layoutPlan = formats;

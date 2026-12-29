@@ -13,7 +13,7 @@ internal sealed partial class PrintCrossTabFormats
     private static bool AlignsByFormula(LayoutObject? cell) => cell?.AppliedFormatRules.Any(r => r.Property == "VerticalAlignment") == true;
 
     /// <summary>Whether the print has to place this cell's text itself.</summary>
-    internal static bool PlacesText(LayoutObject cell) => cell.GridId != null && (cell.CellLook != null || AlignsByFormula(cell));
+    internal static bool PlacesText(LayoutObject cell) => cell.GridId != null && (cell.Look != null || AlignsByFormula(cell));
 
     private static bool PlaceValues(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, XElement?[] boxes,
         string[] rowGroups, string[] columnGroups, PrintObjectLooks looks)
@@ -30,7 +30,7 @@ internal sealed partial class PrintCrossTabFormats
                 var (format, index, _) = grid.SummaryCell(intersection, i);
                 if (format == null) continue;
                 marks[(intersection.RowLevel, intersection.ColumnLevel)] = fields.TryGetValue(index ?? -1, out var cell) && PlacesText(cell)
-                    ? Literal(looks.PlaceCell(cell.CellLook, cell.Bounds, font, box,
+                    ? Literal(looks.PlaceCell(cell.Look, cell.Bounds, font, box,
                         PrintLineLimits.Points(box.Ancestors(ns + "MatrixRow").First().Element(ns + "Height")?.Value), format)) : Literal(PrintObjectLooks.Unplaced);
             }
             if (marks.Values.All(m => m == Literal(PrintObjectLooks.Unplaced))) continue;
@@ -65,7 +65,7 @@ internal sealed partial class PrintCrossTabFormats
         void Place(XElement holder, (bool, int, bool) label, ObjectFormat? font)
         {
             if (holder.Element(ns + "ReportItems")?.Element(ns + "Textbox") is not { } box || !grid.Labels.TryGetValue(label, out int index) ||
-                fields.GetValueOrDefault(index) is not { CellLook: { } look } cell || box.Element(ns + "Style") is not { } style) return;
+                fields.GetValueOrDefault(index) is not { Look: { } look } cell || box.Element(ns + "Style") is not { } style) return;
             if (look.VerticalAlignment != null) style.SetElementValue(ns + "VerticalAlign", look.VerticalAlignment);
             // A heading can be as high as several rows. Its text has the same room above and below it.
             PrintObjectLooks.MarkCell(box, Literal(looks.PlaceCell(look, cell.Bounds, font ?? new(), box, null)));

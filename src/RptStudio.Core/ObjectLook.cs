@@ -44,9 +44,9 @@ public sealed record ObjectLook
     internal static bool IsPicture(string kind) => kind is "Picture" or "OLE object" or "BLOB field";
 
     // A cross-tab cell is laid out by its grid, which has no place for paragraph indents.
-    internal static ObjectLook? ReadCell(ReportDefinitionPart part, ControlRecord? control)
+    private static ObjectLook? ReadCell(ReportDefinitionPart part, ControlRecord control)
     {
-        if (control is not { GridId: not null } || control.FormatRecords(part.Records).Where(r => r.Tag == 253).Take(2).ToArray() is not [var record] ||
+        if (control.FormatRecords(part.Records).Where(r => r.Tag == 253).Take(2).ToArray() is not [var record] ||
             Block.Read(part, record) is not { } format) return null;
         var look = Placement(format);
         return look == new ObjectLook() ? null : look;
@@ -60,7 +60,8 @@ public sealed record ObjectLook
 
     internal static ObjectLook? Read(ReportDefinitionPart part, ControlRecord? control)
     {
-        if (control is not { GridId: null }) return null;
+        if (control == null) return null;
+        if (control.GridId != null) return ReadCell(part, control);
         bool text = control.Kind is "Text" or "Field" or "Field heading", picture = IsPicture(control.Kind);
         if (!text && !picture) return null;
         var records = control.FormatRecords(part.Records).Where(r => r.Tag == (picture ? 237 : 253) || r.Tag == 251 && control.Kind == "Field").ToLookup(r => r.Tag);

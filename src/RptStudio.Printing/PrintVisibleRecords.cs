@@ -155,6 +155,7 @@ internal sealed class PrintVisibleRecords : IDisposable
     private readonly PrintVisibleRecords? previous;
     private readonly Dictionary<(string Scope, int Instance), Counter> counters = [];
     private const string RepeatingBreak = "RptStudioRepeatingBreak", KeptGroup = "RptStudioKeptVisibleGroup";
+    internal const string FinalGroup = "RptStudioFinalGroup";
     private readonly HashSet<string> keptScopes = [];
     private readonly HashSet<string> orderedScopes = [];
     private readonly HashSet<string> managedKeepScopes = [];
@@ -331,23 +332,26 @@ internal sealed class PrintVisibleRecords : IDisposable
         AddVisibilityCheck(row, FormattableString.Invariant($"{RdlType}.ObservePage({Invocation(scope)}, Globals!OverallPageNumber, {level})"));
     }
 
-    private static void AddVisibilityCheck(XElement item, string observe)
+    private static void AddVisibilityCheck(XElement item, string observe, bool first = false)
     {
         var ns = item.Name.Namespace;
         var visibility = item.Element(ns + "Visibility");
         if (visibility == null) item.Add(visibility = new XElement(ns + "Visibility"));
         var hidden = (string?)visibility.Element(ns + "Hidden");
         visibility.SetElementValue(ns + "Hidden", hidden is null or "false" ? "=" + observe :
-            $"=({hidden.TrimStart('=')}) OrElse {observe}");
+            first ? $"={observe} OrElse ({hidden.TrimStart('=')})" : $"=({hidden.TrimStart('=')}) OrElse {observe}");
     }
 
     // GroupNumber, GroupName, selection and cross-tabs read the report's original group
     // list. Move the printed headers only after these expressions and probes are bound.
     internal string ApplyGroupLayout(string scope, string rdl)
     {
-        if (!rdl.Contains(RepeatingBreak, StringComparison.Ordinal) && !rdl.Contains(KeptGroup, StringComparison.Ordinal)) return rdl;
+        if (!rdl.Contains(RepeatingBreak, StringComparison.Ordinal) && !rdl.Contains(KeptGroup, StringComparison.Ordinal)
+            && !rdl.Contains(FinalGroup, StringComparison.Ordinal)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
+        foreach (var table in doc.Descendants(ns + "Table").Where(t => t.Attribute(FinalGroup) != null))
+            EndRepeatingHeaders(table, scope);
         foreach (var group in doc.Descendants(ns + "TableGroup").Where(g => g.Attribute(KeptGroup) != null))
         {
             keptScopes.Add(scope);
@@ -401,10 +405,47 @@ internal sealed class PrintVisibleRecords : IDisposable
     public static bool OpenedBelow(string scope, int instance, int row, int page, int level) =>
         Active.Value?.counters.GetValueOrDefault((scope, instance))?.OpenedBelow(row, page, level) == true;
 
+    // The table footer is measured once before the groups and again after they finish,
+    // before the renderer repeats headers on a fresh footer page. A group footer alone
+    // is too early: a kept group may still be retried in full on the following page.
+    private static void EndRepeatingHeaders(XElement table, string scope)
+    {
+        var ns = table.Name.Namespace;
+        table.Attribute(FinalGroup)!.Remove();
+        var headers = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").Elements(ns + "Header")
+            .Where(h => (bool?)h.Element(ns + "RepeatOnNewPage") == true)
+            .Elements(ns + "TableRows").Elements(ns + "TableRow").ToArray();
+        if (headers is not { Length: > 0 } || table.Element(ns + "Footer") is not { } footer ||
+            (bool?)footer.Element(ns + "RepeatOnNewPage") == true ||
+            footer.Element(ns + "TableRows")?.Element(ns + "TableRow") is not { } row) return;
+        string arguments = Invocation(scope);
+        AddVisibilityCheck(row, $"{RdlType}.AtReportFooter({arguments}, False)", first: true);
+        // Observe a group even when its heading is suppressed on its opening page.
+        // Leave the record counter's separate break row alone.
+        foreach (var header in headers.Where(h => h.Attribute(RepeatingBreak) == null))
+            AddVisibilityCheck(header, $"{RdlType}.AtReportFooter({arguments}, True)", first: true);
+    }
+
+    public static bool AtReportFooter(string scope, int instance, bool header)
+    {
+        if (Active.Value is not { } state) return false;
+        var key = (scope, instance);
+        if (header)
+        {
+            if (!state.counters.TryGetValue(key, out var group)) state.counters[key] = group = new();
+            return group.ClosedFromLevel == 0;
+        }
+        if (state.counters.TryGetValue(key, out var counter)) counter.ClosedFromLevel = 0;
+        return false;
+    }
+
     public static bool EndGroup(string scope, int instance, int level)
     {
-        if (Active.Value?.counters.GetValueOrDefault((scope, instance)) is { } counter)
+        if (Active.Value is { } state)
+        {
+            if (!state.counters.TryGetValue((scope, instance), out var counter)) state.counters[(scope, instance)] = counter = new();
             counter.ClosedFromLevel = level;
+        }
         return false;
     }
 

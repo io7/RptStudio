@@ -107,8 +107,8 @@ export function createReportRenderer({
     if (block === item) return;
     block.style.alignContent = {Middle:"center",Bottom:"end"}[vertical] ?? "start";
     if (rotation) {
-      // The length of a line is the height of the object. A field stays on one line.
-      const oneLine = obj.kind === "Field" || boundsOf(obj).width / 15 <= (obj.fontSize || 10) * 2;
+      // The line runs along the height. A field or grid cell stays on one line.
+      const oneLine = obj.kind === "Field" || obj.gridId != null || boundsOf(obj).width / 15 <= (obj.fontSize || 10) * 2;
       block.style.whiteSpace = oneLine ? "pre" : "pre-wrap";
     }
     block.append(...item.childNodes);

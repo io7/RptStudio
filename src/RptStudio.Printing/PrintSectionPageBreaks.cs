@@ -113,7 +113,9 @@ internal static class PrintSectionPageBreaks
                 [{ NewPageAfter: true, NewPageAfterFormula: null, Suppress: false, SuppressFormula: null }] &&
             report.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray() is
                 [{ Objects.Count: > 0, Suppress: false, SuppressFormula: null, NewPageBefore: false, NewPageBeforeFormula: null }];
-        if (!splitGroups && !detailBreaks && !measureGrowth && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
+        bool separateFooter = main && (report.Groups.Count == 0 || report.Sections.Any(s => s.RepeatGroupHeader)) &&
+            report.Sections.Any(s => s.Type == SectionType.ReportFooter && s.Objects.Count > 0 && (!s.Suppress || s.SuppressFormula != null));
+        if (!separateFooter && !splitGroups && !detailBreaks && !measureGrowth && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
             endBreak == null && startsPageTwo == null && !emptyGroupBreak) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -177,10 +179,23 @@ internal static class PrintSectionPageBreaks
         int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
             NumberStyles.None, CultureInfo.InvariantCulture, out int bottomRows);
         bool firstDetailStartsPage = dataSet != null && startsPageTwo?.Type == SectionType.Details;
-        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage, out bool placedBelow);
+        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage,
+            out bool placedBelow, out bool leadingBreak);
+        // A fitting final record stays on its page. When a break still travels with
+        // the footer, preserve the renderer's handling to avoid breaking twice.
+        if (separateFooter && report.Groups.Count == 0 && !leadingBreak && table.Element(ns + "Custom") is { } custom)
+        {
+            custom.SetElementValue(ns + "KeepGroupFootersWithLastRow", "false");
+            changed = true;
+        }
         var countRow = (pageLimit > 0 || measureGrowth) && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
+        if (separateFooter && report.Groups.Count > 0)
+        {
+            table.SetAttributeValue(PrintVisibleRecords.FinalGroup, true);
+            changed = true;
+        }
         if (emptyGroupBreak && dataSet != null)
         {
             // Without a record the grouping never runs. The converter prints one copy

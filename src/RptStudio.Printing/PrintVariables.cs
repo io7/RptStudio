@@ -1069,10 +1069,12 @@ internal sealed partial class PrintVariables
             // On overflow the table may evaluate the page footer with the row
             // that moved to the next page. For a simple numeric footer, carry
             // its input on an existing detail cell with the same expression.
+            // A generated page break adds a row without adding a detail section.
             if (first.Scope.Stem == "Report" && definition.Groups.Count == 0 && definition.DetailColumns == null &&
                 definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.PageFooter &&
                 inputs is [{ Name: PrintDisplayFormats.PlacedNumber }] && !hasRowNumber && ordered.All(f => f.Condition?.Static == true) &&
-                sectionRows is [var detailRow] && detailRow.Element(ns + "Visibility") == null &&
+                sectionRows.Where(r => !PrintBreakExpressions.IsBreakRow(r, ns)).ToArray() is [var detailRow] &&
+                detailRow.Element(ns + "Visibility") == null &&
                 cellSite?.OriginalValue is { } source && source.StartsWith("=Fields!", StringComparison.Ordinal) &&
                 detailRow.Descendants(ns + "Textbox").FirstOrDefault(t => t.Element(ns + "Value")?.Value == source &&
                     t.Element(ns + "Visibility") == null && t.Element(ns + "ToolTip") == null &&
