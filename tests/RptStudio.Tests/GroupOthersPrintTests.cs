@@ -101,6 +101,26 @@ public class GroupOthersPrintTests
         Assert.DoesNotContain(Month(3), months);
     }
 
+    [Theory, InvariantCulture]
+    [InlineData("Monthly", Rest, "2/2026")]
+    [InlineData("Daily", Rest, "2/21/2026")]
+    [InlineData("Monthly", "Parts & service", "2/2026")]
+    public async Task ATopDateKeepsItsFormatInTheCaptionAndInText(string interval, string others, string expected)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TemporalStamps.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.since_date", "Ascending", "customer.customer_id") { Interval = interval }));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        byte[] report = doc.InsertControl(new("", footer, "Text", "Label", new(5000, 0, 4200, 240), "Period {Group #1 Name}"));
+        var rows = JsonSerializer.SerializeToElement(new { rows = new[] { (4, "2026-01-05"), (8, "2026-02-21") }
+            .Select(r => new Dictionary<string, object?> { ["customer.customer_id"] = r.Item1, ["customer.since_date"] = r.Item2 + "T00:00:00" }) });
+        string[] lines = await Lines(Rank(report, 1, field: "customer.customer_id", others: others), rows);
+        Assert.Contains(expected, lines);
+        Assert.Contains(others, lines);
+        string text = string.Join(" ", lines);
+        Assert.Contains("Period " + expected, text);
+        Assert.Contains("Period " + others, text);
+    }
+
     // A 100, B and C with the id 2 (5 and 6) and C with the id 3 (1). B and C are the others, and their ids 2 are one group.
     [Theory]
     [InlineData(1, null, null, "A 1 100.00 100.00 The rest 2 11.00 3 1.00 12.00 112.00")]

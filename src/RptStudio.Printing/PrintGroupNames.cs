@@ -59,9 +59,10 @@ internal static class PrintGroupNames
                 {
                     var field = PrintFieldNames.Convert(report, () => Caption(null,
                         PrintGroupOrders.Copy(group, group.TableName, group.FieldName, group.SortOrder, GroupCondition.EachValue)));
-                    // A text object may include a caption beside a label or another
-                    // value. Keep its existing date pattern for non-empty groups.
-                    embedded[caption] = $"IIf(IsNothing({field}), \"\", {caption})";
+                    // Top N supplies its own complete expression, including the
+                    // date pattern. Other embedded captions keep the raw pattern.
+                    if (!PrintTopN.Gathers(group))
+                        embedded[caption] = $"IIf(IsNothing({field}), \"\", {caption})";
                     printed = $"IIf(IsNothing({field}), \"\", {printed})";
                 }
                 if (printed != caption) Replace(group, caption, printed);
@@ -74,9 +75,10 @@ internal static class PrintGroupNames
         foreach (var value in document.Descendants(ns + "Textbox").Elements(ns + "Value"))
         {
             var replacement = captions.GetValueOrDefault(value.Value, value.Value);
-            if (replacement == value.Value && replacement.Contains(" & ", StringComparison.Ordinal))
-                foreach (var (caption, printed) in embedded) replacement = replacement.Replace(caption, printed, StringComparison.Ordinal);
+            bool inText = replacement == value.Value && replacement.Contains(" & ", StringComparison.Ordinal);
             foreach (var (dated, time) in times) replacement = replacement.Replace(dated, time, StringComparison.Ordinal);
+            if (inText)
+                foreach (var (caption, printed) in embedded) replacement = replacement.Replace(caption, printed, StringComparison.Ordinal);
             if (replacement == value.Value) continue;
             value.Value = replacement;
             changed = true;
