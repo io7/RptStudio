@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
@@ -64,6 +65,35 @@ public sealed class GroupTotalsPrintTests
         Assert.EndsWith(" " + expected, await Text(Statistic(formula, "Report footer")));
     }
 
+    [Fact]
+    public async Task AStoredStatisticCanUseAnUnqualifiedColumn()
+    {
+        const string qualified = "Median({ledger.amount})";
+        var report = NativeReportFixture.ReplaceText(Statistic(qualified, "Report footer"), qualified, "Median({amount})".PadRight(qualified.Length));
+        Assert.EndsWith(" 10.00", await Text(report));
+    }
+
+    [Fact]
+    public async Task AStatisticCanReadTheSavedAliasOfAPhysicalColumn()
+    {
+        var report = new ReportDefinition
+        {
+            DataSources = [new() { Tables = [new() { Name = "Entries", Alias = "ledger", Columns = [new() { Name = "amount", DataType = "Float64" }] }] }],
+            Fields = [
+                new DatabaseField { Name = "amount", TableName = "Entries", ColumnName = "amount", DataType = "Float64" },
+                new FormulaField { Name = "Middle", FormulaText = "Median({ledger.amount})", ResultType = "Number" }],
+            Sections = [
+                new Section { Type = SectionType.Details, HeightTwips = 240, Objects = [
+                    new FieldObject { Name = "Id", FieldName = "amount", Bounds = new(0, 0, 1800, 240) }] },
+                new Section { Type = SectionType.ReportFooter, HeightTwips = 240, Objects = [
+                    new FieldObject { Name = "Value", FieldName = "@Middle", Bounds = new(0, 0, 1800, 240), Format = new() { FormatString = "0" } }] }]
+        };
+        var rows = JsonSerializer.SerializeToElement(new[] { 25, 10, 40 }.Select(amount => new { amount }));
+        var print = await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>());
+        Assert.Empty(print.Warnings);
+        Assert.EndsWith("25", PrintedReport.ReadPage(print.Pdf, 1).Text.Trim());
+    }
+
     [Theory]
     [InlineData("Median({ledger.amount}, {ledger.region})", "15.00", "26.50", "7.00")]
     [InlineData("PercentOfSum({ledger.amount}, {ledger.region})", "55.56", "39.26", "5.19")]
@@ -108,6 +138,7 @@ public sealed class GroupTotalsPrintTests
 
     [Theory]
     [InlineData("Median({ledger.amount}, {ledger.amount})")]
+    [InlineData("Mode({ledger.region}, {ledger.amount})")]
     [InlineData("Mode({ledger.amount}, {ledger.amount})")]
     [InlineData("NthLargest(2, {ledger.amount}, {ledger.amount})")]
     [InlineData("PercentOfSum({ledger.amount}, {ledger.amount})")]
@@ -119,9 +150,40 @@ public sealed class GroupTotalsPrintTests
         Assert.Contains("this report has no group for " + call, error.Message);
     }
 
-    private static byte[] Statistic(string formula, string section, string syntax = "Crystal")
+    [Fact]
+    public async Task AStatisticOfAFormulaAlsoReportsAMissingGroup()
     {
-        var doc = ReportDocument.Open(ReportDocument.Open(Summaries()).SetScript(new("", "Statistic", syntax, "Number", formula)));
+        const string call = "Median({@Twice}, {ledger.amount})";
+        var report = Statistic(call, "Report footer", source: Script(Summaries(), "Twice", "{ledger.amount} * 2"));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Text(report));
+        Assert.Contains("this report has no group for " + call, error.Message);
+    }
+
+    [Theory]
+    [InlineData("StdDev({ledger.amount}) > 18", true, "")]
+    [InlineData("StdDev({ledger.amount}) > 20", true, "135.00")]
+    [InlineData("Median({ledger.amount}) < 15", true, "")]
+    [InlineData("Median({ledger.amount}) > 15", true, "135.00")]
+    [InlineData("StdDev({ledger.amount}) > 18", false, "")]
+    [InlineData("StdDev({ledger.amount}) > 20", false, "135.00")]
+    [InlineData("Median({ledger.amount}) < 15", false, "")]
+    [InlineData("Median({ledger.amount}) > 15", false, "135.00")]
+    [InlineData("Sum({ledger.amount}) < 15", true, "135.00")]
+    [InlineData("Sum({ledger.amount}) < 15", false, "135.00")]
+    [InlineData("False", true, "135.00")]
+    [InlineData("False", false, "135.00")]
+    public async Task AFormattedTotalStillReadsAllRowsWhenNoGroupPrints(string rule, bool rounded, string expected)
+    {
+        var doc = ReportDocument.Open(Whole(Summaries("Count"), "Report footer", "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Report footer").Objects.Last();
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule),
+            new("SystemDefaults", "false"), new("DecimalPlaces", "2", Formula: rounded ? null : "2"), new("Rounding", rounded ? "11" : "9")]));
+        Assert.Equal(("7.00 " + expected).TrimEnd(), await Text(Selected(report, "Sum({ledger.amount}, {ledger.region}) > 1000")));
+    }
+
+    private static byte[] Statistic(string formula, string section, string syntax = "Crystal", byte[]? source = null)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(source ?? Summaries()).SetScript(new("", "Statistic", syntax, "Number", formula)));
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
         return doc.InsertControl(new("", footer, "Field", "Result", new(3000, 0, 4200, 240)) { Binding = "@Statistic", BindingKind = "Formula" });
     }

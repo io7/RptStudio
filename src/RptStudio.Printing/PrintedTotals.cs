@@ -143,12 +143,16 @@ internal static partial class PrintedTotals
         var kinds = added.Keys.Zip(results.Skip(1), (total, result) =>
         {
             if (total[0] == '{') return running.GetValueOrDefault(total[2..^1]);
-            // The type of a ranked value follows its column. The checker leaves
-            // that type open, but the print knows the numeric input here.
+            // The checker leaves these summary types open. Shares are numbers
+            // even for money, while ranked values retain the unit of the column.
             if (result.ResultKind == 0 && result.References.FirstOrDefault(r => r.Summary != null) is { } input &&
-                layout.Inputs?.Types.GetValueOrDefault(input.Name.ToLowerInvariant()) is 1 or 2 &&
-                PrintSummaryGroups.StatisticOperation(input.Summary!) >= 13)
-                return 1;
+                layout.Inputs?.Types.GetValueOrDefault(input.Name.ToLowerInvariant()) is int kind && kind is 1 or 2)
+                return PrintSummaryGroups.StatisticOperation(input.Summary!) switch
+                {
+                    0 => 1,
+                    >= 13 => kind,
+                    _ => result.ResultKind
+                };
             return result.ResultKind;
         }).ToArray();
         if (results[0].Error != null || ReadsTotal(results[0]) || results.Skip(1).Any(r => r.Error != null || !ReadsTotal(r)) || kinds.Any(kind => kind is < 1 or > 7)) return null;

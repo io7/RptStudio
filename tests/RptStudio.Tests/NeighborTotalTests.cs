@@ -58,6 +58,7 @@ public sealed class NeighborTotalTests
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Twice}) + Sum({ledger.amount}), 0)", "- 104 100 102 94 96")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + {@Total}, 0)", "- 36 34 40 36 22")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + NthLargest(2, {ledger.amount}), 0)", "- 36 34 35 31 32")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + PercentOfSum({ledger.amount}, {ledger.region}), 0)", "- 39 37 43 39 24")]
     [InlineData("ToText(GroupNumber * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
     [InlineData("WhilePrintingRecords; if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
     [InlineData("if PreviousValue({ledger.id}) = 5 then formula = \"five\" & ToText(Sum({ledger.amount}), 0) else formula = \"no\"", "no no no five92 no no", "Basic")]

@@ -137,6 +137,7 @@ public sealed class FormatFormulaTests
     [InlineData("{ledger.amount} > Median({ledger.amount})", "5 1 3")]
     [InlineData("{ledger.amount} > StdDev({ledger.amount})", "5")]
     [InlineData("{ledger.amount} > NthLargest(2, {ledger.amount})", "5")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.region}) > 35", "1 2")]
     [InlineData("Sum({ledger.amount}, {ledger.region}) > 25", "4 5 1 2")]
     [InlineData("{@Total} > 25", "4 5 1 2")]
     [InlineData("{@Large}", "4 5 1 2")]
@@ -202,6 +203,7 @@ public sealed class FormatFormulaTests
 
     [Theory]
     [InlineData("Details", "Sum({ledger.amount}, {ledger.zone}) > 40", "1 2 3")]
+    [InlineData("Details", "PercentOfSum({ledger.amount}, {ledger.region}, {ledger.zone}) > 50", "4 5 1 2")]
     [InlineData("Details", "{@Zone} > 40 And Sum({ledger.amount}, {ledger.region}) > 25", "1 2")]
     [InlineData("Details", "{ledger.amount} = Maximum({ledger.amount}, {ledger.zone})", "5 1")]
     [InlineData("Group header 0", "{@Zone} > 40", "1")]

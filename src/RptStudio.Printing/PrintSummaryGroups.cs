@@ -59,13 +59,20 @@ internal static partial class PrintSummaryGroups
         }
         if (at >= args.Length || FormulaCalls.Field(args[at]) is not { } name) return null;
         string field = args[at++];
-        if (!report.Fields.OfType<DatabaseField>().Any(f => (f.TableName + "." + f.ColumnName).Equals(name, StringComparison.OrdinalIgnoreCase)
-            && f.DataType is "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency")) return null;
 
         int group = 0, outer = 0;
         if (at < args.Length && !ReadGroup(out group, out missingGroup)) return null;
         if (operation == 0 && (group == 0 || at < args.Length && (!ReadGroup(out outer, out missingGroup) || outer >= group))) return null;
         if (at != args.Length) return null;
+        // A missing group still needs its diagnostic if the column is text or
+        // the source is a formula that cannot use the numeric summary below.
+        var columns = report.Fields.OfType<DatabaseField>();
+        var column = columns.FirstOrDefault(f => (f.TableName + "." + f.ColumnName).Equals(name, StringComparison.OrdinalIgnoreCase))
+            ?? PlacedFieldBindings.PhysicalField(report, name);
+        if (column == null && !name.Contains('.') && !name.StartsWith('@') &&
+            columns.Where(f => f.ColumnName.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray() is [var single])
+            column = single;
+        if (column?.DataType is not ("Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency")) return null;
         // As in PrintEngineCalls, keep the converter from adding a null test of the
         // current row. A summary reads the column across the entire scope.
         return FormattableString.Invariant($"(If 1 = 1 Then RptStudioStatistic({operation}, {rank}, {field}, {group}, {outer}))");
