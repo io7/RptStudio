@@ -98,8 +98,17 @@ internal sealed partial class PrintCrossTabFormats
         }
     }
 
-    public static object? ColumnPercentage(object? value, object? total) =>
-        CrossTabStatistics.Percentage(TryGetDecimal(value, out var part) ? part : null, TryGetDecimal(total, out var whole) ? whole : null);
+    public static object? ColumnPercentage(int index, object? values, object? totals)
+    {
+        // Currency can arrive as Double. Convert each value before summing, as the preview does,
+        // so an exact zero total cannot become a tiny nonzero denominator.
+        try { return CrossTabStatistics.Percentage((decimal?)Summary(index, values), (decimal?)Summary(index, totals)); }
+        catch (OverflowException)
+        {
+            Active.Value!.fatalError = "The cross-tab summary exceeds the supported numeric range.";
+            return null;
+        }
+    }
 
     private string SummaryExpression(CrossTabMeasure measure, string aggregate, XElement matrix, string[] columns)
     {
@@ -107,20 +116,20 @@ internal sealed partial class PrintCrossTabFormats
         if (!aggregate.StartsWith(start, StringComparison.Ordinal) || !aggregate.EndsWith(".Value)", StringComparison.Ordinal))
             throw new InvalidDataException("Cannot resolve the field in the printed cross-tab.");
         string field = aggregate[start.Length..^1];
+        int index = summaries.Count;
+        summaries.Add(measure);
         if (measure.ColumnPercentage)
         {
             // Use the innermost active column, its parent at a subtotal and the report at the right edge.
             XNamespace ns = matrix.Name.Namespace;
             string? scope = matrix.Element(ns + "DataSetName")?.Value;
             if (scope == null || columns.Length == 0) throw new InvalidDataException("Cannot resolve the column total for this cross-tab.");
-            string denominator = Scope(columns, level => $"Sum({field}, {Literal(level == 0 ? scope : columns[level - 1])})");
-            return $"={RdlType}.ColumnPercentage(Sum({field}), {denominator})";
+            string denominator = Scope(columns, level => $"Aggregate({field}, {Literal(level == 0 ? scope : columns[level - 1])})");
+            return FormattableString.Invariant($"={RdlType}.ColumnPercentage({index}, Aggregate({field}), {denominator})");
         }
         // Aggregate returns the values in the engine's current matrix scope.
         // Selection, subreport links, groups and totals therefore use the same
         // records as the matrix itself.
-        int index = summaries.Count;
-        summaries.Add(measure);
         return FormattableString.Invariant($"={RdlType}.Summary({index}, Aggregate({field}))");
     }
 

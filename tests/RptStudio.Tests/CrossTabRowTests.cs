@@ -209,6 +209,31 @@ public sealed class CrossTabRowTests
     }
 
     [Fact]
+    public async Task AStoredColumnPercentageSurvivesChangesToBothAxes()
+    {
+        byte[] file = CrossTabLevelTests.ColumnPercentage(PlaceFields(Invoice, "customer.tier"));
+        var changed = Change(ReportDocument.Open(file), "customer.tier", new PropertyEdit("ColumnFields", "invoice.due_date"));
+        var reopened = ReportDocument.Open(changed);
+        Assert.Equal("customer.tier", Row(reopened).Value);
+        Assert.Equal("invoice.due_date", Column(reopened).Value);
+        var grid = reopened.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        var rows = JsonSerializer.SerializeToElement(new[] {
+            new { due_date = "2026-03-10", tier = "Gold", amount_gross = 10, invoice_id = 1 },
+            new { due_date = "2026-03-10", tier = "Silver", amount_gross = 30, invoice_id = 2 }
+        });
+        var preview = reopened.PreviewCrossTab(grid.Id, rows.GetRawText(), 0);
+        Assert.Equal(["Gold", "25.00", "25.00"], preview.Rows[0]);
+        var printed = await PrintedReport.RenderAsync(changed, rows);
+        Assert.Contains("Gold 25.00 25.00", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+        var restored = Change(reopened, "@AgingBucket", new PropertyEdit("ColumnFields", "region.name"));
+        static byte[] StoredSum(byte[] report) => TslvReader.ReadAll(NativeReportFixture.Payload(report)).First(r => r.Tag == 127).Data;
+        Assert.Equal(StoredSum(file), StoredSum(changed));
+        Assert.Equal(StoredSum(file), StoredSum(restored));
+        Assert.Equal("@AgingBucket", Row(ReportDocument.Open(restored)).Value);
+        Assert.Equal("region.name", Column(ReportDocument.Open(restored)).Value);
+    }
+
+    [Fact]
     public async Task NormalDesignerPathOnInvoiceAgingSwitchesFormulaRowToPlacedTextFieldAndBack()
     {
         // Unmodified InvoiceAging.rpt already exposes @AgingBucket and region.name.

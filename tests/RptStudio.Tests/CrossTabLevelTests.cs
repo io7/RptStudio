@@ -215,6 +215,53 @@ public sealed class CrossTabLevelTests
     }
 
     [Fact]
+    public async Task APercentageTooLargeForThePreviewStopsThePrintToo()
+    {
+        byte[] report = ColumnPercentage(Insert(["Sales.Region"], ["Sales.Quarter"]).SaveDesign(new()));
+        var rows = JsonSerializer.Deserialize<JsonElement>("""
+            [{"Region":"A","Quarter":"Q1","Amount":10000000000000000000000000000},
+             {"Region":"B","Quarter":"Q1","Amount":-10000000000000000000000000000},
+             {"Region":"C","Quarter":"Q1","Amount":1}]
+            """);
+        var error = Assert.Throws<ArgumentException>(() => Preview(ReportDocument.Open(report), rows));
+        Assert.Contains("supported numeric range", error.Message);
+        var print = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, rows));
+        Assert.Equal(error.Message, print.Message);
+    }
+
+    private static byte[] FormatPercentage(byte[] report, int index)
+    {
+        var custom = ReportDocument.Open(report).SetObjectFormat(new(new("", index) { FormatDialog = true },
+            [new("SystemDefaults", "false"), new("DecimalPlaces", "2")]));
+        return ConditionalDecimalsTests.WithCurrencyFormulas(custom, index, null, null,
+            storedSymbol: "%", symbolType: 2, position: 3);
+    }
+
+    [Fact]
+    public async Task ACurrencyColumnThatAddsToZeroLeavesAllSharesBlank()
+    {
+        byte[] saved = Insert(["Sales.Region"], ["Sales.Quarter"]).SaveDesign(new());
+        byte[] report = ColumnPercentage(StatisticCurrencyTests.AsCurrency(saved, "Sales", Columns, 4));
+        var doc = ReportDocument.Open(report);
+        Assert.Equal(2, doc.Layout.Inputs!.Types["Sales.Amount"]);
+        var grid = Grid(doc).CrossTab!;
+        foreach (var cell in grid.CellLayouts)
+            report = FormatPercentage(report, grid.SummaryCell(cell, 0).FormatIndex!.Value);
+        doc = ReportDocument.Open(report);
+        var rows = JsonSerializer.Deserialize<JsonElement>("""
+            [{"Region":"A","Quarter":"Q1","Amount":0.10},{"Region":"B","Quarter":"Q1","Amount":0.20},
+             {"Region":"C","Quarter":"Q1","Amount":-0.30},{"Region":"A","Quarter":"Q2","Amount":0.15},
+             {"Region":"B","Quarter":"Q2","Amount":0.45}]
+            """);
+        Assert.Equal(["Sales.Region | Q1 | Q2 | Total", "A |  | 25.00% | 41.67%", "B |  | 75.00% | 108.33%",
+            "C |  | 0.00% | -50.00%", "Total |  | 100.00% | 100.00%"], Preview(doc, rows));
+        var print = await PrintedReport.RenderAsync(report, rows);
+        Assert.Empty(print.Warnings);
+        Assert.Equal(["Q1 Q2 Total", "A 25.00% 41.67%", "B 75.00% 108.33%", "C 0.00% -50.00%", "Total 100.00% 100.00%"],
+            Lines(print.Pdf, 1));
+    }
+
+    [Fact]
     public async Task AHiddenTotalStillDividesTheColumnAndAZeroTotalLeavesItBlank()
     {
         var oneLevel = Insert(["Sales.Region"], ["Sales.Quarter"]);
@@ -223,10 +270,7 @@ public sealed class CrossTabLevelTests
         var grid = Grid(doc).CrossTab!;
         var detail = grid.CellLayouts.Single(c => c.RowLevel == 1 && c.ColumnLevel == 1);
         int index = grid.SummaryCell(detail, 0).FormatIndex!.Value;
-        byte[] custom = doc.SetObjectFormat(new(new("", index) { FormatDialog = true },
-            [new("SystemDefaults", "false"), new("DecimalPlaces", "2")]));
-        byte[] report = ConditionalDecimalsTests.WithCurrencyFormulas(custom, index, null, null,
-            storedSymbol: "%", symbolType: 2, position: 3);
+        byte[] report = FormatPercentage(doc.SaveDesign(new()), index);
         var data = Data([["East", "A", 2025, "Q1", 7], ["West", "B", 2025, "Q1", -7],
             ["East", "A", 2025, "Q2", 12], ["West", "B", 2025, "Q2", 36]]);
         var reopened = ReportDocument.Open(report);

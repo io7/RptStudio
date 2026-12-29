@@ -156,6 +156,10 @@ internal sealed partial class PrintAllRecords
             string name = region.Attribute("Name")!.Value;
             if (FollowsPrint(report, layout, fields, region))
             {
+                // The table omits the discarded groups but the dataset that supplies the grand-total
+                // denominator still contains them. The two cannot form a percentage of the same records.
+                if (row && ranked >= 0 && region.Name.LocalName == "Matrix" && PrintCrossTabFormats.NeedsReportDenominator(layout, name))
+                    throw new InvalidDataException("Cannot calculate a cross-tab percentage total when a Top N discards groups and the grid reads a value calculated while printing.");
                 if (row && band < ranked)
                     plan.printed.Add($"The {(region.Name.LocalName == "Chart" ? "chart" : "cross-tab")} {(band < 0 ? "beside a field in the report header or footer" : $"in Group {band + 1}")} counts only the groups that print: it reads a value that a report calculates while it prints.");
                 continue;
