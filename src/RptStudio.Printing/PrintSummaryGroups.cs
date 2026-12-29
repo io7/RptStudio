@@ -29,7 +29,7 @@ internal static partial class PrintSummaryGroups
     internal static string Bind(ReportDefinition report, string text, bool basic, bool every = false) => !text.Contains('{') ? text :
         FormulaCalls.Replace(text, basic, call =>
         {
-            if (Statistic(report, call) is { } statistic) return statistic;
+            if (Statistic(report, call, out _) is { } statistic) return statistic;
             if (GroupArgument(call) is not int at || Find(report, call, at) is not (var group, int level) || !every && call.Arguments.Length == at + 1 && Known(group, call.Arguments[at])) return null;
             return $"{(at == 1 ? call.Name : "Maximum")}({call.Arguments[at - 1]}, \"Group{(level + 1).ToString(CultureInfo.InvariantCulture)}\")";
         });
@@ -44,8 +44,9 @@ internal static partial class PrintSummaryGroups
     // The converter passes these calls through verbatim. Carry the numeric field and
     // the two group levels through conversion, so a formula uses the same aggregate
     // and the same scope as a summary placed directly on the report.
-    private static string? Statistic(ReportDefinition report, FormulaCalls.Call call)
+    private static string? Statistic(ReportDefinition report, FormulaCalls.Call call, out bool missingGroup)
     {
+        missingGroup = false;
         int operation = StatisticOperation(call.Name);
         if (operation < 0) return null;
         var args = call.Arguments;
@@ -62,16 +63,17 @@ internal static partial class PrintSummaryGroups
             && f.DataType is "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency")) return null;
 
         int group = 0, outer = 0;
-        if (at < args.Length && !ReadGroup(out group)) return null;
-        if (operation == 0 && (group == 0 || at < args.Length && (!ReadGroup(out outer) || outer >= group))) return null;
+        if (at < args.Length && !ReadGroup(out group, out missingGroup)) return null;
+        if (operation == 0 && (group == 0 || at < args.Length && (!ReadGroup(out outer, out missingGroup) || outer >= group))) return null;
         if (at != args.Length) return null;
         // As in PrintEngineCalls, keep the converter from adding a null test of the
         // current row. A summary reads the column across the entire scope.
         return FormattableString.Invariant($"(If 1 = 1 Then RptStudioStatistic({operation}, {rank}, {field}, {group}, {outer}))");
 
-        bool ReadGroup(out int level)
+        bool ReadGroup(out int level, out bool missing)
         {
             level = 0;
+            missing = false;
             if (FormulaCalls.Field(args[at++]) is not { } fieldName) return false;
             string interval = "";
             if (at < args.Length && FormulaCalls.Field(args[at]) == null)
@@ -79,7 +81,11 @@ internal static partial class PrintSummaryGroups
                 if (FormulaCalls.Unwrapped(args[at++]) is not ['"' or '\'', .., '"' or '\''] period) return false;
                 interval = period[1..^1];
             }
-            if (Find(report, fieldName, interval) is not (_, int index)) return false;
+            if (Find(report, fieldName, interval) is not (_, int index))
+            {
+                missing = true;
+                return false;
+            }
             level = index + 1;
             return true;
         }
@@ -138,8 +144,13 @@ internal static partial class PrintSummaryGroups
         string? found = null;
         FormulaCalls.Replace(formula.Text, formula.Basic, call =>
         {
-            if (GroupArgument(call) is int at && call.Arguments.Length > at && FormulaCalls.Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null)
-                found ??= $"this report has no group for {call.Text}. Change the formula or add the group.";
+            if (found != null || call.Arguments.Length < 2) return null;
+            bool missing;
+            if (GroupArgument(call) is int at)
+                missing = call.Arguments.Length > at && FormulaCalls.Field(call.Arguments[at - 1]) != null && Find(report, call, at) == null;
+            // Statistics can have a rank before their field or a second group after the first.
+            else Statistic(report, call, out missing);
+            if (missing) found = $"this report has no group for {call.Text}. Change the formula or add the group.";
             return null;
         });
         return found;

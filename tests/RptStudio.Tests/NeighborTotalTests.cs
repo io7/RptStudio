@@ -57,6 +57,7 @@ public sealed class NeighborTotalTests
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0) & ToText(Maximum({@Day}, {ledger.region}), \"/dd\")", "- 6/14 4/14 5/11 1/11 2/12")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Twice}) + Sum({ledger.amount}), 0)", "- 104 100 102 94 96")]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + {@Total}, 0)", "- 36 34 40 36 22")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + NthLargest(2, {ledger.amount}), 0)", "- 36 34 35 31 32")]
     [InlineData("ToText(GroupNumber * 100 + Sum({ledger.amount}, {ledger.region}), 0, \"\")", "107 230 230 335 335 420")]
     [InlineData("WhilePrintingRecords; if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + Sum({ledger.amount}), 0)", "- 98 96 97 93 94")]
     [InlineData("if PreviousValue({ledger.id}) = 5 then formula = \"five\" & ToText(Sum({ledger.amount}), 0) else formula = \"no\"", "no no no five92 no no", "Basic")]
@@ -267,7 +268,7 @@ public sealed class NeighborTotalTests
     // The report engine has no summary of the group before. The message names the formula.
     [Theory]
     [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({@Total}), 0)", "@Total ")]
-    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}) + NthLargest(2, {ledger.amount}), 0)", "@F: ")]
+    [InlineData("if OnFirstRecord then \"-\" else ToText(Previous({ledger.id}), 0) & Mode({ledger.region})", "@F: ")]
     public async Task AValueThatIsNotKnownGivesAMessage(string formula, string name)
     {
         var (_, warnings) = await Print(Formula(Grouped.Value, "Details", "F", formula, 3000));

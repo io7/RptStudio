@@ -596,11 +596,14 @@ public sealed class FormatFormulaTests
     }
 
     // The report has no group on the amount, so this condition has no value. The others still have theirs.
-    [Fact]
-    public async Task AConditionWithTheNameOfAnotherGroupLeavesTheOthersAlone()
+    [Theory]
+    [InlineData("GroupName({ledger.amount}) = \"5\" And {@Twice} > Average({ledger.id})")]
+    [InlineData("Median({ledger.id}, {ledger.amount}) > 1")]
+    [InlineData("NthLargest(2, {ledger.id}, {ledger.amount}) > 1")]
+    public async Task AConditionWithTheNameOfAnotherGroupLeavesTheOthersAlone(string condition)
     {
         var doc = Place(Marked(Grouped.Value, "Details", "{@Total} > 25"), "Details", "Lost", "ledger.region", null, 0);
-        var print = await Print(Format(doc, "Lost", "FontColor", "If GroupName({ledger.amount}) = \"5\" And {@Twice} > Average({ledger.id}) Then crRed Else crBlack"));
+        var print = await Print(Format(doc, "Lost", "FontColor", $"If {condition} Then crRed Else crBlack"));
         Same("4 5 1 2", print.Pdf);
         Assert.StartsWith("Lost.FontColor (", Assert.Single(print.Warnings));
     }

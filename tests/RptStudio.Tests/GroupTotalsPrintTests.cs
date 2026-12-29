@@ -94,9 +94,34 @@ public sealed class GroupTotalsPrintTests
         Assert.EndsWith(" 14.00", await Text(report, rows));
     }
 
-    private static byte[] Statistic(string formula, string section)
+    [Theory]
+    [InlineData("StdDev({ledger.amount})", "18.62")]
+    [InlineData("Variance({ledger.amount})", "346.57")]
+    [InlineData("Median({ledger.amount})", "10.00")]
+    public async Task ABasicVariableHoldsAStatistic(string call, string expected)
     {
-        var doc = ReportDocument.Open(ReportDocument.Open(Summaries()).SetScript(new("", "Statistic", "Crystal", "Number", formula)));
+        var report = Statistic($"Dim t As Number\nt = {call}\nformula = t", "Report footer", "Basic");
+        Assert.EndsWith(" " + expected, await Text(report));
+        var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
+        Assert.EndsWith(" " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));
+    }
+
+    [Theory]
+    [InlineData("Median({ledger.amount}, {ledger.amount})")]
+    [InlineData("Mode({ledger.amount}, {ledger.amount})")]
+    [InlineData("NthLargest(2, {ledger.amount}, {ledger.amount})")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.amount})")]
+    [InlineData("PercentOfSum({ledger.amount}, {ledger.id}, {ledger.amount})")]
+    public async Task AStatisticReportsAMissingGroup(string call)
+    {
+        var report = Statistic(call, "Report footer");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Text(report));
+        Assert.Contains("this report has no group for " + call, error.Message);
+    }
+
+    private static byte[] Statistic(string formula, string section, string syntax = "Crystal")
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Summaries()).SetScript(new("", "Statistic", syntax, "Number", formula)));
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == section);
         return doc.InsertControl(new("", footer, "Field", "Result", new(3000, 0, 4200, 240)) { Binding = "@Statistic", BindingKind = "Formula" });
     }
@@ -366,6 +391,10 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Report footer", "Sum({ledger.amount}, {ledger.region}) > 60", " 135.0")] // The last region has less.
     [InlineData("Page footer", "Sum({ledger.amount}) < 120", " 135.0")]
     [InlineData("Page footer", "Sum({ledger.amount}) > 120", "")]
+    [InlineData("Report footer", "StdDev({ledger.amount}) > 20", " 135.0")]
+    [InlineData("Report footer", "Variance({ledger.amount}) > 400", " 135.0")]
+    [InlineData("Report footer", "Median({ledger.amount}) < 15", "")]
+    [InlineData("Page footer", "Median({ledger.amount}) > 15", " 135.0")]
     public async Task ARuleThatHidesATotalReadsTheWholeTotal(string section, string rule, string total)
     {
         var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
@@ -375,6 +404,21 @@ public sealed class GroupTotalsPrintTests
         Assert.Equal("North 3 40.00 South 4 50.00 West 6 7.00" + total, await Text(Rank(report, 1, level: 1)));
     }
 
+    [Theory]
+    [InlineData("Page footer", "Median({ledger.amount}) > 15", true)]
+    [InlineData("Page footer", "Median({ledger.amount}) < 15", false)]
+    [InlineData("Report footer", "Variance({ledger.amount}) > 400", true)]
+    [InlineData("Report header", "StdDev({ledger.amount}, {ledger.region}) > 16", true)]
+    [InlineData("Page header", "StdDev({ledger.amount}, {ledger.region}) < 16", false)]
+    public async Task AStatisticCanHideARoundedTotal(string section, string rule, bool shown)
+    {
+        var doc = ReportDocument.Open(Whole(Summaries(), section, "Sum({ledger.amount})"));
+        var field = doc.Layout.Sections.Single(s => s.Name == section).Objects.Last();
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: rule),
+            new("SystemDefaults", "false"), new("DecimalPlaces", "2"), new("Rounding", "11")]));
+        Assert.Equal(shown, (await Text(Selected(report))).Split(' ').Contains("135.00"));
+    }
+
     // The rule reads the group of a record there: the first one of the report in its header, and the last one on the page in the page footer.
     // The groups have 75 and 53, and in the specified order 75 and 60.
     [Theory]
@@ -382,6 +426,8 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Page footer", "Sum({ledger.amount}, {ledger.region}) = 60", true, false)]
     [InlineData("Report header", "Sum({ledger.amount}, {ledger.region}) = 53", true, true)]
     [InlineData("Report header", "Sum({ledger.amount}, {ledger.region}) = 75", false, false)]
+    [InlineData("Report header", "StdDev({ledger.amount}, {ledger.region}) < 16", false, false)]
+    [InlineData("Page footer", "Median({ledger.amount}, {ledger.region}) > 25", false, true)]
     public async Task ARuleThatNamesAGroupPrintsWhereTheEngineHasNone(string section, string rule, bool selected, bool ordered)
     {
         string Expected(string rows, bool shown) => !shown ? rows : section == "Report header" ? "135.0 " + rows : rows + " 135.0";

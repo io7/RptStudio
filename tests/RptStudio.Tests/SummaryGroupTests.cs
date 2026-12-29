@@ -52,6 +52,7 @@ public sealed class SummaryGroupTests
     [InlineData("Maximum({customer.customer_id}, {customer.since_date}, \"monthly\")", "30 30 40 5")]
     [InlineData("Minimum({customer.customer_id}, {customer.since_date}, \"monthly\")", "20 20 40 5")]
     [InlineData("NthLargest(1, {customer.customer_id}, {customer.since_date}, \"monthly\")", "30 30 40 5")]
+    [InlineData("Median({customer.customer_id}, {customer.since_date}, \"monthly\")", "25 25 40 5")]
     // Without the interval, the only group on the field is meant.
     [InlineData("Sum({customer.customer_id}, {customer.since_date})", "50 50 40 5")]
     [InlineData("Sum({customer.customer_id})", "95 95 95 95")]
