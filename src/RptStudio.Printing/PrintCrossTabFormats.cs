@@ -234,8 +234,8 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
     internal static IEnumerable<string> Fields(ReportLayout? layout, string printed) => PrintedGrids(layout, printed)
         .SelectMany(grid => grid.Rows.Concat(grid.Columns).Select(axis => axis.Field).Concat(grid.Measures.Select(m => m.Field)));
 
-    internal static bool NeedsReportDenominator(ReportLayout? layout, string printed) =>
-        PrintedGrids(layout, printed).Any(grid => grid.Options.RowGrandTotals && grid.Measures.Any(m => m.ColumnPercentage));
+    internal static CrossTabDefinition? PercentageGrid(ReportLayout? layout, string printed) =>
+        PrintedGrids(layout, printed).FirstOrDefault(grid => grid.Measures.Any(m => m.ColumnPercentage));
 
     /// <summary>The columns with the first or last record of a group, and the level of the group.</summary>
     internal static IEnumerable<(string Column, int Level)> BoundaryColumns(ReportLayout? layout) =>

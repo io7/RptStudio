@@ -89,7 +89,7 @@ internal sealed partial class PrintAllRecords
         int last = report.Groups.Count - 1, ranked = last;
         bool selection = last >= 0 && !string.IsNullOrWhiteSpace(report.GroupSelectionFormula);
         while (ranked >= 0 && report.Groups[ranked].TopN is not { DiscardOthers: true }) ranked--;
-        if (!selection && ranked < 0) return (rdl, null);
+        if (!selection && ranked < 0 && !PrintTopN.DiscardsByOrder(report)) return (rdl, null);
         // Whether the print can leave out records of a group at this level. The innermost group is left out as a whole, unless it has
         // the records of several groups that a top N around it gathers.
         bool Partial(int level) => level < (selection ? last : ranked) || selection && report.Groups.Take(level).Any(PrintTopN.Gathers);
@@ -152,14 +152,19 @@ internal sealed partial class PrintAllRecords
                 // Outside the table, the chart has the filter of its own group only.
                 ? !Partial(level) && (row || !report.Groups.Take(level).Any(g => g.TopN is { DiscardOthers: true }))
                 : row ? !Partial(band) : !selection;
-            if (complete || region.Element(ns + "DataSetName") is not { } data || (shown != null || band >= 0) && !Numbered()) continue;
             string name = region.Attribute("Name")!.Value;
+            // A specified order can filter the table even without a Top N or group selection.
+            // A percentage grid still needs the complete columns, even with its row totals hidden.
+            var percentage = row && region.Name.LocalName == "Matrix" && table?.Element(ns + "Filters")?.Element(ns + "Filter") != null
+                ? PrintCrossTabFormats.PercentageGrid(layout, name) : null;
+            if (complete && percentage == null) continue;
+            if (region.Element(ns + "DataSetName") is not { } data || (shown != null || band >= 0) && !Numbered()) continue;
             if (FollowsPrint(report, layout, fields, region))
             {
                 // The table omits the discarded groups but the dataset that supplies the grand-total
                 // denominator still contains them. The two cannot form a percentage of the same records.
-                if (row && ranked >= 0 && region.Name.LocalName == "Matrix" && PrintCrossTabFormats.NeedsReportDenominator(layout, name))
-                    throw new InvalidDataException("Cannot calculate a cross-tab percentage total when a Top N discards groups and the grid reads a value calculated while printing.");
+                if (percentage?.Options.RowGrandTotals == true)
+                    throw new InvalidDataException("Cannot calculate a cross-tab percentage total when Top N or a specified order discards groups and the grid reads a value calculated while printing.");
                 if (row && band < ranked)
                     plan.printed.Add($"The {(region.Name.LocalName == "Chart" ? "chart" : "cross-tab")} {(band < 0 ? "beside a field in the report header or footer" : $"in Group {band + 1}")} counts only the groups that print: it reads a value that a report calculates while it prints.");
                 continue;

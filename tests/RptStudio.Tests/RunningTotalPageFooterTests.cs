@@ -424,8 +424,10 @@ public sealed class RunningTotalPageFooterTests
             var clock = PrintClock.Read(json);
             var scripts = PrintScripts.Configure(report, layout, false);
             var civil = new Dictionary<FieldObject, string>();
+            var groups = PrintGroupOrders.Begin(report, layout, overrides, scripts);
             if (scripts.Count > 0 || PrintRecordFormulas.HasFormulas(report))
                 PrintRecordFormulas.Apply(report, layout, overrides, originals, clock, scripts, civil);
+            Assert.Empty(PrintGroupOrders.Finish(groups));
             var formats = PrintConditionalFormats.HasRules(layout, report)
                 ? PrintConditionalFormats.Apply(report, layout, overrides, originals, clock)
                 : null;

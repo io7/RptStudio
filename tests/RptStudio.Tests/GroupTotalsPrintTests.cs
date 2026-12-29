@@ -38,8 +38,10 @@ public sealed class GroupTotalsPrintTests
         return report;
     }
 
-    private static byte[] NorthOnly(string function) => GroupOrderAuthoringTests.WithOthers(
-        GroupOrderPrintTests.SetOrder(Summaries(function), "Specified",
+    private static byte[] NorthOnly(string function) => NorthOnly(Summaries(function));
+
+    private static byte[] NorthOnly(byte[] report) => GroupOrderAuthoringTests.WithOthers(
+        GroupOrderPrintTests.SetOrder(report, "Specified",
             GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North"))), 1);
 
     [Theory]
@@ -755,6 +757,64 @@ public sealed class GroupTotalsPrintTests
             return layout with { Sections = [.. layout.Sections.Select(s => s with { Objects = [.. s.Objects.Select(o => o.CrossTab is { } grid ? o with { CrossTab = grid with { Columns = [new("@Size", null)] } } : o)] })] };
         }, warnings)).Lines);
 
+    private static byte[] HideRowTotal(byte[] report)
+    {
+        var doc = ReportDocument.Open(report);
+        var grid = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        var options = grid.CrossTab!.Options with { RowGrandTotals = false };
+        return doc.SaveDesign(new() { Grids = { [grid.Id] = options } });
+    }
+
+    [Theory]
+    [InlineData("Report header", false, false)]
+    [InlineData("Report header", true, false)]
+    [InlineData("Report footer", false, false)]
+    [InlineData("Report footer", true, false)]
+    [InlineData("Report footer", true, true)]
+    public async Task AStoredColumnPercentageDoesNotUseDiscardedRowsOnlyInTheDenominator(string section, bool beside, bool selection)
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(NorthOnly(Grid(Summaries(), section, field: beside)), target: 1);
+        if (selection) report = Selected(report);
+        var doc = ReportDocument.Open(report);
+        string id = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null).Id;
+        var preview = doc.PreviewCrossTab(id, Rows(Ledger).GetProperty("rows").GetRawText());
+        Assert.Equal(["55.56", "39.26", "5.19", "100.00"], preview.Rows.Select(r => r[^1]));
+        string text = await Text(report);
+        Assert.Contains("Total 100.00 100.00 100.00 100.00 100.00 100.00 100.00", text);
+        Assert.Contains("North 100.00 100.00 100.00 0.00 0.00 0.00 55.56", text);
+    }
+
+    [Fact]
+    public async Task AStoredColumnPercentageKeepsDiscardedRecordsWhenTheRightTotalIsHidden()
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(NorthOnly(Grid(Summaries(), "Report footer", field: true)), target: 1);
+        string text = await Text(HideRowTotal(report), Rows([("North", 1, 10m), ("South", 1, 30m)]));
+        Assert.Contains("North 25.00 South 75.00 Total 100.00", text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStoredColumnPercentageReadsEachSubreportsOwnFilteredRecords(bool discard)
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(Grid(Summaries(), "Report footer", field: true), target: 1);
+        byte[] child = Select(ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" })), "Record selection", "{ledger.amount} < {?Key}");
+        string text = await Text(Linked(discard ? NorthOnly(child) : Selected(child)), LinkedRows([45, 30], Ledger));
+        Assert.Contains("88.24", text); // 75 of 85 for amounts less than 45
+        Assert.Contains("77.78", text); // 35 of 45 for amounts less than 30
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStoredColumnPercentageOnPrintedValuesCannotMixSpecifiedOrderAndAllRows(bool selection)
+    {
+        byte[] report = CrossTabLevelTests.ColumnPercentage(NorthOnly(PrintTimeGrid()), target: 1);
+        if (selection) report = Selected(report);
+        Assert.Contains("specified order", (await Assert.ThrowsAsync<InvalidDataException>(() => Sizes(report))).Message);
+        Assert.Contains("Total 100.00 100.00", await Sizes(HideRowTotal(report)));
+    }
+
     [Fact]
     public async Task AStoredColumnPercentageOfPrintedValuesCannotMixTopNAndAllRows()
     {
@@ -763,10 +823,7 @@ public sealed class GroupTotalsPrintTests
         foreach (byte[] source in new[] { report, Selected(report) })
             Assert.Contains("Top N", (await Assert.ThrowsAsync<InvalidDataException>(() => Sizes(Rank(source, 1, level: 1)))).Message);
 
-        var doc = ReportDocument.Open(report);
-        var grid = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
-        var options = grid.CrossTab!.Options with { RowGrandTotals = false };
-        byte[] withoutTotal = doc.SaveDesign(new() { Grids = { [grid.Id] = options } });
+        byte[] withoutTotal = HideRowTotal(report);
         Assert.Contains("Total 100.00 100.00", await Sizes(Rank(withoutTotal, 1, level: 1), PrintedGroupsOnly));
     }
 
