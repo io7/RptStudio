@@ -75,7 +75,10 @@ public sealed class GroupTotalsPrintTests
     [InlineData("; ToText(x, 2)", "x + Sum({ledger.amount})", "210.00")]
     [InlineData("", "x", "80.00", true)]
     [InlineData("; ToText(x, 2)", "x", "80.00", true)]
-    public async Task AVariableAndASummaryKeepTheirScopesWhenTheirBoxNamesCollide(string format, string show, string expected, bool opening = false)
+    [InlineData("", "If x > 50 Then x * 2 Else x", "130.00", false, true)]
+    [InlineData("", "If x > 50 Then x * 2 Else x", "140.00", true, true)]
+    public async Task AVariableAndASummaryKeepTheirScopesWhenTheirBoxNamesCollide(string format, string show, string expected,
+        bool opening = false, bool hideDetail = false)
     {
         byte[] report = NorthOnly("Sum");
         var summary = ReportDocument.Open(report).Layout.Sections.Single(s => s.Name == "Report footer").Objects.Single();
@@ -86,6 +89,14 @@ public sealed class GroupTotalsPrintTests
         var doc = ReportDocument.Open(Script(report, "Show", variable + show));
         int at = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
         report = doc.InsertControl(new("", at, "Field", "ReportTotal_A", new(6000, 0, 3000, 240)) { Binding = "@Show", BindingKind = "Formula" });
+        if (hideDetail)
+        {
+            // The selected ids in North total 65. Hiding the 20 must not subtract it.
+            var selected = ReportDocument.Open(Selected(report));
+            int details = selected.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            report = selected.SetObjectFormat(new(new("", Section: details),
+                [new("SectionSuppress", Formula: "{ledger.amount} = 20", Syntax: "Crystal")]));
+        }
         Assert.EndsWith(" 135.00 " + expected, await Text(report));
         var child = ReportDocument.Open(report).SetParameter(new("", "Create", Definition: new ParameterDefinition { Name = "Key", Type = "Number" }));
         Assert.EndsWith(" 135.00 " + expected, await Text(Linked(child), LinkedRows([90], Ledger)));

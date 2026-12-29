@@ -136,7 +136,7 @@ internal static partial class PrintBalances
                 // together. A separate summary may intentionally use all records.
                 if (checks[i].Variables is [{ Scope: 1, Assigned: false }] && checks[i].References.Count == 0)
                     foreach (var box in placements[fields[i].Name.TrimStart('@')])
-                        plainReaders.Add((stem, RdlConverter.SubreportRdlName("", box.Name)));
+                        plainReaders.Add((stem, PrintBandPlaces.PrintName(definition, box.Name, box.Bounds)));
                 var balance = checks[i].Balance;
                 bool convert = writers[i] is { } writer && carried.Contains(writer.Name);
                 if (!convert && balance == null) continue;
