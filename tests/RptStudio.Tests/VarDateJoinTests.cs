@@ -6,6 +6,26 @@ namespace RptStudio.Tests;
 public sealed class VarDateJoinTests
 {
     [Theory, Culture("nb-NO")]
+    [InlineData("If IsDate({Crew.Name}) And ({Crew.Units} & \"\") = \"1,00\" Then Formula = Formula + 1")]
+    [InlineData("If IsDate({Crew.Name}) And ({Crew.Units} & \"\") = \"1,00\" Then Formula = 1")]
+    public async Task ADateTestWithANumberResultKeepsTheBasicDefault(string expression)
+    {
+        var doc = Formula(New, "Number", expression, "Basic");
+        var (text, warnings) = await PrintAsync(doc, rows: Rows(["2026-03-05", "abc"]));
+        Assert.Empty(warnings);
+        Assert.Equal("1.00 K0\n0.00 K1", text);
+    }
+
+    [Fact, Culture("nb-NO")]
+    public async Task ABasicDateTestBesideATextJoinKeepsItsComparison()
+    {
+        const string formula = "WhilePrintingRecords\nSelect Case Int({Crew.Units})\nCase Is < 2.4\nFormula = \"low\"\nCase Else\nIf IsDate({Crew.Name}) Then Formula = \"Due \" & {Crew.Name} Else Formula = \"-\"\nEnd Select";
+        var (text, warnings) = await PrintAsync(Formula(New, "String", formula, "Basic"), rows: Rows(["abc", "2026-03-05", "2026-03-05"]));
+        Assert.Empty(warnings);
+        Assert.Equal("low K0\nlow K1\nDue 2026-03-05 K2", text);
+    }
+
+    [Theory, Culture("nb-NO")]
     [InlineData("Formula = {Crew.Name}\nFormula = IIf(IsDate(Formula), \"A\" & {Crew.Units}, \"no\")")]
     [InlineData("Formula = IIf(IsDate({Crew.Name}(1 To 10)), \"A\" & {Crew.Units}, \"no\")")]
     public async Task ABasicTestUsesTheValueFromItsScript(string expression)

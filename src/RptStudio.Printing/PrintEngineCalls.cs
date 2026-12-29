@@ -91,9 +91,13 @@ internal static partial class PrintEngineCalls
         {
             // Basic may read Formula or an earlier assignment without Dim.
             // Convert the whole script before separating any calls.
-            var expression = BasicFormulas.ForConverter(formula, type, readsBranches: false);
-            separateDateTests = !expression.Basic && ReportEngineFormulas.Compiles(expression);
-            if (separateDateTests) formula = expression;
+            separateDateTests = FormulaEngine.CheckFormulas([formula], inputs.Types, layout.Functions)[0].JoinedNumber;
+            if (separateDateTests)
+            {
+                var expression = BasicFormulas.ForConverter(formula, type == "Float64" ? "Number" : type, readsBranches: false);
+                separateDateTests = !expression.Basic && ReportEngineFormulas.Compiles(expression);
+                if (separateDateTests) formula = expression;
+            }
         }
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
