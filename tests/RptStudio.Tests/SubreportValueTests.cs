@@ -447,30 +447,30 @@ public sealed class SubreportValueTests
         Assert.Contains("Total", Text(await PrintRows(child, [rated], own: new { Word = "Oslo", Limit = 10 })));
     }
 
-    // The report engine writes 5 in the text, and the formula engine 5.00.
-    [Fact]
+    // A number joined to text uses two places, also in the key of a link.
+    [Fact, Culture("en-US")]
     public async Task ALinkOnATextOfANumberHasTheRightRecords()
     {
-        var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5\" Then {line.city} Else \"none\"")), new() { Name = "Cut", Type = "Number" });
+        var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5.00\" Then {line.city} Else \"none\"")), new() { Name = "Cut", Type = "Number" });
         child = Format(Select(child, "{@Key} = {?Word}"), "City", "FontColor", "If {line.amount} > {?Cut} Then crRed Else crBlue");
         Assert.Equal("Alpha Oslo* Beta Rome", Text(await PrintRows(child, [Row("Oslo", 5), Row("Oslo", 6), Row("Rome", 5)], linked: true)));
         // A number can come through a formula too.
         child = Open(child.SetScript(new("", "Five", "Crystal", "Number", "5")));
-        child = Change(child, "Key", "If ({@Five} & \"\") = \"5\" Then {line.city} Else \"none\"", "String");
+        child = Change(child, "Key", "If ({@Five} & \"\") = \"5.00\" Then {line.city} Else \"none\"", "String");
         Assert.Equal("Alpha Oslo* Beta Rome", Text(await PrintRows(child, [Row("Oslo", 5), Row("Rome", 5)], linked: true)));
     }
 
-    // The formula engine takes the record of Oslo for one of Rome. The report engine selects, so only a record that it takes stops the print.
-    [Fact]
+    // Only a record selected by the link can stop the print.
+    [Fact, Culture("en-US")]
     public async Task ASelectionBesideALinkOnATextOfANumberStopsForItsOwnRecordsOnly()
     {
-        var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5\" Then {line.city} Else \"Rome\"")), new() { Name = "Cut", Type = "Number" });
+        var child = Parameter(Child(("Key", "String", "If ({line.amount} & \"\") = \"5.00\" Then {line.city} Else \"Rome\"")), new() { Name = "Cut", Type = "Number" });
         child = Select(child, "{@Key} = {?Word} And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
         Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(child, [Row("Oslo", 5)], linked: true)));
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(child, [Row("Oslo", 5), Row("Rome", 5)], linked: true));
         Assert.Equal("Subreport Lines: Record selection on row 2: Division by zero.", error.Message);
         // A division in the link that does not fail changes nothing.
-        var divided = Change(child, "Key", "If ({line.amount} & \"\") = \"5\" And 10 / {line.amount} > 0 Then {line.city} Else \"Rome\"", "String");
+        var divided = Change(child, "Key", "If ({line.amount} & \"\") = \"5.00\" And 10 / {line.amount} > 0 Then {line.city} Else \"Rome\"", "String");
         Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(divided, [Row("Oslo", 5)], linked: true)));
         // The report engine takes infinity, and leaves out the record of Rome with it.
         var plain = Select(Change(child, "Key", "{line.city}", "String"), "{@Key} = {?Word} And 100 / ({line.amount} - 20) < 0");
@@ -510,7 +510,7 @@ public sealed class SubreportValueTests
         error = await Assert.ThrowsAsync<ArgumentException>(() => PrintRows(longer, [Row("Oslo", 5)], linked: true));
         Assert.Equal("Subreport Lines: Record selection on row 1: Division by zero.", error.Message);
         // A formula can use the text for another result.
-        var number = Open(child.SetScript(new("", "Num", "Crystal", "Number", "If ({line.amount} & \"\") = \"5\" Then 1 Else 15")));
+        var number = Open(child.SetScript(new("", "Num", "Crystal", "Number", "If ({line.amount} & \"\") = \"5.00\" Then 1 Else 15")));
         number = Select(number, "{@Num} = {?Cut} And (100 / ({?Cut} - 15) > 0 Or {?Cut} = 1)");
         Assert.Equal("Alpha Oslo Beta", Text(await PrintRows(number, [Row("Oslo", 5)], linked: true)));
     }

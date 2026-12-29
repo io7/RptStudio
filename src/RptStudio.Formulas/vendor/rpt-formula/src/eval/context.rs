@@ -175,6 +175,16 @@ pub trait EvalContext {
         false
     }
 
+    /// The host's thousands and decimal separators for an ordinary number converted to text.
+    fn number_separators(&self) -> Option<(&str, &str)> {
+        None
+    }
+
+    /// The host's short date and clock pictures when a formula supplies none.
+    fn date_and_time(&self) -> (Option<&str>, Option<&str>) {
+        (None, None)
+    }
+
     /// A print-state special by lowercase name (`"pagenumber"`, `"currentdate"`, …).
     fn special(&self, name: &str) -> Option<Value> {
         let _ = name;

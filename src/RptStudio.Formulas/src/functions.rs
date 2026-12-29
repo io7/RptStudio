@@ -562,14 +562,17 @@ impl Expansion<'_, '_> {
         }
     }
 
-    fn format_concatenated_currency(&mut self, node: &mut Node) {
+    fn format_concatenated_value(&mut self, node: &mut Node) {
         let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
         if let Some(bindings) = &mut self.bindings {
+            // The report engine drops decimal places when it joins a number field to text.
             bindings.numeric_text |= kind == ResultKind::Currency;
+            bindings.joined_number |= kind == ResultKind::Number
+                && matches!(node.kind, NodeKind::Reference { .. });
             return;
         }
-        if matches!(kind, ResultKind::Currency | ResultKind::Unknown) {
-            // The value must be evaluated once, even when it is a currency assignment.
+        if kind.is_numeric() || kind.is_temporal() || kind == ResultKind::Unknown {
+            // A joined amount or date takes the same default format as ToText.
             let value = std::mem::replace(node, Node::new(NodeKind::Empty, node.span));
             node.kind = NodeKind::Call {
                 name: "ToText".into(),
@@ -780,7 +783,8 @@ impl Expansion<'_, '_> {
                             args.push(super::culture::wrap(argument, reader));
                         }
                     }
-                    return calendar_call(node, self.dialect, self.nodes, culture);
+                    // Dates with periods are read even with the default US month/day order.
+                    return calendar_call(node, self.dialect, self.nodes, self.bindings.is_none());
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
                     return Err(format!(
@@ -992,8 +996,8 @@ impl Expansion<'_, '_> {
                     return Ok(());
                 }
                 if *op == op::AMP {
-                    self.format_concatenated_currency(left);
-                    self.format_concatenated_currency(right);
+                    self.format_concatenated_value(left);
+                    self.format_concatenated_value(right);
                 }
                 if *op == op::PERCENT {
                     if self.dialect == Syntax::Basic {

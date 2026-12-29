@@ -243,7 +243,7 @@ public sealed class BasicFormulaPrintTests
         var start = Place(Write(doc, "G", "Number", "If Sum({sales.amount}) > 0 Then InStr({@F}, {sales.city}, \"o\") Else 0", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
         foreach (var report in new[] { start, Inside(start) }) Assert.Equal("Oslo 4.00 Bergen 0.00 Rome 2.00", await Print(report));
         doc = Place(Write(doc, "G", "String", "CStr(Round(2.34567, {@F}), 5) + Space({@F}) + Chr(64 + {@F}) + WeekdayName({@F})", "Crystal"), "Details", "GField", "@G", "Formula", 5000);
-        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal("Oslo 2.30000 ASunday Bergen 2.34600 CTuesday Rome 2.35000 BMonday", await Print(report));
+        foreach (var report in new[] { doc, Inside(doc) }) Assert.Equal($"Oslo {2.3:F5} ASunday Bergen {2.346:F5} CTuesday Rome {2.35:F5} BMonday", await Print(report));
     }
 
     // The formula engine has no NumericText. The report engine then applies the selection.

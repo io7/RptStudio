@@ -215,7 +215,7 @@ internal static partial class PrintScripts
             var sources = fields.Select(Source).Append(selection).ToArray();
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)) || fields.Any(HasDateLiteral) || PrintTimeFunctions.HasDateLiteral(selection, false);
-            bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
+            bool checkNumberText = scope.Inputs?.Types.Values.Any(type => type is 1 or 2) == true && sources.Any(text => text.Contains('&'));
             bool checkOperations = sources.Any(MayNeedOperations);
             // The formulas that the report engine is not known to calculate as Crystal does.
             var guards = new PrintNullGuards(definition);
@@ -263,7 +263,7 @@ internal static partial class PrintScripts
                     // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
-            if (checkScripts || checkCurrencyText || checkOperations || lost || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkNumberText || checkOperations || lost || unknown.Count + unreadable.Count > 0 || !knownSelection || fields.Any(f => scope.Formulas[f.Name].Basic && BasicSubscript().Matches(Source(f)).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -280,6 +280,9 @@ internal static partial class PrintScripts
                 var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
+                    // A joined number needs the formula engine's default places. Its extra column, like
+                    // other expressions the report engine handles differently, takes no input cell.
+                    if (checks[i].JoinedNumber) unknown.Add(fields[i].Name);
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
                     if (checks[i].NumericText || UsesReportClock(checks[i]) ||
                         checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
@@ -291,8 +294,8 @@ internal static partial class PrintScripts
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
                     // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
-                    // formula engine writes the text of a number in English only. A null still counts more than a comma.
-                    if (checks[i].NumericText && FormulaCulture.Current?.Decimal == null || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
+                    // formula engine writes a joined number in the same format as ToText.
+                    if (checks[i].NumericText || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     // The formula engine knows what a date literal is, as it does for the function that makes the same value.

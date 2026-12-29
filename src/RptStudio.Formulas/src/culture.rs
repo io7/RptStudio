@@ -7,8 +7,8 @@
 // (IsDate, CDate, DateValue and the other text-to-date conversions) also read that culture's
 // forms. Text that the engine reads already keeps its reading: under de-DE "94.0" stays 94.
 //
-// The host describes only what differs from the invariant culture, and nothing at all under en-US,
-// whose formulas then compile and print exactly as before.
+// The host describes only what differs from the invariant culture. The formula engine uses
+// the same separators and date order when converting numbers and dates back to text.
 
 use rpt_formula::{Node, NodeKind, RefKind, Value, VarScope, ast::VarKind, parse_date_literal};
 use serde::Deserialize;
@@ -22,9 +22,9 @@ pub(super) const DATE: &str = "date";
 #[derive(Deserialize, Default)]
 pub(super) struct Culture {
     #[serde(default)]
-    decimal: Option<String>,
+    pub(super) decimal: Option<String>,
     #[serde(default)]
-    group: Option<String>,
+    pub(super) group: Option<String>,
     #[serde(default)]
     negative: Option<String>,
     /// Twelve lists, January first: each month's full, genitive and abbreviated names.
@@ -34,6 +34,10 @@ pub(super) struct Culture {
     am: Option<String>,
     #[serde(default)]
     pm: Option<String>,
+    #[serde(default, rename = "shortDate")]
+    pub(super) short_date: Option<String>,
+    #[serde(default)]
+    pub(super) time: Option<String>,
 }
 
 const ENGLISH_MONTHS: [&str; 12] = [
@@ -82,13 +86,14 @@ pub(super) fn wrap(argument: Node, reader: &str) -> Node {
 /// The value a number or date reader gets: text in the culture's form, in the form the engine
 /// reads; anything else unchanged, so the reader keeps its own answer and its own error.
 pub(super) fn read(culture: Option<&Culture>, reader: &str, value: Value) -> Value {
-    let (Some(culture), Value::Str(text)) = (culture, &value) else {
+    let Value::Str(text) = &value else {
         return value;
     };
     let normalized = if reader == NUMBER {
-        number(culture, text)
+        culture.and_then(|c| number(c, text))
     } else {
-        date(culture, text)
+        dotted_date(culture.and_then(|c| c.short_date.as_deref()), text)
+            .or_else(|| culture.and_then(|c| date(c, text)))
     };
     normalized.map_or(value, Value::Str)
 }
@@ -202,6 +207,34 @@ fn month(culture: &Culture, word: &str) -> Option<&'static str> {
         })
 }
 
+// A date typed with periods uses the short date's component order. Check the civil date
+// before giving the reader an ISO string so that 31 February stays invalid.
+fn dotted_date(picture: Option<&str>, text: &str) -> Option<String> {
+    use rpt_formula::eval::Date;
+    let (first, rest) = text.trim().split_once('.')?;
+    let (second, year) = rest.split_once('.')?;
+    if !(1..=2).contains(&first.len())
+        || !(1..=2).contains(&second.len())
+        || year.len() != 4
+        || ![first, second, year]
+            .iter()
+            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let (day, month) = if picture.is_some_and(|p| p.starts_with('d')) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let (y, m, d) = (year.parse().ok()?, month.parse().ok()?, day.parse().ok()?);
+    if y == 0 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let date = Date::new(y, m, d);
+    (Date::from_days(date.to_days()) == date).then(|| format!("{year}-{m:02}-{d:02}"))
+}
+
 /// "januar 1, 2026", "März 1, 2026" or "2026-01-02 9:00p.m." with the month in English and the
 /// designator "AM" or "PM", as the engine reads them. None when the engine reads the text already or
 /// still cannot read it.
@@ -252,7 +285,34 @@ fn date(culture: &Culture, text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Culture, date, number};
+    use super::{Culture, date, dotted_date, number};
+
+    #[test]
+    fn periods_follow_the_calendar_order_and_require_a_real_date() {
+        assert_eq!(
+            dotted_date(None, "05.03.2026").as_deref(),
+            Some("2026-05-03")
+        );
+        let day_first = Some("dd.MM.yyyy");
+        assert_eq!(
+            dotted_date(day_first, "05.03.2026").as_deref(),
+            Some("2026-03-05")
+        );
+        assert_eq!(
+            dotted_date(day_first, "29.2.2024").as_deref(),
+            Some("2024-02-29")
+        );
+        for invalid in [
+            "29.2.2026",
+            "31.04.2026",
+            "1.13.2026",
+            "0.3.2026",
+            "1.234.567",
+            "1.1.0000",
+        ] {
+            assert_eq!(dotted_date(day_first, invalid), None, "{invalid}");
+        }
+    }
 
     fn norwegian() -> Culture {
         let names = [
@@ -281,6 +341,8 @@ mod tests {
             ),
             am: Some("a.m.".into()),
             pm: Some("p.m.".into()),
+            short_date: Some("dd.MM.yyyy".into()),
+            time: Some("HH:mm:ss".into()),
         }
     }
 
@@ -306,6 +368,8 @@ mod tests {
             months: Some(names.iter().map(|name| vec![(*name).to_owned()]).collect()),
             am: None,
             pm: None,
+            short_date: Some("dd.MM.yyyy".into()),
+            time: Some("HH:mm:ss".into()),
         }
     }
 

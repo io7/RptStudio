@@ -1,0 +1,56 @@
+using Xunit;
+using static RptStudio.Tests.CrewReport;
+
+namespace RptStudio.Tests;
+
+public sealed class FormulaValueCultureTests
+{
+    private static async Task<string> Printed(string formula, string syntax = "Crystal")
+    {
+        var row = Rows(["05.03.2026"]).First();
+        row["Crew.Units"] = 8641.5;
+        var (text, warnings) = await PrintAsync(Formula(New, "String", formula, syntax), rows: [row]);
+        Assert.Empty(warnings);
+        Assert.EndsWith(" K0", text);
+        return text[..^3].Replace('\u00a0', ' ').Replace('\u202f', ' ');
+    }
+
+    [Theory, Culture("nb-NO")]
+    [InlineData("ToText({Crew.Units})", "8 641,50")]
+    [InlineData("ToText({Crew.Units}, 2)", "8 641,50")]
+    [InlineData("ToText({Crew.Units}, 2, \"_\", \":\")", "8_641:50")]
+    [InlineData("CStr({Crew.Units}, 2, \"\")", "8641,50")]
+    [InlineData("WhileReadingRecords; ToText({Crew.Units})", "8 641,50")]
+    [InlineData("WhilePrintingRecords; ToText({Crew.Units})", "8 641,50")]
+    [InlineData("\"A\" & {Crew.Units}", "A8 641,50")]
+    [InlineData("WhileReadingRecords; \"A\" & {Crew.Units}", "A8 641,50")]
+    [InlineData("\"D\" & Date(2026, 3, 5)", "D05.03.2026")]
+    [InlineData("WhileReadingRecords; \"D\" & Date(2026, 3, 5)", "D05.03.2026")]
+    [InlineData("WhilePrintingRecords; \"D\" & Date(2026, 3, 5)", "D05.03.2026")]
+    [InlineData("WhileReadingRecords; ToText(Date(2026, 3, 5))", "05.03.2026")]
+    [InlineData("WhileReadingRecords; ToText(Time(13, 30, 0))", "13:30:00")]
+    [InlineData("WhileReadingRecords; ToText(DateTime(2026, 3, 5, 13, 30, 0))", "05.03.2026 13:30:00")]
+    [InlineData("WhileReadingRecords; If IsDate({Crew.Name}) Then \"date\" Else \"invalid\"", "date")]
+    [InlineData("WhileReadingRecords; ToText(CDate({Crew.Name}), \"yyyy-MM-dd\")", "2026-03-05")]
+    [InlineData("WhileReadingRecords; If IsDate(\"31.02.2026\") Then \"date\" Else \"invalid\"", "invalid")]
+    public async Task NorwegianConversionsUseTheLocalForm(string formula, string expected) =>
+        Assert.Equal(expected, await Printed(formula));
+
+    [Theory, Culture("en-US")]
+    [InlineData("\"A\" & {Crew.Units}", "A8,641.50")]
+    [InlineData("{Crew.Name} & \" \" & {Crew.Low}", "05.03.2026 -1.00")]
+    [InlineData("WhileReadingRecords; \"A\" & {Crew.Units}", "A8,641.50")]
+    [InlineData("WhilePrintingRecords; \"A\" & {Crew.Units}", "A8,641.50")]
+    public async Task JoiningANumberUsesItsDefaultPlaces(string formula, string expected) =>
+        Assert.Equal(expected, await Printed(formula));
+
+    [Theory, Culture("nb-NO")]
+    [InlineData("Formula = \"B\" & {Crew.Units}", "B8 641,50")]
+    [InlineData("WhileReadingRecords\nFormula = CStr(CDate({Crew.Name}))", "05.03.2026")]
+    public async Task BasicUsesTheSameLocalForms(string formula, string expected) =>
+        Assert.Equal(expected, await Printed(formula, "Basic"));
+
+    [Fact, Culture("en-US")]
+    public async Task TheReaderAcceptsPeriodsInTheLocalDateOrder() =>
+        Assert.Equal("2026-05-03", await Printed("WhileReadingRecords; ToText(CDate({Crew.Name}), \"yyyy-MM-dd\")"));
+}

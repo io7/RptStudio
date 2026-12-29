@@ -1,7 +1,7 @@
 //! Type-conversion builtins (`Val`/`ToNumber`/`ToText`/`CCur`/`CBool`) and the `IsNumeric` predicate.
 
 use super::{arg, bad_arg, mismatch};
-use crate::eval::{EvalError, Value};
+use crate::eval::{EvalContext, EvalError, Value};
 use rpt_format_value::{
     CurrencyFormat, CurrencyPosition, NumberFormat, format_number, format_picture,
     parse_number_picture,
@@ -30,7 +30,12 @@ pub(super) enum ConversionFn {
 }
 
 /// Handle a conversion builtin (routed here from [`super::call`]).
-pub(super) fn call(b: ConversionFn, name: &str, args: &[Value]) -> Result<Value, EvalError> {
+pub(super) fn call(
+    b: ConversionFn,
+    name: &str,
+    args: &[Value],
+    ctx: &dyn EvalContext,
+) -> Result<Value, EvalError> {
     use ConversionFn as B;
     match b {
         B::Val => {
@@ -86,7 +91,7 @@ pub(super) fn call(b: ConversionFn, name: &str, args: &[Value]) -> Result<Value,
                 None => Err(mismatch(name, v)),
             },
         },
-        B::ToText => to_text(name, args),
+        B::ToText => to_text(name, args, ctx),
     }
 }
 
@@ -95,9 +100,15 @@ pub(super) fn call(b: ConversionFn, name: &str, args: &[Value]) -> Result<Value,
 /// multi-character string (`"ab"`, `"01"`, any Unicode) is inserted whole. SP40 prints
 /// `ToText(1234567.5, 2, "")` as `1234567.50` and `ToText(1234567.5, 2, "ab")` as
 /// `1ab234ab567.50`.
-fn separator(arg: Option<&Value>, default: char) -> Result<Cow<'_, str>, EvalError> {
+fn separator<'a>(
+    arg: Option<&'a Value>,
+    default: char,
+    local: Option<&'a str>,
+) -> Result<Cow<'a, str>, EvalError> {
     match arg {
-        None | Some(Value::Null) => Ok(Cow::Owned(default.to_string())),
+        None | Some(Value::Null) => {
+            Ok(local.map_or_else(|| Cow::Owned(default.to_string()), Cow::Borrowed))
+        }
         Some(Value::Str(s)) => Ok(Cow::Borrowed(s.as_str())),
         Some(_) => Err(EvalError::Formula(STRING_REQUIRED.into())),
     }
@@ -278,7 +289,7 @@ fn digit_picture(value: f64, mask: &str) -> Option<(bool, String)> {
 /// (`ToText(x, "#,##0.00")`, via [`parse_number_picture`]) or a numeric `decimals` arg (+ optional
 /// thousands/decimal separator strings); date/time with a **picture string**
 /// (`ToText(d, "dd-MMM-yyyy")`, via [`format_picture`]) or, bare, the default pattern.
-fn to_text(name: &str, args: &[Value]) -> Result<Value, EvalError> {
+fn to_text(name: &str, args: &[Value], ctx: &dyn EvalContext) -> Result<Value, EvalError> {
     let v = args
         .first()
         .ok_or_else(|| EvalError::BadArg(format!("{name}: missing argument")))?;
@@ -305,8 +316,13 @@ fn to_text(name: &str, args: &[Value]) -> Result<Value, EvalError> {
             } else {
                 let defaults = NumberFormat::default();
                 let decimals = decimal_places(args.get(1), defaults.decimals)?;
-                let group = separator(args.get(2), defaults.thousands_sep)?;
-                let point = separator(args.get(3), defaults.decimal_sep)?;
+                let local = if currency {
+                    None
+                } else {
+                    ctx.number_separators()
+                };
+                let group = separator(args.get(2), defaults.thousands_sep, local.map(|s| s.0))?;
+                let point = separator(args.get(3), defaults.decimal_sep, local.map(|s| s.1))?;
                 numeric_display(n, decimals, &group, &point)
                     .ok_or_else(|| bad_arg(name, "the number is not finite"))?
             };
@@ -346,6 +362,24 @@ fn to_text(name: &str, args: &[Value]) -> Result<Value, EvalError> {
                     }
                 };
                 return Ok(Value::Str(format_picture(date, time, picture)));
+            }
+            let (day, clock) = ctx.date_and_time();
+            match (v, day, clock) {
+                (Value::Date(d), Some(date), _) => {
+                    return Ok(Value::Str(format_picture(Some(*d), None, date)));
+                }
+                (Value::Time(t), _, Some(time)) => {
+                    return Ok(Value::Str(format_picture(None, Some(*t), time)));
+                }
+                (Value::DateTime(d, t), _, _) if day.is_some() || clock.is_some() => {
+                    let picture = format!(
+                        "{} {}",
+                        day.unwrap_or("M/d/yyyy"),
+                        clock.unwrap_or("h:mm:sstt")
+                    );
+                    return Ok(Value::Str(format_picture(Some(*d), Some(*t), &picture)));
+                }
+                _ => {}
             }
             // A date/time always has a default text form; if that ever stops holding, report it
             // rather than unwrapping into a panic.

@@ -563,7 +563,7 @@ fn call(
 ) -> Result<Value, EvalError> {
     match builtin {
         Builtin::String(f) => string::call(f, name, args),
-        Builtin::Conversion(f) => conversion::call(f, name, args),
+        Builtin::Conversion(f) => conversion::call(f, name, args, ctx),
         Builtin::Math(f) => math::call(f, name, args, ctx),
         Builtin::Financial(f) => financial::call(f, name, args),
         Builtin::Statistical(f) => statistical::call(f, name, args),

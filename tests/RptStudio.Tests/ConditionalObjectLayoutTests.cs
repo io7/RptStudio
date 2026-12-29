@@ -205,7 +205,7 @@ public class ConditionalObjectLayoutTests
         Assert.Equal(baseline, await Print(source, true));
     }
 
-    [Fact]
+    [Fact, Culture("en-US")]
     public async Task AConditionalNumericDisplayUsesItsStringResultAndARecordLevelBasicSelectPrintsItsValue()
     {
         var doc = ReportDocument.Open(Template);

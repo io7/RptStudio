@@ -76,7 +76,7 @@ public sealed class CurrencyScriptTests
             new("once", new("Local CurrencyVar n := 0; ToText(n := n - 1.25, \"000.00\") & \"/\" & ToText(CDbl(n), 2)"))]);
         Assert.All(results.Values, v => Assert.Null(v.Error));
         Assert.Equal(350, results["percentage"].Value.GetDouble());
-        Assert.Equal("($001.25)/-1.25", results["once"].Value.GetString());
+        Assert.Equal($"($001.25)/-{1.25:F2}", results["once"].Value.GetString());
     }
 
     [Fact]

@@ -1,18 +1,18 @@
 using System.Globalization;
+using Majorsilence.Crystal.Parser;
 
 namespace RptStudio.Core;
 
 /// <summary>
-/// The forms in which the current culture writes numbers, month names and the AM/PM designators,
+/// The forms in which the current culture writes numbers, dates, month names and the AM/PM designators,
 /// where they differ from the invariant culture's. The print writes some values as text in the
-/// current culture: under nb-NO, GroupName of a number group is "94,0" and of a monthly group
-/// "januar - 2026". The formula engine reads text only in the invariant forms. With these forms its
-/// number readers (ToNumber, CDbl, IsNumeric) and its date readers (IsDate, CDate, DateValue and the
-/// other text-to-date conversions) also read the current culture's, so a formula gets the value the
-/// text holds. Text that the engine reads already keeps its reading. A culture that writes all of
-/// these as the invariant culture does (en-US) has no description, and the engine reads as before.
+/// current culture. Under nb-NO, GroupName of a number group is "94,0" and of a monthly group
+/// "januar - 2026". These settings let the formula engine read such text as well as invariant forms.
+/// ToText and concatenation also use them when the formula supplies no format of its own.
+/// A culture that uses the engine's defaults (en-US) needs no description.
 /// </summary>
-internal sealed record FormulaCulture(string? Decimal, string? Group, string? Negative, string[][]? Months, string? Am, string? Pm)
+internal sealed record FormulaCulture(string? Decimal, string? Group, string? Negative, string[][]? Months, string? Am, string? Pm,
+    string? ShortDate = null, string? Time = null)
 {
     internal static FormulaCulture? Current => Of(CultureInfo.CurrentCulture);
 
@@ -35,10 +35,18 @@ internal sealed record FormulaCulture(string? Decimal, string? Group, string? Ne
         var dates = culture.DateTimeFormat;
         bool designated = dates.AMDesignator.Length > 0 && dates.PMDesignator.Length > 0 &&
             (dates.AMDesignator != invariant.DateTimeFormat.AMDesignator || dates.PMDesignator != invariant.DateTimeFormat.PMDesignator);
-        if (!numbers && !named && !designated) return null;
+        var formats = MachineFormats.For(culture);
+        string date = Picture(formats.ShortDatePattern);
+        string clock = Picture(formats.TimePattern);
+        string? shortDate = date == "M/d/yyyy" ? null : date;
+        string? time = clock == "h:mm:sstt" ? null : clock;
+        if (!numbers && !named && !designated && shortDate == null && time == null) return null;
         return new(numbers ? number.NumberDecimalSeparator : null, numbers ? number.NumberGroupSeparator : null, numbers ? number.NegativeSign : null,
-            named ? months : null, designated ? dates.AMDesignator : null, designated ? dates.PMDesignator : null);
+            named ? months : null, designated ? dates.AMDesignator : null, designated ? dates.PMDesignator : null, shortDate, time);
     }
+
+    // MachineFormats quotes Windows separators for .NET. A formula picture takes them literally.
+    private static string Picture(string pattern) => pattern.Replace("'/'", "/").Replace("'.'", ".").Replace("'-'", "-").Replace("':'", ":");
 
     // Each month's full, genitive and abbreviated names, January first, without repeats.
     private static string[][] MonthNames(DateTimeFormatInfo format) => Enumerable.Range(0, 12).Select(month =>

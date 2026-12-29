@@ -76,7 +76,8 @@ public sealed class QuotedTextPrintTests
     [Fact]
     public async Task TheFormulaAroundTheTextIsReadAsBefore()
     {
-        Assert.Equal("5. 15.00 17 1,234.00", await Print(Shown(Plain.Value, "\"5. \" & ToText({sales.amount} + 5.) & \" \" & ToText(17., 0) & \" \" & CStr(1234)")));
+        string expected = $"5. {15:F2} 17 {1234:N2}".Replace('\u00a0', ' ').Replace('\u202f', ' ');
+        Assert.Equal(expected, await Print(Shown(Plain.Value, "\"5. \" & ToText({sales.amount} + 5.) & \" \" & ToText(17., 0) & \" \" & CStr(1234)")));
         Assert.Equal("a yes", await Print(Shown(Plain.Value, "If \"5. A\" = \"5. a\" And \"x  \" = \"x\" Then \"a yes\" Else \"no\"")));
     }
 
