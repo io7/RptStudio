@@ -372,7 +372,13 @@ internal static partial class ReportEngineFormulas
         // Crystal's Chr returns text. The report engine adds two characters as numbers and
         // converts the other arm of an If to a single character. Make the call itself text.
         if ((formula.Contains('+') || formula.Contains('&')) && formula.Contains("chr", StringComparison.OrdinalIgnoreCase))
-            formula = FormulaCalls.Replace(formula, false, call => call.Name.ToLowerInvariant() is "chr" or "chrw" ? $"({call.Text} & \"\")" : null);
+            formula = FormulaCalls.Replace(formula, false, call =>
+            {
+                // A list accumulator ending in + Chr(10) is converted into lines joined
+                // without a trailing break. Keep that separator recognizable.
+                if (call.Arguments is ["10"] && formula.Contains(":=", StringComparison.Ordinal)) return null;
+                return call.Name.ToLowerInvariant() is "chr" or "chrw" ? $"({call.Text} & \"\")" : null;
+            });
         if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !(dates && ReportEngineTimes.MayCalculate(formula, inputs))) return formula;
         var tree = Parse(formula, out var lacking);
         if (tree.Root == null || tree.HasErrors()) return formula;

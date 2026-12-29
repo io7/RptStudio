@@ -243,10 +243,13 @@ internal sealed partial class PrintVariables
     private static bool JoinsAlone(Formula formula) => formula is { CallError: null, Condition.Title.Length: > 0 } ||
         JoinsForNeighbor(formula) || JoinsForCurrency(formula) || formula.CallError == null && (UsesVariableTotal(formula) || CarriesGlobal(formula.Check));
 
+    internal static bool HasEvaluationTime(FormulaEngine.Check check) =>
+        check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords" or "whileprintingrecords");
+
     // A Global assignment that reads its previous value needs print order even without a directive.
     // Explicit read and print passes have their own rules for stored values and converted balances.
     private static bool CarriesGlobal(FormulaEngine.Check check, string? name = null) =>
-        !check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords" or "whileprintingrecords") &&
+        !HasEvaluationTime(check) &&
         check.Variables.Any(v => v.Scope == 1 && !v.Own && v.Assigned && (name == null || v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
 
     // Hidden accumulators have no printed cell to run here. Keep their converted footer totals.

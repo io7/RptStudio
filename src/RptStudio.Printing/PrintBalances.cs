@@ -20,7 +20,7 @@ internal static class PrintBalances
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
-        var displays = new Dictionary<string, (string Name, string Expression)>();
+        var displays = new Dictionary<string, (string Name, string Expression, bool Implicit)>();
         var undo = new List<Action>();
         var visited = new HashSet<ReportDefinition>();
         try
@@ -39,27 +39,53 @@ internal static class PrintBalances
         void Visit(ReportDefinition definition)
         {
             if (!visited.Add(definition)) return;
-            var fields = definition.Fields.OfType<FormulaField>().Where(f => f.FormulaText.Contains('+') &&
-                (f.FormulaText.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
-                 f.FormulaText.Contains("shared", StringComparison.OrdinalIgnoreCase))).ToArray();
+            var fields = definition.Fields.OfType<FormulaField>().Where(f => f.FormulaText.Contains("numbervar", StringComparison.OrdinalIgnoreCase) ||
+                f.FormulaText.Contains("currencyvar", StringComparison.OrdinalIgnoreCase) || f.FormulaText.Contains("global", StringComparison.OrdinalIgnoreCase) ||
+                f.FormulaText.Contains('+') && (f.FormulaText.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
+                    f.FormulaText.Contains("shared", StringComparison.OrdinalIgnoreCase))).ToArray();
             var checks = FormulaEngine.CheckFormulas(fields.Select(f => new ReportFormula(ReportEngineFormulas.ForFormulaEngine(f.FormulaText, f.Syntax == FormulaSyntax.Basic), f.Syntax == FormulaSyntax.Basic)).ToArray());
             var objects = definition.Sections.SelectMany(s => s.Objects).ToArray();
+            // A converted balance can feed a converted footer total. Other fields reading
+            // the same variable still need its assignments in the shared print pass.
+            var writers = checks.Select(c => !PrintVariables.HasEvaluationTime(c) &&
+                c.Variables is [{ Kind: 1 or 2, Scope: 1, Assigned: true } v] ? v : null).ToArray();
+            var carried = writers.Where((v, i) => v is { Own: false } && fields[i].FormulaText.Contains('+'))
+                .Select(v => v!.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (carried.Count > 0)
+            {
+                var outsideFooters = definition.Sections.Where(s => s.Type is not (SectionType.GroupFooter or SectionType.ReportFooter))
+                    .SelectMany(s => s.Objects.OfType<FieldObject>()).Select(o => o.FieldName.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                carried.ExceptWith(checks.Where((_, i) => outsideFooters.Contains(fields[i].Name.TrimStart('@')))
+                    .SelectMany(c => c.Variables).Where(v => v.Scope == 1 && !v.Assigned).Select(v => v.Name));
+            }
             for (int i = 0; i < fields.Length; i++)
             {
-                if (checks[i].Balance is not { } balance) continue;
+                var balance = checks[i].Balance;
+                bool implicitPrint = writers[i] is { } writer && carried.Contains(writer.Name);
+                if (!implicitPrint && balance == null) continue;
                 var field = fields[i];
+                // Feed both the accumulator and its reset to the converter. Only the temporary
+                // copy needs a directive for hidden rows and duplicate placements to count once.
+                string directive = !implicitPrint ? "" : field.Syntax == FormulaSyntax.Basic ? "WhilePrintingRecords\r\n" : "WhilePrintingRecords; ";
+                if (implicitPrint && checks[i].Variables[0].Own)
+                {
+                    string reset = field.FormulaText;
+                    undo.Add(() => field.FormulaText = reset);
+                    field.FormulaText = directive + reset;
+                    continue;
+                }
                 var placed = objects.OfType<FieldObject>().Where(o => o.FieldName.TrimStart('@').Equals(field.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (placed.Length == 0) continue;
-                var expression = QuotedText.Restore(RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
+                var expression = balance == null ? "=" + Placeholder : QuotedText.Restore(RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
                     FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType })));
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
-                displays.Add(token, (field.Name, expression));
+                displays.Add(token, (field.Name, expression, implicitPrint));
                 string original = field.FormulaText;
                 var type = field.ResultType;
                 undo.Add(() => { field.FormulaText = original; field.ResultType = type; });
-                field.FormulaText = balance.Source;
-                field.ResultType = balance.Currency ? "Currency" : "Float64";
+                field.FormulaText = directive + (balance?.Source ?? original);
+                if (balance != null) field.ResultType = balance.Currency ? "Currency" : "Float64";
                 foreach (var control in placed)
                 {
                     var format = control.Format;
@@ -102,7 +128,7 @@ internal static class PrintBalances
                     value.Value = display.Expression.Replace(Placeholder, "(" + aggregate[1..] + ")", StringComparison.OrdinalIgnoreCase);
                     resolved.Add((stem, display.Name));
                 }
-                else unresolved.Add((stem, display.Name));
+                else if (!display.Implicit) unresolved.Add((stem, display.Name));
             }
             return before.ToString(SaveOptions.DisableFormatting);
         }
