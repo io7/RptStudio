@@ -26,8 +26,11 @@ product.Columns.Add("is_active", typeof(string));
 product.Columns.Add("is_hazardous", typeof(string));
 product.Columns.Add("currency_code", typeof(string));
 product.Columns.Add("unit_price", typeof(decimal));
-product.Rows.Add(1, "Fir Desk", "DESK-A", 20, 40, 7, "1", "0", "USD", 180.50m);
-product.Rows.Add(2, "Linen Chair", "CHAIR-B", 10, 40, 7, "1", "0", "USD", 95.25m);
+product.Columns.Add("description", typeof(string));
+product.Columns.Add("image", typeof(string));
+product.Columns.Add("weight_kg", typeof(decimal));
+product.Rows.Add(1, "Fir Desk", "DESK-A", 20, 40, 7, "1", "0", "USD", 180.50m, "Solid fir", DBNull.Value, 22.50m);
+product.Rows.Add(2, "Linen Chair", "CHAIR-B", 10, 40, 7, "1", "0", "USD", 95.25m, "Natural linen", DBNull.Value, 4.75m);
 
 var supplier = data.Tables.Add("supplier");
 supplier.Columns.Add("supplier_id", typeof(int));
