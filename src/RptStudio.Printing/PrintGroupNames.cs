@@ -22,6 +22,7 @@ internal static class PrintGroupNames
     internal static string DateCaptions(ReportDefinition report, string rdl)
     {
         var captions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var embedded = new Dictionary<string, string>(StringComparer.Ordinal);
         var times = new List<(string Dated, string Time)>();
         // A date that no named group takes prints like an ordinary group of its interval, inside a longer expression.
         foreach (var own in report.Groups.Select(g => PrintGroupOrders.For(g)?.Own).OfType<GroupDefinition>().Where(g => g.Condition == GroupCondition.Monthly && MonthlyPattern != "yyyy-MM"))
@@ -58,6 +59,9 @@ internal static class PrintGroupNames
                 {
                     var field = PrintFieldNames.Convert(report, () => Caption(null,
                         PrintGroupOrders.Copy(group, group.TableName, group.FieldName, group.SortOrder, GroupCondition.EachValue)));
+                    // A text object may include a caption beside a label or another
+                    // value. Keep its existing date pattern for non-empty groups.
+                    embedded[caption] = $"IIf(IsNothing({field}), \"\", {caption})";
                     printed = $"IIf(IsNothing({field}), \"\", {printed})";
                 }
                 if (printed != caption) Replace(group, caption, printed);
@@ -70,6 +74,8 @@ internal static class PrintGroupNames
         foreach (var value in document.Descendants(ns + "Textbox").Elements(ns + "Value"))
         {
             var replacement = captions.GetValueOrDefault(value.Value, value.Value);
+            if (replacement == value.Value && replacement.Contains(" & ", StringComparison.Ordinal))
+                foreach (var (caption, printed) in embedded) replacement = replacement.Replace(caption, printed, StringComparison.Ordinal);
             foreach (var (dated, time) in times) replacement = replacement.Replace(dated, time, StringComparison.Ordinal);
             if (replacement == value.Value) continue;
             value.Value = replacement;

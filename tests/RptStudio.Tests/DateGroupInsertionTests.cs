@@ -34,6 +34,7 @@ public sealed class DateGroupInsertionTests
 
     [Theory, InvariantCulture]
     [InlineData("Daily", "2/21/2026")]
+    [InlineData("Weekly", "02/15/2026")]
     [InlineData("Semimonthly", "02/16/2026")]
     [InlineData("Monthly", "2/2026")]
     [InlineData("Quarterly", "2026-01")]
@@ -44,16 +45,37 @@ public sealed class DateGroupInsertionTests
         Assert.Equal([caption, "2026-02-21"], await DailyPage("yyyy-MM-dd", Enum.Parse<GroupCondition>(interval), [null, "2026-02-21"]));
     }
 
-    private static async Task<string[]> DailyPage(string detailPattern, GroupCondition interval = GroupCondition.Daily, string?[]? dates = null)
+    [Theory, InvariantCulture]
+    [InlineData(GroupCondition.Biweekly)]
+    [InlineData(GroupCondition.ByHour)]
+    [InlineData(GroupCondition.ByMinute)]
+    [InlineData(GroupCondition.BySecond)]
+    [InlineData(GroupCondition.ByAmPm)]
+    public async Task AGroupWithoutATimestampHasNoCaption(GroupCondition interval)
+    {
+        const string when = "2026-02-21T17:22:33";
+        var known = await DailyPage("yyyy-MM-dd", interval, [when], stamp: true);
+        Assert.Equal(2, known.Length);
+        Assert.Equal(known, await DailyPage("yyyy-MM-dd", interval, [null, when], stamp: true));
+    }
+
+    [Fact, InvariantCulture]
+    public async Task AnEmbeddedCaptionLeavesItsSurroundingTextAlone() =>
+        Assert.Equal(["Month", "Month 2026-02", "2026-02-21"],
+            await DailyPage("yyyy-MM-dd", GroupCondition.Monthly, [null, "2026-02-21"], embedded: true));
+
+    private static async Task<string[]> DailyPage(string detailPattern, GroupCondition interval = GroupCondition.Daily, string?[]? dates = null,
+        bool stamp = false, bool embedded = false)
     {
         var report = new ReportDefinition
         {
             DataSources = [new() { Tables = [new() { Name = "Orders", Columns = [new() { Name = "Placed", DataType = "DateTime" }] }] }],
-            Fields = [new DatabaseField { Name = "Placed", TableName = "Orders", ColumnName = "Placed", DataType = "DateTime", DateOnly = true }],
+            Fields = [new DatabaseField { Name = "Placed", TableName = "Orders", ColumnName = "Placed", DataType = "DateTime", DateOnly = !stamp }],
             Groups = [new GroupDefinition { TableName = "Orders", FieldName = "Placed", Condition = interval }],
             Sections = [
                 new Section { Type = SectionType.GroupHeader, HeightTwips = 300, Objects = [
-                    new FieldObject { Name = "Day", FieldName = "Group #1 Name", Bounds = new(0, 0, 2400, 280) }] },
+                    embedded ? new TextObject { Name = "Label", Text = "Month {Group #1 Name}", Bounds = new(0, 0, 5400, 280) } :
+                    new FieldObject { Name = "Day", FieldName = "Group #1 Name", Bounds = new(0, 0, 5400, 280) }] },
                 new Section { Type = SectionType.Details, HeightTwips = 300, Objects = [
                     new FieldObject { Name = "Date", FieldName = "Placed", Bounds = new(0, 0, 2400, 280),
                         Format = new() { FormatString = detailPattern } }] }
