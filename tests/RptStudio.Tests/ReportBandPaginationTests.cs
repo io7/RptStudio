@@ -92,6 +92,45 @@ public sealed class ReportBandPaginationTests
     }
 
     [Theory]
+    [InlineData("empty")]
+    [InlineData("suppressed")]
+    [InlineData("hidden")]
+    [InlineData("conditional")]
+    [InlineData("whitespace")]
+    [InlineData("multiple")]
+    [InlineData("disabled")]
+    [InlineData("visible")]
+    [InlineData("mixed")]
+    public async Task AnEmptySectionBeforeTheSignoffDoesNotTakeAWholePage(string kind)
+    {
+        var report = Report();
+        int f = report.Sections.FindIndex(s => s.Type == SectionType.ReportFooter);
+        var first = new TextObject
+        {
+            Name = "First", Text = kind == "whitespace" ? " " : "First", Bounds = new(0, 0, 1500, 240),
+            SuppressFormula = kind switch
+            {
+                "conditional" or "visible" => "{line.item} = \"Pear\"", "whitespace" => null, _ => "true"
+            }
+        };
+        report.Sections[f] = new()
+        {
+            Type = SectionType.ReportFooter, HeightTwips = 300,
+            NewPageBeforeFormula = kind == "disabled" ? "{line.item} = \"Plum\"" : null,
+            SuppressBlank = kind == "suppressed", Objects = kind switch
+            {
+                "empty" or "multiple" or "disabled" => [], "mixed" => [first, Caption("Extra")], _ => [first]
+            }
+        };
+        if (kind == "multiple") report.Sections.Insert(++f, new() { Type = SectionType.ReportFooter, HeightTwips = 300 });
+        report.Sections.Insert(f + 1, new()
+            { Type = SectionType.ReportFooter, HeightTwips = 6000, NewPageBefore = true, Objects = [Caption("Signoff")] });
+        if (kind == "visible") Assert.Equal(["Pear Pear Plum", "First", "Signoff"], await Pages(report, "Pear", "Pear", "Plum"));
+        else if (kind == "mixed") Assert.Equal(["Pear Pear Pear", "Extra", "Signoff"], await Pages(report, "Pear", "Pear", "Pear"));
+        else Assert.Equal(["Pear Pear Pear", "Signoff"], await Pages(report, "Pear", "Pear", "Pear"));
+    }
+
+    [Theory]
     [InlineData(4000)]
     [InlineData(5000)]
     [InlineData(6000)]

@@ -132,6 +132,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     s.Type == SectionType.GroupFooter && groupEnds.ContainsKey(s.GroupLevel))).ToList();
             int first = order.FindIndex(s => s.Type == SectionType.ReportFooter);
             var hiddenFooters = new List<string>();
+            var spacers = new List<XElement>();
             foreach (var box in table.Descendants(ns + "Textbox").Where(t => sections.ContainsKey((string?)t.Attribute("Name") ?? "")).ToArray())
             {
                 var band = sections[(string)box.Attribute("Name")!];
@@ -155,9 +156,19 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 // Use their row conditions so visible sections stay before the break.
                 string? earlierHidden = checkVisibility && predicate != null && hiddenFooters.Count > 0
                     ? string.Join(" AndAlso ", hiddenFooters) : null;
-                if (checkVisibility && (predicate == null || hidden == null && collapsed?.Contains(band) != true) &&
-                    row.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value is { } expression)
-                    hiddenFooters.Add($"({expression.TrimStart('=')})");
+                int earlierSpacers = spacers.Count;
+                if (checkVisibility && index < order.Count - 1 && (predicate == null || hidden == null && collapsed?.Contains(band) != true))
+                {
+                    string? absent = row.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.TrimStart('=');
+                    if ((predicate == null || band.NewPageBeforeFormula != null) && EmptyTextRow(band, row) is { } empty)
+                    {
+                        // An empty section with its own active break still opens a page.
+                        if (predicate != null) empty = $"Not ({predicate}) AndAlso ({empty})";
+                        absent = absent == null ? empty : $"({absent}) OrElse ({empty})";
+                        spacers.Add(row);
+                    }
+                    if (absent != null) hiddenFooters.Add($"({absent})");
+                }
                 if (predicate is not { } condition) continue;
                 bool followsBreak = false;
                 // The converter emits detail/group after-breaks when those records exist.
@@ -181,7 +192,14 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     BreakAfterLastGroup(report, table, band, name, boundary, condition, earlierHidden) is { } source)
                 {
                     string inFooter = $"CountRows(\"{source}\") = 0";
-                    if (earlierHidden != null) inFooter += $" OrElse Not ({earlierHidden})";
+                    if (earlierHidden != null)
+                    {
+                        inFooter += $" OrElse Not ({earlierHidden})";
+                        // Empty rows still reserve space between printed sections. Only
+                        // discard the trailing space left behind by a break we moved.
+                        for (int i = 0; i < earlierSpacers; i++)
+                            Hide(spacers[i], $"Not ({inFooter}) AndAlso ({condition})");
+                    }
                     before = $"({inFooter}) AndAlso ({condition})";
                 }
                 else if (canLead) leadingBreak = true;
@@ -234,6 +252,33 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             condition ??= "True";
             return hidden == null ? condition : $"({condition}) AndAlso Not ({hidden})";
         }
+    }
+
+    // An unsuppressed row can still be empty. Use the converted textboxes so object
+    // suppression and field bindings match the values that would print on this row.
+    private static string? EmptyTextRow(Section band, XElement row)
+    {
+        XNamespace ns = row.Name.Namespace;
+        if (band.BackColor != null || band.BackColorFormula != null || band.Underlay ||
+            band.Objects.Any(o => o is not (TextObject or FieldObject) || o.Format is not
+                { BackColor: null, BorderTop: 0, BorderRight: 0, BorderBottom: 0, BorderLeft: 0, DropShadow: false })) return null;
+        var tests = new List<string>();
+        foreach (var item in row.Descendants(ns + "ReportItems").Elements())
+        {
+            if (item.Name == ns + "Rectangle") continue;
+            if (item.Name != ns + "Textbox" || item.Element(ns + "Value")?.Value is not { } value) return null;
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            string? hidden = item.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.TrimStart('=');
+            if (value.Length > 14 && value.StartsWith("=Fields!", StringComparison.Ordinal) && value.EndsWith(".Value", StringComparison.Ordinal) &&
+                value[8..^6].All(c => char.IsLetterOrDigit(c) || c == '_'))
+            {
+                string blank = $"IsNothing({value[1..]}) OrElse CStr({value[1..]}) = \"\"";
+                hidden = hidden == null ? blank : $"({hidden}) OrElse ({blank})";
+            }
+            if (hidden == null) return null;
+            tests.Add($"({hidden})");
+        }
+        return tests.Count == 0 ? "True" : string.Join(" AndAlso ", tests);
     }
 
     private static string? BreakAfterLastGroup(ReportDefinition report, XElement table, Section footer, Func<string> name,
@@ -408,14 +453,15 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             tail.AddAfterSelf(fresh);
         }
         return true;
+    }
 
-        void Hide(XElement section, string condition)
-        {
-            var visibility = section.Element(ns + "Visibility");
-            if (visibility == null) section.Add(visibility = new XElement(ns + "Visibility"));
-            var prior = (string?)visibility.Element(ns + "Hidden");
-            visibility.SetElementValue(ns + "Hidden", prior == null ? "=" + condition : $"=({prior.TrimStart('=')}) OrElse ({condition})");
-        }
+    private static void Hide(XElement section, string condition)
+    {
+        XNamespace ns = section.Name.Namespace;
+        var visibility = section.Element(ns + "Visibility");
+        if (visibility == null) section.Add(visibility = new XElement(ns + "Visibility"));
+        var prior = (string?)visibility.Element(ns + "Hidden");
+        visibility.SetElementValue(ns + "Hidden", prior == null ? "=" + condition : $"=({prior.TrimStart('=')}) OrElse ({condition})");
     }
 
     private static double Size(XElement item, string key) => (string?)item.Element(item.Name.Namespace + key) is { Length: > 2 } value
