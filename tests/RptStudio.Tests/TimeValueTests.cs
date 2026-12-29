@@ -263,6 +263,18 @@ public sealed class TimeValueTests
     }
 
     [Theory]
+    [InlineData("{@Moment} - {@Day} = 0.5", "K2")]
+    [InlineData("{@Day} - {@Moment} < -0.5", "K0 K4")]
+    [InlineData("({@Moment} - DateTime(2026, 3, 28, 7, 0, 0)) * 24 = 1", "K3")]
+    public async Task ADateIsMidnightInADifferenceWithAMoment(string condition, string taken)
+    {
+        var doc = Script(Script(Shifts(), "Day", "Date", "Date(2026, 3, 28)"), "Moment", "DateTime",
+            "DateTime(2026, 3, 28, {Shift.Hour}, {Shift.Minute}, {Shift.Second})");
+        doc = Script(doc, "Match", "Boolean", "WhileReadingRecords; " + condition);
+        Assert.Equal(taken, await Keys(Select(doc, "{@Match}"), Input(ShiftRows())));
+    }
+
+    [Theory]
     [InlineData("#1/2/2026 10:30 AM#", "2026-01-02 10:30:00")]
     [InlineData("#1/2/2026 12:00 AM#", "2026-01-02 00:00:00")]
     [InlineData("#1/2/2026 10:30:15 PM#", "2026-01-02 22:30:15")]
