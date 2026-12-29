@@ -22,6 +22,24 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
     // No report has a field of this name.
     private readonly string copyPrefix = "RptStudioPlacement" + Guid.NewGuid().ToString("N") + "x";
 
+    // A footer can add a report summary to a variable accumulated in details.
+    // Both the original conversion and the numeric conversion of a formatted
+    // balance need the summary over all records and the variable over printed rows.
+    internal void MarkFooterTotals(ReportDefinition report, ReportLayout layout)
+    {
+        if (layout.VariableTotals.Count == 0 || !PrintTopN.DiscardsByOrder(report)) return;
+        var readers = report.Sections.Where(s => s.Type == SectionType.ReportFooter)
+            .SelectMany(s => s.Objects.OfType<FieldObject>()).Where(f => f.SummaryFunction == null && f.FieldName.StartsWith('@'))
+            .Select(f => f.FieldName[1..]).Where(layout.VariableTotals.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in report.Fields.OfType<FormulaField>().Where(f => readers.Contains(f.Name.TrimStart('@'))))
+        {
+            var text = PrintedTotals.FromHelpers(layout, new(field.FormulaText, field.Syntax == FormulaSyntax.Basic)).Text;
+            if (text == field.FormulaText) continue;
+            footers.Add((field, field.FormulaText));
+            field.FormulaText = text;
+        }
+    }
+
     internal void Mark(ReportDefinition report, ReportLayout layout, ref PrintConditionalFormats.Plan? formats)
     {
         // Track the native Record Number placement through conversion, including
@@ -37,21 +55,7 @@ internal sealed partial class PrintFormulaPlacements : IDisposable
         var positions = report.Sections.SelectMany((band, section) => band.Objects.Select((obj, index) => (obj, section, index)))
             .Where(p => p.obj is FieldObject { SummaryFunction: null } field && field.FieldName.StartsWith('@'))
             .Select(p => (Field: (FieldObject)p.obj, Section: p.section, Index: p.index));
-        // A footer can add a report summary to a variable accumulated in details.
-        // The separate summary field lets the converter read all records for
-        // the summary while the variable keeps the table filter.
-        if (layout.VariableTotals.Count > 0 && PrintTopN.DiscardsByOrder(report))
-        {
-            var readers = positions.Where(p => report.Sections[p.Section].Type == SectionType.ReportFooter)
-                .Select(p => p.Field.FieldName[1..]).Where(layout.VariableTotals.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var field in report.Fields.OfType<FormulaField>().Where(f => readers.Contains(f.Name.TrimStart('@'))))
-            {
-                var text = PrintedTotals.FromHelpers(layout, new(field.FormulaText, field.Syntax == FormulaSyntax.Basic)).Text;
-                if (text == field.FormulaText) continue;
-                footers.Add((field, field.FormulaText));
-                field.FormulaText = text;
-            }
-        }
+        MarkFooterTotals(report, layout);
         // A page-header print formula needs to know if the next page starts in the same detail.
         // Carry the native Keep Object Together setting to the measurable growing fields.
         // A header field that only names an unplaced writer, as bare {@HiddenUpdate} does, is such a formula too.

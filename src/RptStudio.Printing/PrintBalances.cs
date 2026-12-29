@@ -64,7 +64,7 @@ internal static partial class PrintBalances
 
     internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved,
         HashSet<(string Stem, string Name)> PrintedFooters)
-        Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
+        Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports, Func<ReportDefinition, ReportLayout?> layoutFor)
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
@@ -79,6 +79,9 @@ internal static partial class PrintBalances
         {
             Visit(report, "Report");
             if (displays.Count == 0) return (resolved, unresolved, printedFooters);
+            using var footers = new PrintFormulaPlacements();
+            foreach (var definition in visited)
+                if (layoutFor(definition) is { } layout) footers.MarkFooterTotals(definition, layout);
             var (model, children) = PrintFieldNames.ConvertReport(report, () => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             main = Rewrite("Report", main, model);
             foreach (string key in subreports.Keys.ToArray())

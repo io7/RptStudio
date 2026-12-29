@@ -234,7 +234,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (!design.KeepObjectTogether) pagination.Continuation.Splitting.Add(stem);
             else if (formats?.Frames(placement) != true && PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
         }
-        var (resolvedBalances, unresolvedBalances, printedFooters) = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
+        var (resolvedBalances, unresolvedBalances, printedFooters) = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls,
+            definition => scopes?.GetValueOrDefault(definition).Layout);
         // Crystal's Time functions in terms the engine has; the probes below run it on these too.
         mainRdl = PrintTimeFunctions.Rewrite(mainRdl);
         foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);

@@ -56,6 +56,8 @@ public sealed class GroupTotalsPrintTests
     [InlineData("Number", "{ledger.amount}", "75.00")]
     [InlineData("String", "Left({ledger.region}, 1)", "NNNN")]
     [InlineData("Number", "{ledger.amount}", "210.00", "x + Sum({ledger.amount})")]
+    [InlineData("Number", "{ledger.amount}; ToText(x, 2)", "75.00")]
+    [InlineData("Number", "{ledger.amount}; ToText(x, 2)", "210.00", "x + Sum({ledger.amount})")]
     public async Task VariablesExcludeRecordsDiscardedByASpecifiedOrder(string type, string piece, string expected, string show = "x")
     {
         string variable = $"WhilePrintingRecords; {type}Var x; ";
