@@ -1127,9 +1127,9 @@ internal static class PrintConditionalFormats
             .Select(t => t.Obj).ToHashSet();
         // The print pass has the page, the variables and the printed values. It reads the rest of its rules from columns.
         bool records = tables.Any(t => t.Rows.Count > 0);
-        // A rule or a formula that one names, the rule whose section it stands in, the property that it sets, and whether each record has its
-        // own value also in a report header or footer.
+        // The print pass shifts converted fields itself. The neighbor columns already hold the shifted values.
         var neighbors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var convertedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var answerColumns = new List<(FormulaEngine.Rule Rule, string Site, string Property, string Column)>();
         var parts = new Dictionary<(string Name, (int Level, PrintOrderedFormats.Place Place) At, (int Level, int Step)? Edge, bool Nulls), string>();
         // A number, date or font format cannot call a formula in the print pass, so the ordered pass calculates it.
@@ -1230,7 +1230,7 @@ internal static class PrintConditionalFormats
                     if (converted && ordered.HasDatabaseDefault(name))
                     {
                         var field = new ReportFormula("{" + name + "}");
-                        return Column(name, field, Kind(field), false);
+                        return Column(name, field, Kind(field), false, convertedFields);
                     }
                     if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Print: false } needs || !needs.Order && !Calls().CanCall(name[1..]) && !FormulaDependencies.MayUsePrintState(called.Text)) return null;
                     string direction = operation.StartsWith("previous", StringComparison.Ordinal) ? "Previous" : "Next";
@@ -1455,7 +1455,8 @@ internal static class PrintConditionalFormats
             .Where(r => r.Text != null && ordered.ReportEngineDecides(new(r.Text), report) && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
         string? answered = withoutRecord.Count > 0 || native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
-        foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, neighbors.Contains(column));
+        foreach (var (rule, site, property, column) in answerColumns)
+            AddOrdered(rule, site, property, neighbors.Contains(column), convertedFields.Contains(column));
         plan.NeighborColumns.UnionWith(neighbors);
         foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
         rules.RemoveAll(rule => orderedRules.Contains(rule.Id));
@@ -1479,9 +1480,11 @@ internal static class PrintConditionalFormats
             return $"{(format.Property.StartsWith("Section", StringComparison.Ordinal) || format.Property.StartsWith("NewPage", StringComparison.Ordinal) ? $"{name} {format.Label}" : $"{name}.{format.Property}")} ({formula.ReplaceLineEndings(" ")})";
         }
 
-        void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false)
+        void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false, bool perRecord = false)
         {
             var (level, place) = At(site);
+            // A report header or footer needs the field on every record before it can read the next or previous one.
+            if (perRecord) place = PrintOrderedFormats.Place.Record;
             plan.Ordered[report] = ordered;
             ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor,
                 ofReportEngine: !fieldLike.Contains(site) && property is "Suppress" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter");

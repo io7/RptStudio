@@ -770,9 +770,11 @@ public sealed class FormatFormulaTests
     [InlineData("NextIsNull({Crew.Name})", false)]
     [InlineData("PageNumber > 0 And PreviousIsNull({Crew.Units})", false)]
     [InlineData("PageNumber > 0 And NextIsNull( _\n {Crew.Name})", true)]
-    public async Task EmptyDetailsKeepTheColorOfAMissingNeighbor(string condition, bool basic)
+    [InlineData("NextIsNull({Crew.Units}) Or Next({Crew.Units}) = 0", false, "Report header")]
+    [InlineData("PageNumber > 0 And (PreviousIsNull({Crew.Units}) Or PreviousValue({Crew.Units}) = 0)", true, "Report footer")]
+    public async Task EmptyReportKeepsTheColorOfAMissingNeighbor(string condition, bool basic, string section = "Details")
     {
-        var doc = Open(New.InsertControl(new("", Section(New, "Details"), "Text", "Note", new(0, 0, 1900, 240), "Marker")));
+        var doc = Open(New.InsertControl(new("", Section(New, section), "Text", "Note", new(0, 0, 1900, 240), "Marker")));
         doc = Format(Select(doc, "{Crew.Units} > 100"), "Note", "BackColor", Rule(condition, "crRed", "crWhite", basic), basic);
         byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
         foreach (var data in new[] { Data(rows: []), Data() })
@@ -785,6 +787,33 @@ public sealed class FormatFormulaTests
             var area = Assert.Single(page.Paths, p => p.IsFilled && p.FillColor?.ToRGBValues() is (1, 0, 0));
             var bounds = area.GetBoundingRectangle()!.Value;
             Assert.InRange(marker.BoundingBox.Centroid.Y, bounds.Bottom, bounds.Top);
+        }
+    }
+
+    [Theory]
+    [InlineData("Report header", "Next")]
+    [InlineData("Report footer", "Previous")]
+    public async Task NeighborColorsReadTheRecordBesideTheReportBand(string section, string direction)
+    {
+        var plain = Place(New, section, "Edge", "Crew.Key", null, 0);
+        var running = Open(plain.InsertRunningTotal(new("", "Run", "Crew.Units", "Sum")));
+        foreach (var (source, prefix) in new[] { (plain, "Count({Crew.Key}) = 3 And "), (plain, ""), (plain, "PageNumber > 0 And "),
+                     (running, "PageNumber > 0 And {#Run} >= 0 And ") })
+        {
+            string condition = $"{prefix}({direction}IsNull({{Crew.Units}}) Or {direction}({{Crew.Units}}) = 0)";
+            var doc = Format(source, "Edge", "FontColor", Rule(condition, "crRed", "crBlack"));
+            byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
+            foreach (var (neighbor, own) in new (int?, int)[] { (0, 5), (5, 0), (null, 5) })
+            {
+                var rows = Rows().Take(3).ToArray();
+                for (int i = 0; i < rows.Length; i++) rows[i]["Crew.Units"] = i == 1 ? neighbor : own;
+                var print = await PrintedReport.RenderAsync(file, Data(rows: rows));
+                Assert.Empty(print.Warnings);
+                using var pdf = PdfDocument.Open(print.Pdf);
+                var edge = Assert.Single(pdf.GetPage(1).GetWords(), w => w.Text.StartsWith('K') && w.BoundingBox.Left < 200);
+                Assert.Equal(direction == "Next" ? "K0" : "K2", edge.Text);
+                Assert.Equal(neighbor is null or 0, Red(edge));
+            }
         }
     }
 
