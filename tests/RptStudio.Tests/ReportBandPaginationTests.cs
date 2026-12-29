@@ -154,6 +154,31 @@ public sealed class ReportBandPaginationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GrowingOverlappingFieldsKeepTheLastRecordOnPaperWhenSectionKeepTogetherIsOff(bool keepObject)
+    {
+        var doc = Place(Table(), "Details", "Code", "line.code", null, 1800);
+        int details = Section(doc, "Details");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: details), [new("KeepSectionTogether", "false")])));
+        var item = doc.Layout.Sections[details].Objects.Single(o => o.Name == "Item");
+        var bytes = doc.SetObjectFormat(new(new("", item.FormatIndex!.Value),
+            [new("CanGrow", "true"), new("KeepTogether", keepObject ? "true" : "false")]));
+        var lines = Enumerable.Range(1, 84).Select(i => $"Line{i}").ToArray();
+        var data = JsonSerializer.SerializeToElement(new { rows = lines.Chunk(42).Select(chunk =>
+            new Dictionary<string, string> { ["line.item"] = string.Join("\r\n", chunk), ["line.code"] = "X" }) });
+        var print = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Equal(lines.Skip((page.Number - 1) * 42).Take(42), page.GetWords().Select(w => w.Text).Where(w => w != "X"));
+            Assert.All(page.Letters, letter => Assert.InRange(letter.StartBaseLine.Y, 0, page.Height));
+        }
+    }
+
+    [Theory]
     [InlineData("growth")]
     [InlineData("keep")]
     [InlineData("shaded")]
@@ -196,5 +221,29 @@ public sealed class ReportBandPaginationTests
         var lines = pages.SelectMany(p => p).Where(w => w.StartsWith("First", StringComparison.Ordinal) || w.StartsWith("Second", StringComparison.Ordinal)).ToArray();
         Assert.Equal(84, lines.Length);
         Assert.Equal(84, lines.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task OverlappingParametersStillSplitAfterThePrinterBindsTheirValues()
+    {
+        var doc = Open(ReportDocument.CreateFromTable("line", [new("id", TableColumnType.Number)]));
+        doc = Parameter(Parameter(doc, new() { Name = "Note", Type = "String" }), new() { Name = "Code", Type = "String" });
+        doc = Place(Place(doc, "Details", "Word", "?Note", "Parameter", 0), "Details", "Marker", "?Code", "Parameter", 1800);
+        var item = doc.Layout.Sections[Section(doc, "Details")].Objects.Single(o => o.Name == "Word");
+        var bytes = doc.SetObjectFormat(new(new("", item.FormatIndex!.Value),
+            [new("CanGrow", "true"), new("KeepTogether", "true", "OnFirstRecord", "Crystal")]));
+        var lines = Enumerable.Range(1, 42).Select(i => $"Part{i}").ToArray();
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { 1, 2 }.Select(id => new Dictionary<string, int> { ["line.id"] = id }),
+            parameters = new { Note = string.Join("\r\n", lines), Code = "Z" }
+        });
+        var print = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var pages = pdf.GetPages().Select(p => p.GetWords().Select(w => w.Text).Where(w => w != "Z").ToArray()).ToArray();
+        Assert.Equal(2, pages.Length);
+        Assert.True(pages[0].Length > lines.Length);
+        Assert.Equal(lines.Concat(lines), pages.SelectMany(p => p));
     }
 }

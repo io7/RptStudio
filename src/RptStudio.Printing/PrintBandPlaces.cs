@@ -20,13 +20,8 @@ internal sealed partial class PrintBandPlaces : IDisposable
     // converter runs, so the stored name and place find it.
     private static readonly ConditionalWeakTable<ReportDefinition, Dictionary<(string, ObjectBounds), string>> printed = new();
 
-    // Conditional growth and splitting measure individual cells. Section formulas
-    // and subreport placements copy the band but reuse its fields.
-    private static readonly ConditionalWeakTable<FieldObject, object> measured = new();
-    internal static void MeasureCells(Section section)
-    {
-        foreach (var field in section.Objects.OfType<FieldObject>()) measured.GetOrCreateValue(field);
-    }
+    private static readonly ConditionalWeakTable<Section, object> measured = new();
+    internal static void MeasureCells(Section section) => measured.GetOrCreateValue(section);
 
     internal PrintBandPlaces(ReportDefinition report)
     {
@@ -72,8 +67,11 @@ internal sealed partial class PrintBandPlaces : IDisposable
     // several sections wraps and aligns within that shortened width.
     private static bool OverlappingColumns(Section band, ReportDefinition report)
     {
-        if (band.Objects.Count < 2 || !band.Objects.All(o => o is FieldObject { SuppressOverride: null } field &&
-            !measured.TryGetValue(field, out _))) return false;
+        if (band.Objects.Count < 2 || measured.TryGetValue(band, out _) ||
+            !band.Objects.All(o => o is FieldObject { SuppressOverride: null })) return false;
+        // Without section Keep Together a positioned row can grow past the bottom
+        // of the sheet. The grid measures its cells before placing the record.
+        if (!band.KeepTogether && band.Objects.Any(o => o.Format.CanGrow)) return false;
         bool shared = report.Sections.Any(s => s.Type == SectionType.Details && s != band);
         int right = int.MinValue;
         foreach (var field in band.Objects.OrderBy(o => o.Bounds.Left))
