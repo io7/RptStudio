@@ -16,10 +16,13 @@ public sealed class JoinedSelectionTests
         Assert.Equal("K1", text);
     }
 
-    [Fact, Culture("nb-NO")]
-    public async Task ASelectionOnJoinedTextKeepsTheReadTimeValue()
+    [Theory, Culture("nb-NO")]
+    [InlineData("({Crew.Units} & \"\") = \"2,00\"")]
+    [InlineData("IsDate({Crew.Name}) And ({Crew.Units} & \"\") = \"2,00\"")]
+    [InlineData("IsDate(Trim({Crew.Name})) And ({Crew.Units} & \"\") = \"2,00\"")]
+    public async Task ASelectionOnJoinedTextKeepsTheReadTimeValue(string condition)
     {
-        var doc = Select(New, "({Crew.Units} & \"\") = \"2,00\"");
+        var doc = Select(New, condition);
         doc = Formula(doc, "String", "WhileReadingRecords; ToText(CDate({Crew.Name}))");
         var (text, warnings) = await PrintAsync(doc, rows: Rows(["04.03.2026", "05.03.2026", "06.03.2026"]));
         Assert.Empty(warnings);

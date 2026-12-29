@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
 
@@ -82,6 +83,7 @@ internal static partial class PrintEngineCalls
         if (layout.Inputs is not { } inputs) return null;
         var read = new List<(string Text, int Kind, bool Column)>();
         bool complete = true;
+        HashSet<string>? required = null;
         string text = FormulaCalls.Replace(formula.Text, formula.Basic, OnCall, OnField, OnWord);
         if (!complete) return null;
         var kinds = read.Select(r => r.Kind).ToArray();
@@ -144,9 +146,22 @@ internal static partial class PrintEngineCalls
             // A numeric join needs the formula engine's decimal places. The report
             // engine can still test a date in its original field, including the
             // machine's short years and dates with a local month name.
-            if (formula.Text.Contains('&') && call.Name.Equals("IsDate", StringComparison.OrdinalIgnoreCase) &&
-                call.Arguments is [var value] && FormulaCalls.Field(value) is { } date && Kind(date) == 7)
-                return Add(call.Text, 3);
+            if (formula.Text.Contains('&') && call.Name.ToLowerInvariant() is "isdate" or "isdatetime" &&
+                call.Arguments.Length == 1 && ReportEngineFormulas.Compiles(new(call.Text, formula.Basic)))
+            {
+                // Moving a test out of a guarded branch must not make its field an
+                // unconditional read. Keep the converter's original null checks.
+                string test = formula.Basic ? BasicFormulas.Condition(call.Text) : call.Text;
+                var parser = CrystalFormulaParser.Instance;
+                if (required == null)
+                {
+                    required = new(StringComparer.OrdinalIgnoreCase);
+                    parser.ToRdlExpression(formula.Basic ? BasicFormulas.Condition(formula.Text) : formula.Text, required);
+                }
+                var reads = new List<string>();
+                parser.ToRdlExpression(test, reads);
+                return Add(reads.All(required.Contains) ? test : Always + test + ")", 3);
+            }
             if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
             {
                 // The print writes True or False here once it has the answers, and takes the part out of the text of a selection.
