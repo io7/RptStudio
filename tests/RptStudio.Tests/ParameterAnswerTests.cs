@@ -130,7 +130,7 @@ public sealed class ParameterAnswerTests
     [InlineData("String", "\"since \" & {?From}", "10 since 3/10/2024 200 since 3/10/2024 30 since 3/10/2024")]
     [InlineData("String", "ToText({?From}, \"dd.MM\") & \".\" & {@Year}", "10 10.03.2024 200 10.03.2024 30 10.03.2024")]
     [InlineData("String", "\"d\" & {@Days}", "10 d-9 200 d2 30 d22")]
-    [InlineData("Currency", "CCur({@Days})", "10 -Rs9 200 Rs2 30 Rs22")]
+    [InlineData("Currency", "CCur({@Days})", "10 -$9 200 $2 30 $22")]
     [InlineData("String", "{@Label}", "10 $12.50 200 $12.50 30 $12.50")]
     [InlineData("String", "{@Early}", "10 $12.50 200 $12.50 30 $12.50")]
     [InlineData("Suppress", "{@InPeriod}", "10")]

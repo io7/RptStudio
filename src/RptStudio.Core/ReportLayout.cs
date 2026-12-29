@@ -333,7 +333,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (!allowPageSymbol && display is { OneSymbolPerPage: true })
                 display = display with { OneSymbolPerPage = false };
             return display is { HasDynamicFormulas: false } &&
-                (display.HasCustomSeparators || display.HasStaticOneSymbolPerPage)
+                (display.HasCustomSeparators || display.HasStaticOneSymbolPerPage || display.HasStaticRounding)
                 ? item with { NumberDisplay = display, NumberPattern = format.FormatString, NumberLanguage = report.Language }
                 : item;
         }
