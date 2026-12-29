@@ -1058,9 +1058,10 @@ internal static class PrintConditionalFormats
             .Any(field => field.StartsWith('?') && prompts.GetValueOrDefault(field[1..]) is { Multiple: true } or { Range: true });
         // The formula engine decides a suppression that the report engine compares, divides or cuts text for differently.
         // One that it cannot evaluate on some row, such as one that reads a summary, stays with the report engine.
-        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) && (PrintScripts.MayNeedOperations(r.Formula) || ReadsList(r.Formula))).ToArray();
+        var suppressions = rules.Where(r => rendererSuppression.Contains(r.Id) &&
+            (r.Formula.Text.Contains('&') || PrintScripts.MayNeedOperations(r.Formula) || ReadsList(r.Formula))).ToArray();
         var writtenSuppression = suppressions.Zip(FormulaEngine.CheckFormulas(suppressions.Select(r => r.Formula).ToArray(), layout.Inputs?.Types, layout.Functions))
-            .Where(p => PrintScripts.NeedsTextRule(p.Second) || ReadsList(p.First.Formula) || ReportEngineFormulas.Lacks(p.First.Formula) ||
+            .Where(p => p.Second.JoinedNumber || PrintScripts.NeedsTextRule(p.Second) || ReadsList(p.First.Formula) || ReportEngineFormulas.Lacks(p.First.Formula) ||
                 ReportEngineFormulas.CalculatesWithDates(p.First.Formula, layout.Inputs)).Select(p => p.First.Id).ToHashSet();
         bool ReadsParameter(ReportFormula formula) => childReading?.WaitsForOpening(formula, layout) == true ||
             PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).Any(check => check.References.Any(input => input.Name.StartsWith('?')));

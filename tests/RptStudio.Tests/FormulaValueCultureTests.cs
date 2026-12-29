@@ -94,6 +94,18 @@ public sealed class FormulaValueCultureTests
         }
     }
 
+    [Theory, Culture("en-US")]
+    [InlineData("({Crew.Units} & \"\") = \"2.00\"")]
+    [InlineData("If IsDate(\"05.03.2026\") Then ({Crew.Units} & \"\") = \"2.00\" Else False")]
+    public async Task AJoinedNumberCanHideADetailSection(string condition)
+    {
+        var doc = Open(New.SetObjectFormat(new(new("", Section: Section(New, "Details")),
+            [new("SectionSuppress", Formula: condition, Syntax: "Crystal")])));
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal("K0\nK2", text);
+    }
+
     [Fact, Culture("en-US")]
     public async Task AJoinedNumberInSuppressionMatchesTheDisplayedText()
     {
