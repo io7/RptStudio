@@ -54,6 +54,14 @@ public sealed class FormulaExecutionTests
     [InlineData("Chr(65) + (Chr(66) + Chr(67))", "ABC")]
     [InlineData("Chr(65) + Chr(66) + ToText(60 + 7,0)", "AB67")]
     [InlineData("Chr(65) + Chr(66) + \"Chr(67)\"", "ABChr(67)")]
+    [InlineData("Chr(65) + (If {Crew.Units}=1 Then Chr(65) Else Chr(67))", "AA")]
+    [InlineData("Chr(65) + Chr(66) + (If {Crew.Units}=1 Then Chr(65) Else Chr(67))", "ABA")]
+    [InlineData("(If {Crew.Units}>1 Then Chr(65) Else Chr(67)) + Chr(66)", "CB")]
+    [InlineData("{Crew.Name} + Chr(45) + (If {Crew.Units} > 1 Then Chr(66) Else \"\")", "Ada-")]
+    [InlineData("{Crew.Name} + Chr(45) + (If {Crew.Units} = 1 Then Chr(66) Else \"\")", "Ada-B")]
+    [InlineData("{Crew.Name} + Chr(45) + (If {Crew.Units} > 1 Then Chr(66) Else \"abc\")", "Ada-abc")]
+    [InlineData("{Crew.Name} + Chr(45) + (If {Crew.Units} > 1 Then Chr(66) & \"\" Else \"\")", "Ada-")]
+    [InlineData("{Crew.Name} & Chr(45) & (If {Crew.Units} > 1 Then Chr(66) Else \"\")", "Ada-")]
     public async Task CharacterExpressionsCanBeJoinedByPlus(string expression, string expected)
     {
         var (text, warnings) = await PrintAsync(Formula(New, "String", expression), rows: Rows().Take(1));
