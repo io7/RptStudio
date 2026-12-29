@@ -37,6 +37,19 @@ public sealed class GroupTotalsPrintTests
         return report;
     }
 
+    [Theory]
+    [InlineData("Sum", "135.00")]
+    [InlineData("Count", "7.00")]
+    [InlineData("Average", "19.29")]
+    public async Task ReportTotalsIncludeRecordsDiscardedByASpecifiedOrder(string function, string expected)
+    {
+        byte[] report = GroupOrderPrintTests.SetOrder(Summaries(function), "Specified",
+            GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("North", "Equal", "North")));
+        report = GroupOrderAuthoringTests.WithOthers(report, 1);
+        report = Whole(report, "Report footer", $"{function}({{ledger.amount}})");
+        Assert.EndsWith($" {expected} {expected}", await Text(report));
+    }
+
     // The report without a rule, with a group selection, with a top N, and with both.
     private static IEnumerable<(string Kind, byte[] Report)> Kinds(byte[] report) =>
         [("all", report), ("selection", Selected(report)), ("top", Rank(report, 1, level: 1)), ("both", Rank(Selected(report), 1, level: 1))];

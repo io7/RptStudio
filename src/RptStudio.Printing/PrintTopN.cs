@@ -398,7 +398,9 @@ internal static partial class PrintTopN
     internal static string Rewrite(ReportDefinition report, string rdl)
     {
         var groups = report.Groups.Where(g => g.TopN is { DiscardOthers: true }).ToArray();
-        if (groups.Length == 0) return rdl;
+        // A specified order also filters Table1 without removing the rows from its dataset.
+        // Its report totals need the same explicit scope as totals beside a Top N.
+        if (groups.Length == 0 && !report.Groups.Any(g => PrintGroupOrders.For(g)?.Discard == true)) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         if (MainTable(document) is not { } table || table.Element(ns + "DataSetName") is not { } data) return rdl;
