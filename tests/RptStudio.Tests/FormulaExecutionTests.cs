@@ -60,4 +60,17 @@ public sealed class FormulaExecutionTests
         Assert.Empty(warnings);
         Assert.Equal(expected + " K0", text);
     }
+
+    [Theory]
+    [InlineData("Global ")]
+    [InlineData("")]
+    [InlineData("WhileReadingRecords; Global ")]
+    [InlineData("WhilePrintingRecords; Global ")]
+    public async Task AGlobalVariableAccumulatesAcrossRecords(string directive)
+    {
+        var doc = Formula(New, "Number", directive + "NumberVar n; n := n + {Crew.Units}; n");
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        Assert.Equal("1.00 K0\n3.00 K1\n7.00 K2", text);
+    }
 }

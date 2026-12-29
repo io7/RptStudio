@@ -296,10 +296,15 @@ internal sealed partial class PrintVariables
         ReadTimeFormulas? ReadPass(Scope scope) => reading?.GetValueOrDefault(scope.Layout);
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
+        // A Global variable whose assignment reads its previous value needs the print order even
+        // without WhilePrintingRecords. An explicit read pass has already stored its values.
+        static bool CarriesGlobal(FormulaEngine.Check check, string name) =>
+            !check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") &&
+            check.Variables.Any(v => v.Scope == 1 && !v.Own && v.Assigned && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
                 f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
-                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")) ||
+                f.Check.Balance == null && (f.Check.Identifiers.Contains("whileprintingrecords") || CarriesGlobal(f.Check, group.Key.Name))) ||
             // Two fields can reuse a name but each assign it before reading it. Only a
             // carried value needs print order, and a converted balance already has it.
             group.Any(f => UsesVariableTotal(f) && resolvedBalances?.Contains((f.Scope.Stem, f.Name)) != true &&
