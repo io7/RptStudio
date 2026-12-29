@@ -114,6 +114,8 @@ internal sealed partial class PrintVariables
     // The start of a message about a formula of each scope.
     private readonly List<string> subreports = [];
     private readonly List<Placement> placements = [];
+    // A tracked placement has its writer's name, or null for a reader of the same balance.
+    private readonly Dictionary<int, string?> detailBalances = [];
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
@@ -772,6 +774,20 @@ internal sealed partial class PrintVariables
             formula.Scope.Definition.Sections.FindIndex(section => section.Objects.Any(obj =>
                 string.Equals(ValueSource(obj), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
 
+        // A balance that still needs print events cannot see a missing Details
+        // row. Include the count on its readers too, in case no detail prints.
+        var read = formulas.SelectMany(f => f.Check.Variables).Where(v => v.Scope == 1 && !v.Assigned)
+            .Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var writers = formulas.Where(f => (f.Condition == null || f.EmbeddedValue) && f.Check.Variables.Any(v =>
+                v is { Scope: 1, Kind: 1 or 2, Assigned: true, Own: false } &&
+                (read.Contains(v.Name) || f.Check.ResultKind is 1 or 2 || f.Check.Balance != null)) &&
+            definition.Sections.ElementAtOrDefault(PlacedSection(f)) is { Type: SectionType.Details } detail &&
+            (detail.SuppressFormula != null || detail.Objects.Any(o => o.SuppressFormula != null) ||
+             f.Scope.Layout.Sections.Any(s => s.FileIndex == PlacedSection(f) &&
+                (s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true ||
+                 s.Objects.Any(o => o.StoredSuppression != null))))).ToHashSet();
+        var tracked = writers.SelectMany(f => Variables(f, assignedOnly: true)).ToHashSet();
+
         var detailTable = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
         var detailRows = detailTable?.Element(ns + "Details");
         var tableHeader = detailTable?.Element(ns + "Header");
@@ -949,7 +965,9 @@ internal sealed partial class PrintVariables
             int sectionRow = headerReaders.Count == 0 ? -1 : Array.FindIndex(sectionRows, bandRow => cell.Ancestors(ns + "TableRow").Contains(bandRow));
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
+            bool track = tracked.Count > 0 && ordered.Any(f => Variables(f).Any(tracked.Contains));
+            if (track) detailBalances.Add(id, ordered.FirstOrDefault(writers.Contains)?.Name);
+            bool needsRecord = track || ids.Any(i => scripts[i].NeedsRecord);
             // A placed field can move left of or above another field without changing the order in which
             // SAP evaluates a called formula. The native placement survives font metrics and page rendering.
             int nativeOrder = calledBands.Contains(band)
@@ -1555,6 +1573,22 @@ internal sealed partial class PrintVariables
                 }
             }
             if (occurrences.Count == 0) return;
+            if (!measuring && detailBalances.Count > 0)
+                foreach (var instance in occurrences.Where(o => o.RecordCount > 0 && detailBalances.ContainsKey(o.Placement))
+                    .GroupBy(o => (Scope: ScopeOf(o), o.Instance)))
+                {
+                    var byPlacement = instance.ToLookup(o => o.Placement);
+                    foreach (var (id, name) in detailBalances)
+                    {
+                        int scope = instance.Key.Scope;
+                        if (name == null || scripts[placements[id].Scripts[0]].Scope != scope) continue;
+                        var rows = byPlacement[id];
+                        int count = rows.FirstOrDefault()?.RecordCount ?? instance.First().RecordCount;
+                        if (rows.Select(o => o.Row).Distinct().Count() >= count) continue;
+                        string warning = $"{subreports[scope]}@{name}: print preview could not update this running variable on suppressed detail rows.";
+                        if (!warnings.Contains(warning)) warnings.Add(warning);
+                    }
+                }
             var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(Occurrence Printed, int[] Results)>();
             // Every run of a value on the page, also a first run that the page header's later run replaces.

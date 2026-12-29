@@ -40,6 +40,25 @@ internal static partial class PrintBalances
     [GeneratedRegex(@"^=(?:\(0\) \+ )?RunningValue\((?<piece>.+), Sum, (?:Nothing|""Group\d+"")\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex RunningSum();
 
+    [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*;\s*)?(?:global\s+)?(?:number|currency)var\s+(?<name>\w+)\s*;\s*" +
+        @"(?<start>if)\b(?![^;]*\belse\b)(?<condition>[^;]*?)\bthen\s+\k<name>\s*:=\s*\k<name>\s*\+(?<piece>[^;]+);\s*\k<name>\s*;?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ConditionalAdd();
+
+    // A conditional addition followed by the variable itself displays the
+    // balance on every row. Let RunningValue add zero on the other rows.
+    private static string Contribution(string source)
+    {
+        string text = FormulaCalls.WithoutComments(source, false);
+        var add = ConditionalAdd().Match(FormulaCalls.Blanked(text, false));
+        if (!add.Success) return source;
+        string Slice(Group group) => text.Substring(group.Index, group.Length).Trim();
+        var condition = add.Groups["condition"];
+        var piece = add.Groups["piece"];
+        string name = add.Groups["name"].Value;
+        return text[..add.Groups["start"].Index] + $"{name} := {name} + (If {Slice(condition)} Then ({Slice(piece)}) Else 0); {name}";
+    }
+
     internal static bool FiltersGroups(ReportDefinition definition) => definition.Groups.Count > 0 &&
         (!string.IsNullOrWhiteSpace(definition.GroupSelectionFormula) || definition.Groups.Any(g => g.TopN is { DiscardOthers: true }));
 
@@ -50,6 +69,7 @@ internal static partial class PrintBalances
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
         var printedFooters = new HashSet<(string Stem, string Name)>();
+        var plainReaders = new HashSet<(string Stem, string Name)>();
         var filtered = new HashSet<string>();
         var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start, bool ExplicitDisplay)>();
         var hidden = new List<(string Stem, string Value, string Token)>();
@@ -109,6 +129,11 @@ internal static partial class PrintBalances
                 .ToLookup(r => r.Name, r => r.Box, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < fields.Length; i++)
             {
+                // Only a pure variable reader can have its matching sums replaced
+                // together. A separate summary may intentionally use all records.
+                if (checks[i].Variables is [{ Scope: 1, Assigned: false }] && checks[i].References.Count == 0)
+                    foreach (var box in placements[fields[i].Name.TrimStart('@')])
+                        plainReaders.Add((stem, RdlConverter.SubreportRdlName("", box.Name)));
                 var balance = checks[i].Balance;
                 bool convert = writers[i] is { } writer && carried.Contains(writer.Name);
                 if (!convert && balance == null) continue;
@@ -150,7 +175,8 @@ internal static partial class PrintBalances
                 string original = field.FormulaText;
                 var type = field.ResultType;
                 undo.Add(() => { field.FormulaText = original; field.ResultType = type; });
-                field.FormulaText = directive + (balance?.Source ?? original);
+                string numeric = balance?.Source ?? (convert && field.Syntax == FormulaSyntax.Crystal ? Contribution(original) : original);
+                field.FormulaText = directive + numeric;
                 if (balance != null) field.ResultType = balance.Currency ? "Currency" : "Float64";
                 foreach (var control in placed)
                 {
@@ -243,9 +269,12 @@ internal static partial class PrintBalances
                         // Only the matching sum follows this running balance.
                         // Leave any surrounding display expression intact.
                         string piece = running == "=RowNumber(Nothing)" ? "1" : RunningSum().Match(running).Groups["piece"].Value;
-                        if (piece.Length == 0 || PrintTopN.Calls(expression).ToArray() is not [var sum] ||
-                            expression[sum.Start..sum.End] != "Sum(" + piece + ")") return null;
-                        if (opening != null) expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + opening + " + ");
+                        var sums = PrintTopN.Calls(expression).ToArray();
+                        if (piece.Length == 0 || sums.Length > 1 && !plainReaders.Contains((stem, name)) ||
+                            sums.Any(sum => expression[sum.Start..sum.End] != "Sum(" + piece + ")")) return null;
+                        if (opening != null)
+                            foreach (var sum in sums.Reverse())
+                                expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + opening + " + ");
                     }
                     updates.Add((name, cell, expression));
                 }

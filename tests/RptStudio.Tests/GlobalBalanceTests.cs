@@ -236,6 +236,53 @@ public sealed class GlobalBalanceTests
     }
 
     [Theory]
+    [InlineData(false, null, "0.00 K0\n6.00 K2\n6.00")]
+    [InlineData(true, null, "0.00 K0\n6.00 K2\n6.00")]
+    [InlineData(true, 100, "100.00\n100.00 K0\n106.00 K2\n106.00")]
+    [InlineData(false, 0, "0.00\n0.00 K0\n6.00 K2\n6.00")]
+    [InlineData(true, null, "0.00 K0\n6.00 K2", false)]
+    public async Task AConditionalBalanceCountsHiddenContributions(bool timed, int? opening, string expected, bool reader = true)
+    {
+        string prefix = (timed ? "WhilePrintingRecords; " : "") + "Global NumberVar n";
+        var doc = New;
+        if (opening != null)
+            doc = Place(Open(doc.SetScript(new("", "Start", "Crystal", "Number", $"{prefix} := {opening};"))),
+                "Report header", "StartField", "@Start", "Formula", 6000);
+        doc = Formula(doc, "Number", prefix + "; If {Crew.Units} > 1 Then n := n + {Crew.Units}; n");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")),
+            [new("SectionSuppress", Formula: "{Crew.Units} = 2", Syntax: "Crystal")])));
+        if (reader)
+            doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", prefix + "; n"))),
+                "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Equal(expected, text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("{Crew.Units} = 2", true)]
+    [InlineData("{Crew.Units} = 4", true)]
+    [InlineData("{Crew.Units} > 0", true)]
+    [InlineData("{Crew.Units} = 8", false)]
+    public async Task APrintOnlyUpdateWarnsWhenTheRendererOmitsItsRows(string suppression, bool missing)
+    {
+        const string prefix = "WhilePrintingRecords; Global NumberVar n; ";
+        var doc = Formula(New, "Number", prefix + "n := n * 2 + {Crew.Units}; n");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")),
+            [new("SectionSuppress", Formula: suppression, Syntax: "Crystal")])));
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", prefix + "n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        if (missing)
+            Assert.Contains("@Answer: print preview could not update this running variable on suppressed detail rows.", warnings);
+        else
+        {
+            Assert.Empty(warnings);
+            Assert.Equal("1.00 K0\n4.00 K1\n12.00 K2\n12.00", text);
+        }
+    }
+
+    [Theory]
     [InlineData(0, "1.00 K0\n9.00 K3\n9.00\n2.00 K1\n18.00 K4\n18.00\n4.00 K2\n36.00 K5\n36.00")]
     [InlineData(100, "101.00 K0\n109.00 K3\n109.00\n102.00 K1\n118.00 K4\n118.00\n104.00 K2\n136.00 K5\n136.00")]
     [InlineData(100, "101.00 K0\n109.00 K3\n218.00\n102.00 K1\n118.00 K4\n236.00\n104.00 K2\n136.00 K5\n272.00", "x * 2")]

@@ -176,6 +176,34 @@ public sealed class GroupTotalsPrintTests
         }
     }
 
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task AFilteredBalanceIncludesSuppressedRowsOfTheSelectedGroups(bool region, bool conditional, bool repeated)
+    {
+        const string prefix = "WhilePrintingRecords; Global NumberVar x";
+        byte[] report = Whole(Summaries("Sum"), region ? "Group header 0" : "Report header", prefix + " := 100;", "Start");
+        string condition = conditional ? "If {ledger.amount} > 5 Then " : "";
+        report = Whole(report, "Details", prefix + "; " + condition + "x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, region ? "Group footer 0" : "Report footer", prefix + (repeated ? "; If x > 100 Then x * 2 Else x" : "; x"), "Show");
+        var doc = ReportDocument.Open(Selected(report));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        string text = await Text(doc.SetObjectFormat(new(new("", Section: details),
+            [new("SectionSuppress", Formula: "{ledger.amount} = 20", Syntax: "Crystal")])));
+        int north = conditional ? 160 : 165;
+        int Show(int value) => repeated ? 2 * value : value;
+        Assert.Contains($"{north}.00 40.00 75.00", text);
+        if (region)
+        {
+            Assert.Contains($"75.00 {Show(north)}.00 South", text);
+            Assert.EndsWith($"53.00 {Show(150)}.00 135.00", text);
+        }
+        else Assert.EndsWith($"135.00 {Show(north + 50)}.00", text);
+    }
+
     [Fact]
     public async Task AReportOpeningAddsOnlyTheSelectedGroups()
     {
