@@ -318,8 +318,9 @@ internal sealed partial class PrintVariables
             .ToLookup(pair => pair.variable, pair => pair.formula);
         // A converted running balance and its footer already include hidden rows.
         // A directive on that footer alone must not re-evaluate the visible rows.
-        var balances = users.Where(group => group.Key.Report != null && group.Any(f => CarriesGlobal(f.Check, group.Key.Name) &&
-            resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true)).Select(g => g.Key).ToHashSet();
+        var balances = users.Where(group => group.Key.Report != null && group.Any(f => resolvedBalances?.Contains((f.Scope.Stem, f.Name)) == true &&
+            f.Check.Variables.Any(v => v.Scope == 1 && v.Assigned && !v.Own && v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase))))
+            .Select(g => g.Key).ToHashSet();
         // The converter's sum alone omits the starting value. A read pass or an
         // unconverted header supplies it to the print variable instead.
         bool NeedsOpening(IGrouping<VariableKey, Formula> group)
@@ -331,7 +332,7 @@ internal sealed partial class PrintVariables
                 v.Name.Equals(group.Key.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
             return uses.Any(v => !v.Assigned) && uses.Any(v => v.Assigned && !v.Own) &&
                 group.Any(f => f.Check.Variables is [{ Scope: 1, Kind: 1 or 2, Assigned: true, Own: true }] &&
-                    !PrintBalances.ZeroReset().IsMatch(f.Source.Text) && f.Scope.Definition.Sections.Any(s =>
+                    PrintBalances.LiteralOpening(f.Source, out _) is < 0 or > 0 && f.Scope.Definition.Sections.Any(s =>
                         s.Type is SectionType.ReportHeader or SectionType.GroupHeader &&
                         s.Objects.Any(o => string.Equals(ValueSource(o), "@" + f.Name, StringComparison.OrdinalIgnoreCase))));
         }

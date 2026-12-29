@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -15,26 +16,42 @@ namespace RptStudio.Printing;
 internal static partial class PrintBalances
 {
     private const string Placeholder = "Fields!RptStudioCarriedValue.Value";
+    private readonly record struct Opening(decimal Value, bool Report, string? Header);
 
-    [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*;\s*)?(?:global\s+)?(?:number|currency)var\s+(\w+)\s*(?:;\s*\1\s*)?:=\s*0+(?:\.0+)?\s*(?:;\s*\1\s*)?;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    internal static partial Regex ZeroReset();
+    [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*;\s*)?(?:global\s+)?(?:number|currency)var\s+(\w+)\s*(?:;\s*\1\s*)?:=\s*(?<value>[^;]+)\s*(?:;\s*\1\s*)?;?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CrystalReset();
 
-    // RunningBalances includes a group opening in the running expression.
-    // FooterExpressions emits only Sum of the per-record piece.
-    [GeneratedRegex(@"^=\((?<start>-?\d+(?:\.\d+)?)\) \+ RunningValue\((?<piece>.+), Sum, ""Group\d+""\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
-    private static partial Regex GroupBalance();
+    [GeneratedRegex(@"^\s*(?:whileprintingrecords\s*[\r\n:]\s*)?global\s+(\w+)\s+as\s+(?:number|currency)\s*[\r\n:]\s*\1\s*=\s*(?<value>[^\r\n:]+)\s*(?:[\r\n:]\s*(?<result>formula\s*=\s*\1)\s*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BasicReset();
+
+    // Only a literal assignment can be split from the running sum. In particular,
+    // an unfamiliar reset is not evidence of a non-zero opening.
+    internal static decimal? LiteralOpening(ReportFormula source, out bool basicResult)
+    {
+        string text = FormulaCalls.WithoutComments(source.Text, source.Basic);
+        var reset = (source.Basic ? BasicReset() : CrystalReset()).Match(text);
+        basicResult = source.Basic && reset.Groups["result"].Success;
+        if (!reset.Success) return null;
+        string literal = FormulaCalls.Unwrapped(reset.Groups["value"].Value.Trim());
+        if (literal is ['+' or '-', ..]) literal = literal[..1] + literal[1..].TrimStart();
+        return decimal.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal value) ? value : null;
+    }
+
+    [GeneratedRegex(@"^=(?:\(0\) \+ )?RunningValue\((?<piece>.+), Sum, (?:Nothing|""Group\d+"")\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex RunningSum();
 
     internal static (HashSet<(string Stem, string Name)> Resolved, HashSet<(string Stem, string Name)> Unresolved)
         Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
-        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers)>();
+        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start)>();
+        var hidden = new List<(string Stem, string Value, string Token)>();
         var undo = new List<Action>();
         var visited = new HashSet<ReportDefinition>();
         try
         {
-            Visit(report);
+            Visit(report, "Report");
             if (displays.Count == 0) return (resolved, unresolved);
             var (model, children) = PrintFieldNames.ConvertReport(report, () => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             main = Rewrite("Report", main, model);
@@ -45,17 +62,31 @@ internal static partial class PrintBalances
         resolved.ExceptWith(unresolved);
         return (resolved, unresolved);
 
-        void Visit(ReportDefinition definition)
+        void Visit(ReportDefinition definition, string stem)
         {
             if (!visited.Add(definition)) return;
             var fields = definition.Fields.OfType<FormulaField>().Where(f => f.FormulaText.Contains("numbervar", StringComparison.OrdinalIgnoreCase) ||
                 f.FormulaText.Contains("currencyvar", StringComparison.OrdinalIgnoreCase) || f.FormulaText.Contains("global", StringComparison.OrdinalIgnoreCase) ||
                 f.FormulaText.Contains('+') && (f.FormulaText.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
                     f.FormulaText.Contains("shared", StringComparison.OrdinalIgnoreCase))).ToArray();
-            var checks = FormulaEngine.CheckFormulas(fields.Select(f => new ReportFormula(ReportEngineFormulas.ForFormulaEngine(f.FormulaText, f.Syntax == FormulaSyntax.Basic), f.Syntax == FormulaSyntax.Basic)).ToArray());
+            var sources = fields.Select(f => new ReportFormula(ReportEngineFormulas.ForFormulaEngine(f.FormulaText, f.Syntax == FormulaSyntax.Basic), f.Syntax == FormulaSyntax.Basic)).ToArray();
+            var checks = FormulaEngine.CheckFormulas(sources);
             var objects = definition.Sections.SelectMany(s => s.Objects).ToArray();
-            var writers = checks.Select(c => !PrintVariables.HasEvaluationTime(c) &&
+            string Column(string name) => PrintFieldNames.Own(definition, name) ?? RdlConverter.SubreportRdlName("", name.TrimStart('@'));
+            var writers = checks.Select(c => (!PrintVariables.HasEvaluationTime(c) || c.Identifiers.Contains("whileprintingrecords")) &&
                 c.Variables is [{ Kind: 1 or 2, Scope: 1, Assigned: true } v] ? v : null).ToArray();
+            var openings = new Dictionary<string, Opening>(StringComparer.OrdinalIgnoreCase);
+            foreach (var group in Enumerable.Range(0, fields.Length).Where(i => writers[i]?.Own == true)
+                .GroupBy(i => writers[i]!.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                if (group.ToArray() is not [var i] || LiteralOpening(sources[i], out bool basicResult) is not { } start) continue;
+                string field = "@" + fields[i].Name.TrimStart('@');
+                var sections = definition.Sections.Where(s => s.Objects.OfType<FieldObject>().Any(o =>
+                    o.FieldName.Equals(field, StringComparison.OrdinalIgnoreCase))).Select(s => s.Type).Distinct().ToArray();
+                if (sections is [SectionType.ReportHeader or SectionType.GroupHeader])
+                    openings.Add(group.Key, new(start, sections[0] == SectionType.ReportHeader,
+                        basicResult ? Column(field) : null));
+            }
             var carried = writers.Where((v, i) => v is { Own: false } && fields[i].FormulaText.Contains('+'))
                 .Select(v => v!.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var placements = objects.OfType<FieldObject>().ToLookup(o => o.FieldName.TrimStart('@'), StringComparer.OrdinalIgnoreCase);
@@ -65,21 +96,28 @@ internal static partial class PrintBalances
             for (int i = 0; i < fields.Length; i++)
             {
                 var balance = checks[i].Balance;
-                bool implicitPrint = writers[i] is { } writer && carried.Contains(writer.Name);
-                if (!implicitPrint && balance == null) continue;
+                bool convert = writers[i] is { } writer && carried.Contains(writer.Name);
+                if (!convert && balance == null) continue;
                 var field = fields[i];
                 var placed = placements[field.Name.TrimStart('@')].ToArray();
                 // Feed both the accumulator and its reset to the converter. Only the temporary
                 // copy needs a directive for hidden rows and duplicate placements to count once.
-                string directive = !implicitPrint ? "" : field.Syntax == FormulaSyntax.Basic ? "WhilePrintingRecords\r\n" : "WhilePrintingRecords; ";
-                if (implicitPrint && checks[i].Variables[0].Own)
+                string directive = !convert || PrintVariables.HasEvaluationTime(checks[i]) ? "" :
+                    field.Syntax == FormulaSyntax.Basic ? "WhilePrintingRecords\r\n" : "WhilePrintingRecords; ";
+                if (convert && writers[i] is { Own: true } reset)
                 {
-                    string reset = field.FormulaText;
-                    undo.Add(() => field.FormulaText = reset);
-                    // Starting at zero in the report header is already the default.
-                    // A running value only needs a reset when a new group begins.
-                    field.FormulaText = placed.Length > 0 && ZeroReset().IsMatch(reset) && placed.All(o =>
-                        definition.Sections.Any(s => s.Type == SectionType.ReportHeader && s.Objects.Contains(o))) ? "0" : directive + reset;
+                    string source = field.FormulaText;
+                    var syntax = field.Syntax;
+                    undo.Add(() => { field.FormulaText = source; field.Syntax = syntax; });
+                    // Convert the contribution from zero. The report needs no reset
+                    // and a group needs one only to give RunningValue its scope.
+                    if (openings.TryGetValue(reset.Name, out var opening))
+                    {
+                        field.Syntax = FormulaSyntax.Crystal;
+                        field.FormulaText = opening.Report ? "0" :
+                            $"WhilePrintingRecords; Global {(reset.Kind == 2 ? "Currency" : "Number")}Var {reset.Name} := 0;";
+                    }
+                    else field.FormulaText = directive + source;
                     continue;
                 }
                 if (placed.Length == 0) continue;
@@ -87,7 +125,12 @@ internal static partial class PrintBalances
                     FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType })));
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
-                displays.Add(token, (field.Name, expression, implicitPrint ? readers[writers[i]!.Name].ToArray() : null));
+                var start = convert ? openings.GetValueOrDefault(writers[i]!.Name) : default;
+                displays.Add(token, (field.Name, expression, convert ? readers[writers[i]!.Name].ToArray() : null, start));
+                // A suppressed field keeps its calculated column but may lose its
+                // entire textbox. Match the column only inside its own report.
+                if (convert && placed.All(o => PrintMissingColumns.Hidden(o)))
+                    hidden.Add((stem, "=Fields!" + Column("@" + field.Name.TrimStart('@')) + ".Value", token));
                 string original = field.FormulaText;
                 var type = field.ResultType;
                 undo.Add(() => { field.FormulaText = original; field.ResultType = type; });
@@ -101,12 +144,12 @@ internal static partial class PrintBalances
                 }
             }
             foreach (var sub in objects.OfType<SubreportObject>())
-                if (sub.Report != null) Visit(sub.Report);
+                if (sub.Report != null) Visit(sub.Report, RdlConverter.SubreportRdlName(stem + "_", sub.SubreportName));
         }
 
         string Rewrite(string stem, string original, string numeric)
         {
-            if (!numeric.Contains("__RPTSTUDIO_BALANCE_", StringComparison.Ordinal)) return original;
+            if (!numeric.Contains("__RPTSTUDIO_BALANCE_", StringComparison.Ordinal) && !hidden.Any(k => k.Stem == stem)) return original;
             var before = XDocument.Parse(original, LoadOptions.PreserveWhitespace);
             var after = XDocument.Parse(numeric);
             XNamespace ns = after.Root!.Name.Namespace;
@@ -118,12 +161,20 @@ internal static partial class PrintBalances
             foreach (var box in after.Descendants(ns + "Textbox"))
             {
                 var token = box.Element(ns + "Style")?.Element(ns + "Color")?.Value;
-                if (token == null || !displays.TryGetValue(token, out var display)) continue;
+                if (token == null || !displays.ContainsKey(token)) continue;
                 string? aggregate = box.Element(ns + "Value")?.Value;
                 // The renderer emits a separate, intentionally blank cell for an empty dataset.
                 if (aggregate == "=Nothing" && ((string?)box.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true) continue;
                 var target = targets[(string?)box.Attribute("Name")].ToArray();
-                XElement? value = target.Length == 1 ? target[0].Element(ns + "Value") : null;
+                ApplyValue(token, aggregate, target.Length == 1 ? target[0].Element(ns + "Value") : null);
+            }
+            foreach (var field in hidden)
+                if (field.Stem == stem) ApplyValue(field.Token, field.Value, null);
+            return before.ToString(SaveOptions.DisableFormatting);
+
+            void ApplyValue(string token, string? aggregate, XElement? value)
+            {
+                var display = displays[token];
                 if (aggregate != null && calculated[aggregate].ToArray() is [var field])
                 {
                     aggregate = field.Element(ns + "Value")!.Value;
@@ -133,36 +184,40 @@ internal static partial class PrintBalances
                 if (aggregate?.StartsWith('=') == true && (aggregate.Contains("RunningValue(", StringComparison.OrdinalIgnoreCase) ||
                     aggregate.Contains("RowNumber(", StringComparison.OrdinalIgnoreCase)) && value != null)
                 {
-                    if (Footers(display.Readers, aggregate) is not { } footers) continue;
+                    string? opening = display.Start.Value == 0 ? null : display.Start.Value.ToString(CultureInfo.InvariantCulture);
+                    if (Footers(display.Readers, aggregate, opening) is not { } footers) return;
                     foreach (var (cell, total) in footers) cell.Value = total;
-                    value.Value = display.Expression.Replace(Placeholder, "(" + aggregate[1..] + ")", StringComparison.OrdinalIgnoreCase);
+                    // A Basic reset returning the variable used to get its displayed
+                    // value from the same print pass as the sum.
+                    if (display.Start.Header != null && originals[display.Start.Header].ToArray() is [var header] &&
+                        header.Element(ns + "Value") is { } start) start.Value = "=" + (opening ?? "0");
+                    string sum = opening == null ? aggregate[1..] : opening + " + (" + aggregate[1..] + ")";
+                    value.Value = display.Expression.Replace(Placeholder, "(" + sum + ")", StringComparison.OrdinalIgnoreCase);
                     resolved.Add((stem, display.Name));
                 }
                 else if (display.Readers == null) unresolved.Add((stem, display.Name));
             }
-            return before.ToString(SaveOptions.DisableFormatting);
 
             // A formatted writer's total may only appear in the numeric conversion.
             // Switch the writer and its readers together or keep the shared print pass.
-            List<(XElement, string)>? Footers(string[]? names, string running)
+            List<(XElement, string)>? Footers(string[]? names, string running, string? opening)
             {
                 var updates = new List<(XElement, string)>();
-                var group = GroupBalance().Match(running);
-                bool hasOpening = group.Success && group.Groups["start"].Value.Any(c => c is >= '1' and <= '9');
                 foreach (string name in names ?? [])
                 {
                     if (targets[name].ToArray() is not [var reader] || reader.Element(ns + "Value") is not { } cell) return null;
-                    if (!hasOpening && PrintTopN.Calls(cell.Value).Any()) continue;
+                    if (opening == null && PrintTopN.Calls(cell.Value).Any()) continue;
                     if (converted[name].ToArray() is not [var footer] || footer.Element(ns + "Value") is not { } total ||
                         !PrintTopN.Calls(total.Value).Any()) return null;
                     string expression = total.Value;
-                    if (hasOpening)
+                    if (opening != null)
                     {
                         // Use the same opening only when the footer has the matching
                         // sum. A larger display expression still formats that value.
-                        if (PrintTopN.Calls(expression).ToArray() is not [var sum] ||
-                            expression[sum.Start..sum.End] != "Sum(" + group.Groups["piece"].Value + ")") return null;
-                        expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + group.Groups["start"].Value + " + ");
+                        string piece = running == "=RowNumber(Nothing)" ? "1" : RunningSum().Match(running).Groups["piece"].Value;
+                        if (piece.Length == 0 || PrintTopN.Calls(expression).ToArray() is not [var sum] ||
+                            expression[sum.Start..sum.End] != "Sum(" + piece + ")") return null;
+                        expression = expression.Insert(sum.End, ")").Insert(sum.Start, "(" + opening + " + ");
                     }
                     updates.Add((cell, expression));
                 }

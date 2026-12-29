@@ -116,6 +116,8 @@ public sealed class GlobalBalanceTests
     [InlineData("Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00")]
     [InlineData("Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00", "WhilePrintingRecords; ")]
     [InlineData("Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)", "String", "1 K0\n7 K2\n7.00", "WhilePrintingRecords; ")]
+    [InlineData("WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00")]
+    [InlineData("WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Units}; n", "Number", "1.00 K0\n7.00 K2\n7.00", "WhilePrintingRecords; ")]
     public async Task AFooterCountsConditionallyHiddenDetails(string expression, string type, string expected, string directive = "")
     {
         var doc = Formula(New, type, expression);
@@ -214,6 +216,7 @@ public sealed class GlobalBalanceTests
     [Theory]
     [InlineData("Global NumberVar n := 0;", false, "1.00 K0\n3.00 K1\n7.00 K2\n7.00")]
     [InlineData("Global NumberVar n := 0;", true, "1.00 K0\n3.00 K1\n7.00 K2\n7.00")]
+    [InlineData("// start\nGlobal NumberVar n := 0;", true, "1.00 K0\n3.00 K1\n7.00 K2\n7.00")]
     [InlineData("Global NumberVar n := 10;", false, "11.00 K0\n13.00 K1\n17.00 K2\n17.00")]
     [InlineData("WhilePrintingRecords; Global NumberVar n := 10;", false, "11.00 K0\n13.00 K1\n17.00 K2\n17.00", false, "WhilePrintingRecords; ")]
     [InlineData("WhileReadingRecords; Global NumberVar n := 10; n", false, "11 K0\n13 K1\n17 K2\n17.00", true)]
@@ -230,6 +233,70 @@ public sealed class GlobalBalanceTests
             "Report footer", "SumField", "@Total", "Formula", 6000);
         var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
         Assert.EndsWith(expected, text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("Global NumberVar n := 0; // start", "Crystal", "1.00", "7.00")]
+    [InlineData("Global NumberVar n; // reset\nn := (-0.00); n", "Crystal", "1.00", "7.00")]
+    [InlineData("WhilePrintingRecords; Global NumberVar n := 0; // start", "Crystal", "1.00", "7.00", true)]
+    [InlineData("Global n As Number\nn = 0\nformula = n", "Basic", "1.00", "7.00")]
+    [InlineData("WhilePrintingRecords\nGlobal n As Number\nn = 0 ' reset\nformula = n", "Basic", "1.00", "7.00", true)]
+    [InlineData("Global NumberVar n := 10;", "Crystal", "11.00", "17.00")]
+    [InlineData("Global NumberVar n; n := -1.50; n // start", "Crystal", "-0.50", "5.50")]
+    [InlineData("WhilePrintingRecords; Global NumberVar n := 10; // opening", "Crystal", "11.00", "17.00", true)]
+    [InlineData("Global n As Number\nn = 10 ' start\nformula = n", "Basic", "11.00", "17.00")]
+    [InlineData("WhilePrintingRecords\nGlobal n As Number\nn = 10\nformula = n", "Basic", "11.00", "17.00", true)]
+    [InlineData("Global n As Number: n = (0.00): formula = n", "Basic", "1.00", "7.00")]
+    [InlineData("Global NumberVar n := 10; // count", "Crystal", "11.00", "13.00", false, "1")]
+    public async Task AReportOpeningKeepsSuppressedContributions(string reset, string language, string first, string total, bool printing = false, string piece = "{Crew.Units}")
+    {
+        string directive = printing ? "WhilePrintingRecords; " : "";
+        var doc = Place(Open(New.SetScript(new("", "StartValue", language, "Number", reset))),
+            "Report header", "StartField", "@StartValue", "Formula", 6000);
+        doc = Formula(doc, "Number", directive + "Global NumberVar n; n := n + " + piece + ";");
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", directive + "Global NumberVar n; n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        foreach (bool all in new[] { true, false })
+        {
+            var hidden = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), all
+                ? [new("SectionSuppress", "true")]
+                : [new("SectionSuppress", Formula: "{Crew.Units} = 2", Syntax: "Crystal")])));
+            var (text, warnings) = await PrintAsync(hidden, rows: Rows().Take(3));
+            if (all) Assert.Equal(total, text.Split('\n')[^1]);
+            else Assert.EndsWith(first + " K0\n" + total + " K2\n" + total, text);
+            if (language == "Basic") Assert.StartsWith(first == "1.00" ? "0.00\n" : "10.00\n", text);
+            Assert.Empty(warnings);
+        }
+        int field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "AnswerField").FormatIndex!.Value;
+        var invisible = Open(doc.SetObjectFormat(new(new("", field), [new("Suppress", "true")])));
+        var (records, messages) = await PrintAsync(invisible, rows: Rows().Take(3));
+        Assert.EndsWith("K0\nK1\nK2\n" + total, records);
+        Assert.Empty(messages);
+    }
+
+    [Theory]
+    [InlineData("// start\nGlobal NumberVar x := 0;")]
+    [InlineData("Global NumberVar x; If Not InRepeatedGroupHeader Then x := 0;")]
+    [InlineData("WhilePrintingRecords; Global NumberVar x := 0; // group", true)]
+    public async Task AConvertedGroupSumDoesNotNeedHiddenPrintEvents(string reset, bool printing = false)
+    {
+        var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
+        string Band(string band) => doc.Layout.Sections.Single(s => s.Name.StartsWith("Group " + band, StringComparison.Ordinal)).Name;
+        string directive = printing ? "WhilePrintingRecords; " : "";
+        const string flag = "InRepeatedGroupHeader", accepted = "(1 = 1              )";
+        doc = Place(Open(doc.SetScript(new("", "Reset", "Crystal", "Number", reset.Replace(flag, accepted)))),
+            Band("header"), "ResetField", "@Reset", "Formula", 6000);
+        doc = Formula(doc, "Number", directive + "Global NumberVar x; x := x + {Crew.Units};");
+        doc = Open(doc.SetObjectFormat(new(new("", Section: Section(doc, "Details")), [new("SectionSuppress", "true")])));
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", directive + "Global NumberVar x; x"))),
+            Band("footer"), "SumField", "@Total", "Formula", 6000);
+        if (reset.Contains(flag, StringComparison.Ordinal))
+            doc = Open(NativeReportFixture.ReplaceText(doc.SaveDesign(new()), accepted, flag));
+        var (text, warnings) = await PrintAsync(doc);
+        Assert.Contains("9.00", text);
+        Assert.Contains("18.00", text);
+        Assert.Contains("36.00", text);
         Assert.Empty(warnings);
     }
 
