@@ -40,4 +40,24 @@ public sealed class FormulaExecutionTests
         Assert.Empty(warnings);
         Assert.Equal(expected + " K0", text);
     }
+
+    [Theory]
+    [InlineData("Chr(65) + Chr(66)", "AB")]
+    [InlineData("Chr(65) + Chr(65 + {Crew.Units})", "AB")]
+    [InlineData("Chr(65) + Chr(66) + Chr(67)", "ABC")]
+    [InlineData("WhilePrintingRecords; Chr(65) + Chr(66)", "AB")]
+    [InlineData("WhileReadingRecords; Chr(65) + Chr(66)", "AB")]
+    [InlineData("Chr(65) + Chr(66) + ToText({Crew.Units} + 1, 0)", "AB2")]
+    [InlineData("Chr(65) + Chr(66) + ToText(Sum({Crew.Units}) + 1, 0)", "AB2")]
+    [InlineData("Chr(65) + {Crew.Name} + Chr(66)", "AAdaB")]
+    [InlineData("Chr(65 + {Crew.Units}) + Chr(67 - {Crew.Units})", "BB")]
+    [InlineData("Chr(65) + (Chr(66) + Chr(67))", "ABC")]
+    [InlineData("Chr(65) + Chr(66) + ToText(60 + 7,0)", "AB67")]
+    [InlineData("Chr(65) + Chr(66) + \"Chr(67)\"", "ABChr(67)")]
+    public async Task CharacterExpressionsCanBeJoinedByPlus(string expression, string expected)
+    {
+        var (text, warnings) = await PrintAsync(Formula(New, "String", expression), rows: Rows().Take(1));
+        Assert.Empty(warnings);
+        Assert.Equal(expected + " K0", text);
+    }
 }

@@ -369,7 +369,8 @@ internal static partial class ReportEngineFormulas
     internal static string Write(string formula, FormulaInputs? inputs, bool dates = true)
     {
         if (dates) formula = PrintTimeFunctions.WithDates(formula);
-        if (inputs == null || !PrintScripts.MayNeedOperations(formula) && !(dates && ReportEngineTimes.MayCalculate(formula, inputs))) return formula;
+        bool joinsCharacters = formula.Contains('+') && formula.Contains("chr", StringComparison.OrdinalIgnoreCase);
+        if (inputs == null || !joinsCharacters && !PrintScripts.MayNeedOperations(formula) && !(dates && ReportEngineTimes.MayCalculate(formula, inputs))) return formula;
         var tree = Parse(formula, out var lacking);
         if (tree.Root == null || tree.HasErrors()) return formula;
         string ignoresCase = inputs.IgnoreTextCase ? "True" : "False";
@@ -404,6 +405,11 @@ internal static partial class ReportEngineFormulas
                 closing.Add((to, close));
             });
             foreach (var child in node.ChildNodes) Visit(child);
+            // Chr returns a character. The report engine adds two characters as numbers unless
+            // we ask for text concatenation. Read the inner joins first in a chain of additions.
+            if (joinsCharacters && node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes is [var left, var op, var right] &&
+                op.FindTokenAndGetText() == "+" && IsText(Unwrap(left)) && IsText(Unwrap(right)))
+                replaced[op.Span.Location.Position] = (1, "&");
             foreach (var (at, text) in Enumerable.Reverse(closing)) after[at] = after.GetValueOrDefault(at) + text;
         }
 
@@ -539,7 +545,8 @@ internal static partial class ReportEngineFormulas
 
         bool IsText(ParseTreeNode node) => Kind(node) == 7 || IsLiteral(node) ||
             node.Term.Name == CrystalFormulaGrammar.FuncCallRule && TextFunctions.Contains(node.ChildNodes[0].Token?.Text ?? "") ||
-            node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 3 && node.ChildNodes[1].FindTokenAndGetText() == "&";
+            node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 3 && (node.ChildNodes[1].FindTokenAndGetText() == "&" ||
+                replaced.GetValueOrDefault(node.ChildNodes[1].Span.Location.Position).Text == "&");
 
         (int Start, int End) Balanced(int start, int end) => ReportEngineFormulas.Balanced(formula, start, end);
 
