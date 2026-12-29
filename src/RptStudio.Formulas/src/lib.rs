@@ -76,6 +76,7 @@ struct GroupField {
 struct Bindings {
     numeric_text: bool,
     joined_number: bool,
+    formats_number: bool,
     array_operation: bool,
     text_comparison: bool,
     zero_divisor: bool,
@@ -1344,7 +1345,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "joinedNumber":bindings.joined_number, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position, "typeProblems":type_problems, "declared":declared, "parameterKinds":custom.and_then(|name| functions::parameter_kinds(name, formula))})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "joinedNumber":bindings.joined_number, "formatsNumber":bindings.formats_number, "arrayOperation":bindings.array_operation, "textComparison":bindings.text_comparison, "literalEquality":bindings.literal_equality, "excludedText":bindings.excluded_text, "zeroDivisor":bindings.zero_divisor, "zeroDivision":zero_division, "computedPosition":bindings.computed_position, "typeProblems":type_problems, "declared":declared, "parameterKinds":custom.and_then(|name| functions::parameter_kinds(name, formula))})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {

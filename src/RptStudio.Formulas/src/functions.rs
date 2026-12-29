@@ -443,6 +443,7 @@ impl Expansion<'_, '_> {
         }
         if let Some(bindings) = &mut self.bindings {
             bindings.numeric_text = true;
+            bindings.formats_number |= value == ResultKind::Number;
         }
         if args.len() > 4 {
             return Err("Too many arguments have been given to this function.".into());

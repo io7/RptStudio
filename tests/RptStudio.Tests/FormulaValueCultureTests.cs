@@ -70,6 +70,21 @@ public sealed class FormulaValueCultureTests
     }
 
     [Theory, Culture("nb-NO")]
+    [InlineData("WhilePrintingRecords; ToText({@Price}, 2)", "CCur(8641.5)", "8,641.50")]
+    [InlineData("WhilePrintingRecords; \"A\" & {@Price}", "CCur(8641.5)", "A8641,5")]
+    [InlineData("WhilePrintingRecords; ToText({@Price}, 2)", "CCur({Crew.Units})", "8,641.50")]
+    [InlineData("WhilePrintingRecords; \"A\" & {@Price}", "CCur({Crew.Units})", "A8641,5")]
+    public async Task APriceAtPrintTimeKeepsItsCurrencyFormat(string formula, string source, string expected)
+    {
+        var row = Rows().First();
+        row["Crew.Units"] = 8641.5;
+        var doc = Open(New.SetScript(new("", "Price", "Crystal", "Currency", source)));
+        var (text, warnings) = await PrintAsync(Formula(doc, "String", formula), rows: [row]);
+        Assert.Empty(warnings);
+        Assert.Equal(expected + " K0", text);
+    }
+
+    [Theory, Culture("nb-NO")]
     [InlineData("\"A\" & ({Crew.Units} + 1)", "A8 642,50")]
     [InlineData("\"A\" & Sum({Crew.Units})", "A8 641,50")]
     [InlineData("\"A\" & 1234.5", "A1 234,50")]

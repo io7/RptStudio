@@ -294,9 +294,10 @@ internal static partial class PrintScripts
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]) || HasDateLiteral(fields[i]), fields[i].ResultType == "Currency") || unreadable.Contains(fields[i].Name) && checks[i].Error == null)
                         interpret.Add(fields[i].Name);
                     else if (unknown.Contains(fields[i].Name)) added.Add(fields[i].Name);
-                    // A part of a text, the text of a number and default values for nulls have their own rules, also beside a total. The
-                    // formula engine writes a joined number in the same format as ToText.
-                    if (checks[i].NumericText || checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
+                    // Localize ToText on numbers without changing the currency format of
+                    // the report engine. A conversion such as CCur(ToText(n)) still formats n.
+                    if (checks[i].FormatsNumber || checks[i].NumericText && FormulaCulture.Current?.Decimal == null ||
+                        checks[i].ArrayOperation || ConvertsNulls(fields[i])) printText.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) timed.Add(fields[i].Name);
                     if (checks[i] is { Error: null, ZeroDivisor: true }) divided.Add(fields[i].Name);
                     // The formula engine knows what a date literal is, as it does for the function that makes the same value.
