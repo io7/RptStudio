@@ -453,6 +453,25 @@ public sealed class CrossTabLevelTests
     }
 
     [Fact]
+    public void RemovingAGridLevelRenumbersTheFormulaInsideText()
+    {
+        byte[] WithText(ReportDocument doc)
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", "Double", "Crystal", "Number", "{Sales.Amount} * 2")));
+            int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            doc = ReportDocument.Open(doc.InsertControl(new("", details, "Text", "Example", new(0, 0, 2500, 250), "Value")));
+            var font = TextContentTests.Inspect(doc, "Example").Paragraphs[0].Runs[0].Font;
+            return TextContentTests.Set(doc, "Example", new TextContentParagraph([
+                new("Value ", font), new("", font) { FieldKind = "Formula", Field = "@Double" }]));
+        }
+
+        // Removing the level first and then adding the text gives the same field slots as the other order.
+        var expected = WithText(WithoutLevels(Insert(), "ColumnLevel2"));
+        var actual = WithoutLevels(ReportDocument.Open(WithText(Insert())), "ColumnLevel2");
+        Assert.Equal(NativeReportFixture.Payload(expected), Design(actual));
+    }
+
+    [Fact]
     public async Task ADeletedGridTakesItsFieldEntriesWithIt()
     {
         var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));

@@ -202,10 +202,8 @@ internal sealed class NativeFieldPool
             var text = new byte[length - 1];
             for (int i = 0; i < text.Length; i++) text[i] = (byte)(payload[at + 4 + i] ^ mask);
             if (text.Any(b => b < 0x20)) continue;
-            int slot = (payload[slotAt] ^ mask) << 8 | (payload[slotAt + 1] ^ mask), twin = slotAt + 8;
-            bool hasTwin = twin + 2 <= payload.Length && payload.AsSpan(slotAt + 2, 6).IndexOfAnyExcept(mask) < 0 &&
-                ((payload[twin] ^ mask) << 8 | (payload[twin + 1] ^ mask)) == slot;
-            yield return (new(at, slotAt, mask, hasTwin ? twin : null), (byte)(payload[nul + 1] ^ mask), slot, Encoding.UTF8.GetString(text));
+            int slot = (payload[slotAt] ^ mask) << 8 | (payload[slotAt + 1] ^ mask);
+            yield return (PlacementReference(payload, at, slotAt, mask), (byte)(payload[nul + 1] ^ mask), slot, Encoding.UTF8.GetString(text));
         }
     }
 
@@ -252,10 +250,26 @@ internal sealed class NativeFieldPool
     /// <summary>A stored reference: the slot's offset, its XOR mask, and the second slot copy that a placement stores.</summary>
     internal sealed record Reference(int At, int SlotAt, byte Mask, int? TwinAt);
 
-    /// <summary>
-    /// Every reference <c>String(name)</c> + pool byte + u16 slot under any XOR mask. A placement stores six zero bytes and
-    /// the same slot again after the slot.
-    /// </summary>
+    // A placed field repeats the slot after six zero bytes. In text (196), the name starts the record
+    // and the gap is ten bytes, or six in older 8.5 conversions. Read the length to distinguish slot zero
+    // from padding, then check the repeated slot and pool under the same mask.
+    private static Reference PlacementReference(byte[] payload, int at, int slotAt, byte mask)
+    {
+        int gap = 6;
+        if (at >= 8 && payload[at - 7] == mask && (payload[at - 8] ^ mask) == (0xf8 ^ 196))
+        {
+            int length = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(at - 4)) ^ (mask ^ 196) * 0x01010101;
+            int tail = length - (slotAt - 1 - at);
+            if (tail is not (12 or 16)) return new(at, slotAt, mask, null);
+            gap = tail - 6;
+        }
+        int twin = slotAt + 2 + gap;
+        bool repeated = twin + 3 <= payload.Length && payload[twin + 2] == payload[slotAt - 1] &&
+            payload.AsSpan(slotAt + 2, gap).IndexOfAnyExcept(mask) < 0 && payload.AsSpan(twin, 2).SequenceEqual(payload.AsSpan(slotAt, 2));
+        return new(at, slotAt, mask, repeated ? twin : null);
+    }
+
+    /// <summary>Every reference <c>String(name)</c> + pool byte + u16 slot under any XOR mask.</summary>
     internal static List<Reference> FindReferences(byte[] payload, string name, byte pool, int slot) => Find(payload, name, pool, slot);
 
     private static List<Reference> Find(byte[] payload, string name, byte? pool, int slot)
@@ -294,10 +308,7 @@ internal sealed class NativeFieldPool
                 int slotAt = nul + 2;
                 if (slotAt + 2 > payload.Length || (payload[nul + 1] ^ mask) != expected ||
                     ((payload[slotAt] ^ mask) << 8 | (payload[slotAt + 1] ^ mask)) != slot) continue;
-                int twin = slotAt + 8;
-                bool hasTwin = twin + 2 <= payload.Length && payload.AsSpan(slotAt + 2, 6).IndexOfAnyExcept(mask) < 0 &&
-                    ((payload[twin] ^ mask) << 8 | (payload[twin + 1] ^ mask)) == slot;
-                found.Add(new(lengthAt, slotAt, mask, hasTwin ? twin : null));
+                found.Add(PlacementReference(payload, lengthAt, slotAt, mask));
             }
         }
         return found;

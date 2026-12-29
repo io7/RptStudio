@@ -453,22 +453,72 @@ public sealed class TextContentTests
         Assert.Equal(file, Set(saved, "Letter", [..text.Paragraphs]));
     }
 
-    [Fact]
-    public void ACopyFromCrystal85KeepsItsShorterFieldRecords()
-    {
-        // RptStudio's copies of Crystal 8.5 reports end these records with 12 bytes where SAP's designer writes 16.
-        var copy = NativeReportFixture.ReplaceContents(Set(Letter(), "Letter", Invented), "", encoded =>
+    // Earlier RptStudio copies of Crystal 8.5 reports have 12 bytes after the name where Crystal writes 16.
+    private static byte[] ShortFields(byte[] file) =>
+        NativeReportFixture.ReplaceContents(file, "", encoded =>
         {
             var payload = ContentsCodec.Decode(encoded);
             foreach (var r in TslvReader.ReadAll(payload).Where(r => r.Tag == 196).Reverse())
                 payload = [..payload[..r.StreamOffset], ..NativeControlWriter.Frame(196, [..r.Data[..^13], ..new byte[6], ..r.Data[^3..]]), ..payload[(r.StreamOffset + 8 + r.Data.Length)..]];
             return ContentsCodec.Encode(payload, encoded);
         });
+
+    [Fact]
+    public void ACopyFromCrystal85KeepsItsShorterFieldRecords()
+    {
+        var copy = ShortFields(Set(Letter(), "Letter", Invented));
         var doc = ReportDocument.Open(copy);
         Assert.All(Frames(copy).Where(r => r.Tag == 196), r => Assert.Equal(12, r.Data.Length - 4 - r.ReadInt32BE(0)));
         var file = Set(doc, "Letter", [..Inspect(doc, "Letter").Paragraphs, Line(Literal("Added"))]);
         Assert.Equal(Frames(copy).Where(r => r.Tag == 196).Select(Bytes), Frames(file).Where(r => r.Tag == 196).Select(Bytes));
         Assert.Equal("Dear {customer.name}, your terms:\n{@Limit}\nAdded", Independent(file, "Letter").Text);
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(16)]
+    public void RemovingARunningTotalMovesBothCopiesOfALaterEmbeddedFormulaSlot(int length)
+    {
+        var doc = ReportDocument.Open(Letter().InsertRunningTotal(new("", "Total", "customer.credit_limit", "Sum",
+            Evaluate: new() { Formula = "{customer.credit_limit} > 5", Syntax = "Crystal" })));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Rate", "Crystal", "Number", "2")));
+        var file = Set(doc, "Letter", Line(Literal("Rate "), Field("Formula", "@Rate")));
+        if (length == 12) file = ShortFields(file);
+        var before = Frames(file).Single(r => r.Tag == 196);
+        var deleted = ReportDocument.Open(file).SetRunningTotal(new("", "Delete", "Total"));
+        var after = Frames(deleted).Single(r => r.Tag == 196);
+        int slot = before.ReadInt16BE(before.Data.Length - length + 1) - 1;
+        Assert.Equal(slot, after.ReadInt16BE(after.Data.Length - length + 1));
+        Assert.Equal(slot, after.ReadInt16BE(after.Data.Length - 3));
+        Assert.Equal(new byte[length - 6], after.Data[^(length - 3)..^3]);
+        Assert.Equal("Rate {@Rate}", Independent(deleted, "Letter").Text);
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(16)]
+    public void MovingAnEmbeddedDatabaseFieldFromSlotZeroLeavesItsPaddingIntact(int length)
+    {
+        var file = Set(Letter(), "Letter", Line(Field("Database", "customer.name")));
+        if (length == 12) file = ShortFields(file);
+        byte[] payload = NativeReportFixture.Payload(file);
+        var refs = NativeFieldPool.FindReferences(payload, "customer.name", 0, 0);
+        NativeFieldPool.Renumber(payload, refs, 257);
+        var run = TslvReader.ReadAll(payload).Single(r => r.Tag == 196);
+        Assert.Equal(257, run.ReadInt16BE(run.Data.Length - length + 1));
+        Assert.Equal(257, run.ReadInt16BE(run.Data.Length - 3));
+        Assert.Equal(new byte[length - 6], run.Data[^(length - 3)..^3]);
+    }
+
+    [Theory]
+    [InlineData(11, 0)]
+    [InlineData(12, 1)]
+    [InlineData(16, 1)]
+    public void UnrecognizedEmbeddedFieldTailsDoNotTurnPaddingIntoASlot(int length, byte last)
+    {
+        var data = NativeControlWriter.Frame(196, [..NativeControlWriter.String("customer.name"), ..new byte[length - 1], last]);
+        var reference = Assert.Single(NativeFieldPool.FindReferences(data, "customer.name", 0, 0));
+        Assert.Null(reference.TwinAt);
     }
 
     [Fact]

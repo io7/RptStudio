@@ -466,11 +466,7 @@ internal static partial class LegacyRecords
                         {
                             if (!fm.FieldsByLegacyId.TryGetValue(elem.Field, out var fieldRef))
                                 throw new InvalidDataException("Embedded text field references an unknown field definition.");
-                            byte[] slot = UInt16(fieldRef.Slot);
-                            output.Write(Frame(196, [
-                                .. String(fieldRef.Name), fieldRef.Pool, .. slot,
-                                0, 0, 0, 0, 0, 0, .. slot, fieldRef.Pool
-                            ]));
+                            output.Write(EmbeddedRun(fieldRef.Name, fieldRef.Pool, fieldRef.Slot));
                             WriteFontTriple(output, elem.Font, scaleForText: true, name, mode, notices, losses);
                             WriteFieldFormatBlock(output, elem.Format, fm, mode, notices, losses);
                             output.Write(Frame(197, []));

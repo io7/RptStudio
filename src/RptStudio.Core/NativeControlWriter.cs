@@ -310,10 +310,10 @@ internal static class NativeControlWriter
 
     // A value embedded in text names its field as a field object does, with ten zero bytes
     // between the two copies of the slot where a field object has six.
-    internal static byte[] EmbeddedRun(NativeDatabaseFields.Field field, byte pool)
+    internal static byte[] EmbeddedRun(string source, byte pool, int index)
     {
-        byte[] slot = UInt16(field.Slot);
-        return Frame(196, [..String(field.Source), pool, ..slot, ..new byte[10], ..slot, pool]);
+        byte[] slot = UInt16(index);
+        return Frame(196, [..String(source), pool, ..slot, ..new byte[10], ..slot, pool]);
     }
 
     internal static byte[] CloseLiteral => Frame(195, []);

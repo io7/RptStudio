@@ -191,7 +191,7 @@ internal sealed class NativeTextContent
         byte[] Embedded(TextContentRun run)
         {
             var (field, pool) = Resolve(part, layout, section, run);
-            return NativeControlWriter.EmbeddedRun(field, pool);
+            return NativeControlWriter.EmbeddedRun(field.Source, pool, field.Slot);
         }
     }
 

@@ -206,6 +206,27 @@ public sealed class UpgradeDefinitionTests
         Assert.Contains(message, LegacyConverter.Convert(archive, LegacyConvertMode.Display, Stamp).Notices.Select(n => n.Message));
     }
 
+    [Fact]
+    public void TheFieldInATextObjectHasTheLongerPlacementRecord()
+    {
+        byte[] Placement(bool embedded)
+        {
+            var writer = new LegacyArchiveWriter { SumGross = true, SummaryTarget = "amount", TotalInText = embedded };
+            var upgrade = LegacyConverter.Convert(Archive(writer, ("summary operation", 0)), LegacyConvertMode.Upgrade, Stamp);
+            var records = Records(upgrade.Bytes);
+            // This report has one summary (pool 2) and several standalone database fields.
+            return embedded ? records.Single(r => r.Tag == 196).Data : records.Single(r => r.Tag == 159 && r.Data[^12] == 2).Data;
+        }
+
+        // In SP40's 8.5 upgrades the slot is repeated after ten zero bytes inside text, six outside it.
+        var placed = Placement(false)[^12..];
+        var run = Placement(true);
+        Assert.Equal(16, run.Length - 4 - BinaryPrimitives.ReadInt32BigEndian(run));
+        Assert.Equal(placed[..3], run[^16..^13]);
+        Assert.Equal(new byte[10], run[^13..^3]);
+        Assert.Equal(placed[^3..], run[^3..]);
+    }
+
     [Theory]
     [InlineData(0, "Total 163")]
     [InlineData(15, "Total")]
