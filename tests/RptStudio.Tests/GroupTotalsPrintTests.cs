@@ -121,6 +121,15 @@ public sealed class GroupTotalsPrintTests
             : $"North 2 25.00 3 40.00 75.00 {first} South 4 50.00 53.00 {second} 135.00", await Text(Selected(report)));
     }
 
+    [Fact]
+    public async Task AReportOpeningAddsOnlyTheSelectedGroups()
+    {
+        byte[] report = Whole(Summaries("Sum"), "Report header", "Global NumberVar x := 10;", "Start");
+        report = Whole(report, "Details", "Global NumberVar x; x := x + {ledger.amount}; x", "Add");
+        report = Whole(report, "Report footer", "Global NumberVar x; x", "Show");
+        Assert.EndsWith("South 4 125.00 50.00 53.00 135.00 125.00", await Text(Selected(report)));
+    }
+
     // Each region starts with its maximum, then adds the totals of the ids that print.
     [Fact]
     public async Task AStandaloneBalanceAddsOnlyThePrintedGroupMaxima()

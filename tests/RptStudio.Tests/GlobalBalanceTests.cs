@@ -84,6 +84,68 @@ public sealed class GlobalBalanceTests
     }
 
     [Theory]
+    [InlineData("Details")]
+    [InlineData("Page footer")]
+    [InlineData("Group footer")]
+    public async Task AnExplicitFormattedWriterKeepsItsBalanceBesideAReader(string band)
+    {
+        var doc = band == "Group footer" ? Open(New.InsertGroup(new("", "Crew.Low", "Ascending"))) : New;
+        doc = Place(Open(doc.SetScript(new("", "WriteValue", "Crystal", "String",
+            "WhilePrintingRecords; Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)"))),
+            "Details", "WriteField", "@WriteValue", "Formula", 2000);
+        string section = doc.Layout.Sections.Single(s => s.Name.StartsWith(band, StringComparison.Ordinal)).Name;
+        doc = Formula(doc, "Number", "Global NumberVar n; n", section: section);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Empty(warnings);
+        var lines = text.Split('\n').Where(line => line.Contains('K')).ToArray();
+        Assert.Collection(lines, first => Assert.StartsWith("1 ", first), second => Assert.StartsWith("3 ", second), third => Assert.StartsWith("7 ", third));
+    }
+
+    [Fact]
+    public async Task AnUnresolvedFormattedGroupHeaderReportsItsEvaluationOrder()
+    {
+        var doc = Open(New.InsertGroup(new("", "Crew.Low", "Ascending")));
+        string header = doc.Layout.Sections.Single(s => s.Name.StartsWith("Group header", StringComparison.Ordinal)).Name;
+        doc = Formula(doc, "String", "WhilePrintingRecords; NumberVar n; n := n + 1; \"Visit \" & ToText(n, 0)", section: header);
+        var (_, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Contains("@Answer: print preview could not resolve the evaluation order for this running variable.", warnings);
+    }
+
+    [Fact]
+    public async Task ACalledReportResetStillRunsFromDetails()
+    {
+        const string declare = "WhilePrintingRecords; Global NumberVar n";
+        var doc = Place(Open(New.SetScript(new("", "Reset", "Crystal", "Number", declare + " := 0;"))),
+            "Report header", "ResetField", "@Reset", "Formula", 6000);
+        doc = Place(Open(doc.SetScript(new("", "Caller", "Crystal", "Number", "If {Crew.Units} = 2 Then {@Reset} Else 0"))),
+            "Details", "CallField", "@Caller", "Formula", 2000);
+        doc = Formula(doc, "Number", declare + "; n := n + {Crew.Units}; n");
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", declare + "; n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        // A referenced formula runs at its caller's placement even on rows
+        // where the expression chooses the other branch.
+        Assert.Equal("0.00\n0.00 1.00 K0\n0.00 2.00 K1\n0.00 4.00 K2\n4.00", text);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public async Task AHiddenDetailBandWithoutACellStillAddsToTheOpening()
+    {
+        var doc = Place(Open(New.SetScript(new("", "Start", "Crystal", "Number", "Global NumberVar n := 10;"))),
+            "Report header", "StartField", "@Start", "Formula", 6000);
+        doc = Formula(doc, "Number", "Global NumberVar n; n := n + {Crew.Units};");
+        int details = Section(doc, "Details");
+        doc = Open(doc.InsertControl(new("", details, "Text", "Caption", new(1000, 0, 1600, 240)) { Text = "Units" }));
+        doc = Open(doc.SetObjectFormat(new(new("", Section: details), [new("SectionSuppress", "true")])));
+        doc = Place(Open(doc.SetScript(new("", "Total", "Crystal", "Number", "Global NumberVar n; n"))),
+            "Report footer", "SumField", "@Total", "Formula", 6000);
+        var (text, warnings) = await PrintAsync(doc, rows: Rows().Take(3));
+        Assert.Equal("10.00\n17.00", text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
     [InlineData("String", "Global NumberVar n; n := n + {Crew.Units}; ToText(n, 0)", "1 K0\n3 K1\n7 K2")]
     [InlineData("Number", "Global NumberVar n; n := n + {Crew.Units}; n * 2", "2.00 K0\n6.00 K1\n14.00 K2")]
     [InlineData("Number", "Global n As Number\nn = n + {Crew.Units}\nformula = n", "1.00 K0\n3.00 K1\n7.00 K2", "Basic")]

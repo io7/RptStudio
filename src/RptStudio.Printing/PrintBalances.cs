@@ -45,7 +45,7 @@ internal static partial class PrintBalances
     {
         var resolved = new HashSet<(string Stem, string Name)>();
         var unresolved = new HashSet<(string Stem, string Name)>();
-        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start)>();
+        var displays = new Dictionary<string, (string Name, string Expression, string[]? Readers, Opening Start, bool ExplicitDisplay)>();
         var hidden = new List<(string Stem, string Value, string Token)>();
         var undo = new List<Action>();
         var visited = new HashSet<ReportDefinition>();
@@ -76,11 +76,18 @@ internal static partial class PrintBalances
             var writers = checks.Select(c => (!PrintVariables.HasEvaluationTime(c) || c.Identifiers.Contains("whileprintingrecords")) &&
                 c.Variables is [{ Kind: 1 or 2, Scope: 1, Assigned: true } v] ? v : null).ToArray();
             var openings = new Dictionary<string, Opening>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string>? references = null;
             foreach (var group in Enumerable.Range(0, fields.Length).Where(i => writers[i]?.Own == true)
                 .GroupBy(i => writers[i]!.Name, StringComparer.OrdinalIgnoreCase))
             {
                 if (group.ToArray() is not [var i] || LiteralOpening(sources[i], out bool basicResult) is not { } start) continue;
                 string field = "@" + fields[i].Name.TrimStart('@');
+                // A called reset may run again in Details. Keep it visible to the
+                // converter's check for assignments outside the header.
+                references ??= definition.Fields.OfType<FormulaField>()
+                    .SelectMany(f => FormulaCalls.Fields(f.FormulaText, f.Syntax == FormulaSyntax.Basic))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (references.Contains(field)) continue;
                 var sections = definition.Sections.Where(s => s.Objects.OfType<FieldObject>().Any(o =>
                     o.FieldName.Equals(field, StringComparison.OrdinalIgnoreCase))).Select(s => s.Type).Distinct().ToArray();
                 if (sections is [SectionType.ReportHeader or SectionType.GroupHeader])
@@ -124,12 +131,18 @@ internal static partial class PrintBalances
                 var expression = balance == null ? "=" + Placeholder : QuotedText.Restore(RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
                     FormulaText = PrintFieldNames.Text(definition, balance.Display, field.Syntax == FormulaSyntax.Basic), Syntax = field.Syntax, ResultType = field.ResultType })));
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
-                string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
                 var start = convert ? openings.GetValueOrDefault(writers[i]!.Name) : default;
-                displays.Add(token, (field.Name, expression, convert ? readers[writers[i]!.Name].ToArray() : null, start));
+                var boxes = convert ? readers[writers[i]!.Name].ToArray() : null;
+                // A report Sum includes groups discarded by a group selection.
+                // Keep this opening and its footer together in print order.
+                if (start is { Report: true, Value: not 0 } && boxes is { Length: > 0 } &&
+                    !string.IsNullOrWhiteSpace(definition.GroupSelectionFormula)) continue;
+                string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
+                displays.Add(token, (field.Name, expression, boxes, start, balance != null && checks[i].Identifiers.Contains("whileprintingrecords")));
                 // A suppressed field keeps its calculated column but may lose its
                 // entire textbox. Match the column only inside its own report.
-                if (convert && placed.All(o => PrintMissingColumns.Hidden(o)))
+                if (convert && placed.All(o => PrintMissingColumns.Hidden(o) ||
+                    definition.Sections.Any(s => PrintMissingColumns.Hidden(s) && s.Objects.Contains(o))))
                     hidden.Add((stem, "=Fields!" + Column("@" + field.Name.TrimStart('@')) + ".Value", token));
                 string original = field.FormulaText;
                 var type = field.ResultType;
@@ -185,17 +198,22 @@ internal static partial class PrintBalances
                     aggregate.Contains("RowNumber(", StringComparison.OrdinalIgnoreCase)) && value != null)
                 {
                     string? opening = display.Start.Value == 0 ? null : display.Start.Value.ToString(CultureInfo.InvariantCulture);
-                    if (Footers(display.Readers, aggregate, opening) is not { } footers) return;
-                    foreach (var (cell, total) in footers) cell.Value = total;
+                    var footers = Footers(display.Readers, aggregate, opening);
+                    // An explicitly timed display can still print its own running
+                    // value when a separate reader has no aggregate.
+                    if (footers == null && !display.ExplicitDisplay) return;
+                    foreach (var (cell, total) in footers ?? []) cell.Value = total;
                     // A Basic reset returning the variable used to get its displayed
                     // value from the same print pass as the sum.
                     if (display.Start.Header != null && originals[display.Start.Header].ToArray() is [var header] &&
                         header.Element(ns + "Value") is { } start) start.Value = "=" + (opening ?? "0");
                     string sum = opening == null ? aggregate[1..] : opening + " + (" + aggregate[1..] + ")";
                     value.Value = display.Expression.Replace(Placeholder, "(" + sum + ")", StringComparison.OrdinalIgnoreCase);
-                    resolved.Add((stem, display.Name));
+                    // A standalone fallback leaves explicitly timed readers to
+                    // the shared print pass.
+                    if (footers != null) resolved.Add((stem, display.Name));
                 }
-                else if (display.Readers == null) unresolved.Add((stem, display.Name));
+                else if (display.Readers == null || display.ExplicitDisplay) unresolved.Add((stem, display.Name));
             }
 
             // A formatted writer's total may only appear in the numeric conversion.
