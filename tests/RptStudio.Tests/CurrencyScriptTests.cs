@@ -42,9 +42,9 @@ public sealed class CurrencyScriptTests
     [InlineData("CStr(CCur(-0.004),2)", "$0.00")]
     [InlineData("ToText(CCur(-12.567),\"0000\")", "($0012)")]
     [InlineData("ToText(CCur(1.23456),\"0.0000\")", "$1.2300")]
-    [InlineData("ToText(1.239,\"0.0#\")", "1.24")]
-    [InlineData("ToText(1234.567,\"0.0\")", "1234.5")]
-    [InlineData("ToText(-0.0051,\"000.00\")", "-000.01")]
+    [InlineData("ToText(1.239,\"0.0#\")", "1{point}24")]
+    [InlineData("ToText(1234.567,\"0.0\")", "1234{point}5")]
+    [InlineData("ToText(-0.0051,\"000.00\")", "-000{point}01")]
     [InlineData("\"Total \" & CCur(-1234.56)", "Total ($1,234.56)")]
     [InlineData("ToText(\"-$1\")", "-$1")]
     public void NumericDisplayUsesTheValueTypeAndNativeDigitPicture(string expression, string expected)
@@ -54,7 +54,7 @@ public sealed class CurrencyScriptTests
             var formula = new ReportFormula((basic ? "Formula = " : "") + expression, basic);
             var result = FormulaEngine.Evaluate(EmptyRow, NoDefinitions, [new("display", formula)])["display"];
             Assert.Null(result.Error);
-            Assert.Equal(expected, result.Value.GetString());
+            Assert.Equal(expected.Replace("{point}", System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator), result.Value.GetString());
         }
     }
 

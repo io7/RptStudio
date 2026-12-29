@@ -72,7 +72,8 @@ public sealed class StatementFormulaTests
             Assert.EndsWith($"{Amount(gross[i])} {Amount(paid)} {Amount(balance)}", lines[invoices[i]]);
             Assert.Equal(Amount(total), lines[invoices[i] + 1]);
         }
-        Assert.Contains("Available " + Amount(1000 - total), lines);
+        // The balance fields have stored formats. The credit message uses ToText(value, 2).
+        Assert.Contains("Available " + (1000 - total).ToString("N2", CultureInfo.CurrentCulture), lines);
         Assert.Contains(lines, line => line.StartsWith(Amount(total), StringComparison.Ordinal) && line.EndsWith("TOTAL DUE", StringComparison.Ordinal));
         Assert.Contains("$" + Amount(total), lines);
     }
