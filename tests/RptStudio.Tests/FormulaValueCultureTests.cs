@@ -106,6 +106,20 @@ public sealed class FormulaValueCultureTests
         Assert.Equal("K0\nK2", text);
     }
 
+    [Theory, Culture("nb-NO")]
+    [InlineData("05.03.26", true)]
+    [InlineData("5. mars 2026", true)]
+    [InlineData("05.03.2026", true)]
+    [InlineData("31.02.2026", false)]
+    public async Task ADateTestBesideANumberKeepsTheReportsDateReader(string name, bool valid)
+    {
+        var row = Rows([name]).First();
+        var doc = Formula(New, "String", "If IsDate({Crew.Name}) Then \"A\" & {Crew.Units} Else \"no\"");
+        var (text, warnings) = await PrintAsync(doc, rows: [row]);
+        Assert.Empty(warnings);
+        Assert.Equal(valid ? "A1,00 K0" : "no K0", text);
+    }
+
     [Fact, Culture("en-US")]
     public async Task AJoinedNumberInSuppressionMatchesTheDisplayedText()
     {

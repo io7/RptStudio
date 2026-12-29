@@ -141,6 +141,12 @@ internal static partial class PrintEngineCalls
         string? OnCall(FormulaCalls.Call call)
         {
             if (call.Name.Equals("EvaluateAfter", StringComparison.OrdinalIgnoreCase)) complete = false;
+            // A numeric join needs the formula engine's decimal places. The report
+            // engine can still test a date in its original field, including the
+            // machine's short years and dates with a local month name.
+            if (formula.Text.Contains('&') && call.Name.Equals("IsDate", StringComparison.OrdinalIgnoreCase) &&
+                call.Arguments is [var value] && FormulaCalls.Field(value) is { } date && Kind(date) == 7)
+                return Add(call.Text, 3);
             if (call.Name.Equals("HasValue", StringComparison.OrdinalIgnoreCase))
             {
                 // The print writes True or False here once it has the answers, and takes the part out of the text of a selection.
