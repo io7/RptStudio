@@ -49,19 +49,23 @@ internal static class PrintNumberSpacing
             if (section.Type != SectionType.Details) continue;
             foreach (var field in section.Objects.OfType<FieldObject>())
             {
-                if (field.SummaryFunction != null || field.Format.HAlign != HorizontalAlignment.Left ||
-                    field.Format.FormatString is not { } pattern ||
-                    !Regex.IsMatch(pattern, @"\A(?:#,##)?0(?:\.0{1,9})?\z", RegexOptions.CultureInvariant)) continue;
+                if (field.Format.HAlign != HorizontalAlignment.Left) continue;
                 var controls = band.Objects.Where(o => o.Kind == "Field" && o.Name == field.Name && o.Bounds == field.Bounds)
                     .Take(2).ToArray();
-                if (controls is not [var placed] || placed.GridId != null || placed.NumberDisplay != null ||
-                    placed.StoredFormatRules is { Count: > 0 } ||
-                    placed.BindingType is not ("Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal")) continue;
-
-                // A plain, single-section numeric pattern puts a minus before negatives.
-                // Keep that form and give positives and zero one leading space.
-                field.Format = field.Format with { FormatString = "\" \"" + pattern + ";-" + pattern };
+                if (controls is [var placed] && placed.NumberDisplay == null && SignPattern(field, placed) is { } pattern)
+                    field.Format = field.Format with { FormatString = pattern };
             }
         }
     }
+
+    // A plain, single-section numeric pattern puts a minus before negatives.
+    // Keep that form and give positives and zero one leading space, also when
+    // a later print pass must apply a saved rounding step.
+    internal static string? SignPattern(FieldObject field, LayoutObject placed) =>
+        field.SummaryFunction == null && field.Format.HAlign == HorizontalAlignment.Left &&
+        field.Format.FormatString is { } pattern && placed.GridId == null &&
+        placed.StoredFormatRules is not { Count: > 0 } &&
+        placed.BindingType is "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal" &&
+        Regex.IsMatch(pattern, @"\A(?:#,##)?0(?:\.0{1,9})?\z", RegexOptions.CultureInvariant)
+            ? "\" \"" + pattern + ";-" + pattern : null;
 }

@@ -944,7 +944,13 @@ internal static class PrintConditionalFormats
                 vertical[modelObj] = layoutObj.Look?.VerticalAlignment;
                 if (PlacedTotalType(layout, layoutObj, modelObj) is { } totalType) placedTotals.Add(modelObj, totalType);
                 if (PrintDisplayFormats.TargetFor(layoutObj) is { } displayTarget)
+                {
+                    if (section.Type == SectionType.Details && modelObj is FieldObject rounded &&
+                        layoutObj.NumberDisplay is { HasStaticRounding: true, NeedsStaticOverride: false, HasDynamicFormulas: false } &&
+                        PrintNumberSpacing.SignPattern(rounded, layoutObj) is { } pattern)
+                        displayTarget = displayTarget with { Object = layoutObj with { NumberPattern = pattern } };
                     displayFields.Add(modelObj, displayTarget);
+                }
                 if (modelObj is TextObject source && (lostRuns.Contains(source) ? layoutObj.LostElements : layoutObj.PrintedElements) is { } elements &&
                     (PrintTextElements.NeedsFormatting(layoutObj) || lostRuns.Contains(source) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
