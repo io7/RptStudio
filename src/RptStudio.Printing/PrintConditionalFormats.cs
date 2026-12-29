@@ -1144,13 +1144,14 @@ internal static class PrintConditionalFormats
             bool readsOwnValue = ownColors.Contains(key) || script.Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase);
             bool total = readsOwnValue && placedTotals.ContainsKey(obj);
             bool calls = rule.Property != "Suppress" && PrintPassSets(obj, rule) && (needs.Order || needs.Print || printed) && NamesFormula(script.Formula);
-            // The print pass sees the stored database field. The ordered pass distinguishes a
-            // null that the report converts from a missing record before the first or after the last.
+            // Only a rule the print pass can handle directly needs its database inputs replaced.
+            // Other rules, including on-demand caption colors, stay in the ordered pass.
+            bool directPrint = needs.Order && needs.Direct && PrintPassSets(obj, rule) && !total && !calls;
             bool converted = report.ConvertDatabaseNulls && rule.Property is "FontColor" or "BackColor" &&
                 ordered.ChecksDatabaseNeighbor(script.Formula, script.Current);
-            if (!needs.Order && !calls && !total || needs.Order && needs.Direct && PrintPassSets(obj, rule) && !total && !calls && !converted) continue;
+            if (!needs.Order && !calls && !total || directPrint && !converted) continue;
             if (!records) byKey[key] = script with { Formula = ordered.Written(script.Formula) };
-            else if (needs.Print || printed && readsOwnValue || total || converted && needs.Direct)
+            else if (needs.Print || printed && readsOwnValue || total || directPrint)
             {
                 var formula = InParts(script.Formula, key, every: rule.Property != "Suppress", converted: converted);
                 if (needs.Print && formula != script.Formula) inlined.Add(key);
@@ -1224,9 +1225,9 @@ internal static class PrintConditionalFormats
                 // The print pass has that of a printed formula, as in a field, if the formula needs no order and has no time of its own.
                 string? Neighbor(string name, string operation)
                 {
-                    // Supply the converted field, leaving the null check in the print pass.
-                    // It can still detect a missing neighbor when selection removes every row.
-                    if (converted && operation is "previousisnull" or "nextisnull" && ordered.HasDatabaseDefault(name))
+                    // The null check and the value beside it must read the same converted field.
+                    // The print pass still detects missing neighbors when selection removes every row.
+                    if (converted && ordered.HasDatabaseDefault(name))
                     {
                         var field = new ReportFormula("{" + name + "}");
                         return Column(name, field, Kind(field), false);

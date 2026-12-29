@@ -788,13 +788,56 @@ public sealed class FormatFormulaTests
         }
     }
 
+    [Theory]
+    [InlineData("NextIsNull", 3)]
+    [InlineData("PreviousIsNull", 0)]
+    public async Task ColorsOfOnDemandCaptionsReadThePrintedNeighbors(string function, int red)
+    {
+        var doc = Open(New.InsertControl(new("", Section(New, "Details"), "Subreport", "Caption", new(0, 0, 4800, 250))
+            { ReportName = "Detail", Report = ReportDocument.CreateBlank() }));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Caption").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", index), [new("OnDemand", "true")])));
+        doc = Format(doc, "Caption", "FontColor", $"If {function}({{Crew.Name}}) Then crRed Else crBlack");
+        var print = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())),
+            Data(rows: Rows(["A", null, "C", ""])));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(4, print.Links.Count);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var captions = pdf.GetPage(1).GetWords().Where(w => w.Text == "Detail").OrderByDescending(w => w.BoundingBox.Bottom).ToArray();
+        Assert.Equal(4, captions.Length);
+        Assert.Same(captions[red], Assert.Single(captions, Red));
+    }
+
+    [Theory]
+    [InlineData("0 To 10")]
+    [InlineData("[0,1,4]")]
+    public async Task AColorCanCallAStoredCollectionAndCheckTheNextRecord(string collection)
+    {
+        // Build a stored collection directly because the editor creates only scalar formula fields.
+        var file = New.SetScript(new("", "Band", "Crystal", "Number", "1 + 123"));
+        var doc = Open(NativeReportFixture.ReplaceText(file, "1 + 123", collection));
+        doc = Format(doc, "KeyField", "FontColor", "If {Crew.Units} In {@Band} And NextIsNull({Crew.Name}) Then crRed Else crBlack");
+        var rows = Rows(["A", null, "C", ""]).ToArray();
+        rows[3]["Crew.Units"] = 0;
+        var print = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())), Data(rows: rows));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal("K3", Assert.Single(pdf.GetPage(1).GetWords(), Red).Text);
+    }
+
     // K1 holds database nulls, K3 holds actual defaults. A missing record at either end has no default.
     [Theory]
     [InlineData("NextIsNull({Crew.Name})", "K0 K3", "K3")]
     [InlineData("NextIsNull({Crew.Units})", "K0 K3", "K3")]
     [InlineData("PreviousIsNull({Crew.Name})", "K0 K2", "K0")]
     [InlineData("PreviousIsNull({Crew.Units})", "K0 K2", "K0")]
-    public async Task ColorUsesTheSameNeighborWithOrWithoutACount(string condition, string stored, string converted)
+    [InlineData("(PreviousIsNull({Crew.Units}) Or Previous({Crew.Units}) = 0)", "K0 K2", "K0 K2")]
+    [InlineData("(NextIsNull({Crew.Units}) Or Next({Crew.Units}) = 0)", "K0 K2 K3", "K0 K2 K3")]
+    [InlineData("(PreviousIsNull({Crew.Units}) Or PreviousValue({Crew.Units}) = 0)", "K0 K2", "K0 K2", true)]
+    [InlineData("(NextIsNull({Crew.Units}) Or NextValue({Crew.Units}) = 0)", "K0 K2 K3", "K0 K2 K3", true)]
+    [InlineData("(PreviousIsNull({Crew.Name}) Or Previous({Crew.Name}) <> {Crew.Name})", "K0 K2 K3", "K0 K1 K2 K3")]
+    [InlineData("(NextIsNull({Crew.Name}) Or NextValue({Crew.Name}) <> {Crew.Name})", "K0 K2 K3", "K0 K1 K2 K3", true)]
+    public async Task ColorUsesTheSameNeighborWithOrWithoutACount(string condition, string stored, string converted, bool basic = false)
     {
         var rows = Rows(["A", null, "C", ""]).ToArray();
         rows[1]["Crew.Units"] = null;
@@ -804,8 +847,8 @@ public sealed class FormatFormulaTests
         foreach (var (source, prefix) in new[] { (New, "Count({Crew.Key}) = 4 And "), (New, ""), (New, "PageNumber > 0 And "),
                      (running, "PageNumber > 0 And {#Run} > 0 And ") })
         {
-            var doc = Format(source, "KeyField", "FontColor", Rule(prefix + condition, "crRed", "crBlack"));
-            doc = Format(doc, "KeyField", "BackColor", Rule(prefix + condition, "crYellow", "crWhite"));
+            var doc = Format(source, "KeyField", "FontColor", Rule(prefix + condition, "crRed", "crBlack", basic), basic);
+            doc = Format(doc, "KeyField", "BackColor", Rule(prefix + condition, "crYellow", "crWhite", basic), basic);
             byte[] file = doc.SaveDesign(new());
             Assert.Equal(stored, await RedKeys(file));
             Assert.Equal(converted, await RedKeys(GroupOrderPrintTests.ConvertNulls(file)));
