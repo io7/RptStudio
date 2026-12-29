@@ -817,6 +817,37 @@ public sealed class FormatFormulaTests
         }
     }
 
+    // The report header reads its own data before the detail table leaves out the North.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHeaderColorCanReadANeighborOutsideThePrintedGroups(bool top)
+    {
+        var doc = Place(Open(New.InsertGroup(new("", "Crew.Name", "Ascending", "Crew.Units"))), "Report header", "Edge", "Crew.Key", null, 0);
+        foreach (var (condition, checksZero) in new[] { ("NextIsNull({Crew.Units})", false),
+                     ("PageNumber > 0 And (NextIsNull({Crew.Units}) Or Next({Crew.Units}) = 0)", true) })
+        {
+            var formatted = Format(doc, "Edge", "FontColor", Rule(condition, "crRed", "crBlack"));
+            byte[] file = GroupOrderPrintTests.ConvertNulls(formatted.SaveDesign(new()));
+            file = top ? TopNPrintTests.Rank(file, 1, field: "Crew.Units")
+                : GroupOrderAuthoringTests.WithOthers(GroupOrderPrintTests.SetOrder(file, "Specified",
+                    GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("South", "Equal", "South"))), 1);
+            var rows = Rows(["South", "North", "South"]).ToArray();
+            rows[0]["Crew.Units"] = rows[2]["Crew.Units"] = 5;
+            foreach (int units in new[] { 3, 0 })
+            {
+                rows[1]["Crew.Units"] = units;
+                var print = await PrintedReport.RenderAsync(file, Data(rows: rows));
+                Assert.Empty(print.Warnings);
+                using var pdf = PdfDocument.Open(print.Pdf);
+                var words = pdf.GetPage(1).GetWords().ToList();
+                Assert.DoesNotContain(words, w => w.Text == "K1");
+                var edge = Assert.Single(words, w => w.Text == "K0" && w.BoundingBox.Left < 200);
+                Assert.Equal(checksZero && units == 0, Red(edge));
+            }
+        }
+    }
+
     [Theory]
     [InlineData("NextIsNull", 3)]
     [InlineData("PreviousIsNull", 0)]

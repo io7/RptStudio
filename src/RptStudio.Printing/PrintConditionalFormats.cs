@@ -30,7 +30,7 @@ internal static class PrintConditionalFormats
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("ObjectSuppressExpression", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<ReportObject, ReportDefinition?, string?>>();
     private static readonly System.Text.RegularExpressions.Regex BareFormatValue =
-        new(@"(""(?:[^""]|"""")*"")|(?<!First\()Fields!(RptStudioFormatValue\d+)\.Value", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"(""(?:[^""]|"""")*"")|(?<!First\()(?<!Next\()(?<!Previous\()Fields!(RptStudioFormatValue\d+)\.Value", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private static readonly System.Text.RegularExpressions.Regex CurrentFieldValue =
         new(@"\bCurrentFieldValue\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private static readonly string[] DataRegions = ["Table", "List", "Matrix", "Chart", "Tablix", "CustomReportItem"];
@@ -53,7 +53,7 @@ internal static class PrintConditionalFormats
                 if ((string?)field.Attribute("Name") is { } name && (string?)set.Attribute("Name") is { } setName)
                     owner.TryAdd(name, setName);
         bool changed = false;
-        // Only an expression reads a field, and never inside one of its string literals.
+        // First, Previous and Next already name the dataset. Nesting First in one of them is invalid.
         string Scope(string text) => BareFormatValue.Replace(text, m =>
         {
             if (m.Groups[1].Success || !owner.TryGetValue(m.Groups[2].Value, out string? set)) return m.Value;
@@ -1129,7 +1129,7 @@ internal static class PrintConditionalFormats
         bool records = tables.Any(t => t.Rows.Count > 0);
         // The print pass shifts converted fields itself. The neighbor columns already hold the shifted values.
         var neighbors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var convertedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var convertedFields = new Dictionary<string, (FormulaEngine.Rule Rule, string Site)>();
         var answerColumns = new List<(FormulaEngine.Rule Rule, string Site, string Property, string Column)>();
         var parts = new Dictionary<(string Name, (int Level, PrintOrderedFormats.Place Place) At, (int Level, int Step)? Edge, bool Nulls), string>();
         // A number, date or font format cannot call a formula in the print pass, so the ordered pass calculates it.
@@ -1230,7 +1230,7 @@ internal static class PrintConditionalFormats
                     if (converted && ordered.HasDatabaseDefault(name))
                     {
                         var field = new ReportFormula("{" + name + "}");
-                        return Column(name, field, Kind(field), false, convertedFields);
+                        return Column(name, field, Kind(field), false, sourceField: true);
                     }
                     if (!name.StartsWith('@') || !layout.Formulas.TryGetValue(name[1..], out var called) || ordered.Of(called, null) is not { Print: false } needs || !needs.Order && !Calls().CanCall(name[1..]) && !FormulaDependencies.MayUsePrintState(called.Text)) return null;
                     string direction = operation.StartsWith("previous", StringComparison.Ordinal) ? "Previous" : "Next";
@@ -1258,14 +1258,15 @@ internal static class PrintConditionalFormats
 
                 int Kind(ReportFormula called) => called.ResultKind != 0 ? called.ResultKind : FormulaEngine.CheckFormulas([ordered.Written(called)], layout.Inputs?.Types, layout.Functions)[0].ResultKind;
 
-                string? Column(string name, ReportFormula value, int kind, bool nulls, HashSet<string>? names = null)
+                string? Column(string name, ReportFormula value, int kind, bool nulls, HashSet<string>? names = null, bool sourceField = false)
                 {
                     var key = (name.ToUpperInvariant(), At(site), Edge(site), nulls);
                     if (parts.TryGetValue(key, out var known)) return known;
                     if (kind is < 1 or > 7) return null;
                     string column = AddAnswer(kind switch { 1 or 2 => "Double", 3 => "Boolean", 7 => "String", _ => "DateTime" });
                     names?.Add(column);
-                    answerColumns.Add((new(site + " " + column, value), site, "", column));
+                    if (sourceField) convertedFields.Add(column, (new(column, value), site));
+                    else answerColumns.Add((new(site + " " + column, value), site, "", column));
                     // The column has no currency and no type of a date.
                     return parts[key] = kind switch { 2 => $"CCur({{{column}}})", 4 => $"CDate({{{column}}})", 5 => $"CTime({{{column}}})", _ => "{" + column + "}" };
                 }
@@ -1336,7 +1337,7 @@ internal static class PrintConditionalFormats
         rules.RemoveAll(r => deferred.Contains(r.Id) || unusable.Contains(r.Id));
         var objectTargets = placedRules.Where(t => !deferred.Contains(t.Key) && !unusable.Contains(t.Key) && !elementRules.ContainsKey(t.Key)).ToList();
         elementTargets.RemoveAll(e => e.Keys.Keys.All(deferred.Contains));
-        if (rules.Count == 0 && answerColumns.Count == 0) { MarkCellPainting(); return; }
+        if (rules.Count == 0 && answerColumns.Count == 0 && convertedFields.Count == 0) { MarkCellPainting(); return; }
         Dictionary<string, FormulaEngine.Answer> WithoutRecord(List<FormulaEngine.Rule> conditions, bool counted = false)
         {
             var raw = mainReport ? JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value)) : OwnAnswers();
@@ -1455,8 +1456,7 @@ internal static class PrintConditionalFormats
             .Where(r => r.Text != null && ordered.ReportEngineDecides(new(r.Text), report) && ConvertedSelection.Knows(report, r.Text)).ToDictionary(r => r.Id, r => r.Text!);
         // IsNull of a field is false in a report that converts nulls, so a column of its own tells there whether the record has its answers.
         string? answered = withoutRecord.Count > 0 || native.Count > 0 && report.ConvertDatabaseNulls ? AddAnswer("Double", empty: false) : null;
-        foreach (var (rule, site, property, column) in answerColumns)
-            AddOrdered(rule, site, property, neighbors.Contains(column), convertedFields.Contains(column));
+        foreach (var (rule, site, property, column) in answerColumns) AddOrdered(rule, site, property, neighbors.Contains(column));
         plan.NeighborColumns.UnionWith(neighbors);
         foreach (var rule in rules.Where(r => orderedRules.Contains(r.Id))) AddOrdered(rule, rule.Id, ruleSites[rule.Id].Rule.Property);
         rules.RemoveAll(rule => orderedRules.Contains(rule.Id));
@@ -1480,11 +1480,9 @@ internal static class PrintConditionalFormats
             return $"{(format.Property.StartsWith("Section", StringComparison.Ordinal) || format.Property.StartsWith("NewPage", StringComparison.Ordinal) ? $"{name} {format.Label}" : $"{name}.{format.Property}")} ({formula.ReplaceLineEndings(" ")})";
         }
 
-        void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false, bool perRecord = false)
+        void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false)
         {
             var (level, place) = At(site);
-            // A report header or footer needs the field on every record before it can read the next or previous one.
-            if (perRecord) place = PrintOrderedFormats.Place.Record;
             plan.Ordered[report] = ordered;
             ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor,
                 ofReportEngine: !fieldLike.Contains(site) && property is "Suppress" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter");
@@ -1827,6 +1825,8 @@ internal static class PrintConditionalFormats
             }
         }
 
+        // The report header can read a neighbor that the detail table discards. Convert its field on every input row.
+        rules.AddRange(convertedFields.Values.Select(field => field.Rule));
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -1842,6 +1842,16 @@ internal static class PrintConditionalFormats
                     var answers = evaluated[r];
                     foreach (var (key, answer) in answers)
                     {
+                        if (convertedFields.TryGetValue(key, out var field))
+                        {
+                            if (answer.Error != null)
+                            {
+                                string warning = $"{Title(field.Site, field.Rule.Formula.Text)}: {answer.Error.TrimEnd('.')}. Print preview uses the stored setting.";
+                                if (!plan.Warnings.Contains(warning)) plan.Warnings.Add(warning);
+                            }
+                            else if (Stored(answer) is { } value) row[key] = value;
+                            continue;
+                        }
                         NoteError(row, offset + r + 1, key, answer);
                         if (answer.Error == null)
                         {

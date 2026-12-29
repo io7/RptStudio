@@ -110,6 +110,23 @@ public sealed class SubreportValueTests
         return row;
     }
 
+    [Theory]
+    [InlineData("Report header", "Next")]
+    [InlineData("Report footer", "Previous")]
+    public async Task AStaticChildHeadingCanUseANeighborColor(string section, string direction)
+    {
+        var child = Child();
+        child = Open(child.InsertControl(new("", Section(child, section), "Text", "Tag", new(0, 0, 1500, 220), "Marker")));
+        child = Format(child, "Tag", "BackColor", $"If {direction}IsNull({{line.amount}}) Or {direction}({{line.amount}}) = 0 Then crYellow Else crWhite");
+        child = Open(GroupOrderPrintTests.ConvertNulls(child.SaveDesign(new())));
+        foreach (int value in new[] { 0, 3 })
+        {
+            var print = await Print(child, "alone", [("Rome", 5), ("Oslo", value), ("Bergen", 5)], own: Own);
+            Assert.Empty(print.Warnings);
+            Assert.Equal(value == 0 ? "YY" : "", Fills(print));
+        }
+    }
+
     [Fact]
     public async Task EmptyDetailsKeepTheNeighborColorOfEachLinkedChild()
     {
