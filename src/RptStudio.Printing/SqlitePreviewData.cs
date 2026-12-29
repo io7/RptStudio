@@ -46,30 +46,26 @@ internal static class SqlitePreviewData
         (read ?? DataClock.At(DateTime.Now)).Write(json);
         long cells = 0;
         int tables = WriteTables(report);
-        var children = PrintData.ScopedSubreports(report).GroupBy(child =>
-            child.Placement.SubreportName.Length > 0 ? child.Placement.SubreportName : child.Placement.Name, Names);
+        var children = PrintData.ScopedSubreports(report).ToArray();
         json.WriteStartObject("subreports");
-        foreach (var group in children)
+        foreach (var group in children.GroupBy(child => child.Scope))
         {
-            var distinct = group.DistinctBy(c => c.Scope, StringComparer.Ordinal).ToArray();
-            if (distinct.Length == 1)
+            var child = group.First().Placement.Report!;
+            if (PrintData.TableAliases(child).Length == 0) continue;
+
+            // Keep the usual placement names unless reading them back would address
+            // another design or assign the same placement twice. A scope covers all
+            // placements of one design, including the ones with different names.
+            var names = group.Select(c => c.Placement.SubreportName).Distinct(Names).ToArray();
+            if (names.Any(name => string.IsNullOrWhiteSpace(name) || name.Trim() != name || PrintData.IsScope(name) ||
+                children.Any(c => c.Scope != group.Key && PrintData.Matches(c.Placement, c.Scope, name))) ||
+                group.Any(c => names.Count(name => c.Placement.IsNamed(name)) != 1))
+                names = [group.Key];
+            foreach (string name in names)
             {
-                var child = distinct[0].Placement.Report!;
-                if (PrintData.TableAliases(child).Length == 0) continue;
-                json.WriteStartObject(group.Key);
+                json.WriteStartObject(name);
                 tables += WriteTables(child);
                 json.WriteEndObject();
-            }
-            else
-            {
-                foreach (var (placement, scope) in distinct)
-                {
-                    var child = placement.Report!;
-                    if (PrintData.TableAliases(child).Length == 0) continue;
-                    json.WriteStartObject(scope);
-                    tables += WriteTables(child);
-                    json.WriteEndObject();
-                }
             }
         }
         json.WriteEndObject();

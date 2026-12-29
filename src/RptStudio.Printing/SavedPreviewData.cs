@@ -16,16 +16,12 @@ internal static class SavedPreviewData
         return (engine, Module.FromStream(engine, "saved report rows", wasm));
     });
 
-    internal static JsonDocument Read(byte[] report, ReportDefinition definition, ReportLayout layout, JsonElement previous, out SavedSubreportCounts? counts)
+    internal static JsonDocument Read(byte[] report, ReportDefinition definition, JsonElement previous, out SavedSubreportCounts? counts)
     {
         counts = null;
         ulong fuel = 500_000_000;
         int readBudget = PrintData.MaxJsonBytes;
         var children = PrintData.ScopedSubreports(definition, includeUnavailable: true).DistinctBy(c => c.Scope).ToArray();
-        var available = AvailableScopes(layout).ToHashSet(StringComparer.Ordinal);
-        foreach (var (placement, scope) in children)
-            if (placement.Report == null || !available.Contains(scope))
-                throw new InvalidDataException($"Cannot read the embedded design for {placement.Name} ({scope}).");
         var targets = children.Where(c => PrintData.TableAliases(c.Placement.Report!).Length > 0).ToArray();
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -76,15 +72,6 @@ internal static class SavedPreviewData
         }
         if (buffer.Length > PrintData.MaxJsonBytes) throw new InvalidDataException("The preview data exceeds 8 MiB.");
         return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
-    }
-
-    private static IEnumerable<string> AvailableScopes(ReportLayout layout)
-    {
-        foreach (var child in layout.Subreports)
-        {
-            yield return child.Id;
-            foreach (var scope in AvailableScopes(child.Layout)) yield return scope;
-        }
     }
 
     private static byte[] ChildFile(Storage root, string scope)

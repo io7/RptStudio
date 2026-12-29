@@ -80,7 +80,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintTemporalShapes.Apply(parsed.Report, layout);
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
-        using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
+        if (useSavedRows || sqlitePath != null) PrintData.CheckRefreshDesigns(parsed.Report, layout);
+        using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, data, out childCounts)
             : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures, read);
         if (refreshed != null) data = refreshed.RootElement;
         using var dataSetPayload = preparedDataSet?.EncodeFor(parsed.Report);

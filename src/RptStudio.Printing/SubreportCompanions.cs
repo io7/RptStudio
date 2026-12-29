@@ -14,14 +14,17 @@ namespace RptStudio.Printing;
 // Two placements therefore need different files even when they share one child definition.
 internal sealed class SubreportCompanions
 {
-    private readonly List<(SubreportObject Original, string Stem, string Scope)> placements = [];
+    private readonly Dictionary<SubreportObject, (SubreportObject Original, string Stem, string Scope)> placements = new(ReferenceEqualityComparer.Instance);
+
+    // A companion has a generated RDL name. Application data and diagnostics use the native placement.
+    internal SubreportObject Source(SubreportObject copy) => placements.TryGetValue(copy, out var placement) ? placement.Original : copy;
     private int next;
     private const string Prefix = "RptSlot";
     private readonly HashSet<int> reserved = [];
     internal ReportDefinition Report { get; }
-    internal ReportDefinition? Original(string stem) => placements.FirstOrDefault(p => p.Stem == stem).Original?.Report;
+    internal ReportDefinition? Original(string stem) => placements.Values.FirstOrDefault(p => p.Stem == stem).Original?.Report;
 
-    internal string PlacementName(string stem) => placements.First(p => p.Stem == stem).Original.SubreportName;
+    internal string PlacementName(string stem) => placements.Values.First(p => p.Stem == stem).Original.SubreportName;
 
     private SubreportCompanions(ReportDefinition source)
     {
@@ -199,7 +202,7 @@ internal sealed class SubreportCompanions
         foreach (var (name, table) in overrides.SubreportData)
         {
             bool found = false;
-            foreach (var (sub, stem, scope) in placements)
+            foreach (var (sub, stem, scope) in placements.Values)
             {
                 if (!PrintData.Matches(sub, scope, name)) continue;
                 data[stem] = TableJoiner.QualifyColumns(sub.Report!, table);
@@ -257,7 +260,6 @@ internal sealed class SubreportCompanions
         do { next++; } while (reserved.Contains(next));
         string alias = Prefix + next.ToString(CultureInfo.InvariantCulture);
         string stem = RdlConverter.SubreportRdlName(parent + "_", alias);
-        placements.Add((original, stem, scope));
         var copy = new SubreportObject
         {
             Name = alias, SubreportName = alias, SubdocumentIndex = original.SubdocumentIndex,
@@ -268,6 +270,7 @@ internal sealed class SubreportCompanions
             SuppressOverride = original.SuppressOverride, SuppressFormula = original.SuppressFormula,
             Report = CopyReport(original.Report!, stem, scope)
         };
+        placements.Add(copy, (original, stem, scope));
         foreach (var pair in original.Links) copy.Links.Add(pair.Key, pair.Value);
         foreach (var pair in original.ParameterValueOverrides) copy.ParameterValueOverrides.Add(pair.Key, pair.Value);
         return copy;

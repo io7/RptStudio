@@ -117,7 +117,7 @@ internal static class PrintData
     }
 
     internal static Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)> Scopes(
-        ReportDefinition report, ReportLayout layout, RuntimeOverrides data)
+        ReportDefinition report, ReportLayout layout, RuntimeOverrides data, SubreportCompanions? companions = null)
     {
         var scopes = new Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)>();
         var visited = new HashSet<(ReportDefinition Report, DataTable? Rows)>();
@@ -140,7 +140,8 @@ internal static class PrintData
                 string childPath = ChildScope(path, sub);
                 var child = scope.Subreports.FirstOrDefault(s => s.Id == childPath);
                 if (child == null || sub.Report == null) continue;
-                string? name = data.SubreportData.Keys.FirstOrDefault(key => Matches(sub, childPath, key));
+                var source = companions?.Source(sub) ?? sub;
+                string? name = data.SubreportData.Keys.FirstOrDefault(key => Matches(source, childPath, key));
                 Collect(sub.Report, child.Layout, childPath, name == null ? null : data.SubreportData[name]);
             }
         }
@@ -151,6 +152,25 @@ internal static class PrintData
     internal static long AvailableCells(RuntimeOverrides data) =>
         MaxCells - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
             .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
+
+    // An unreadable design is not a child with no rows. Both offline refreshes replace
+    // the entire snapshot, so neither can silently leave a child out.
+    internal static void CheckRefreshDesigns(ReportDefinition report, ReportLayout layout)
+    {
+        var available = AvailableScopes(layout).ToHashSet(StringComparer.Ordinal);
+        foreach (var (placement, scope) in ScopedSubreports(report, includeUnavailable: true))
+            if (placement.Report == null || !available.Contains(scope))
+                throw new InvalidDataException($"Cannot read the embedded design for {placement.Name} ({scope}).");
+    }
+
+    private static IEnumerable<string> AvailableScopes(ReportLayout layout)
+    {
+        foreach (var child in layout.Subreports)
+        {
+            yield return child.Id;
+            foreach (var scope in AvailableScopes(child.Layout)) yield return scope;
+        }
+    }
 
     internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report) =>
         ScopedSubreports(report).Select(child => child.Placement);
