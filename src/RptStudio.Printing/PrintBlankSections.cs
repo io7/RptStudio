@@ -61,7 +61,8 @@ internal static class PrintBlankSections
                 }
                 if (rows is not { Rows.Count: > 0 } || !knownParameters || PrintData.TableAliases(parent).Length == 0) continue;
                 if (candidates.Any(s => string.IsNullOrWhiteSpace(s.Report!.RecordSelectionFormula) &&
-                    string.IsNullOrWhiteSpace(s.Report.GroupSelectionFormula) && !s.Report.Groups.Any(PrintTopN.Chooses))) continue;
+                    string.IsNullOrWhiteSpace(s.Report.GroupSelectionFormula) &&
+                    !s.Report.Groups.Any(g => PrintTopN.Chooses(g) || PrintGroupOrders.For(g)?.Discard == true))) continue;
 
                 string column = "RptStudioBlankSection" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 while (rows.Columns.Contains(column) || parent.Fields.Any(f => f.Name.Equals(column, StringComparison.OrdinalIgnoreCase)))
@@ -161,6 +162,16 @@ internal static class PrintBlankSections
                 var child = XElement.Parse(rdl);
                 var data = child.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1");
                 var selection = linkedSelections.GetValueOrDefault(stem);
+                // A specified group order keeps discarded records in the dataset, but filters them
+                // out of Table1. Count the same rows in the presence probe. This copy of the RDL
+                // belongs only to the probe, so report totals still see the complete dataset.
+                var filters = child.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1")
+                    ?.Element(ns + "Filters");
+                if (data != null && filters != null)
+                {
+                    if (data.Element(ns + "Filters") is { } existing) existing.Add(filters.Elements(ns + "Filter"));
+                    else data.Add(filters);
+                }
                 if (selection == null && data?.Element(ns + "Filters") == null) { Array.Fill(hidden, false); break; }
                 var present = await SubreportPresence.ReadAsync(parent, sub, child, rows, children[stem],
                     band.Parent == "Report" ? rootParameters : band.Parameters, Path.Combine(directory, "presence"), selection);
