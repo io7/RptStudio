@@ -27,11 +27,17 @@ function printPreview(doc, vscode, chooseSqlServer) {
     if (action === 'cancel-print') { printing?.cancel(); return; }
     if (action === 'accept-refresh') {
       if (!pendingRefresh || value !== revision) throw new Error('This refresh is no longer available.');
-      openMain(pendingRefresh);
+      const {main,error} = pendingRefresh;
       pendingRefresh = undefined;
+      if (error) {
+        if (root) root.refreshError = error.message;
+        throw error;
+      }
+      openMain(main);
       return;
     }
-    if (['render','sqlite','sqlserver','saved','load'].includes(action)) {
+    const loadingRows = ['sqlite','sqlserver','saved'].includes(action);
+    if (loadingRows || action === 'render' || action === 'load') {
       const current = ++revision;
       pendingRefresh = undefined;
       refreshing?.cancel();
@@ -69,14 +75,19 @@ function printPreview(doc, vscode, chooseSqlServer) {
         const main = {id:'main',caption:'Main report',path:[],page:1,pdf,report,links:result.links ?? [],
           data:result.refreshedData ?? data,saved:action === 'saved',warnings:result.warnings};
         // A Cancel click can cross the completed worker reply on its way to the webview.
-        // Keep the displayed tabs and export until that view accepts the refreshed page.
-        if (action === 'render') openMain(main);
-        else pendingRefresh = main;
+        // Only the view knows whether it accepted the reply before cancellation.
+        if (loadingRows) pendingRefresh = {main};
+        else openMain(main);
         return {...visiblePage(main,first,true), refreshId:current, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
           refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.refreshMessage ?? result.savedRowsMessage};
       } catch (error) {
         // All tabs use the same preview data. Only a new main report replaces it.
         if (!error?.message?.trim()) error = new Error('The preview could not refresh.');
+        if (current === revision && loadingRows) {
+          // Defer the export block until the view accepts the failure, just like a new page.
+          pendingRefresh = {error};
+          return {refreshId:current};
+        }
         if (current === revision && root) root.refreshError = error.message;
         throw error;
       } finally {

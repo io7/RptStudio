@@ -161,9 +161,20 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
     Invoke-EditorButton 'RptStudioPrintCloseTab'
     Assert-PreviousPreview $text 'RptStudioPrintLink0'
     Invoke-EditorButton 'RptStudioPrintApply'
+    # Edit the next draft as soon as Apply has started. Do not apply the new rows.
+    Wait-For {
+        !(Editor-Control 'RptStudioPrintApply').Current.IsEnabled -or (Editor-Control 'RptStudioPrintSave').Current.IsEnabled
+    } 'retry started' | Out-Null
+    $draft = ($inputRows | ConvertTo-Json -Depth 5 -Compress).Replace('Beech Sports', 'Next draft')
+    Set-EditorValue 'RptStudioPrintInput' $draft
     Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
         (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Page 1 of *' -and
         !(Editor-Control 'RptStudioPrintMessage').Current.Name.Contains('no saved rows') } 'successful retry' | Out-Null
+    if ((Get-EditorValue 'RptStudioPrintInput') -cne $draft) { throw 'Refreshing overwrote the new draft.' }
+    Invoke-EditorButton 'RptStudioPrintLink0'
+    Wait-For {
+        (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and (Get-EditorValue 'RptStudioPrintText') -ceq $childText
+    } 'child rows from the applied preview' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Visual Studio reopened both subreport formulas, exported the main caption and linked child PDF, and returned to the main report.'
