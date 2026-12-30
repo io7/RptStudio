@@ -202,6 +202,22 @@ public sealed class FormatFormulaTests
     }
 
     [Theory]
+    [InlineData("Sum({ledger.amount}, {ledger.region}) = 7")]
+    [InlineData("{#Run} = 7")]
+    public async Task AReportHeaderKeepsTheFirstPrintedGroupAndRunningTotal(string condition)
+    {
+        // The input starts with South, but the first group in the report is East.
+        var doc = Place(Grouped.Value, "Report header", "TopField", "ledger.region", null, 500);
+        doc = Format(doc, "TopField", "FontColor", $"If {condition} Then crRed Else crBlack");
+        var print = await Print(doc);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var header = pdf.GetPage(1).GetWords().OrderByDescending(w => w.BoundingBox.Top).First();
+        Assert.Equal("South", header.Text);
+        Assert.True(Red(header));
+    }
+
+    [Theory]
     [InlineData("CurrentFieldValue = \"K0\"", "Ascending", false, true)]
     [InlineData("CurrentFieldValue = \"K1\"", "Ascending", false, false)]
     [InlineData("{Crew.Key} = \"K0\"", "Descending", false, true)]

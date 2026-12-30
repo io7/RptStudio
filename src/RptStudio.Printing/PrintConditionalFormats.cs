@@ -1507,6 +1507,10 @@ internal static class PrintConditionalFormats
         void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false)
         {
             var (level, place) = At(site);
+            // Embedded text styles share one output column. Keep all rules of a run together.
+            if (place == PrintOrderedFormats.Place.First && rule.Id == site && !elementRules.ContainsKey(site) &&
+                rule.Current is [not ('@' or '#' or '?'), ..] && ordered.ReadsReportTotalWithoutPosition(rule))
+                place = PrintOrderedFormats.Place.HeaderField;
             plan.Ordered[report] = ordered;
             ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor,
                 ofReportEngine: !fieldLike.Contains(site) && property is "Suppress" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter");

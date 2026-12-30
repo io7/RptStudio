@@ -119,6 +119,15 @@ internal sealed partial class PrintOrderedFormats
     internal bool ReportEngineDecides(ReportFormula formula, ReportDefinition report) =>
         Close(formula, null) is var reads && reads.Neighbors.Length == 0 && reads.Names.All(name => PrintGroupNames.Matching(name, report).Length == 1);
 
+    // A total needs this pass even if the field's rule never asks for the print position.
+    // Keep group summaries (a second field) and running totals in printed order.
+    internal bool ReadsReportTotalWithoutPosition(FormulaEngine.Rule rule)
+    {
+        var reads = Close(rule.Formula, rule.Current);
+        return !reads.UsesPosition && reads.Totals.Length != 0 && reads.Totals.All(t =>
+            FormulaCalls.Fields(layout.SeparatedTotals[t[1..]], rule.Formula.Basic) is [[not '#', ..]]);
+    }
+
     internal bool ChecksDatabaseNeighbor(ReportFormula formula, string? current) =>
         Close(formula, current).Neighbors.Any(n => n.Operation.EndsWith("IsNull", StringComparison.Ordinal) && HasDatabaseDefault(n.Name));
 
@@ -199,11 +208,6 @@ internal sealed partial class PrintOrderedFormats
         var reads = Close(rule.Formula, rule.Current);
         var formula = Written(rule.Formula);
         var written = ofReportEngine && reads.Neighbors.Length > 0 ? EndedByNeighbors(formula, reads.Neighbors) : formula;
-        // A total needs this pass even if the field's rule never asks for the print position.
-        // The report header reads the first selected input, before the details are grouped.
-        if (place == Place.First && rule.Current is [not ('@' or '#' or '?'), ..] && !reads.UsesPosition &&
-            reads.Totals.Length != 0 && reads.Totals.All(t => !layout.SeparatedTotals[t[1..]].StartsWith("{#", StringComparison.Ordinal)))
-            place = Place.HeaderField;
         targets.Add(new(rule with { Formula = written, Current = Current(rule.Current) }, level, place, title, problem, native, edge, neighbor, reads, written != formula));
     }
 
@@ -296,7 +300,8 @@ internal sealed partial class PrintOrderedFormats
                 {
                     Place.First => [0],
                     Place.Last => [order.Length - 1],
-                    // A table-only filter can exclude the header's row. Keep the original fallback there.
+                    // The header takes the first selected input, before grouping. A table-only filter
+                    // can exclude that row from the ordered pass, so keep the original fallback there.
                     Place.HeaderField => [sameRecords ? Array.IndexOf(order, order.Min()) : 0],
                     _ => Enumerable.Range(0, order.Length)
                 };

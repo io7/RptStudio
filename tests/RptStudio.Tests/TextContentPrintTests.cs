@@ -270,6 +270,24 @@ public sealed class TextContentPrintTests
         Assert.Equal((1d, 0d, 0d), Words(pdf)[1].Color);
     }
 
+    [Fact]
+    public async Task AHeaderRunKeepsBothItsColorFromATotalAndItsBoldStyle()
+    {
+        var doc = CrewReport.New;
+        int header = CrewReport.Section(doc, "Report header");
+        doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Label", new(200, 0, 4000, 300), "Heading")));
+        doc = ReportDocument.Open(TextContentTests.Set(doc, "Label", Line(Literal("Key "), Field("Database", "Crew.Key"))));
+        var target = new FormatTarget("", TextContentTests.Named(doc, "Label").FormatIndex!.Value) { TextElement = 1 };
+        var file = doc.SetObjectFormat(new(target, [new("FontColor", Formula: "If Count({Crew.Key}) = 3 Then crRed Else crBlack"),
+            new("FontStyle", Formula: "crBold")]));
+        var print = await PrintedReport.RenderAsync(file, CrewReport.Data(rows: CrewReport.Rows().Take(3)));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var key = pdf.GetPage(1).GetWords().First(w => w.Text == "K0").Letters[0];
+        Assert.Equal((1d, 0d, 0d), key.Color.ToRGBValues());
+        Assert.Contains("Bold", key.FontName, StringComparison.OrdinalIgnoreCase);
+    }
+
     // The converter keeps a text with a border in one box.
     private static byte[] Bordered(byte[] file)
     {

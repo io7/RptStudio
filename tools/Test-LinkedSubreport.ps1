@@ -293,7 +293,7 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     Toggle-ChildSelection
     Choose-ChildSelection $country
     InvokeFormat 'RptStudioRemoveLink'
-    Choose-ChildSelection 'OrderLines.rpt — ByCity' 'RptStudioLinkPlacement'
+    Choose-ChildSelection ('OrderLines.rpt ' + [char]0x2014 + ' ByCity') 'RptStudioLinkPlacement'
     InvokeFormat 'RptStudioRemoveLink'
     Choose-LinkField $city
     $filter = (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
