@@ -94,8 +94,20 @@ test('a failed refresh blocks export across report tabs until a new preview succ
   await preview('cancel');
   await assert.rejects(cancelled,failure);
   await checkExport(main);
-  await assert.rejects(preview('saved',data),failure);
-  const blocked = () => assert.rejects(preview('export'),/refresh/i);
+  const original = await fs.readFile(output());
+  // Cancel can also arrive after the worker has failed, before the view handles the reply.
+  const ignored = await preview('saved',data);
+  assert.equal(await preview('cancel'),undefined);
+  await assert.rejects(preview('accept-refresh',ignored.refreshId),/no longer available/);
+  await preview('export');
+  assert.deepEqual(await fs.readFile(output()),original);
+  await assert.rejects(preview('print-job'),/Choose a printer/);
+  const failed = await preview('saved',data);
+  await assert.rejects(preview('accept-refresh',failed.refreshId),failure);
+  async function blocked() {
+    await assert.rejects(preview('export'),/refresh/i);
+    await assert.rejects(preview('print-job'),/refresh/i);
+  }
   await blocked();
   const drill = await preview('drill',main.links[0].index);
   assert.match(drill.refreshError,failure);
@@ -104,15 +116,18 @@ test('a failed refresh blocks export across report tabs until a new preview succ
   assert.match((await preview('tab',drill.activeTab)).refreshError,failure);
   assert.match((await preview('close-tab')).refreshError,failure);
   assert.match((await preview('page',1)).refreshError,failure);
+  // Cancelling a later attempt cannot clear an already accepted failure.
+  const pending = await preview('saved',data);
   assert.match(await preview('cancel'),failure);
+  await assert.rejects(preview('accept-refresh',pending.refreshId),/no longer available/);
   await blocked();
-  assert.equal(saves,1);
+  assert.equal(saves,2);
 
   const retry = await preview('render',data);
   assert.equal(retry.refreshError,undefined);
   await checkExport(retry);
   await checkExport(await preview('drill',retry.links[0].index));
-  assert.equal(saves,3);
+  assert.equal(saves,4);
 });
 
 test('a failed refresh when opening JSON blocks export, but dismissing the picker keeps the current state', async t => {
