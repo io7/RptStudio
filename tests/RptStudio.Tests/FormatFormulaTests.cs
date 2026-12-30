@@ -202,6 +202,35 @@ public sealed class FormatFormulaTests
     }
 
     [Theory]
+    [InlineData("CurrentFieldValue = \"K0\"", "Ascending", false, true)]
+    [InlineData("CurrentFieldValue = \"K1\"", "Ascending", false, false)]
+    [InlineData("{Crew.Key} = \"K0\"", "Descending", false, true)]
+    [InlineData("{Crew.Key} = \"K2\"", "Descending", false, false)]
+    [InlineData("CurrentFieldValue = \"K0\"", "Ascending", true, true)]
+    [InlineData("RecordNumber = 1", "Ascending", false, true)]
+    public async Task AReportHeaderColorWithATotalTestsTheDisplayedField(string condition, string order, bool filter, bool expected)
+    {
+        var doc = Place(New, "Report header", "TopField", "Crew.Key", null, 500);
+        doc = Open(doc.InsertGroup(new("", "Crew.Low", order)));
+        doc = Format(doc, "TopField", "FontColor", $"If Count({{Crew.Key}}) = 3 And {condition} Then crRed Else crBlack");
+        var rows = Rows().Take(3).ToList();
+        rows[0]["Crew.Low"] = 2;
+        rows[1]["Crew.Low"] = 1;
+        rows[2]["Crew.Low"] = 3;
+        if (filter)
+        {
+            rows.Insert(0, Rows().ElementAt(3));
+            doc = Select(doc, "{Crew.Key} <> \"K3\"");
+        }
+        var print = await PrintedReport.RenderAsync(doc.SaveDesign(new()), Data(rows: rows));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var header = pdf.GetPage(1).GetWords().OrderByDescending(w => w.BoundingBox.Top).First();
+        Assert.Equal("K0", header.Text);
+        Assert.Equal(expected, Red(header));
+    }
+
+    [Theory]
     [InlineData("Details", "Sum({ledger.amount}, {ledger.zone}) > 40", "1 2 3")]
     [InlineData("Details", "PercentOfSum({ledger.amount}, {ledger.region}, {ledger.zone}) > 50", "4 5 1 2")]
     [InlineData("Details", "{@Zone} > 40 And Sum({ledger.amount}, {ledger.region}) > 25", "1 2")]
