@@ -107,7 +107,8 @@ internal sealed partial class PrintPreviewView : DockPanel
     public void Open() { back.Focus(); _ = RenderAsync(); }
     public void Close() { revision++; refresh?.Cancel(); pdf = null; }
 
-    private async Task RenderAsync(string? sqlitePath = null, bool useSavedRows = false, bool fromServer = false)
+    private async Task RenderAsync(string? sqlitePath = null, bool useSavedRows = false, bool fromServer = false,
+        bool resetRanges = false)
     {
         int version = ++revision;
         refresh?.Cancel();
@@ -120,7 +121,9 @@ internal sealed partial class PrintPreviewView : DockPanel
         {
             var source = fromServer ? TemplateView.ChooseSqlServer(layout, operation.Token) : null;
             if (fromServer && source == null) { CancelRefresh(); return; }
-            var result = await render(input.Text, EditedRanges(), sqlitePath, useSavedRows, source, operation.Token);
+            // Try the defaults without discarding the displayed edits if the refresh fails.
+            var ranges = resetRanges ? new Dictionary<string, PrintInterval[]>() : EditedRanges();
+            var result = await render(input.Text, ranges, sqlitePath, useSavedRows, source, operation.Token);
             if (version != revision) return;
             byte[] candidate = Convert.FromBase64String(result.Pdf);
             var first = await EngineClient.PrintPageAsync(candidate, 1, operation.Token);
@@ -129,6 +132,7 @@ internal sealed partial class PrintPreviewView : DockPanel
             DisplayPage(first);
             if (result.RefreshedData != null) input.Text = result.RefreshedData;
             ShowRanges(result.Ranges);
+            if (resetRanges) changedRanges.Clear();
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             refreshError = null;
@@ -243,8 +247,7 @@ internal sealed partial class PrintPreviewView : DockPanel
             if (stream.Length > 8 * 1024 * 1024) throw new IOException("Choose up to 8 MiB of preview data.");
             using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
             input.Text = reader.ReadToEnd();
-            changedRanges.Clear();
-            _ = RenderAsync();
+            _ = RenderAsync(resetRanges: true);
         }
         catch (Exception ex)
         {

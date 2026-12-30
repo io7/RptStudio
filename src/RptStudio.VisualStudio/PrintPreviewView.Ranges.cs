@@ -22,7 +22,7 @@ internal sealed partial class PrintPreviewView
         var panel = new DockPanel();
         var buttons = new WrapPanel();
         AddButton(buttons, "Apply parameters", "RptStudioPrintRangesApply", () => _ = RenderAsync());
-        AddButton(buttons, "Reset parameters", "RptStudioPrintRangesReset", () => { changedRanges.Clear(); _ = RenderAsync(); });
+        AddButton(buttons, "Reset parameters", "RptStudioPrintRangesReset", () => _ = RenderAsync(resetRanges: true));
         DockPanel.SetDock(buttons, Dock.Bottom);
         panel.Children.Add(buttons);
         panel.Children.Add(new ScrollViewer { Content = rangeInputs, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });

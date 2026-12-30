@@ -1,3 +1,13 @@
+function Open-PreviewJson([string]$path) {
+    Invoke-EditorButton 'RptStudioPrintLoad'
+    $dialog = Wait-For {
+        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Open print preview data')
+        if ($handle -ne [IntPtr]::Zero) { $handle }
+    } 'JSON file picker'
+    Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $path) } 'JSON file name' | Out-Null
+    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not choose the JSON file.' }
+}
+
 # Verify a native report, its embedded child and the PDF printed from the unsaved design.
 function Test-PrintPreview([string]$template, [string]$dataFile) {
     $printedDesign = Join-Path $temp 'Print gallery.rpt'
@@ -35,13 +45,7 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -eq "Page $($count-1) of $count" } 'previous printed page' | Out-Null
     $invalid = Join-Path $temp 'Invalid UTF8.json'
     [IO.File]::WriteAllBytes($invalid, [byte[]]@(255))
-    Invoke-EditorButton 'RptStudioPrintLoad'
-    $dialog = Wait-For {
-        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Open print preview data')
-        if ($handle -ne [IntPtr]::Zero) { $handle }
-    } 'JSON file picker'
-    Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $invalid) } 'invalid UTF-8 input' | Out-Null
-    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not choose the JSON file.' }
+    Open-PreviewJson $invalid
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Previous preview*' } 'previous preview after file error' | Out-Null
     $failure = (Editor-Control 'RptStudioPrintMessage').Current.Name
     Invoke-EditorButton 'RptStudioPrintNext'
@@ -132,11 +136,46 @@ function Test-RangePrint([string]$template, [string]$dataFile) {
         $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         $page -match 'InRange' -and $page -match 'AtUpper' -and $page -notmatch 'AtLower|OutsideBefore|OutsideAfter'
     } 'edited inclusive upper bound' | Out-Null
+    # A failed replacement must keep the visible bounds active for Apply data.
+    foreach ($attempt in 'Reset', 'Load') {
+        $previous = Get-EditorValue 'RptStudioPrintText'
+        if ($attempt -eq 'Reset') {
+            Set-EditorValue 'RptStudioPrintInput' '['
+            Invoke-EditorButton 'RptStudioPrintRangesReset'
+        } else {
+            $invalid = Join-Path $temp 'Incomplete rows.json'
+            [IO.File]::WriteAllText($invalid, '[')
+            Open-PreviewJson $invalid
+        }
+        Wait-For {
+            (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Previous preview*' -and (Editor-Control 'RptStudioPrintApply').Current.IsEnabled
+        } "failed $attempt" | Out-Null
+        if ((Get-EditorValue 'RptStudioPrintInput') -ne '[' -or (Get-EditorValue 'RptStudioPrintText') -cne $previous -or
+            (Get-EditorValue 'RptStudioRange0Lower') -ne '18' -or (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -or
+            (Editor-Control 'RptStudioPrintSend').Current.IsEnabled) {
+            throw "$attempt changed the displayed bounds or allowed printing after a failed refresh."
+        }
+        $marker = "Retry$attempt"
+        Set-EditorValue 'RptStudioPrintInput' ((Get-Content $dataFile -Raw).Replace('InRange', $marker))
+        Invoke-EditorButton 'RptStudioPrintApply'
+        Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and (Get-EditorValue 'RptStudioPrintText') -match $marker } "retry after $attempt" | Out-Null
+        $retried = Get-EditorValue 'RptStudioPrintText'
+        if ($retried -notmatch 'AtUpper' -or $retried -match 'AtLower|OutsideBefore|OutsideAfter') {
+            throw "Retry after $attempt ignored the edited interval."
+        }
+    }
     Invoke-EditorButton 'RptStudioPrintRangesReset'
     Wait-For {
         $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         $page -match 'AtLower' -and $page -notmatch 'AtUpper'
     } 'restored saved parameter bounds' | Out-Null
+    # A successful reset releases the override so the next JSON interval takes effect.
+    $rows = Get-Content $dataFile -Raw
+    Set-EditorValue 'RptStudioPrintInput' ('{"rows":' + $rows + ',"parameters":{"Customer interval":{"lower":9,"upper":10}}}')
+    Invoke-EditorButton 'RptStudioPrintApply'
+    Wait-For {
+        (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and (Get-EditorValue 'RptStudioPrintText') -match 'OutsideBefore'
+    } 'JSON bounds after successful reset' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     if ((Get-FileHash $file).Hash -ne $before) { throw 'Setting a preview parameter changed the native file.' }
     $ide.ExecuteCommand('File.SaveSelectedItems')
