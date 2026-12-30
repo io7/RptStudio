@@ -270,8 +270,8 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     function Toggle-ChildSelection {
         (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     }
-    function Choose-ChildSelection([string]$source) {
-        $control = FormatControl 'RptStudioLinkSelectionField'
+    function Choose-ChildSelection([string]$source, [string]$controlId = 'RptStudioLinkSelectionField') {
+        $control = FormatControl $controlId
         $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $drop.Expand()
         $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $source)
@@ -292,6 +292,12 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     Open-LinkDialog $byName
     Toggle-ChildSelection
     Choose-ChildSelection $country
+    InvokeFormat 'RptStudioRemoveLink'
+    Choose-ChildSelection 'OrderLines.rpt — ByCity' 'RptStudioLinkPlacement'
+    InvokeFormat 'RptStudioRemoveLink'
+    Choose-LinkField $city
+    $filter = (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($filter.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'A removed filter was restored on re-adding a link.' }
     Close-LinkDialog 'RptStudioLinksCancel'
     Assert-ChildSelection $byName ''
     Open-LinkDialog $byName

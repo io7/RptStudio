@@ -71,9 +71,11 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     return groups.filter(g => g.obj.subreportId === group().obj.subreportId)
       .flatMap(g => g.rows).filter(r => r.link.parameter.toLowerCase() === row.link.parameter.toLowerCase() && r.value);
   }
+  // An existing Int32 source feeds a Number parameter.
+  const parameterType = link => link.source && link.type === 4 ? 6 : link.type;
   function updateFilter(row) {
     // A stored source that no new link can take is not listed, so its link gives the value type.
-    const storedType = row?.value && row.value === row.link.source ? (row.link.type === 4 ? 6 : row.link.type) : undefined;
+    const storedType = row?.value && row.value === row.link.source ? parameterType(row.link) : undefined;
     const linkedType = sources.find(f => f.source === row?.value)?.parameterType ?? storedType;
     const choices = group().fields.filter(f => f.parameterType === linkedType);
     const childTables = new Set(choices.map(f => tableOf(f.source)).filter(Boolean));
@@ -112,7 +114,7 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     available.replaceChildren();
     for (const source of sources) {
       if (row?.link.isNew) { if (!source.createsParameter) continue; }
-      else if (row && !row.link.fixed && (row.link.source ? source.type : source.parameterType) !== row.link.type) continue;
+      else if (row && !row.link.fixed && source.parameterType !== parameterType(row.link)) continue;
       available.add(sourceOption(source.source,source.source));
     }
     if (row?.value) available.value = row.value;
@@ -189,6 +191,8 @@ export function showSubreportLinks(layout, selected, readOnly, apply, restoreFoc
     if (remove.disabled) return;
     const row = current();
     row.value = null;
+    row.filtered = row.link.selectData === true;
+    row.field = row.link.selectionField ?? null;
     if (!row.link.isNew) return refresh(row);
     // A new parameter that loses its link is not created.
     group().rows.splice(group().rows.indexOf(row),1);

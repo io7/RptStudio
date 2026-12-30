@@ -265,7 +265,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             NativeLinkParameter.Prompts(part, part.Scope.Length > 0 || part.Children.Count > 0 ? uniqueParameterIds : null));
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
-        var linkTypes = new HashSet<byte>();
         var linkParameterTypes = new HashSet<byte>();
         bool canLinkNew = false;
         var children = new Dictionary<int, LayoutSubreport>();
@@ -491,7 +490,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links, uniqueParameterIds, linkSources);
                     if (links != null)
                     {
-                        linkTypes.UnionWith(links.Existing.Select(link => link.Type));
+                        linkParameterTypes.UnionWith(links.Existing.Select(link => NativeSubreportLink.ParameterType(link.Type)));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
                     bool canCreate = links != null && children[sub.SubdocumentIndex].Layout.CanCreateParameter;
@@ -654,8 +653,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
                 NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             // A range source is read for stored links, but no new link takes it.
-            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 && !canLinkNew ? null : linkSources.Values
-                .Where(f => !f.Range && (linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType) ||
+            SubreportLinkFields = linkParameterTypes.Count == 0 && !canLinkNew ? null : linkSources.Values
+                .Where(f => !f.Range && (linkParameterTypes.Contains(f.ParameterType) ||
                     canLinkNew && f.CreatesParameter))
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
