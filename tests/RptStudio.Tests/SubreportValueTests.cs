@@ -173,6 +173,52 @@ public sealed class SubreportValueTests
         }
     }
 
+    [Theory]
+    [InlineData("Report header")]
+    [InlineData("Report footer")]
+    [InlineData("Group header 0")]
+    [InlineData("Group footer 0")]
+    [InlineData("Details")]
+    public async Task AFilteredChildKeepsConstantTextFormatting(string band)
+    {
+        var child = Select(Groups(Child(), "line.city"), "{line.city} = {?Word}");
+        int index = Section(child, band);
+        child = Open(child.InsertControl(new("", index, "Text", "Tag", new(6200, 50, 1500, 240), "Marker")));
+        child = Format(Format(child, "Tag", "BackColor", "crYellow"), "Tag", "FontColor", "crRed");
+        var empty = await Print(child, "linked", []);
+        var filtered = await Print(child, "linked", [("Bergen", 10)]);
+        // A text object retains its run font even with a stored object font formula.
+        foreach (var print in new[] { empty, filtered })
+        {
+            Assert.Empty(print.Warnings);
+            Assert.Equal("Alpha Marker Beta Marker", Text(print));
+            Assert.Equal("YY", Fills(print));
+        }
+        var mixed = await Print(child, "linked", [("Rome", 10)]);
+        Assert.Empty(mixed.Warnings);
+        Assert.Equal("YY", Fills(mixed));
+    }
+
+    [Theory]
+    [InlineData("Report header")]
+    [InlineData("Report footer")]
+    [InlineData("Group header 0")]
+    [InlineData("Group footer 0")]
+    public async Task AFilteredChildKeepsUnconditionallyHiddenTextHidden(string band)
+    {
+        var child = Select(Groups(Child(), "line.city"), "{line.city} = {?Word}");
+        int index = Section(child, band);
+        child = Open(child.InsertControl(new("", index, "Text", "Tag", new(6200, 50, 1500, 240), "Marker")));
+        child = Format(Format(child, "Tag", "BackColor", "crRed"), "Tag", "Suppress", "True");
+        foreach (var rows in new (string, object?)[][] { [], [("Bergen", 10)], [("Rome", 10)] })
+        {
+            var print = await Print(child, "twice linked", rows);
+            Assert.Empty(print.Warnings);
+            Assert.DoesNotContain("Marker", Text(print));
+            Assert.Empty(Fills(print));
+        }
+    }
+
     // The words of the print in reading order, with a mark for each red one.
     private static string Text(PrintedReport print)
     {

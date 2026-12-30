@@ -27,7 +27,7 @@ internal sealed partial class PrintOrderedFormats
     internal readonly record struct Needs(bool Order, bool Print, bool Direct);
 
     /// <summary>The record whose values a rule reads: its own, or the first or the last one of the report.</summary>
-    internal enum Place { Record, First, Last }
+    internal enum Place { Record, First, Last, HeaderField }
 
     /// <param name="Title">The object or section, the property and the formula, for a message.</param>
     /// <param name="Problem">What is wrong with an answer, or null.</param>
@@ -36,7 +36,7 @@ internal sealed partial class PrintOrderedFormats
     /// <param name="Neighbor">The value of the record before or after, which a formula of the print pass reads.</param>
     private sealed record Target(FormulaEngine.Rule Rule, int Level, Place Place, string Title, Func<FormulaEngine.Answer, string?> Problem, bool Native, (int Level, int Step)? Edge, bool Neighbor, Closure Reads, bool StandsIn);
 
-    private sealed record Closure(bool Order, bool Print, bool Direct, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
+    private sealed record Closure(bool Order, bool Print, bool Direct, bool UsesPosition, FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names, string[] Totals);
 
     private readonly ReportLayout layout;
     // The layout from before a read pass. The other one has no prompts then, and an answer would lose its type.
@@ -119,6 +119,15 @@ internal sealed partial class PrintOrderedFormats
     internal bool ReportEngineDecides(ReportFormula formula, ReportDefinition report) =>
         Close(formula, null) is var reads && reads.Neighbors.Length == 0 && reads.Names.All(name => PrintGroupNames.Matching(name, report).Length == 1);
 
+    // A total needs this pass even if the field's rule never asks for the print position.
+    // Keep group summaries (a second field) and running totals in printed order.
+    internal bool ReadsReportTotalWithoutPosition(FormulaEngine.Rule rule)
+    {
+        var reads = Close(rule.Formula, rule.Current);
+        return !reads.UsesPosition && reads.Totals.Length != 0 && reads.Totals.All(t =>
+            FormulaCalls.Fields(layout.SeparatedTotals[t[1..]], rule.Formula.Basic) is [[not '#', ..]]);
+    }
+
     internal bool ChecksDatabaseNeighbor(ReportFormula formula, string? current) =>
         Close(formula, current).Neighbors.Any(n => n.Operation.EndsWith("IsNull", StringComparison.Ordinal) && HasDatabaseDefault(n.Name));
 
@@ -131,7 +140,7 @@ internal sealed partial class PrintOrderedFormats
         formula = Written(formula);
         current = formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase) ? Current(current) : null;
         if (closures.TryGetValue((formula, current), out var known)) return known;
-        var closure = new Closure(false, false, false, [], [], []);
+        var closure = new Closure(false, false, false, false, [], [], []);
         if (MayNeedOrder(formula) || NamesCandidate(formula) || current is ['@', ..] && candidates.Contains(current[1..]))
         {
             var checks = PrintGroupSelection.Dependencies(formula, formulas, layout.Functions).ToList();
@@ -143,6 +152,7 @@ internal sealed partial class PrintOrderedFormats
             closure = new(totals.Length > 0 || checks.Any(c => FormulaDependencies.UsesRecord(c) || PrintedTotals.ReadsTotal(c)),
                 checks.Any(c => c.Variables.Count > 0 || FormulaDependencies.UsesPage(c) || c.References.Any(r => r.After)),
                 totals.Length == 0 && !checks.Any(PrintedTotals.ReadsTotal) && !checks.Skip(1).Any(FormulaDependencies.UsesRecord),
+                checks.Any(FormulaDependencies.UsesRecord),
                 [.. checks.SelectMany(c => c.Adjacent).Distinct()], [.. checks.SelectMany(c => c.Groups).Distinct()], totals);
         }
         closures.Add((formula, current), closure);
@@ -251,7 +261,8 @@ internal sealed partial class PrintOrderedFormats
         var order = Enumerable.Range(0, groups.Length).Where(i => groups[i] != null).OrderBy(i => groups[i]!.RecordNumber).ToArray();
         if (order.Length == 0) return data;
         // A top or bottom N and a specified order leave records out of the table only. A percentage or a chart still reads them.
-        printedOnly &= !own && report.Groups.All(g => g.TopN == null && PrintGroupOrders.For(g)?.Discard != true);
+        bool sameRecords = report.Groups.All(g => g.TopN == null && PrintGroupOrders.For(g)?.Discard != true);
+        printedOnly &= !own && sameRecords;
         var result = own ? data : printedOnly ? data.Clone() : data.Copy();
         if (printedOnly)
             foreach (int index in order.Order()) result.ImportRow(data.Rows[index]);
@@ -285,7 +296,15 @@ internal sealed partial class PrintOrderedFormats
 
             foreach (var place in level.GroupBy(t => t.Place))
             {
-                var positions = place.Key switch { Place.First => [0], Place.Last => [order.Length - 1], _ => Enumerable.Range(0, order.Length) };
+                var positions = place.Key switch
+                {
+                    Place.First => [0],
+                    Place.Last => [order.Length - 1],
+                    // The header takes the first selected input, before grouping. A table-only filter
+                    // can exclude that row from the ordered pass, so keep the original fallback there.
+                    Place.HeaderField => [sameRecords ? Array.IndexOf(order, order.Min()) : 0],
+                    _ => Enumerable.Range(0, order.Length)
+                };
                 foreach (var (pos, answers) in Evaluate(place.Select(t => t.Rule).ToList(), positions))
                 {
                     foreach (var target in place)

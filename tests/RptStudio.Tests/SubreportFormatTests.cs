@@ -523,6 +523,36 @@ public sealed class SubreportFormatTests
         Assert.Equal(await Position(sibling, false), await Position(sibling, true), 2);
     }
 
+    [Fact]
+    public async Task AChildThatDiscardsAllGroupsReleasesBlankSectionSpace()
+    {
+        var child = GroupOrderPrintTests.SetOrder(GroupOrderPrintTests.Report(), "Specified",
+            GroupOrderPrintTests.Named("Separate", GroupOrderPrintTests.Group("Keep", "Equal", "North")));
+        child = GroupOrderAuthoringTests.WithOthers(child, 1);
+        var doc = ReportDocument.Open(ReportDocument.CreateFromTable("parent", [new("key", TableColumnType.Number)]));
+        int detail = CrewReport.Section(doc, "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", detail, "Subreport", "Orders", new(0, 0, 8500, 900))
+            { Report = child, ReportName = "Orders" }));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, "Orders"), [new("SuppressBlankSubreport", "true")])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: detail), [new("SuppressBlankSection", "true")])));
+        var file = doc.InsertControl(new("", CrewReport.Section(doc, "Report footer"), "Text", "Mark", new(0, 0, 2600, 260), "ENDMARK"));
+        async Task<double> Position(params string[] regions)
+        {
+            var rows = regions.Select(region => new { region, id = 1, amount = 9 });
+            var result = await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new {
+                rows = new[] { new { key = 1 } }, subreports = new { Orders = rows }
+            }));
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            var words = pdf.GetPage(1).GetWords().ToArray();
+            Assert.Equal(regions.Contains("North"), words.Any(w => w.Text == "Keep"));
+            return Assert.Single(words, w => w.Text == "ENDMARK").BoundingBox.Bottom;
+        }
+        double empty = await Position();
+        Assert.Equal(empty, await Position("South"), 2);
+        Assert.True(await Position("North") < empty);
+    }
+
     // Native link fixtures have short older tails. Give each test placement two real
     // variable-length caption references and the requested optional flag, leaving its links intact.
     private static byte[] WithCaptionReferences(byte[] file, byte[] tail, bool named = false) =>

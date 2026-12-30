@@ -20,6 +20,8 @@ internal sealed partial class TemplateView
         // The blank row becomes "Pm-<source>" when a source is added to it.
         public bool IsNew { get; } = isNew;
         public string Parameter => Link.Parameter;
+        // An existing Int32 source feeds a Number parameter.
+        public byte ParameterType => Link.Source != null && Link.Type == 4 ? (byte)6 : Link.Type;
         public string Label => !IsNew ? Parameter : Value == null ? "New parameter" : Parameter + " (new)";
         public string? Value { get; set; } = link.Source;
         public bool Filtered { get; set; } = link.SelectData == true;
@@ -115,7 +117,7 @@ internal sealed partial class TemplateView
         {
             var obj = (TemplateObject)((ComboBoxItem)placement.SelectedItem).Tag;
             // A stored source that no new link can take is not listed, so its link gives the value type.
-            byte? storedType = row?.Value != null && row.Value == row.Link.Source ? (row.Link.Type == 4 ? (byte)6 : row.Link.Type) : null;
+            byte? storedType = row?.Value != null && row.Value == row.Link.Source ? row.ParameterType : null;
             var type = sources.FirstOrDefault(f => f.Source == row?.Value)?.ParameterType ?? storedType;
             var choices = childFields[obj.SubreportId!].Where(f => f.ParameterType == type).ToArray();
             var tables = choices.Select(f => LinkSourceTable(f.Source)).Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
@@ -150,7 +152,7 @@ internal sealed partial class TemplateView
             updating = true;
             var row = parameter.SelectedItem as DraftLink;
             available.ItemsSource = sources.Where(f => row == null || row.Fixed || (row.IsNew ? f.CreatesParameter :
-                (row.Link.Source == null ? f.ParameterType : f.Type) == row.Link.Type)).Select(f => LinkSourceItem(f.Source, f.Source, soleTable)).ToArray();
+                f.ParameterType == row.ParameterType)).Select(f => LinkSourceItem(f.Source, f.Source, soleTable)).ToArray();
             available.SelectedValue = row?.Value;
             linked.ItemsSource = rows.Where(r => r.Value != null).Select(r => LinkSourceItem(r.Value!, r, soleTable)).ToArray();
             linked.SelectedValue = row?.Value == null ? null : row;
@@ -248,6 +250,8 @@ internal sealed partial class TemplateView
         {
             if (!remove.IsEnabled || parameter.SelectedItem is not DraftLink row) return;
             row.Value = null;
+            row.Filtered = row.Link.SelectData == true;
+            row.Field = row.Link.SelectionField;
             if (!row.IsNew) { Refresh(row); return; }
             // A new parameter that loses its link is not created.
             rows.Remove(row);

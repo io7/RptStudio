@@ -249,6 +249,13 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await field().selectOption(country);
   await links().getByLabel('For subreport').selectOption({label:'OrderLines.rpt — ByCity'});
   assert.equal(await field().inputValue(),country);
+  // Drop both drafts so neither can restore the other's pending selection.
+  await action('Remove link').click();
+  await links().getByLabel('For subreport').selectOption({label:'OrderLines.rpt — ByName'});
+  await action('Remove link').click();
+  await parentField().selectOption(name);
+  await action('Add link').click();
+  assert.equal(await check().isChecked(),false);
   await closeLinks('Cancel');
   await openLinks();
   assert.equal(await check().isChecked(),false);

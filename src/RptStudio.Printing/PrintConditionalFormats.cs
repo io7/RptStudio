@@ -1019,10 +1019,10 @@ internal static class PrintConditionalFormats
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
                     if (rule.Property == "SuppressDuplicate" && !duplicateField ||
                         !PrintDisplayFormats.SupportsProperty(layoutObj, rule.Property)) continue;
-                    // A linked child can lose every record to selection. Its empty Details copy
-                    // has no row for a suppression column, but literal True is unconditional.
-                    if (!mainReport && section.Type == SectionType.Details && modelObj is TextObject &&
-                        rule.Property == "Suppress" && LiteralTrue(rule.Expression))
+                    // Selection can leave any of the child's printed bands without a row.
+                    // A literal True is unconditional, including on the empty copy of the band.
+                    if (!mainReport && modelObj is TextObject && rule.Property == "Suppress" &&
+                        Literal(rule.Expression).Equals("True", StringComparison.OrdinalIgnoreCase))
                     {
                         modelObj.SuppressOverride = true;
                         modelObj.SuppressFormula = null;
@@ -1049,17 +1049,17 @@ internal static class PrintConditionalFormats
                 }
             }
         }
-        static bool LiteralTrue(ReportFormula formula)
+        static string Literal(ReportFormula formula)
         {
             string text = FormulaCalls.WithoutComments(formula.Text, formula.Basic).Trim();
             if (formula.Basic)
             {
                 int equals = text.IndexOf('=');
-                if (equals < 0 || !text[..equals].TrimEnd().Equals("Formula", StringComparison.OrdinalIgnoreCase)) return false;
+                if (equals < 0 || !text[..equals].TrimEnd().Equals("Formula", StringComparison.OrdinalIgnoreCase)) return "";
                 text = text[(equals + 1)..].Trim();
             }
             else text = text.TrimEnd(';').TrimEnd();
-            return FormulaCalls.Unwrapped(text).Equals("True", StringComparison.OrdinalIgnoreCase);
+            return FormulaCalls.Unwrapped(text);
         }
 
         // The report engine supplies separated totals as values. Their definitions
@@ -1349,7 +1349,31 @@ internal static class PrintConditionalFormats
         bool IsBoolean(string name) => report.Fields.Any(f =>
             f is DatabaseField { DataType: "Boolean" } column && name.Equals(column.TableName.Length == 0 ? column.ColumnName : column.TableName + "." + column.ColumnName, StringComparison.OrdinalIgnoreCase) ||
             f is FormulaField { ResultType: "Boolean" } && name.Equals("@" + f.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase));
-        if (!tables.Any(t => t.Rows.Count > 0))
+        bool hasRows = tables.Any(t => t.Rows.Count > 0);
+        // An empty copy of a child's text object has no row for a background column.
+        // Resolve bare Crystal constants once, just as for a dataset with no input rows.
+        if (!mainReport && hasRows)
+        {
+            var colors = objectTargets.Where(t => t.Obj is TextObject && t.Rule.Property == "BackColor" &&
+                ConstantName(Literal(t.Rule.Expression))).ToDictionary(t => t.Key, t => t.Obj);
+            if (colors.Count > 0)
+            {
+                var constants = WithoutRecord(rules.Where(r => colors.ContainsKey(r.Id)).ToList());
+                var applied = new HashSet<string>();
+                foreach (var (key, obj) in colors)
+                {
+                    if (!constants.TryGetValue(key, out var answer) || answer.Default || answer.Error != null ||
+                        !FormulaEngine.TryDecodeColor(answer, out var color, out _)) continue;
+                    obj.Format = obj.Format with { BackColor = color };
+                    applied.Add(key);
+                }
+                rules.RemoveAll(r => applied.Contains(r.Id));
+                objectTargets.RemoveAll(t => applied.Contains(t.Key));
+            }
+            static bool ConstantName(string name) =>
+                name.StartsWith("cr", StringComparison.OrdinalIgnoreCase) && name.All(char.IsAsciiLetter);
+        }
+        if (!hasRows)
         {
             // Report and page headers may still print on an empty dataset. Apply expressions
             // that resolve without a record, keeping native defaults for unresolved fields.
@@ -1483,6 +1507,10 @@ internal static class PrintConditionalFormats
         void AddOrdered(FormulaEngine.Rule rule, string site, string property, bool neighbor = false)
         {
             var (level, place) = At(site);
+            // Embedded text styles share one output column. Keep all rules of a run together.
+            if (place == PrintOrderedFormats.Place.First && rule.Id == site && !elementRules.ContainsKey(site) &&
+                rule.Current is [not ('@' or '#' or '?'), ..] && ordered.ReadsReportTotalWithoutPosition(rule))
+                place = PrintOrderedFormats.Place.HeaderField;
             plan.Ordered[report] = ordered;
             ordered.Add(rule, level, place, Title(site, rule.Formula.Text), answer => property.Length == 0 ? null : FormatResult.Problem(property, answer), native.ContainsKey(rule.Id), Edge(site), neighbor,
                 ofReportEngine: !fieldLike.Contains(site) && property is "Suppress" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter");
