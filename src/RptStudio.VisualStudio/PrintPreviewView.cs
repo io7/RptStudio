@@ -123,12 +123,14 @@ internal sealed partial class PrintPreviewView : DockPanel
             if (fromServer && source == null) { CancelRefresh(); return; }
             // Try the defaults without discarding the displayed edits if the refresh fails.
             var ranges = resetRanges ? new Dictionary<string, PrintInterval[]>() : EditedRanges();
-            var result = await render(input.Text, ranges, sqlitePath, useSavedRows, source, operation.Token);
+            // An on-demand child must use the same rows even if the user keeps typing.
+            string data = input.Text;
+            var result = await render(data, ranges, sqlitePath, useSavedRows, source, operation.Token);
             if (version != revision) return;
             byte[] candidate = Convert.FromBase64String(result.Pdf);
             var first = await EngineClient.PrintPageAsync(candidate, 1, operation.Token);
             if (version != revision) return;
-            OpenMain(result, candidate, result.RefreshedData ?? input.Text, useSavedRows);
+            OpenMain(result, candidate, result.RefreshedData ?? data, useSavedRows);
             DisplayPage(first);
             if (result.RefreshedData != null) input.Text = result.RefreshedData;
             ShowRanges(result.Ranges);
