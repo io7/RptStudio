@@ -656,6 +656,19 @@ public sealed class CrossTabLevelTests
         Assert.Equal(NativeReportFixture.Payload(expected), Design(actual));
     }
 
+    [Fact]
+    public void RemovingAPercentageRenumbersALaterGridsSummary()
+    {
+        var pair = Change(Insert(), ("SummaryCalculation", "SumAndColumnPercentage"));
+        var before = Surround(pair);
+        var target = new FormatTarget("", Named(before, "SalesGrid").FormatIndex!.Value) { CrossTabExpert = true };
+        var single = ReportDocument.Open(before.SetObjectFormat(new(target, [new("SummaryCalculation", "Sum")])));
+        Assert.Equal(Design(Surround(Change(pair, ("SummaryCalculation", "Sum")))), Design(single));
+        var restored = ReportDocument.Open(single.SetObjectFormat(new(target, [new("SummaryCalculation", "SumAndColumnPercentage")])));
+        Assert.Equal(Named(before, "Second").CrossTab!.Description, Named(restored, "Second").CrossTab!.Description);
+        Assert.True(Named(restored, "SalesGrid").CrossTab!.Measures[1].ColumnPercentage);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -17,7 +17,9 @@ internal static class CrossTabExpert
             _ => p with { Tab = "Cross-Tab" }
         }).ToArray();
         if (!properties.Any(p => p.Key == "RowFields")) throw new ArgumentException("Select a cross-tab to open the Cross-Tab Expert.");
-        if (calculations.Count == 0 || grid == null) return new(sheet.Name, properties);
+        // A saved pair has a single source selector. If its custom cells prevent rebinding,
+        // the independently editable plain Sum can still offer its original calculations.
+        if (pair != null || calculations.Count == 0 || grid == null) return new(sheet.Name, properties);
 
         // Do not show the saved calculation next to a different pending selection.
         var editable = calculations.Select(c => c.Index).ToHashSet();

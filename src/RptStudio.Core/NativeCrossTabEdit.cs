@@ -39,7 +39,7 @@ internal sealed class NativeCrossTabEdit
         var placement = part.Controls[controlIndex];
         grid = layout.Sections.SelectMany(s => s.Objects).FirstOrDefault(o => o.Id == placement.Id)?.CrossTab;
         if (grid is not { HasStoredSummaries: true, SummaryError: null, Rows.Count: 1, Columns.Count: 1, CellLayouts.Count: 4 }
-            || NativeCrossTabPair.Matches(grid) || NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
+            || NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
             !pool.Consistent(NativeFieldPool.Summary))
             return [];
         var entries = pool.Entries(NativeFieldPool.Summary);
