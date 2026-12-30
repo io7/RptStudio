@@ -25,7 +25,8 @@ public sealed partial class ReportDocument
                 return CrossTabExpert.Describe(sheet, written);
             return CrossTabExpert.Describe(sheet, edits, grid,
                 NativeCrossTabColumn.Read(owner, target.Index, grid),
-                NativeCrossTabRow.Read(owner, target.Index, grid));
+                NativeCrossTabRow.Read(owner, target.Index, grid),
+                NativeCrossTabPair.Read(owner, target.Index, grid));
         }
         if (target.ChartExpert)
         {

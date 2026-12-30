@@ -169,6 +169,80 @@ public sealed class CrossTabLevelTests
             "160.00 30.00 190.00 565.00"], Lines(printed.Pdf, 2));
     }
 
+    [Fact]
+    public async Task SumAndColumnPercentageStayTogetherWhenRebindingAndMovingLevels()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales",
+            [..Columns, new("Net", TableColumnType.Number)]));
+        var single = ReportDocument.Open(blank.InsertCrossTab(new("", Header(blank), "SalesGrid", 0, 0,
+            ["Sales.City", "Sales.Region"], ["Sales.Year", "Sales.Quarter"], "Sales.Amount")));
+        var paired = Change(single, ("SummaryCalculation", "SumAndColumnPercentage"));
+        var updated = Change(paired, ("SummarizedField", "Sales.Net"), ("RowLevel1", "Sales.Region"), ("RowLevel2", "Sales.City"));
+        var saved = updated.SaveDesign(new());
+        var doc = ReportDocument.Open(saved);
+        var grid = Grid(doc).CrossTab!;
+        Assert.Null(grid.SummaryError);
+        Assert.Equal(["Sum of Sales.Net", "Sum of Sales.Net as a percentage of the column total"], grid.Measures.Select(m => m.Label));
+        Assert.Equal(9, grid.CellLayouts.Count);
+        Assert.All(grid.CellLayouts, c => Assert.Equal(2, c.SummaryFormats.Count));
+        Assert.Equal("SumAndColumnPercentage", doc.InspectFormat(Expert(doc)).Properties.Single(p => p.Key == "SummaryCalculation").Value);
+        var data = JsonSerializer.SerializeToElement(new[] {
+            new { Region = "East", City = "Ashby", Year = 2025, Quarter = "Q1", Amount = 1, Net = 10 },
+            new { Region = "East", City = "Brook", Year = 2025, Quarter = "Q1", Amount = 1, Net = 15 },
+            new { Region = "West", City = "Cliff", Year = 2025, Quarter = "Q1", Amount = 1, Net = 75 },
+            new { Region = "West", City = "Cliff", Year = 2025, Quarter = "Q2", Amount = 1, Net = 25 }
+        });
+        string[][] values = [
+            ["10.00", "0.00", "10.00", "10.00"], ["10.00%", "0.00%", "8.00%", "8.00%"],
+            ["15.00", "0.00", "15.00", "15.00"], ["15.00%", "0.00%", "12.00%", "12.00%"],
+            ["25.00", "0.00", "25.00", "25.00"], ["25.00%", "0.00%", "20.00%", "20.00%"],
+            ["75.00", "25.00", "100.00", "100.00"], ["75.00%", "100.00%", "80.00%", "80.00%"],
+            ["75.00", "25.00", "100.00", "100.00"], ["75.00%", "100.00%", "80.00%", "80.00%"],
+            ["100.00", "25.00", "125.00", "125.00"], ["100.00%", "100.00%", "100.00%", "100.00%"]];
+        var table = doc.PreviewCrossTab(Grid(doc).Id, data.GetRawText(), null);
+        Assert.Equal(values, table.Rows.Select(r => r[2..]).ToArray());
+        var printed = await PrintedReport.RenderAsync(saved, data);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(values.Select(row => string.Join(" ", row)), Lines(printed.Pdf, 1)[2..].Select(s => string.Join(" ", s.Split(' ')[^4..])));
+        var restored = Change(doc, ("SummaryCalculation", "Sum"), ("SummarizedField", "Sales.Amount"),
+            ("RowLevel1", "Sales.City"), ("RowLevel2", "Sales.Region"));
+        // As with removing a level, the section retains its height. The grid and its field list revert.
+        static byte[][] GridRecords(ReportDocument report) => TslvReader.ReadAll(Design(report))
+            .Where(r => r.Tag is 111 or 127 or 185 or 215 or 219 or 161 or 249).Select(r => r.Data).ToArray();
+        Assert.Equal(GridRecords(single), GridRecords(restored));
+        Assert.Equal(Design(paired), Design(Change(restored, ("SummaryCalculation", "SumAndColumnPercentage"))));
+    }
+
+    [Fact]
+    public void RebindingACustomizedPairPreservesEveryFormatAndTheOtherGrid()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", [..Columns, new("Net", TableColumnType.Number)]));
+        var initial = ReportDocument.Open(blank.InsertCrossTab(new("", Header(blank), "First", 0, 0,
+            ["Sales.Region", "Sales.City"], ["Sales.Quarter"], "Sales.Amount")));
+        var pair = Change(initial, ("SummaryCalculation", "SumAndColumnPercentage"));
+        var two = ReportDocument.Open(pair.InsertCrossTab(new("", Header(pair), "Second", 0, 5000,
+            ["Sales.Region"], ["Sales.Quarter"], "Sales.Amount")));
+        var first = Named(two, "First");
+        var cell = two.Layout.Sections.SelectMany(s => s.Objects).First(o => o.GridId == first.Id &&
+            o.Binding == "Percentage of Sum of Sales.Amount");
+        var custom = two.SetObjectFormat(new(new("", cell.FormatIndex!.Value) { FormatDialog = true }, [new("DecimalPlaces", "1")]));
+        var doc = ReportDocument.Open(custom);
+        var target = new FormatTarget("", first.FormatIndex!.Value) { CrossTabExpert = true };
+        var properties = doc.InspectFormat(target).Properties;
+        Assert.DoesNotContain(properties, p => p.Key == "SummaryCalculation" || p.Key.StartsWith("SummaryOperation", StringComparison.Ordinal));
+        var source = Assert.Single(properties, p => p.Key == "SummarizedField");
+        Assert.Equal(["Sales.Amount", "Sales.Net"], source.Choices!.Select(c => c.Value));
+        Assert.Equal(custom, doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Amount")])));
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Year")])));
+        var saved = doc.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Net"), new("ShowGrid", "false")]));
+        var edited = ReportDocument.Open(saved);
+        Assert.False(Named(edited, "First").CrossTab!.Options.ShowGrid);
+        Assert.All(Named(edited, "First").CrossTab!.Measures, m => Assert.Equal("Sales.Net", m.Field));
+        Assert.Equal("Sales.Amount", Assert.Single(Named(edited, "Second").CrossTab!.Measures).Field);
+        var back = edited.SetObjectFormat(new(target, [new("SummarizedField", "Sales.Amount"), new("ShowGrid", "true")]));
+        Assert.Equal(NativeReportFixture.Payload(custom), NativeReportFixture.Payload(back));
+    }
+
     // The numeric result and six-byte suffix of a stored column percentage. Keep the original cell formats.
     internal static byte[] ColumnPercentage(byte[] report, int target = 0) => NativeReportFixture.ReplaceContents(report, "", stored =>
     {
@@ -582,23 +656,25 @@ public sealed class CrossTabLevelTests
         Assert.Equal(NativeReportFixture.Payload(expected), Design(actual));
     }
 
-    [Fact]
-    public async Task ADeletedGridTakesItsFieldEntriesWithIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADeletedGridTakesItsFieldEntriesWithIt(bool pair)
     {
         var blank = ReportDocument.Open(ReportDocument.CreateFromTable("Sales", Columns));
-        var before = Surround(Insert());
+        var before = Surround(pair ? Change(Insert(), ("SummaryCalculation", "SumAndColumnPercentage")) : Insert());
         Assert.Contains("Row #257 Order", Formulas(before));
         Assert.DoesNotContain(before.Layout.ReportFields, f => f.Source.EndsWith(" Order", StringComparison.Ordinal));
         var after = ReportDocument.Open(before.DeleteControl(Named(before, "SalesGrid").Id));
 
-        // Its four order formulas, four group names and one summary are gone, and only those.
+        // Only the first grid's four order formulas, four group names and summaries are gone.
         static int[] Census(ReportDocument doc)
         {
             var payload = Design(doc);
             var pool = NativeFieldPool.Locate(payload, Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload))!;
             return new[] { NativeFieldPool.Database, NativeFieldPool.Formula, NativeFieldPool.GroupName, NativeFieldPool.Summary }.Select(pool.Count).ToArray();
         }
-        Assert.Equal(Census(before).Zip([0, 4, 4, 1], (n, own) => n - own), Census(after));
+        Assert.Equal(Census(before).Zip([0, 4, 4, pair ? 2 : 1], (n, own) => n - own), Census(after));
         Assert.DoesNotContain(Formulas(after), f => f.EndsWith("#257 Order", StringComparison.Ordinal) || f.EndsWith("#258 Order", StringComparison.Ordinal));
 
         // The other objects keep their fields and their numbers.

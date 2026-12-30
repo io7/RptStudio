@@ -50,6 +50,13 @@ public sealed partial class ReportDocument
             byte[] saved = WriteContents(part, ContentsCodec.Encode(rewritten, part.Envelope));
             return style.Length == 0 ? saved : Open(saved).SetObjectFormat(settings);
         }
+        NativeDatabaseFields.Field? selected = null;
+        if (values.Remove(NativeCrossTabLayout.FieldKey, out string? source))
+        {
+            var pair = NativeCrossTabPair.Read(part, change.Target.Index, grid)
+                ?? throw new ArgumentException("This cross-tab's summarized field cannot be changed.");
+            selected = pair.Change(source, edits);
+        }
         if (values.Remove(NativeCrossTabRow.Key, out string? rowField))
         {
             var row = NativeCrossTabRow.Read(part, change.Target.Index, grid)
@@ -76,6 +83,11 @@ public sealed partial class ReportDocument
         }
         output.Write(part.Payload.AsSpan(offset));
         byte[] payload = output.ToArray();
+        // The declarations precede both the summaries and the grid. Apply this insertion last so the
+        // original offsets still address the same records throughout the combined dialog edit.
+        if (selected?.Declaration is { } pending)
+            payload = part.DatabaseFields.AppendDeclaration(payload, selected.Slot,
+                NativeControlWriter.DatabaseDeclaration(pending), part.Records[part.Controls[change.Target.Index].Start].StreamOffset);
         TextRecord.ValidateFrames(payload);
         byte[] bytes = WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
         // The new field names and captions can change the offsets of the style records. Reopen

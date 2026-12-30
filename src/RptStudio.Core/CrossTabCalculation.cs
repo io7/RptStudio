@@ -37,7 +37,7 @@ internal sealed record CrossTabCalculation(byte Code, string Function, string La
 
     /// <summary>Why a cross-tab does not take this calculation, or the general <paramref name="otherwise"/>.</summary>
     internal static string Refusal(string function, string otherwise) =>
-        function == "Percentage" ? "RptStudio cannot show a percentage in a cross-tab you create. It can read a stored Sum as a share of its column total." :
+        function == "Percentage" ? "RptStudio cannot show a percentage in a cross-tab by itself. For a numeric Sum, choose Sum and % of column total in the Cross-Tab Expert." :
         TwoFieldName(function) is { } name ? $"RptStudio cannot show {name} in a cross-tab: no report saved by Crystal shows how a cross-tab stores it." : otherwise;
 
     internal static string Unsupported(byte operation, string source) => TwoFields.FirstOrDefault(t => t.Code == operation).Name is { } name

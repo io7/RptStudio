@@ -13,6 +13,7 @@ const {run} = require('../engine');
 const {withWorkbench, until} = require('./desktop.cjs');
 
 const fixture = path.resolve(__dirname, '../../../tests/fixtures/CrossTabSales.rpt');
+const paired = ['Sum of Sales.Amount', 'Sum of Sales.Amount as a percentage of the column total'];
 
 async function axes(file) {
   const layout = await run('inspect', await fs.readFile(file));
@@ -81,7 +82,7 @@ async function testCrossTabLevels(options, file) {
   await until(async () => (await view.locator('#properties h3').textContent()).includes('CrossTab1'),
     'The inserted cross-tab did not receive selection');
 
-  await change(view, 'CrossTab1', {'Row field 2': 'Sales.City', 'Column field 2': 'Sales.Quarter'});
+  await change(view, 'CrossTab1', {'Row field 2': 'Sales.City', 'Column field 2': 'Sales.Quarter', Calculation: 'SumAndColumnPercentage'});
   assert.deepEqual(await levels(view, 'CrossTab1'),
     {rows: ['Sales.Region', 'Sales.City'], columns: ['Sales.Year', 'Sales.Quarter']});
   // Reorder the row levels, then undo and redo the move.
@@ -93,7 +94,7 @@ async function testCrossTabLevels(options, file) {
   await until(async () => (await levels(view, 'CrossTab1')).rows.join() === 'Sales.City,Sales.Region', 'Redo did not move the rows again');
   await saveFile(file);
   assert.deepEqual(await axes(file), {name: 'CrossTab1', rows: ['Sales.City', 'Sales.Region'],
-    columns: ['Sales.Year', 'Sales.Quarter'], measures: ['Sum of Sales.Amount']});
+    columns: ['Sales.Year', 'Sales.Quarter'], measures: paired});
   if (file !== report) await closeFile(file);
   console.log('VS Code inserted the two-level cross-tab, moved its row levels with undo and redo, and saved it.');
 }
@@ -108,13 +109,13 @@ async function create(out) {
 async function edit(input, out) {
   // Visual Studio made Channel the outer row and swapped the columns.
   assert.deepEqual(await axes(input), {name: 'CrossTab1', rows: ['Sales.Channel', 'Sales.Region'],
-    columns: ['Sales.Quarter', 'Sales.Year'], measures: ['Sum of Sales.Amount']});
+    columns: ['Sales.Quarter', 'Sales.Year'], measures: paired});
   await withWorkbench(input, async options => {
     const {editor, report, saveFile, closeFile, openFile, levels, change} = session(options);
     let view = await editor(path.basename(report));
     assert.deepEqual(await levels(view, 'CrossTab1'),
       {rows: ['Sales.Channel', 'Sales.Region'], columns: ['Sales.Quarter', 'Sales.Year']});
-    await change(view, 'CrossTab1', {'Row field 2': 'Sales.City'});
+    await change(view, 'CrossTab1', {'Row field 2': 'Sales.City', Calculation: 'Sum'});
     await saveFile(report);
     await closeFile(report);
     view = await openFile(report);

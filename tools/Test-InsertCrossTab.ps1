@@ -67,9 +67,11 @@ function Get-CrossTabAxes([string]$path) {
     }
 }
 
-function Assert-CrossTabAxes([string]$path, [string]$rows, [string]$columns, [string]$step) {
+function Assert-CrossTabAxes([string]$path, [string]$rows, [string]$columns, [string]$step, [switch]$Paired) {
     $axes = Get-CrossTabAxes $path
-    if ($axes.Rows -cne $rows -or $axes.Columns -cne $columns -or $axes.Measures -cne 'Sum of Sales.Amount') {
+    $expected = 'Sum of Sales.Amount'
+    if ($Paired) { $expected += ',Sum of Sales.Amount as a percentage of the column total' }
+    if ($axes.Rows -cne $rows -or $axes.Columns -cne $columns -or $axes.Measures -cne $expected) {
         throw "$step saved rows '$($axes.Rows)', columns '$($axes.Columns)' and summaries '$($axes.Measures)'."
     }
     $axes
@@ -215,7 +217,7 @@ function Test-CrossTabHandoff([string]$folder) {
         if ($LASTEXITCODE -ne 0) { throw "VS Code cross-tab insert failed with exit code $LASTEXITCODE." }
     } finally { Pop-Location }
     Copy-Item -LiteralPath $fromCode -Destination $fromVs
-    $axes = Assert-CrossTabAxes $fromVs 'Sales.City,Sales.Region' 'Sales.Year,Sales.Quarter' 'VS Code'
+    $axes = Assert-CrossTabAxes $fromVs 'Sales.City,Sales.Region' 'Sales.Year,Sales.Quarter' 'VS Code' -Paired
     $gridName = $axes.Name
     Open-Report $fromVs -Designer
     $read = Read-CrossTabLevels $gridName
@@ -225,7 +227,7 @@ function Test-CrossTabHandoff([string]$folder) {
     Set-CrossTabLevels $gridName ([ordered]@{ RowLevel1 = 'Sales.Channel'; ColumnLevel1 = 'Sales.Quarter'; ColumnLevel2 = 'Sales.Year' })
     Save-EditedReport $fromVs
     Close-Report $fromVs
-    $null = Assert-CrossTabAxes $fromVs 'Sales.Channel,Sales.Region' 'Sales.Quarter,Sales.Year' 'Visual Studio'
+    $null = Assert-CrossTabAxes $fromVs 'Sales.Channel,Sales.Region' 'Sales.Quarter,Sales.Year' 'Visual Studio' -Paired
     Push-Location (Join-Path $root 'src/RptStudio.VSCode')
     try {
         & node 'test/cross-tab-handoff.cjs' edit $fromVs $final
@@ -238,4 +240,5 @@ function Test-CrossTabHandoff([string]$folder) {
     }
     Close-Report $final
     Write-Host 'Visual Studio and VS Code each reopened and changed the other editor''s cross-tab levels.'
+    Write-Host 'Visual Studio retained the Sum and column percentage. VS Code changed the pair back to a Sum.'
 }

@@ -65,7 +65,8 @@ internal sealed record NativeSummaryDefinition(string Name, byte Operation, int 
     internal byte[] Encode(NativeDatabaseFields.StorageType result)
     {
         var value = Frame(113, [..String(Name), result.Type, ..UInt16(result.Width), ..String(""), ..Int32(result.ByteLength)]);
-        byte[] share = ShareOf is int level ? [..UInt16(1), ..UInt16(level), 0, 0] : Int32(0);
+        byte[] share = ShareOf is int level ? [..UInt16(1), ..UInt16(level), 0, 0] :
+            ColumnPercentage ? [0, 0, 0, 1, 0, 0] : Int32(0);
         return Frame(126, [..value, Operation, 0, ..UInt16(Parameter), ..Summarized.Encode(), ..Secondary.Encode(), ..share]);
     }
 

@@ -39,7 +39,8 @@ internal sealed class NativeCrossTabEdit
         var placement = part.Controls[controlIndex];
         grid = layout.Sections.SelectMany(s => s.Objects).FirstOrDefault(o => o.Id == placement.Id)?.CrossTab;
         if (grid is not { HasStoredSummaries: true, SummaryError: null, Rows.Count: 1, Columns.Count: 1, CellLayouts.Count: 4 }
-            || NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool || !pool.Consistent(NativeFieldPool.Summary))
+            || NativeCrossTabPair.Matches(grid) || NativeFieldPool.Locate(part.Payload, part.Records) is not { } pool ||
+            !pool.Consistent(NativeFieldPool.Summary))
             return [];
         var entries = pool.Entries(NativeFieldPool.Summary);
         var placements = part.Controls.Where(c => c.GridField is { Pool: 2 }).ToLookup(c => c.GridField!.Value.Slot);
@@ -62,7 +63,7 @@ internal sealed class NativeCrossTabEdit
             // with Int32 for Count and Distinct count.
             if (entry.Schema != 0x700 || part.Payload[entry.StreamOffset] != 0xf8 ||
                 !NativeDatabaseFields.Nested(entry.Data, 126, out var body) ||
-                NativeSummaryDefinition.Read(body) is not { } definition ||
+                NativeSummaryDefinition.Read(body) is not { GridShare: 0 } definition ||
                 CrossTabCalculation.Find(definition.Operation) is not { } operation ||
                 part.DatabaseFields.FindDeclared(definition.Summarized.Name)?.NativeType is not { Type: 6, Width: 8, ByteLength: 8 })
                 continue;
