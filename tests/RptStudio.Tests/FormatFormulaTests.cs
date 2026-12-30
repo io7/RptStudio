@@ -766,6 +766,198 @@ public sealed class FormatFormulaTests
             string.Join(" ", PrintedReport.ReadPage(print.Pdf, 1).Text.Split([' ', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries).Where(w => char.IsDigit(w[0])).Select(w => w.Split('.')[0])));
     }
 
+    [Theory]
+    [InlineData("NextIsNull({Crew.Name})", false)]
+    [InlineData("PageNumber > 0 And PreviousIsNull({Crew.Units})", false)]
+    [InlineData("PageNumber > 0 And NextIsNull( _\n {Crew.Name})", true)]
+    [InlineData("NextIsNull({Crew.Units}) Or Next({Crew.Units}) = 0", false, "Report header")]
+    [InlineData("PageNumber > 0 And (PreviousIsNull({Crew.Units}) Or PreviousValue({Crew.Units}) = 0)", true, "Report footer")]
+    public async Task EmptyReportKeepsTheColorOfAMissingNeighbor(string condition, bool basic, string section = "Details")
+    {
+        var doc = Open(New.InsertControl(new("", Section(New, section), "Text", "Note", new(0, 0, 1900, 240), "Marker")));
+        doc = Format(Select(doc, "{Crew.Units} > 100"), "Note", "BackColor", Rule(condition, "crRed", "crWhite", basic), basic);
+        byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
+        foreach (var data in new[] { Data(rows: []), Data() })
+        {
+            var print = await PrintedReport.RenderAsync(file, data);
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var page = Assert.Single(pdf.GetPages());
+            var marker = Assert.Single(page.GetWords(), w => w.Text == "Marker");
+            var area = Assert.Single(page.Paths, p => p.IsFilled && p.FillColor?.ToRGBValues() is (1, 0, 0));
+            var bounds = area.GetBoundingRectangle()!.Value;
+            Assert.InRange(marker.BoundingBox.Centroid.Y, bounds.Bottom, bounds.Top);
+        }
+    }
+
+    [Theory]
+    [InlineData("Report header", "Next")]
+    [InlineData("Report footer", "Previous")]
+    public async Task NeighborColorsReadTheRecordBesideTheReportBand(string section, string direction)
+    {
+        var plain = Place(New, section, "Edge", "Crew.Key", null, 0);
+        var running = Open(plain.InsertRunningTotal(new("", "Run", "Crew.Units", "Sum")));
+        foreach (var (source, prefix) in new[] { (plain, "Count({Crew.Key}) = 3 And "), (plain, ""), (plain, "PageNumber > 0 And "),
+                     (running, "PageNumber > 0 And {#Run} >= 0 And ") })
+        {
+            string condition = $"{prefix}({direction}IsNull({{Crew.Units}}) Or {direction}({{Crew.Units}}) = 0)";
+            var doc = Format(source, "Edge", "FontColor", Rule(condition, "crRed", "crBlack"));
+            byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
+            foreach (var (neighbor, own) in new (int?, int)[] { (0, 5), (5, 0), (null, 5) })
+            {
+                var rows = Rows().Take(3).ToArray();
+                for (int i = 0; i < rows.Length; i++) rows[i]["Crew.Units"] = i == 1 ? neighbor : own;
+                var print = await PrintedReport.RenderAsync(file, Data(rows: rows));
+                Assert.Empty(print.Warnings);
+                using var pdf = PdfDocument.Open(print.Pdf);
+                var edge = Assert.Single(pdf.GetPage(1).GetWords(), w => w.Text.StartsWith('K') && w.BoundingBox.Left < 200);
+                Assert.Equal(direction == "Next" ? "K0" : "K2", edge.Text);
+                Assert.Equal(neighbor is null or 0, Red(edge));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("NextIsNull", "K2", "Units", false)]
+    [InlineData("PreviousIsNull", "K0", "Units", false)]
+    [InlineData("NextIsNull", "K2", "Name", false)]
+    [InlineData("NextIsNull", "K2", "Units", true)]
+    [InlineData("PreviousIsNull", "K0", "Name", true)]
+    public async Task AColorTreatsAnOmittedNeighborFieldAsADatabaseNull(string operation, string red, string column, bool bare)
+    {
+        var rows = Rows().Take(3).ToArray();
+        string field = "Crew." + column;
+        rows[1].Remove(field);
+        foreach (bool filter in new[] { false, true })
+        foreach (string prefix in new[] { "", "PageNumber > 0 And ", "Count({Crew.Key}) >= 2 And " })
+        {
+            var doc = filter ? Select(New, "{Crew.Key} <> \"K1\"") : New;
+            doc = Format(doc, "KeyField", "FontColor", Rule($"{prefix}{operation}({{{field}}})", "crRed", "crBlack"));
+            byte[] file = GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new()));
+            // Imported formulas may omit the table name where the authoring UI requires it.
+            if (bare) file = NativeReportFixture.ReplaceText(file, "{" + field + "}", "{" + column + "}     ");
+            var print = await PrintedReport.RenderAsync(file, Data(rows: rows));
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var words = pdf.GetPage(1).GetWords().ToList();
+            Assert.Equal(filter ? 2 : 3, words.Count);
+            Assert.Equal(red, Assert.Single(words, Red).Text);
+        }
+    }
+
+    // The report header reads its own data before the detail table leaves out the North.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHeaderColorCanReadANeighborOutsideThePrintedGroups(bool top)
+    {
+        var doc = Place(Open(New.InsertGroup(new("", "Crew.Name", "Ascending", "Crew.Units"))), "Report header", "Edge", "Crew.Key", null, 0);
+        foreach (var (condition, checksZero) in new[] { ("NextIsNull({Crew.Units})", false),
+                     ("PageNumber > 0 And (NextIsNull({Crew.Units}) Or Next({Crew.Units}) = 0)", true) })
+        {
+            var formatted = Format(doc, "Edge", "FontColor", Rule(condition, "crRed", "crBlack"));
+            byte[] file = GroupOrderPrintTests.ConvertNulls(formatted.SaveDesign(new()));
+            file = top ? TopNPrintTests.Rank(file, 1, field: "Crew.Units")
+                : GroupOrderAuthoringTests.WithOthers(GroupOrderPrintTests.SetOrder(file, "Specified",
+                    GroupOrderPrintTests.Named("Together", GroupOrderPrintTests.Group("South", "Equal", "South"))), 1);
+            var rows = Rows(["South", "North", "South"]).ToArray();
+            rows[0]["Crew.Units"] = rows[2]["Crew.Units"] = 5;
+            foreach (int units in new[] { 3, 0 })
+            {
+                rows[1]["Crew.Units"] = units;
+                var print = await PrintedReport.RenderAsync(file, Data(rows: rows));
+                Assert.Empty(print.Warnings);
+                using var pdf = PdfDocument.Open(print.Pdf);
+                var words = pdf.GetPage(1).GetWords().ToList();
+                Assert.DoesNotContain(words, w => w.Text == "K1");
+                var edge = Assert.Single(words, w => w.Text == "K0" && w.BoundingBox.Left < 200);
+                Assert.Equal(checksZero && units == 0, Red(edge));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("NextIsNull", 3)]
+    [InlineData("PreviousIsNull", 0)]
+    public async Task ColorsOfOnDemandCaptionsReadThePrintedNeighbors(string function, int red)
+    {
+        var doc = Open(New.InsertControl(new("", Section(New, "Details"), "Subreport", "Caption", new(0, 0, 4800, 250))
+            { ReportName = "Detail", Report = ReportDocument.CreateBlank() }));
+        int index = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Caption").FormatIndex!.Value;
+        doc = Open(doc.SetObjectFormat(new(new("", index), [new("OnDemand", "true")])));
+        doc = Format(doc, "Caption", "FontColor", $"If {function}({{Crew.Name}}) Then crRed Else crBlack");
+        var print = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())),
+            Data(rows: Rows(["A", null, "C", ""])));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(4, print.Links.Count);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var captions = pdf.GetPage(1).GetWords().Where(w => w.Text == "Detail").OrderByDescending(w => w.BoundingBox.Bottom).ToArray();
+        Assert.Equal(4, captions.Length);
+        Assert.Same(captions[red], Assert.Single(captions, Red));
+    }
+
+    [Theory]
+    [InlineData("0 To 10")]
+    [InlineData("[0,1,4]")]
+    public async Task AColorCanCallAStoredCollectionAndCheckTheNextRecord(string collection)
+    {
+        // Build a stored collection directly because the editor creates only scalar formula fields.
+        var file = New.SetScript(new("", "Band", "Crystal", "Number", "1 + 123"));
+        var doc = Open(NativeReportFixture.ReplaceText(file, "1 + 123", collection));
+        doc = Format(doc, "KeyField", "FontColor", "If {Crew.Units} In {@Band} And NextIsNull({Crew.Name}) Then crRed Else crBlack");
+        var rows = Rows(["A", null, "C", ""]).ToArray();
+        rows[3]["Crew.Units"] = 0;
+        var print = await PrintedReport.RenderAsync(GroupOrderPrintTests.ConvertNulls(doc.SaveDesign(new())), Data(rows: rows));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal("K3", Assert.Single(pdf.GetPage(1).GetWords(), Red).Text);
+    }
+
+    // K1 holds database nulls, K3 holds actual defaults. A missing record at either end has no default.
+    [Theory]
+    [InlineData("NextIsNull({Crew.Name})", "K0 K3", "K3")]
+    [InlineData("NextIsNull({Crew.Units})", "K0 K3", "K3")]
+    [InlineData("PreviousIsNull({Crew.Name})", "K0 K2", "K0")]
+    [InlineData("PreviousIsNull({Crew.Units})", "K0 K2", "K0")]
+    [InlineData("(PreviousIsNull({Crew.Units}) Or Previous({Crew.Units}) = 0)", "K0 K2", "K0 K2")]
+    [InlineData("(NextIsNull({Crew.Units}) Or Next({Crew.Units}) = 0)", "K0 K2 K3", "K0 K2 K3")]
+    [InlineData("(PreviousIsNull({Crew.Units}) Or PreviousValue({Crew.Units}) = 0)", "K0 K2", "K0 K2", true)]
+    [InlineData("(NextIsNull({Crew.Units}) Or NextValue({Crew.Units}) = 0)", "K0 K2 K3", "K0 K2 K3", true)]
+    [InlineData("(PreviousIsNull({Crew.Name}) Or Previous({Crew.Name}) <> {Crew.Name})", "K0 K2 K3", "K0 K1 K2 K3")]
+    [InlineData("(NextIsNull({Crew.Name}) Or NextValue({Crew.Name}) <> {Crew.Name})", "K0 K2 K3", "K0 K1 K2 K3", true)]
+    public async Task ColorUsesTheSameNeighborWithOrWithoutACount(string condition, string stored, string converted, bool basic = false)
+    {
+        var rows = Rows(["A", null, "C", ""]).ToArray();
+        rows[1]["Crew.Units"] = null;
+        rows[3]["Crew.Units"] = 0;
+        var data = Data(rows: rows);
+        var running = Open(New.InsertRunningTotal(new("", "Run", "Crew.Units", "Sum")));
+        foreach (var (source, prefix) in new[] { (New, "Count({Crew.Key}) = 4 And "), (New, ""), (New, "PageNumber > 0 And "),
+                     (running, "PageNumber > 0 And {#Run} > 0 And ") })
+        {
+            var doc = Format(source, "KeyField", "FontColor", Rule(prefix + condition, "crRed", "crBlack", basic), basic);
+            doc = Format(doc, "KeyField", "BackColor", Rule(prefix + condition, "crYellow", "crWhite", basic), basic);
+            byte[] file = doc.SaveDesign(new());
+            Assert.Equal(stored, await RedKeys(file));
+            Assert.Equal(converted, await RedKeys(GroupOrderPrintTests.ConvertNulls(file)));
+        }
+
+        async Task<string> RedKeys(byte[] report)
+        {
+            var print = await PrintedReport.RenderAsync(report, data);
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var page = pdf.GetPage(1);
+            var keys = page.GetWords().Where(w => w.Text.StartsWith('K')).OrderByDescending(w => w.BoundingBox.Bottom).ToArray();
+            Assert.Equal(["K0", "K1", "K2", "K3"], keys.Select(w => w.Text));
+            var yellow = page.Paths.Where(p => p.IsFilled && p.FillColor?.ToRGBValues() is (1, 1, 0))
+                .Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+            foreach (var key in keys)
+                Assert.Equal(Red(key), yellow.Any(r => r.Bottom <= key.BoundingBox.Centroid.Y && key.BoundingBox.Centroid.Y <= r.Top));
+            return string.Join(" ", keys.Where(Red).Select(w => w.Text));
+        }
+    }
+
     // The first record has none before it, and the last one has none after it. The comparison is false then, and the formula goes on.
     [Theory]
     [InlineData("If PageNumber > 0 And Count({ledger.id}) = 6 And Previous({@Twice}) > -999 Then \"yes\" Else \"no\"", "no yes yes yes yes yes")]

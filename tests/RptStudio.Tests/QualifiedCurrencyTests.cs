@@ -6,6 +6,7 @@ using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -215,10 +216,27 @@ public sealed class QualifiedCurrencyTests
         Assert.DoesNotContain("56,78", text);
     }
 
+    [Theory]
+    [InlineData("NextIsNull({Orders.Sign})", "CC56,78")]
+    [InlineData("PreviousIsNull({Orders.Sign})", "AA12,34")]
+    public async Task AColorReadsTheNeighborOfAnAliasedField(string condition, string red)
+    {
+        foreach (bool alias in new[] { false, true })
+        foreach (string prefix in new[] { "", "PageNumber > 0 And " })
+        {
+            var print = await Print(true, false, physical: true, otherSign: "Other", aliasRows: alias,
+                neighborColor: $"If {prefix}{condition} Then crRed Else crBlack");
+            Assert.Empty(print.Warnings);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var word = Assert.Single(pdf.GetPage(1).GetWords(), w => w.Letters[0].Color.ToRGBValues() is (1, 0, 0));
+            Assert.Equal(red, word.Text);
+        }
+    }
+
     private static async Task<PrintedReport> Print(bool otherFirst, bool basic, string? imported = null,
         bool schemaOnly = false, string sign = "Sign", string otherSign = "Sign", bool physical = false,
         bool incompleteSchema = false, string? color = null, bool aliasRows = false, string? extraColumn = null, string? total = null, string? suppress = null, bool noSign = false,
-        bool incompleteOrders = false, string otherAlias = "Prices")
+        bool incompleteOrders = false, string otherAlias = "Prices", string? neighborColor = null)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateFromTable("Orders", [
             new("Amount", TableColumnType.Number), new(sign, TableColumnType.Text)]));
@@ -230,6 +248,9 @@ public sealed class QualifiedCurrencyTests
             new("DecimalPlaces", "2"), new("DecimalSymbol", ","), new("ThousandsSymbol", "."),
             new("CurrencySymbol", Formula: basic ? "Formula = {orders.sign}" : "{Orders." + sign + "}", Syntax: basic ? "Basic" : "Crystal")
         ]));
+        if (neighborColor != null)
+            bytes = GroupOrderPrintTests.ConvertNulls(ReportDocument.Open(bytes).SetObjectFormat(new(target,
+                [new("FontColor", Formula: neighborColor, Syntax: "Crystal")])));
         if (suppress != null)
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: 2), [new("SectionSuppress", Formula: suppress.Replace("{Sign}", "{Orders.Sign}", StringComparison.Ordinal), Syntax: "Crystal")]));
         var layout = ReportDocument.OpenForPrint(bytes);

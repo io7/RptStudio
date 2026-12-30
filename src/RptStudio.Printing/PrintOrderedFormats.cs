@@ -119,6 +119,13 @@ internal sealed partial class PrintOrderedFormats
     internal bool ReportEngineDecides(ReportFormula formula, ReportDefinition report) =>
         Close(formula, null) is var reads && reads.Neighbors.Length == 0 && reads.Names.All(name => PrintGroupNames.Matching(name, report).Length == 1);
 
+    internal bool ChecksDatabaseNeighbor(ReportFormula formula, string? current) =>
+        Close(formula, current).Neighbors.Any(n => n.Operation.EndsWith("IsNull", StringComparison.Ordinal) && HasDatabaseDefault(n.Name));
+
+    // Only numbers, amounts, booleans and text have a substitute in the converted report.
+    internal bool HasDatabaseDefault(string name) =>
+        layout.Inputs?.Nulls?.Fields.GetValueOrDefault(name.ToLowerInvariant()) is 1 or 2 or 3 or 7;
+
     private Closure Close(ReportFormula formula, string? current)
     {
         formula = Written(formula);
@@ -250,24 +257,14 @@ internal sealed partial class PrintOrderedFormats
             foreach (int index in order.Order()) result.ImportRow(data.Rows[index]);
         var places = printedOnly ? order.Order().Select((index, i) => (index, i)).ToDictionary(p => p.index, p => p.i) : null;
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
-        // A record can have long texts that no rule reads.
-        reads ??= Reads(targets);
-        var last = reads.Select(Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && last.Contains(Column(c.ColumnName))).ToArray();
-        // A formula can name a field without its table, or with an alias where the column has the name of the table.
-        var shared = PlacedFieldBindings.SharedColumns(report, bareInput: true);
-        var renamed = reads.Where(name => name is not (['@' or '#' or '?', ..] or "") && !data.Columns.Contains(name)).Select(name => (Name: name, Own: PlacedFieldBindings.Qualified(report, Column(name))))
-            .Where(field => field.Name.Contains('.') ? field.Own.Contains(field.Name) : field.Own.Count > 0 && !shared.Contains(field.Name)).Select(field => (field.Name, Column:
-            !field.Name.Contains('.') ? columns.FirstOrDefault(c => field.Own.Contains(c.ColumnName)) : PlacedFieldBindings.PhysicalField(report, field.Name) is { } physical
-                ? columns.FirstOrDefault(c => c.ColumnName.Equals(physical.TableName + "." + physical.ColumnName, StringComparison.OrdinalIgnoreCase)) : null)).ToArray();
         var answered = OwnAnswers ? OfMainReport() : SubreportAnswers.Bind(report, asked, parameters);
         JsonElement OfMainReport()
         {
             var given = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
             return asked.Inputs?.Bind(given) ?? given;
         }
-        var types = layout.Inputs?.Types;
-        var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
+        var readRow = RowReader(report, data, reads ??= Reads(targets), answered.EnumerateObject());
+        var inputs = order.Select(index => readRow(data.Rows[index])).ToArray();
         // What stops the value of a total or of a neighbor on a record. That input stays away, so only a formula that comes to it fails.
         var missing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < inputs.Length; ++i)
@@ -413,6 +410,22 @@ internal sealed partial class PrintOrderedFormats
                 }
             }
         }
+    }
+
+    // Both the ordered pass and the converted inputs of a print-time color read the same fields.
+    internal Func<DataRow, Dictionary<string, object?>> RowReader(ReportDefinition report, DataTable data, IEnumerable<string> reads, IEnumerable<JsonProperty> answered)
+    {
+        // A record can have long texts that no rule reads.
+        var last = reads.Select(Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var columns = data.Columns.Cast<DataColumn>().Where(c => c.ColumnName[0] is not ('\u0001' or '@') && last.Contains(Column(c.ColumnName))).ToArray();
+        // A formula can name a field without its table, or with an alias where the column has the name of the table.
+        var shared = PlacedFieldBindings.SharedColumns(report, bareInput: true);
+        var renamed = reads.Where(name => name is not (['@' or '#' or '?', ..] or "") && !data.Columns.Contains(name)).Select(name => (Name: name, Own: PlacedFieldBindings.Qualified(report, Column(name))))
+            .Where(field => field.Name.Contains('.') ? field.Own.Contains(field.Name) : field.Own.Count > 0 && !shared.Contains(field.Name)).Select(field => (field.Name, Column:
+            !field.Name.Contains('.') ? columns.FirstOrDefault(c => field.Own.Contains(c.ColumnName)) : PlacedFieldBindings.PhysicalField(report, field.Name) is { } physical
+                ? columns.FirstOrDefault(c => c.ColumnName.Equals(physical.TableName + "." + physical.ColumnName, StringComparison.OrdinalIgnoreCase)) : null)).ToArray();
+        var types = layout.Inputs?.Types;
+        return ReadRow;
 
         Dictionary<string, object?> ReadRow(DataRow row)
         {
@@ -427,7 +440,7 @@ internal sealed partial class PrintOrderedFormats
             foreach (var (name, column) in renamed)
                 if (column != null) fields[name] = fields.GetValueOrDefault(column.ColumnName);
             var raw = JsonSerializer.SerializeToElement(fields);
-            var input = answered.EnumerateObject().Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
+            var input = answered.Concat((layout.Inputs?.Bind(raw) ?? raw).EnumerateObject())
                 .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(p => p.Key, p => (object?)p.Last().Value, StringComparer.OrdinalIgnoreCase);
             // A field of the report that the data does not have is a null, as in the formula of a record.
             foreach (var (name, column) in renamed)

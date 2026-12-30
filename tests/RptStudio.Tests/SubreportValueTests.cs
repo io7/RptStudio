@@ -110,6 +110,69 @@ public sealed class SubreportValueTests
         return row;
     }
 
+    [Theory]
+    [InlineData("Report header", "Next")]
+    [InlineData("Report footer", "Previous")]
+    public async Task AStaticChildHeadingCanUseANeighborColor(string section, string direction)
+    {
+        var child = Child();
+        child = Open(child.InsertControl(new("", Section(child, section), "Text", "Tag", new(0, 0, 1500, 220), "Marker")));
+        child = Format(child, "Tag", "BackColor", $"If {direction}IsNull({{line.amount}}) Or {direction}({{line.amount}}) = 0 Then crYellow Else crWhite");
+        child = Open(GroupOrderPrintTests.ConvertNulls(child.SaveDesign(new())));
+        foreach (int value in new[] { 0, 3 })
+        {
+            var print = await Print(child, "alone", [("Rome", 5), ("Oslo", value), ("Bergen", 5)], own: Own);
+            Assert.Empty(print.Warnings);
+            Assert.Equal(value == 0 ? "YY" : "", Fills(print));
+        }
+    }
+
+    [Fact]
+    public async Task EmptyDetailsKeepTheNeighborColorOfEachLinkedChild()
+    {
+        var child = Select(Child(), "{line.city} = {?Word}");
+        child = Open(child.InsertControl(new("", Section(child, "Details"), "Text", "Tag", new(4400, 0, 1500, 220), "Marker")));
+        child = Format(child, "Tag", "BackColor", "If NextIsNull({line.amount}) Then crYellow Else crWhite");
+        child = Open(GroupOrderPrintTests.ConvertNulls(child.SaveDesign(new())));
+        var print = await Print(child, "linked", [("Oslo", 10), ("Oslo", null)]);
+        Assert.Empty(print.Warnings);
+        Assert.Equal("Alpha Oslo Marker Oslo Marker Beta Marker", Text(print));
+        // The null on Alpha's second record converts to zero. Its last record and Beta's empty copy have no neighbor.
+        Assert.Equal("YY", Fills(print));
+    }
+
+    [Theory]
+    [InlineData(null, "Crystal")]
+    [InlineData("True", "Crystal")]
+    [InlineData("(true); // always hidden", "Crystal")]
+    [InlineData("Formula = True", "Basic")]
+    [InlineData("False", "Crystal")]
+    public async Task LinkedDetailsRespectConstantTextSuppressionAfterSelection(string? condition, string syntax)
+    {
+        var child = Select(Child(), "{line.city} = {?Word}");
+        int detail = Section(child, "Details");
+        child = Open(child.InsertControl(new("", detail, "Text", "Tag", new(4400, 0, 1500, 220), "Marker")));
+        child = Format(child, "Tag", "BackColor", "crRed");
+        int index = child.Layout.Sections[detail].Objects.Single(o => o.Name == "Tag").FormatIndex!.Value;
+        child = condition == null
+            ? Open(child.SetObjectFormat(new(new("", index), [new("Suppress", "true")])))
+            : Open(child.SetObjectFormat(new(new("", index), [new("Suppress", Formula: condition, Syntax: syntax)])));
+        string marker = condition == "False" ? " Marker" : "";
+        await Check([], $"Alpha{marker}{marker} Beta{marker}{marker}");
+        await Check([("Bergen", 10)], $"Alpha{marker}{marker} Beta{marker}{marker}");
+        await Check([("Oslo", 10)], $"Alpha Oslo{marker} Oslo{marker} Beta{marker}{marker}");
+        await Check([("Rome", 10)], $"Alpha{marker}{marker} Beta Rome{marker} Rome{marker}");
+
+        async Task Check((string City, object? Amount)[] rows, string expected)
+        {
+            var print = await Print(child, "twice linked", rows);
+            Assert.Empty(print.Warnings);
+            Assert.Empty(print.Links);
+            Assert.Equal(expected, Text(print));
+            if (marker == "") Assert.Empty(Fills(print));
+        }
+    }
+
     // The words of the print in reading order, with a mark for each red one.
     private static string Text(PrintedReport print)
     {
