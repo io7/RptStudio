@@ -35,9 +35,13 @@ internal sealed class NativeCrossTabLayout
     private static readonly byte[] NoField = [..String(""), 0, ..UInt16(ushort.MaxValue)];
 
     internal sealed record Level(NativeGroupField Field, int OrderSlot, int NameSlot);
-    internal sealed record Summary(NativeDatabaseFields.Field Field, CrossTabCalculation Calculation, int Parameter, int Slot);
+    internal sealed record Summary(NativeDatabaseFields.Field Field, CrossTabCalculation Calculation, int Parameter, int Slot,
+        int? PercentageSlot = null);
     internal sealed record Plan(string Name, int Left, int Top, int Grid, CrossTabOptions Options,
-        IReadOnlyList<Level> Rows, IReadOnlyList<Level> Columns, Summary Value);
+        IReadOnlyList<Level> Rows, IReadOnlyList<Level> Columns, Summary Value)
+    {
+        public int RowHeight => Value.PercentageSlot == null ? CellHeight : 2 * CellHeight - 2 * Margin;
+    }
 
     private readonly ReportDefinitionPart part;
     private readonly ControlRecord control;
@@ -76,12 +80,13 @@ internal sealed class NativeCrossTabLayout
     // would share one value. A column that starts with a field prefix (@, ?, # or %) is left out, as
     // print reads such a name as a formula, parameter, running total or other field, and so is a table
     // or column name with a period, as print and preview split a field's name at its periods.
-    private static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part)
+    internal static NativeDatabaseFields.Field[] Printable(ReportDefinitionPart part, bool includeNew = false)
     {
         static string Column(string source) => source[(source.LastIndexOf('.') + 1)..];
         var unique = part.DatabaseFields.Columns.GroupBy(PrintName, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return part.DatabaseFields.Declared.Where(f => f.NativeType != null && f.Source.Count(c => c == '.') == 1 &&
+        var fields = includeNew ? part.DatabaseFields.Sources.Select(part.DatabaseFields.Resolve) : part.DatabaseFields.Declared;
+        return fields.Where(f => f.Source.Count(c => c == '.') == 1 &&
                 unique.Contains(PrintName(Column(f.Source))) &&
                 Column(f.Source) is [not ('@' or '?' or '#' or '%'), ..] && TextRecord.IsSupported(f.Source))
             .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -224,7 +229,9 @@ internal sealed class NativeCrossTabLayout
         // Rows first, as in the upgraded grids: order formulas, the summary, then the group names.
         foreach (var (level, row, index) in Levels(plan))
             yield return (NativeFieldPool.Formula, level.OrderSlot, NativeGroupRecords.OrderFormula(level.Field, OrderName(row, plan.Grid, index)));
-        yield return (NativeFieldPool.Summary, plan.Value.Slot, SummaryEntry(plan));
+        yield return (NativeFieldPool.Summary, plan.Value.Slot, SummaryEntry(plan, false));
+        if (plan.Value.PercentageSlot is int slot)
+            yield return (NativeFieldPool.Summary, slot, SummaryEntry(plan, true));
         foreach (var (level, row, index) in Levels(plan))
             yield return (NativeFieldPool.GroupName, level.NameSlot,
                 NativeGroupRecords.NameField(level.Field, plan.Grid << 8 | index, row ? RowAxis : ColumnAxis));
@@ -233,20 +240,22 @@ internal sealed class NativeCrossTabLayout
     private static IEnumerable<(Level Level, bool Row, int Index)> Levels(Plan plan) =>
         plan.Rows.Select((l, i) => (l, true, i)).Concat(plan.Columns.Select((l, i) => (l, false, i)));
 
-    private static byte[] SummaryEntry(Plan plan)
+    private static byte[] SummaryEntry(Plan plan, bool percentage)
     {
         var value = plan.Value;
-        var result = value.Calculation.Counts ? new NativeDatabaseFields.StorageType(4, 4, 4) : new(6, 8, 8);
+        NativeDatabaseFields.StorageType result = percentage ? new(7, 8, 8) :
+            value.Calculation.Counts ? new(4, 4, 4) : new(6, 8, 8);
         var definition = new NativeSummaryDefinition("", value.Calculation.Code, value.Parameter,
-            NativeSummaryDefinition.Reference.Database(value.Field), new("", 0, ushort.MaxValue));
+            NativeSummaryDefinition.Reference.Database(value.Field), new("", 0, ushort.MaxValue)) { ColumnPercentage = percentage };
         // A grid summary names its grid in the trailing word.
         return Frame(127, [..definition.Encode(result), ..UInt16(0), ..UInt16(plan.Grid)]);
     }
 
     // The layout in section twips. Columns run from the innermost level (the data) out to the total;
     // rows run from the data down to the total.
-    private static (int Width, int Height) Size(int rows, int columns) =>
-        (rows * HeaderWidth + (columns + 1) * CellWidth, columns * HeaderHeight + (rows + 1) * CellHeight);
+    private static (int Width, int Height) Size(Plan plan) =>
+        (plan.Rows.Count * HeaderWidth + (plan.Columns.Count + 1) * CellWidth,
+            plan.Columns.Count * HeaderHeight + (plan.Rows.Count + 1) * plan.RowHeight);
 
     private static bool Fits(int left, int top, int width, int height) =>
         left >= 0 && top >= 0 && left + width <= short.MaxValue && top + height <= short.MaxValue;
@@ -255,11 +264,11 @@ internal sealed class NativeCrossTabLayout
     {
         int rows = plan.Rows.Count, columns = plan.Columns.Count;
         int rowHeaders = rows * HeaderWidth, columnHeaders = columns * HeaderHeight;
-        var (width, height) = Size(rows, columns);
+        var (width, height) = Size(plan);
         if (!Fits(plan.Left, plan.Top, width, height))
             throw new ArgumentException("Place the cross-tab so that it ends within 32,767 twips.");
         int X(int level) => plan.Left + rowHeaders + (columns - level) * CellWidth;
-        int Y(int level) => plan.Top + columnHeaders + (rows - level) * CellHeight;
+        int Y(int level) => plan.Top + columnHeaders + (rows - level) * plan.RowHeight;
         var bounds = new ObjectBounds(plan.Left, plan.Top, width, height);
 
         using var output = new MemoryStream();
@@ -281,13 +290,13 @@ internal sealed class NativeCrossTabLayout
             output.Write(Frame(325, [..Int32(0), 1, ..new byte[5], (byte)(i < 16 ? 1 : 0)]));
         output.Write(Frame(324, []));
 
-        int allRows = (rows + 1) * CellHeight, allColumns = (columns + 1) * CellWidth;
+        int allRows = (rows + 1) * plan.RowHeight, allColumns = (columns + 1) * CellWidth;
         for (int k = 0; k <= columns; k++)
         {
             var level = k == 0 ? null : plan.Columns[k - 1];
             int top = plan.Top + (k == 0 ? 0 : k - 1) * HeaderHeight;
             var label = new ObjectBounds(X(k) + Margin, k < columns ? plan.Top + k * HeaderHeight + Margin : Y(rows) + Margin,
-                CellWidth - 2 * Margin, k < columns ? (columns - k) * HeaderHeight - 2 * Margin : CellHeight - 2 * Margin);
+                CellWidth - 2 * Margin, k < columns ? (columns - k) * HeaderHeight - 2 * Margin : plan.RowHeight - 2 * Margin);
             Band(206, 204, level, false, k, new(X(k), Y(rows), CellWidth, allRows), label.Width,
                 k < columns ? label.Height : -2 * Margin,
                 level == null ? null : new ObjectBounds(X(columns) + Margin, top + Margin,
@@ -298,8 +307,8 @@ internal sealed class NativeCrossTabLayout
             var level = k == 0 ? null : plan.Rows[k - 1];
             int left = plan.Left + (k == 0 ? 0 : k - 1) * HeaderWidth;
             var label = new ObjectBounds(k < rows ? plan.Left + k * HeaderWidth + Margin : X(columns) + Margin, Y(k) + Margin,
-                k < rows ? (rows - k) * HeaderWidth - 2 * Margin : CellWidth - 2 * Margin, CellHeight - 2 * Margin);
-            Band(210, 205, level, true, k, new(X(columns), Y(k), allColumns, CellHeight),
+                k < rows ? (rows - k) * HeaderWidth - 2 * Margin : CellWidth - 2 * Margin, plan.RowHeight - 2 * Margin);
+            Band(210, 205, level, true, k, new(X(columns), Y(k), allColumns, plan.RowHeight),
                 k < rows ? label.Width : -2 * Margin, label.Height,
                 level == null ? null : new ObjectBounds(left + Margin, Y(rows) + Margin,
                     HeaderWidth - 2 * Margin, Y(k - 1) - Y(rows) - 2 * Margin), label);
@@ -308,11 +317,15 @@ internal sealed class NativeCrossTabLayout
         for (int c = 0; c <= columns; c++)
         {
             output.Write(Frame(215, Frame(214, [..Int32(Margin), ..Int32(Margin),
-                ..UInt16(X(c)), ..UInt16(Y(r)), ..UInt16(CellWidth), ..UInt16(CellHeight), ..UInt16(r), ..UInt16(c)])));
-            output.Write(Frame(219, [..new byte[8], ..UInt16(1), ..UInt16(1), ..UInt16(1), 0]));
+                ..UInt16(X(c)), ..UInt16(Y(r)), ..UInt16(CellWidth), ..UInt16(plan.RowHeight), ..UInt16(r), ..UInt16(c)])));
             var value = plan.Value;
-            output.Write(Cell(new(X(c) + Margin, Y(r) + Margin, CellWidth - 2 * Margin, CellHeight - 2 * Margin),
-                value.Calculation.Caption(value.Field.Source, value.Parameter), 2, value.Slot));
+            int count = value.PercentageSlot == null ? 1 : 2;
+            output.Write(Frame(219, [..new byte[8], ..UInt16(count), ..UInt16(count), ..UInt16(1), 0]));
+            var first = new ObjectBounds(X(c) + Margin, Y(r) + Margin, CellWidth - 2 * Margin, CellHeight - 2 * Margin);
+            string caption = value.Calculation.Caption(value.Field.Source, value.Parameter);
+            output.Write(Cell(first, caption, 2, value.Slot));
+            if (value.PercentageSlot is int slot)
+                output.Write(Cell(first with { Top = first.Top + first.Height }, "Percentage of " + caption, 2, slot, percentage: true));
             output.Write(Frame(220, []));
             output.Write(Frame(216, []));
         }
@@ -355,8 +368,8 @@ internal sealed class NativeCrossTabLayout
     private static byte[] Reference(string name, byte pool, int slot) => [..String(name), pool, ..UInt16(slot)];
 
     // Cell objects are the section templates in their own wrapper: 161/162 for a field, 167/168 for text.
-    private static byte[] Cell(ObjectBounds bounds, string reference, byte pool, int slot) =>
-        Wrap(Write(new NewControl("", 0, "Field", "", bounds), new NativeDatabaseFields.Field(reference, slot), pool), 159, 161);
+    private static byte[] Cell(ObjectBounds bounds, string reference, byte pool, int slot, bool percentage = false) =>
+        Wrap(Write(new NewControl("", 0, "Field", "", bounds), new NativeDatabaseFields.Field(reference, slot), pool, percentage), 159, 161);
 
     private static byte[] Text(ObjectBounds bounds, string caption) =>
         Wrap(Write(new NewControl("", 0, "Text", "", bounds, caption)), 165, 167);
@@ -374,7 +387,7 @@ internal sealed class NativeCrossTabLayout
     /// <summary>The grid at this control, when its records and its own field entries are exactly this writer's.</summary>
     internal static NativeCrossTabLayout? Read(ReportDefinitionPart part, int controlIndex, CrossTabDefinition? grid)
     {
-        if (grid is not { HasStoredSummaries: true, SummaryError: null, Measures.Count: 1 } ||
+        if (grid is not { HasStoredSummaries: true, SummaryError: null, Measures.Count: 1 or 2 } ||
             grid.Rows.Count is < 1 or > MaxLevels || grid.Columns.Count is < 1 or > MaxLevels ||
             (uint)controlIndex >= part.Controls.Count) return null;
         var control = part.Controls[controlIndex];
@@ -424,17 +437,18 @@ internal sealed class NativeCrossTabLayout
         var slots = part.Controls.Where(c => c.GridId == control.Id && c.GridField is { Pool: 2 }).Select(c => c.GridField!.Value.Slot)
             .Distinct().ToArray();
         var entries = pool.Entries(NativeFieldPool.Summary);
-        if (slots is not [int slot] || (uint)slot >= entries.Count ||
+        if (slots.Length != grid.Measures.Count || slots is not [int slot, ..] || (uint)slot >= entries.Count ||
+            slots.Length == 2 && !NativeCrossTabPair.Matches(grid) ||
             !NativeDatabaseFields.Nested(entries[slot].Data, 126, out var body) || NativeSummaryDefinition.Read(body) is not { } summary ||
             CrossTabCalculation.Find(summary.Operation) is not { } calculation ||
             part.DatabaseFields.FindDeclared(summary.Summarized.Name) is not { } measure || measure.Slot != summary.Summarized.Slot) return null;
 
         var plan = new Plan(header.Name, header.Left, header.Top, header.Grid, options, rows, columns,
-            new(measure, calculation, summary.Parameter, slot));
+            new(measure, calculation, summary.Parameter, slot, slots.Length == 2 ? slots[1] : null));
         if (header.Name.Length == 0 || header.Name != control.Name) return null;
         // Compare the size first: Records refuses a grid that would end past the coordinate limit, and
         // this runs for every grid in a report that is opened.
-        var (width, height) = Size(rows.Count, columns.Count);
+        var (width, height) = Size(plan);
         if (width != header.Width || height != header.Height || !Fits(header.Left, header.Top, width, height)) return null;
         var (expected, bounds) = Records(plan);
         int from = start.StreamOffset, to = NativeFieldPool.EndOf(records, records[control.End]);
@@ -452,14 +466,16 @@ internal sealed class NativeCrossTabLayout
 
     // Not "SummaryOperation{n}": both editors pair that key with rank and percentile rows, which this grid has no use for.
     internal const string OperationKey = "SummaryCalculation", FieldKey = "SummarizedField";
+    private const string Pair = "SumAndColumnPercentage";
 
     internal IEnumerable<FormatProperty> Properties()
     {
         var options = choices.Select(c => new FormatChoice(c.Source, c.Source)).ToArray();
         var measures = Printable(part).Select(f => new FormatChoice(f.Source, f.Source)).ToArray();
         yield return new(FieldKey, "Cross-Tab", "Summarized field", plan.Value.Field.Source, "choice", measures, null, null, null);
-        yield return new(OperationKey, "Cross-Tab", "Calculation", plan.Value.Calculation.Function, "choice",
-            CrossTabCalculation.Choices.Where(c => CrossTabCalculation.Find(c.Value) is { UsesRank: false, UsesPercentile: false }).ToArray(),
+        yield return new(OperationKey, "Cross-Tab", "Calculation", plan.Value.PercentageSlot == null ? plan.Value.Calculation.Function : Pair, "choice",
+            CrossTabCalculation.Choices.Where(c => CrossTabCalculation.Find(c.Value) is { UsesRank: false, UsesPercentile: false })
+                .Append(new FormatChoice(Pair, "Sum and % of column total")).ToArray(),
             null, null, null);
         var optional = options.Prepend(new FormatChoice("", "(none)")).ToArray();
         foreach (var (key, label, fields) in new[] { ("RowLevel", "Row field", plan.Rows), ("ColumnLevel", "Column field", plan.Columns) })
@@ -492,12 +508,16 @@ internal sealed class NativeCrossTabLayout
             columnSlots[i] = i < plan.Columns.Count ? plan.Columns[i].Field.Source : null;
         }
         var calculation = plan.Value.Calculation;
+        bool pair = plan.Value.PercentageSlot != null;
         string summarized = plan.Value.Field.Source;
         foreach (var (key, value) in values)
         {
             if (key == OperationKey)
-                calculation = CrossTabCalculation.Find(value) is { UsesRank: false, UsesPercentile: false } found ? found
+            {
+                pair = value == Pair;
+                calculation = CrossTabCalculation.Find(pair ? "Sum" : value) is { UsesRank: false, UsesPercentile: false } found ? found
                     : throw new ArgumentException(CrossTabCalculation.Refusal(value, "Choose a cross-tab calculation without a rank or percentile."));
+            }
             else if (key == FieldKey) summarized = value;
             else if (LevelIndex(key, out bool row, out int index)) (row ? rowSlots : columnSlots)[index] = value.Length == 0 ? null : value;
             else throw new ArgumentException("Choose an available cross-tab level.");
@@ -516,7 +536,8 @@ internal sealed class NativeCrossTabLayout
         {
             Rows = rows.Select((f, i) => new Level(f, orders[i], names[i])).ToArray(),
             Columns = columns.Select((f, i) => new Level(f, orders[rows.Length + i], names[rows.Length + i])).ToArray(),
-            Value = plan.Value with { Field = measure, Calculation = calculation }
+            Value = plan.Value with { Field = measure, Calculation = calculation,
+                PercentageSlot = pair ? plan.Value.PercentageSlot ?? pool.Count(NativeFieldPool.Summary) : null }
         };
         if (next.Rows.Select(l => l.Field.Source).SequenceEqual(Rows) && next.Columns.Select(l => l.Field.Source).SequenceEqual(Columns) &&
             next.Value == plan.Value)
@@ -537,16 +558,16 @@ internal sealed class NativeCrossTabLayout
         var appends = new List<(NativeFieldPool.Kind, byte[])>();
         foreach (var (kind, index, entry) in PoolEntries(next))
         {
-            int count = kind == NativeFieldPool.Formula ? formulas : kind == NativeFieldPool.GroupName ? groupNames : int.MaxValue;
+            int count = kind == NativeFieldPool.Formula ? formulas : kind == NativeFieldPool.GroupName ? groupNames : pool.Count(kind);
             if (index < count) changes.Add((kind, index, entry));
             else appends.Add((kind, entry));
         }
-        // Appends keep pool order: formulas before group names.
-        appends = appends.OrderBy(a => a.Item1 == NativeFieldPool.Formula ? 0 : 1).ToList();
+        // PoolEntries yields appends in field-manager order, including a new percentage between formulas and group names.
         payload = NativeFieldPool.Locate(payload, part.Records)!.Edit(changes, appends);
-        if (droppedOrders.Length + droppedNames.Length == 0) return payload;
-        return Retire(payload, droppedOrders, droppedNames, [], linked)
-            ?? throw new ArgumentException("RptStudio cannot remove this level: the fields after it in the report's field list are used in a way that it cannot renumber.");
+        int[] dropped = !pair && plan.Value.PercentageSlot is int slot ? [slot] : [];
+        if (droppedOrders.Length + droppedNames.Length + dropped.Length == 0) return payload;
+        return Retire(payload, droppedOrders, droppedNames, dropped, linked)
+            ?? throw new ArgumentException("RptStudio cannot remove this level or summary: the fields after it in the report's field list are used in a way that it cannot renumber.");
     }
 
     /// <summary>
@@ -557,7 +578,8 @@ internal sealed class NativeCrossTabLayout
     {
         if (SharedOutside()) return payload;
         var levels = Levels(plan).Select(l => l.Level).ToArray();
-        return Retire(payload, levels.Select(l => l.OrderSlot).ToArray(), levels.Select(l => l.NameSlot).ToArray(), [plan.Value.Slot], linked) ?? payload;
+        int[] slots = plan.Value.PercentageSlot is int slot ? [plan.Value.Slot, slot] : [plan.Value.Slot];
+        return Retire(payload, levels.Select(l => l.OrderSlot).ToArray(), levels.Select(l => l.NameSlot).ToArray(), slots, linked) ?? payload;
     }
 
     private static readonly Regex GeneratedName = new(@"^(Group|Row|Column) #\d+ Name$", RegexOptions.CultureInvariant);
@@ -592,22 +614,25 @@ internal sealed class NativeCrossTabLayout
     // A change rewrites the grid's group names, order formulas and summary, and can remove some of them.
     // An object outside the grid that uses one would then show another field, or a removed one. Look for
     // uses by name and by slot, as the Crystal grid editors do: a stored reference may carry another caption.
-    private bool SharedOutside()
+    private bool SharedOutside() => SharedOutside(part, control, plan.Value, plan);
+
+    internal static bool SharedOutside(ReportDefinitionPart part, ControlRecord control, Summary value, Plan? layout = null)
     {
         int from = part.Records[control.Start].StreamOffset, to = NativeFieldPool.EndOf(part.Records, part.Records[control.End]);
         bool Outside(string name, byte pool, int slot) =>
             NativeFieldPool.FindReferences(part.Payload, name, pool, slot).Any(r => r.At < from || r.At >= to);
-        var levels = Levels(plan).ToArray();
-        int summary = plan.Value.Slot;
+        var levels = layout == null ? [] : Levels(layout).ToArray();
+        int summary = value.Slot;
         if (levels.Any(l => Outside(Caption(l.Row, l.Index), 4, l.Level.NameSlot) ||
-                Outside("@" + OrderName(l.Row, plan.Grid, l.Index), 1, l.Level.OrderSlot)) ||
-            Outside(plan.Value.Calculation.Caption(plan.Value.Field.Source, plan.Value.Parameter), 2, summary))
+                Outside("@" + OrderName(l.Row, layout!.Grid, l.Index), 1, l.Level.OrderSlot)) ||
+            Outside(value.Calculation.Caption(value.Field.Source, value.Parameter), 2, summary) ||
+            value.PercentageSlot is int otherSlot && Outside("Percentage of Sum of " + value.Field.Source, 2, otherSlot))
             return true;
         var orders = levels.Select(l => l.Level.OrderSlot).ToHashSet();
         var names = levels.Select(l => l.Level.NameSlot).ToHashSet();
         // Every grid names its group names "Row #1 Name" and so on, and two grids can share a summary
         // caption, so only the order formula names, which carry the grid number, identify this grid by name.
-        var links = levels.Select(l => OrderName(l.Row, plan.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var links = levels.Select(l => OrderName(l.Row, layout!.Grid, l.Index)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A name stands for one of the grid's order formulas when it starts with "@", which print reads
         // as a formula whatever pool is stored, or in a formula reference (pool 1). A database column
         // can have the bare name.
@@ -615,7 +640,8 @@ internal sealed class NativeCrossTabLayout
         // The grid's own summary entry is in the field list, outside the grid's records.
         int ownSummary = NativeFieldPool.Locate(part.Payload, part.Records)?.Entries(NativeFieldPool.Summary) is { } summaries &&
             (uint)summary < summaries.Count ? summaries[summary].StreamOffset : -1;
-        bool Uses(byte pool, int slot) => pool == 1 && orders.Contains(slot) || pool == 4 && names.Contains(slot) || pool == 2 && slot == summary;
+        bool Uses(byte pool, int slot) => pool == 1 && orders.Contains(slot) || pool == 4 && names.Contains(slot) ||
+            pool == 2 && (slot == summary || slot == value.PercentageSlot);
 
         foreach (var record in part.Records)
         {
@@ -623,7 +649,8 @@ internal sealed class NativeCrossTabLayout
             if (record.Tag is 159 or 161)
             {
                 if (orders.Any(o => NativeCrossTabRow.UsesControlSlot(record, 1, o)) || names.Any(n => NativeCrossTabRow.UsesControlSlot(record, 4, n)) ||
-                    NativeCrossTabRow.UsesControlSlot(record, 2, summary)) return true;
+                    NativeCrossTabRow.UsesControlSlot(record, 2, summary) ||
+                    value.PercentageSlot is int second && NativeCrossTabRow.UsesControlSlot(record, 2, second)) return true;
             }
             else if (record.Tag == 229)
             {
@@ -645,11 +672,12 @@ internal sealed class NativeCrossTabLayout
                 if (record.ReadMutf8String(0, out int after) is { Length: > 0 } && after + 3 <= record.Data.Length &&
                     Uses(record.Data[after], BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(after + 1)))) return true;
             }
-            else if (record.Tag is 262 or 196)
+            else if (record.Tag is 262 or 196 or 287)
             {
                 // A subreport link (from byte 2) and a field embedded in a text (from byte 0) store a name,
                 // then the pool and slot. Print resolves an embedded field by its name.
-                int at = record.Tag == 262 ? 2 : 0;
+                int at = record.Tag switch { 262 => 2, 287 => 6, _ => 0 };
+                if (at >= record.Data.Length) continue;
                 if (record.ReadMutf8String(at, out int used) is not { } name) continue;
                 bool stored = at + used + 3 <= record.Data.Length;
                 byte? pool = stored ? record.Data[at + used] : null;
@@ -658,7 +686,7 @@ internal sealed class NativeCrossTabLayout
             }
         }
         if (part.Controls.Any(c => c.GridId != control.Id && (c.FormulaOrdinal is int f && orders.Contains(f) ||
-                c.SummarySlot == summary || c.GridField is { } g && Uses(g.Pool, g.Slot))) ||
+                c.SummarySlot is int used && Uses(2, used) || c.GridField is { } g && Uses(g.Pool, g.Slot))) ||
             NativeConditions.CountUses(part.Records).Keys.Any(orders.Contains)) return true;
         return part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().SelectMany(f => f.Dependencies)
             .Any(d => d.Entry.Length >= 3 && Uses(d.Entry[^3], BinaryPrimitives.ReadUInt16BigEndian(d.Entry.AsSpan(^2))));

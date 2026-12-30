@@ -87,6 +87,55 @@ public sealed class CrossTabCalculationTests
     }
 
     [Fact]
+    public void ACustomPercentageCaptionKeepsThePlainSumsCalculationChoice()
+    {
+        // This synthetic grid has a valid percentage in the pool and the previous count caption in the cells.
+        var report = ReportDocument.Open(CrossTabLevelTests.ColumnPercentage(Original, target: 1));
+        var target = Expert(report);
+        var sheet = report.InspectFormat(target).Properties;
+        Assert.DoesNotContain(sheet, p => p.Key == "SummarizedField");
+        Assert.Contains(sheet, p => p.Key == "SummaryOperation0");
+        Assert.DoesNotContain(sheet, p => p.Key == "SummaryOperation1");
+        var saved = report.SetObjectFormat(new(target, [new("SummaryOperation0", "Average")]));
+        var measures = Grid(ReportDocument.Open(saved)).CrossTab!.Measures;
+        Assert.Equal("Average", measures[0].Function);
+        Assert.True(measures[1].ColumnPercentage);
+    }
+
+    [Fact]
+    public void ChangingASavedPairCanDeclareTheNewNumericField()
+    {
+        var pair = NativeReportFixture.ReplaceContents(CrossTabLevelTests.ColumnPercentage(Original, target: 1), "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            foreach (var record in TslvReader.ReadAll(payload).Where(r => r.Tag == 161).Reverse())
+            {
+                var cell = record.ParseChildren().Single(c => c.Tag == 159);
+                if (cell.Data[^1] != 2 || cell.Data[^2] != 1) continue;
+                int end = 8 + cell.ParseChildren().First().Data.Length;
+                var caption = NativeControlWriter.String("Percentage of Sum of invoice.amount_gross");
+                var updated = NativeControlWriter.Frame(161, NativeControlWriter.Frame(159, [..cell.Data[..end], ..caption, ..cell.Data[^12..]]));
+                payload = [..payload[..record.StreamOffset], ..updated, ..payload[(record.StreamOffset + 8 + record.Data.Length)..]];
+            }
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        var report = ReportDocument.Open(pair);
+        var target = Expert(report);
+        int Count(byte[] file) => TslvReader.ReadAll(NativeReportFixture.Payload(file)).Count(r => r.Tag == 115);
+        var edit = new ObjectFormatChange(target, [new("SummarizedField", "invoice.amount_net")]);
+        var saved = report.SetObjectFormat(edit);
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal(Count(pair) + 1, Count(saved));
+        Assert.Equal(saved, reopened.SetObjectFormat(edit));
+        Assert.All(Grid(reopened).CrossTab!.Measures, m => Assert.Equal("invoice.amount_net", m.Field));
+        var restored = reopened.SetObjectFormat(new(target, [new("SummarizedField", "invoice.amount_gross")]));
+        Assert.Equal(Count(saved), Count(restored));
+        static byte[][] Records(byte[] file) => TslvReader.ReadAll(NativeReportFixture.Payload(file))
+            .Where(r => r.Tag is not 111 and not 115).Select(r => r.Data).ToArray();
+        Assert.Equal(Records(pair), Records(restored));
+    }
+
+    [Fact]
     public void ACustomCellCaptionIsNeverOverwritten()
     {
         var bytes = NativeReportFixture.ReplaceContents(Original, "", envelope =>

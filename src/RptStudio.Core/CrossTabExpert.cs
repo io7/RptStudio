@@ -4,11 +4,12 @@ internal static class CrossTabExpert
 {
     internal static ObjectFormatEditor Describe(ObjectFormatEditor sheet,
         IReadOnlyList<NativeCrossTabEdit> calculations, CrossTabDefinition? grid,
-        NativeCrossTabColumn? column, NativeCrossTabRow? row = null)
+        NativeCrossTabColumn? column, NativeCrossTabRow? row = null, NativeCrossTabPair? pair = null)
     {
         var properties = sheet.Properties.Where(p => p.Tab == "Cross-tab").Select(p => p.Key switch {
             NativeCrossTabRow.Key when row != null => row.Describe(p) with { Tab = "Cross-Tab" },
             NativeCrossTabColumn.Key when column != null => column.Describe(p) with { Tab = "Cross-Tab" },
+            "Measures" when pair != null => pair.Property,
             "Measures" => p with { Tab = "Cross-Tab", Label = "Summarized fields" },
             "ShowGrid" => p with { Tab = "Customize Style" },
             "RowTotals" => Suppression(p, "SuppressRowGrandTotals", "Suppress row grand totals"),
@@ -16,7 +17,9 @@ internal static class CrossTabExpert
             _ => p with { Tab = "Cross-Tab" }
         }).ToArray();
         if (!properties.Any(p => p.Key == "RowFields")) throw new ArgumentException("Select a cross-tab to open the Cross-Tab Expert.");
-        if (calculations.Count == 0 || grid == null) return new(sheet.Name, properties);
+        // A saved pair has a single source selector. If its custom cells prevent rebinding,
+        // the independently editable plain Sum can still offer its original calculations.
+        if (pair != null || calculations.Count == 0 || grid == null) return new(sheet.Name, properties);
 
         // Do not show the saved calculation next to a different pending selection.
         var editable = calculations.Select(c => c.Index).ToHashSet();
