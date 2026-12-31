@@ -12,6 +12,7 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     public string Footnote { get; init; } = "";
     internal string? FormulaSeries { get; private init; }
     internal byte? ReportGroupIndex { get; init; }
+    internal bool NestedSeries { get; init; }
     internal string[] CategoryFields { get; private init; } = [];
     internal IEnumerable<string> FormulaInputs => CategoryFields.Where(name => name.StartsWith('@'))
         .Concat(FormulaSeries == null ? [] : [FormulaSeries]);
@@ -77,7 +78,8 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     public ChartType? Type => ChartTypes.Find(StyleCode, Subtype);
     // What the editors say about printing this chart.
     [System.Text.Json.Serialization.JsonIgnore]
-    internal string Printing => Type != null && Data?.Editable == true ? "Printed by RptStudio"
+    internal string Printing => NestedSeries ? "Group levels may be missing from the print"
+        : Type != null && Data?.Editable == true ? "Printed by RptStudio"
         : ChartTypes.NotPrinted.Contains(Family) ? "Not printed yet" : "Printed by the report engine";
     private int WritableText { get; init; }
     internal ReportFont SubtitleFont { get; init; } = DefaultSubtitle;

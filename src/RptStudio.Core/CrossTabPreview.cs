@@ -477,6 +477,11 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         }
     }
 
+    private readonly record struct Quarter(int Year, int Number)
+    {
+        public override string ToString() => FormattableString.Invariant($"{Number}/{Year:0000}");
+    }
+
     // Keep typed group values: numeric 2 sorts before 10 and text "2" is a distinct group.
     // A group with fewer values than the axis has fields is the subtotal of those outer values.
     private sealed class Group(object?[] parts, int fields) : IComparable<Group>
@@ -503,6 +508,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 {
                     (decimal x, decimal y) => x.CompareTo(y),
                     (DateOnly x, DateOnly y) => x.CompareTo(y),
+                    (Quarter x, Quarter y) => (x.Year, x.Number).CompareTo((y.Year, y.Number)),
                     (string x, string y) => StringComparer.Ordinal.Compare(x, y),
                     (bool x, bool y) => x.CompareTo(y),
                     _ => Convert.GetTypeCode(a).CompareTo(Convert.GetTypeCode(b))
@@ -524,6 +530,14 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             if (axis.IsDate && cell.ValueKind == JsonValueKind.String && TryDay(cell, out var date))
             {
                 values[i] = date;
+                continue;
+            }
+            if (axis.Period is "Annually" or "Quarterly")
+            {
+                if (cell.ValueKind != JsonValueKind.String || !cell.TryGetDateTime(out var stamp))
+                    throw new ArgumentException($"{axis.Period} groups require ISO dates or timestamps.");
+                values[i] = axis.Period == "Annually" ? stamp.Year.ToString("0000", CultureInfo.InvariantCulture)
+                    : new Quarter(stamp.Year, (stamp.Month - 1) / 3 + 1);
                 continue;
             }
             if (axis.Period == "Monthly")

@@ -1,6 +1,6 @@
 # Install RptStudio and work with a report
 
-This guide is for version 0.3.302. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
+This guide is for version 0.3.303. It takes you from a GitHub run to a printed report, and then says what the version can and cannot do. The [compatibility table](../ROADMAP.md#compatibility-at-03278) and the [control table](../ROADMAP.md#control-authoring-parity) give the details for each kind of object, with the tests behind them.
 
 ## 1. Find the packages
 
@@ -58,7 +58,7 @@ You need VS Code 1.90 or later. Install the .NET 10 runtime on the machine that 
 
 1. Run **Extensions: Install from VSIX…** and choose `rptstudio-vscode.vsix`. From a terminal, use `code --install-extension rptstudio-vscode.vsix`.
 2. To upgrade, install the newer package in the same way. It replaces the older one.
-3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.302`.
+3. Restart VS Code. `code --list-extensions --show-versions` shows `io7.rptstudio@0.3.303`.
 4. To go back, run `code --install-extension rptstudio-vscode.vsix --force` with the older package. Without `--force`, VS Code keeps the newer version and says so.
 
 These steps were followed on Linux with VS Code 1.149.0 and an empty profile, from 0.3.268 to 0.3.276 and back.
@@ -135,11 +135,11 @@ These cases give a wrong or incomplete print without stopping it. Check for them
 - An invalid position in `Mid`, `Left`, `Right` or `InStr` stops the print too. In a formula that reads a total, it prints an empty field.
 - Stored population statistics, median, mode, percentile and ranked summaries can use a numeric formula in a report or group header or footer. RptStudio leaves these statistics blank with a warning when they include descendant groups in a hierarchy. Percentages of these formula summaries remain unsupported.
 - Some properties are saved but not printed, such as a formula for the position or width of a subreport, and a link on a line or box.
-- 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. **Chart Expert** shows **Not printed yet** for them.
+- Maps and 3D, scatter, radar, bubble, stock, numeric axis, gauge, Gantt, funnel and histogram charts do not print. Check the warnings before sharing a PDF. A chart that plots a subgroup summary for each outer group can also be missing or incomplete.
 
 A report with an OLAP grid makes no PDF. The message names the grid.
 
-These combinations have not been tested with 0.3.302:
+These combinations have not been tested with 0.3.303:
 
 - macOS and ARM64. The VS Code package holds libraries for them, but the tests run on x64 Windows and Linux only.
 - An application that uses the printing package, and the result on paper.

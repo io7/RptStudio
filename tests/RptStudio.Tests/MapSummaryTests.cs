@@ -1,5 +1,7 @@
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
+using RptStudio.Printing;
+using System.Text.Json;
 using Xunit;
 using static RptStudio.Core.NativeControlWriter;
 
@@ -34,6 +36,16 @@ public sealed class MapSummaryTests
                 ..Map("Overview", 0, "Area.Units", 0), ..Map("Breakdown", 1, "Area.Spend", regionSummary),
                 ..payload[records[target.End + 1].StreamOffset..]], encoded);
         });
+    }
+
+    [Fact]
+    public async Task WarnAboutEachMapMissingFromThePrintedReport()
+    {
+        var data = JsonSerializer.SerializeToElement(new[] { new { Country = "East", Region = "Harbor", Units = 2, Spend = 20 } });
+        var result = await PrintedReport.RenderAsync(Report(), data);
+        Assert.Contains(result.Warnings, w => w.Contains("map") && w.Contains("Overview"));
+        Assert.Contains(result.Warnings, w => w.Contains("map") && w.Contains("Breakdown"));
+        Assert.Contains("Harbor", PrintedReport.ReadPage(result.Pdf, 1).Text);
     }
 
     [Fact]

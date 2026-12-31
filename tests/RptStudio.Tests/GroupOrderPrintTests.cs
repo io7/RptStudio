@@ -861,7 +861,7 @@ public sealed class GroupOrderPrintTests
             ["shipment.weight_kg"] = 1m, ["shipment.freight_cost"] = 1m, ["shipment.volume_m3"] = 1m
         };
         var lines = await Lines(report, JsonSerializer.SerializeToElement(new Dictionary<string, object>
-            { ["rows"] = new[] { Row(1, "2025-10-03T12:00:00"), Row(2, "2025-10-06T06:00:00") } }));
+            { ["rows"] = new[] { Row(1, "2025-10-03T12:00:00"), Row(2, "2025-10-06T06:00:00") } }), ChartWarningTests.TransitWarnings);
         Assert.Equal(["Transit days: 5.00", "Transit days: 2.00"], lines.Where(l => l.StartsWith("Transit days:", StringComparison.Ordinal)));
     }
 

@@ -341,15 +341,30 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             for (int i = 0; i < axes.Length; i++)
             {
                 var axis = axes[i];
-                if (!fields[i].IsDate || axis.Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
+                if (axis.Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
                     .Elements(ns + "GroupExpression").ToArray() is not [var expression] || !dates.Contains(expression.Value)) continue;
+                var label = axis.Element(ns + "ReportItems")?.Element(ns + "Textbox");
+                if (fields[i].Period is "Annually" or "Quarterly" && label?.Element(ns + "Value") is { } value &&
+                    value.Value == expression.Value)
+                {
+                    // Keep the year first in the key so that Q4 sorts before Q1 of the next year.
+                    string field = expression.Value[1..];
+                    string year = $"Format({field}, \"yyyy\")";
+                    string quarter = $"IIf(Month({field}) <= 3, \"1\", IIf(Month({field}) <= 6, \"2\", IIf(Month({field}) <= 9, \"3\", \"4\")))";
+                    string Display(string body) => $"=IIf(IsNothing({field}), \"\", {body})";
+                    bool quarterly = fields[i].Period == "Quarterly";
+                    expression.Value = Display(quarterly ? $"{year} & {quarter}" : year);
+                    value.Value = Display(quarterly ? $"{quarter} & \"/\" & {year}" : year);
+                    changed = true;
+                    continue;
+                }
+                if (!fields[i].IsDate) continue;
                 if (axis.Element(ns + "Sorting") == null)
                 {
                     axis.Add(new XElement(ns + "Sorting", new XElement(ns + "SortBy",
                         new XElement(ns + "SortExpression", expression.Value), new XElement(ns + "Direction", "Ascending"))));
                     changed = true;
                 }
-                var label = axis.Element(ns + "ReportItems")?.Element(ns + "Textbox");
                 if (label?.Element(ns + "Value")?.Value != expression.Value ||
                     label.Element(ns + "Style") is not { } style || style.Element(ns + "Format") != null) continue;
                 style.Add(new XElement(ns + "Format", MachineFormats.Current.ShortDatePattern));

@@ -140,7 +140,9 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         PrintObjectLooks.Mark(designs, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, printClock, layout, reading, openings);
-        return result with { Warnings = [.. unlisted, .. answerWarnings, .. orderWarnings, .. result.Warnings, .. pictureWarnings, .. missing, .. PlacedSpecialFields.Warnings(layout), .. unread, .. late, .. totalWarnings], TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
+        return result with { Warnings = [.. unlisted, .. answerWarnings, .. orderWarnings, .. result.Warnings, .. pictureWarnings,
+            .. PrintGraphicWarnings.Read(layout), .. missing, .. PlacedSpecialFields.Warnings(layout), .. unread, .. late, .. totalWarnings],
+            TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 
